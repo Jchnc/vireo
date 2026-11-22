@@ -8,6 +8,18 @@ use vireo_theme::{Appearance, Backdrop, Color, Theme};
 const SYSTEM_UI_FONT: &str = "system-ui";
 const MONOSPACE_FONT: &str = "monospace";
 
+// The Windows 11 shell and terminal fonts; elsewhere the defaults already fit.
+const PLATFORM_UI_FONT: Option<&str> = if cfg!(windows) {
+    Some("Segoe UI Variable Text")
+} else {
+    None
+};
+const PLATFORM_MONOSPACE_FONT: Option<&str> = if cfg!(windows) {
+    Some("Cascadia Mono")
+} else {
+    None
+};
+
 struct ActiveThemeGlobal(Arc<Theme>);
 
 impl Global for ActiveThemeGlobal {}
@@ -110,9 +122,13 @@ fn component_config(theme: &Theme) -> ThemeConfig {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
     };
-    config.font_family = font_family(&theme.fonts.ui_family, SYSTEM_UI_FONT);
+    config.font_family = font_family(&theme.fonts.ui_family, SYSTEM_UI_FONT, PLATFORM_UI_FONT);
     config.font_size = Some(theme.fonts.ui_size);
-    config.mono_font_family = font_family(&theme.fonts.editor_family, MONOSPACE_FONT);
+    config.mono_font_family = font_family(
+        &theme.fonts.editor_family,
+        MONOSPACE_FONT,
+        PLATFORM_MONOSPACE_FONT,
+    );
     config.mono_font_size = Some(theme.fonts.editor_size);
     config.radius = Some(whole_pixels(theme.radius.medium));
     config.radius_lg = Some(whole_pixels(theme.radius.large));
@@ -120,10 +136,15 @@ fn component_config(theme: &Theme) -> ThemeConfig {
     config
 }
 
-// Generic names defer to the component library, which picks an installed
-// platform font with fallbacks.
-fn font_family(family: &str, generic: &str) -> Option<SharedString> {
-    (family != generic).then(|| family.to_owned().into())
+// Generic names resolve to the platform's preferred family, or else to the
+// component library's defaults. Missing families fall back safely in GPUI,
+// so older systems without these fonts still render.
+fn font_family(family: &str, generic: &str, platform: Option<&str>) -> Option<SharedString> {
+    if family == generic {
+        platform.map(|name| SharedString::from(name.to_owned()))
+    } else {
+        Some(family.to_owned().into())
+    }
 }
 
 // Chrome surfaces let the window material show through; content surfaces
@@ -175,9 +196,13 @@ mod tests {
 
     #[test]
     fn generic_font_names_defer_to_platform() {
-        assert_eq!(font_family("system-ui", SYSTEM_UI_FONT), None);
+        assert_eq!(font_family("system-ui", SYSTEM_UI_FONT, None), None);
         assert_eq!(
-            font_family("Inter", SYSTEM_UI_FONT).as_deref(),
+            font_family("system-ui", SYSTEM_UI_FONT, Some("Segoe UI")).as_deref(),
+            Some("Segoe UI")
+        );
+        assert_eq!(
+            font_family("Inter", SYSTEM_UI_FONT, Some("Segoe UI")).as_deref(),
             Some("Inter")
         );
     }
