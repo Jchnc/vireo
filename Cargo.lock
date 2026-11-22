@@ -7442,10 +7442,12 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "futures",
+ "ropey 1.6.1",
  "tempfile",
  "tracing",
  "vireo-editor-core",
  "vireo-editor-view",
+ "vireo-lsp",
  "vireo-project",
  "vireo-search",
  "vireo-ui",

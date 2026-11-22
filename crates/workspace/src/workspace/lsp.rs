@@ -1,0 +1,639 @@
+//! Bridges open editors and language servers.
+//!
+//! One server runs per language, rooted at the open folder (or at the
+//! file's directory without one). Editors never see the protocol: their
+//! requests arrive here as events and the answers go back through the
+//! view's methods, converted to byte offsets of the right text version.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use ropey::Rope;
+use vireo_editor_view::{Completion, CompletionKind, Diagnostic, EditorView, Severity};
+use vireo_lsp::lsp_types::{
+    self, CompletionItemKind, CompletionTextEdit, DiagnosticSeverity, HoverContents, MarkedString,
+};
+use vireo_lsp::{
+    LanguageServer, PositionEncoding, ServerEvent, ServerRegistry, offset_from_lsp, path_from_uri,
+};
+use vireo_ui::gpui::{Context, Entity, EntityId, Task, Window};
+
+use super::Workspace;
+
+/// Text versions kept per document so late diagnostics can be placed on
+/// the text they were computed for.
+const KEPT_VERSIONS: usize = 32;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ServerStatus {
+    Starting,
+    Ready,
+    Exited,
+}
+
+struct Server {
+    handle: Arc<LanguageServer>,
+    status: ServerStatus,
+    progress: Option<String>,
+}
+
+/// What the server last saw of one open document.
+struct Document {
+    path: PathBuf,
+    language: String,
+    /// Protocol version and buffer version of each text sent, newest last.
+    versions: VecDeque<(i32, u64, Rope)>,
+}
+
+impl Document {
+    fn latest(&self) -> &(i32, u64, Rope) {
+        self.versions
+            .back()
+            .expect("a document always has its opening text")
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Lsp {
+    registry: ServerRegistry,
+    servers: HashMap<String, Server>,
+    documents: HashMap<EntityId, Document>,
+    /// Diagnostic counts per file, as (errors, warnings).
+    counts: HashMap<PathBuf, (usize, usize)>,
+    events: Option<Task<()>>,
+    sender: Option<mpsc::UnboundedSender<(String, ServerEvent)>>,
+}
+
+/// The status bar's summary of the language servers.
+pub(crate) struct LspSummary {
+    pub errors: usize,
+    pub warnings: usize,
+    pub activity: Option<String>,
+}
+
+fn completion_kind(kind: Option<CompletionItemKind>) -> CompletionKind {
+    match kind {
+        Some(
+            CompletionItemKind::FUNCTION
+            | CompletionItemKind::METHOD
+            | CompletionItemKind::CONSTRUCTOR,
+        ) => CompletionKind::Function,
+        Some(
+            CompletionItemKind::CLASS
+            | CompletionItemKind::STRUCT
+            | CompletionItemKind::ENUM
+            | CompletionItemKind::INTERFACE
+            | CompletionItemKind::TYPE_PARAMETER,
+        ) => CompletionKind::Type,
+        Some(CompletionItemKind::MODULE) => CompletionKind::Module,
+        Some(CompletionItemKind::FIELD | CompletionItemKind::PROPERTY) => CompletionKind::Property,
+        Some(CompletionItemKind::VARIABLE) => CompletionKind::Variable,
+        Some(
+            CompletionItemKind::CONSTANT
+            | CompletionItemKind::ENUM_MEMBER
+            | CompletionItemKind::VALUE,
+        ) => CompletionKind::Constant,
+        Some(CompletionItemKind::KEYWORD) => CompletionKind::Keyword,
+        _ => CompletionKind::Other,
+    }
+}
+
+fn severity(severity: Option<DiagnosticSeverity>) -> Severity {
+    match severity {
+        Some(DiagnosticSeverity::WARNING) => Severity::Warning,
+        Some(DiagnosticSeverity::INFORMATION) => Severity::Information,
+        Some(DiagnosticSeverity::HINT) => Severity::Hint,
+        _ => Severity::Error,
+    }
+}
+
+/// Hover contents as Markdown.
+fn hover_markdown(contents: HoverContents) -> String {
+    let marked = |marked: MarkedString| match marked {
+        MarkedString::String(text) => text,
+        MarkedString::LanguageString(code) => {
+            format!("```{}\n{}\n```", code.language, code.value)
+        }
+    };
+    match contents {
+        HoverContents::Markup(markup) => markup.value,
+        HoverContents::Scalar(scalar) => marked(scalar),
+        HoverContents::Array(parts) => parts
+            .into_iter()
+            .map(marked)
+            .collect::<Vec<_>>()
+            .join("\n\n---\n\n"),
+    }
+}
+
+fn lsp_range_to_offsets(
+    rope: &Rope,
+    range: lsp_types::Range,
+    encoding: PositionEncoding,
+) -> Range<usize> {
+    let start = offset_from_lsp(rope, range.start, encoding);
+    let end = offset_from_lsp(rope, range.end, encoding).max(start);
+    start..end
+}
+
+impl Workspace {
+    fn lsp_events(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> mpsc::UnboundedSender<(String, ServerEvent)> {
+        if let Some(sender) = &self.lsp.sender {
+            return sender.clone();
+        }
+        let (sender, mut receiver) = mpsc::unbounded::<(String, ServerEvent)>();
+        self.lsp.events = Some(cx.spawn_in(window, async move |this, cx| {
+            while let Some((language, event)) = receiver.next().await {
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        this.server_event(&language, event, window, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        self.lsp.sender = Some(sender.clone());
+        sender
+    }
+
+    /// The running server for `language`, started on first use.
+    fn server_for(
+        &mut self,
+        language: &str,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<LanguageServer>> {
+        if let Some(server) = self.lsp.servers.get(language) {
+            return (server.status != ServerStatus::Exited).then(|| Arc::clone(&server.handle));
+        }
+        let config = self.lsp.registry.find(language)?;
+        let root = self
+            .project
+            .as_ref()
+            .map(|project| project.root.clone())
+            .filter(|root| path.starts_with(root))
+            .or_else(|| path.parent().map(Path::to_path_buf))?;
+        let sender = self.lsp_events(window, cx);
+        let name = language.to_owned();
+        let started = LanguageServer::start(&config, &root, move |event| {
+            let _ = sender.unbounded_send((name.clone(), event));
+        });
+        match started {
+            Ok(server) => {
+                tracing::info!(server = server.name(), root = %root.display(), "language server started");
+                let server = Arc::new(server);
+                self.lsp.servers.insert(
+                    language.to_owned(),
+                    Server {
+                        handle: Arc::clone(&server),
+                        status: ServerStatus::Starting,
+                        progress: None,
+                    },
+                );
+                cx.notify();
+                Some(server)
+            }
+            Err(err) => {
+                tracing::warn!(language, "language server failed to start: {err}");
+                None
+            }
+        }
+    }
+
+    /// Tells the language server about an editor's document, if its
+    /// language has one installed.
+    pub(super) fn lsp_open(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = editor.read(cx);
+        let (Some(path), Some(language)) = (
+            view.path().map(Path::to_path_buf),
+            view.language().map(|language| language.name().to_owned()),
+        ) else {
+            return;
+        };
+        let buffer = view.editor().buffer();
+        let (rope, version) = (buffer.rope().clone(), buffer.version());
+        let Some(server) = self.server_for(&language, &path, window, cx) else {
+            return;
+        };
+        let language_id = self
+            .lsp
+            .registry
+            .language_id(&language)
+            .unwrap_or_default()
+            .to_owned();
+        if let Err(err) = server.did_open(&path, &language_id, 1, &rope) {
+            tracing::debug!("didOpen failed: {err}");
+            return;
+        }
+        self.lsp.documents.insert(
+            editor.entity_id(),
+            Document {
+                path,
+                language,
+                versions: VecDeque::from([(1, version, rope)]),
+            },
+        );
+    }
+
+    pub(super) fn lsp_close(&mut self, editor: &Entity<EditorView>) {
+        let Some(document) = self.lsp.documents.remove(&editor.entity_id()) else {
+            return;
+        };
+        if let Some(server) = self.lsp.servers.get(&document.language) {
+            let _ = server.handle.did_close(&document.path);
+        }
+    }
+
+    /// Sends the edits made since the last sync.
+    pub(super) fn lsp_changed(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let Some(document) = self.lsp.documents.get_mut(&editor.entity_id()) else {
+            return;
+        };
+        let Some(server) = self.lsp.servers.get(&document.language) else {
+            return;
+        };
+        let buffer = editor.read(cx).editor().buffer();
+        let (lsp_version, synced, before) = document.latest().clone();
+        if synced == buffer.version() {
+            return;
+        }
+        let changes = buffer.changes_since(synced).unwrap_or_default();
+        let after = buffer.rope().clone();
+        let version = lsp_version + 1;
+        if let Err(err) =
+            server
+                .handle
+                .did_change(&document.path, version, Some(&before), &changes, &after)
+        {
+            tracing::debug!("didChange failed: {err}");
+        }
+        if document.versions.len() == KEPT_VERSIONS {
+            document.versions.pop_front();
+        }
+        document
+            .versions
+            .push_back((version, buffer.version(), after));
+    }
+
+    /// After a save: reports it, or opens the document anew when Save As
+    /// gave it a path or a different language.
+    pub(super) fn lsp_saved(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = editor.read(cx);
+        let path = view.path().map(Path::to_path_buf);
+        let language = view.language().map(|language| language.name().to_owned());
+        let same = self
+            .lsp
+            .documents
+            .get(&editor.entity_id())
+            .is_some_and(|document| {
+                Some(&document.path) == path.as_ref()
+                    && Some(&document.language) == language.as_ref()
+            });
+        if same {
+            if let Some(document) = self.lsp.documents.get(&editor.entity_id())
+                && let Some(server) = self.lsp.servers.get(&document.language)
+            {
+                let _ = server.handle.did_save(&document.path, None);
+            }
+        } else {
+            self.lsp_close(editor);
+            self.lsp_open(editor, window, cx);
+        }
+    }
+
+    fn document_server(
+        &self,
+        editor: &Entity<EditorView>,
+    ) -> Option<(PathBuf, Arc<LanguageServer>)> {
+        let document = self.lsp.documents.get(&editor.entity_id())?;
+        let server = self.lsp.servers.get(&document.language)?;
+        (server.status != ServerStatus::Exited)
+            .then(|| (document.path.clone(), Arc::clone(&server.handle)))
+    }
+
+    pub(super) fn lsp_complete(
+        &mut self,
+        editor: &Entity<EditorView>,
+        offset: usize,
+        trigger: Option<char>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lsp_changed(editor, cx);
+        let Some((path, server)) = self.document_server(editor) else {
+            return;
+        };
+        if let Some(trigger) = trigger {
+            let triggers = server
+                .capabilities()
+                .and_then(|capabilities| capabilities.completion_provider.as_ref())
+                .and_then(|provider| provider.trigger_characters.clone())
+                .unwrap_or_default();
+            if !triggers.iter().any(|t| t.starts_with(trigger)) {
+                return;
+            }
+        }
+        let buffer = editor.read(cx).editor().buffer();
+        let rope = buffer.rope().clone();
+        let point = buffer.offset_to_point(offset);
+        let encoding = server.position_encoding();
+        let request = server.completion(&path, &rope, point, trigger);
+        let editor = editor.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(result) = request.await else {
+                return;
+            };
+            let word_start = {
+                let mut start = offset;
+                let mut chars = rope.chars_at(rope.byte_to_char(offset)).reversed();
+                while let Some(c) = chars.next()
+                    && (c.is_alphanumeric() || c == '_')
+                {
+                    start -= c.len_utf8();
+                }
+                start
+            };
+            let mut items: Vec<(String, Completion)> = result
+                .items
+                .into_iter()
+                .map(|item| {
+                    let (insert_text, replace) = match item.text_edit {
+                        Some(CompletionTextEdit::Edit(edit)) => (
+                            edit.new_text,
+                            lsp_range_to_offsets(&rope, edit.range, encoding),
+                        ),
+                        Some(CompletionTextEdit::InsertAndReplace(edit)) => (
+                            edit.new_text,
+                            lsp_range_to_offsets(&rope, edit.insert, encoding),
+                        ),
+                        None => (
+                            item.insert_text
+                                .clone()
+                                .unwrap_or_else(|| item.label.clone()),
+                            word_start..offset,
+                        ),
+                    };
+                    let detail = item
+                        .label_details
+                        .as_ref()
+                        .and_then(|details| details.detail.clone().or(details.description.clone()))
+                        .or(item.detail.clone());
+                    let sort = item.sort_text.clone().unwrap_or_else(|| item.label.clone());
+                    (
+                        sort,
+                        Completion {
+                            filter_text: item.filter_text.unwrap_or_else(|| item.label.clone()),
+                            label: item.label,
+                            detail: detail.map(|detail| detail.trim().to_owned()),
+                            kind: completion_kind(item.kind),
+                            insert_text,
+                            replace,
+                        },
+                    )
+                })
+                .collect();
+            items.sort_by(|a, b| a.0.cmp(&b.0));
+            let items = items.into_iter().map(|(_, item)| item).collect();
+            editor.update(cx, |view, cx| view.show_completions(items, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn lsp_hover(
+        &mut self,
+        editor: &Entity<EditorView>,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lsp_changed(editor, cx);
+        let Some((path, server)) = self.document_server(editor) else {
+            return;
+        };
+        let buffer = editor.read(cx).editor().buffer();
+        let request = server.hover(&path, buffer.rope(), buffer.offset_to_point(offset));
+        let editor = editor.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(Some(hover)) = request.await {
+                let text = hover_markdown(hover.contents);
+                editor.update(cx, |view, cx| view.show_hover(offset, text, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn lsp_definition(
+        &mut self,
+        editor: &Entity<EditorView>,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lsp_changed(editor, cx);
+        let Some((path, server)) = self.document_server(editor) else {
+            return;
+        };
+        let buffer = editor.read(cx).editor().buffer();
+        let request = server.definition(&path, buffer.rope(), buffer.offset_to_point(offset));
+        let encoding = server.position_encoding();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(locations) = request.await else {
+                return;
+            };
+            let Some(location) = locations.into_iter().next() else {
+                return;
+            };
+            let Some(target) = path_from_uri(&location.uri) else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.open_lsp_location(&target, location.range, encoding, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Opens `path` and selects an LSP range in it.
+    fn open_lsp_location(
+        &mut self,
+        path: &Path,
+        range: lsp_types::Range,
+        encoding: PositionEncoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_path(path.to_path_buf(), window, cx);
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        if editor.read(cx).path() != Some(path) {
+            return;
+        }
+        editor.update(cx, |view, cx| {
+            let range = lsp_range_to_offsets(view.editor().buffer().rope(), range, encoding);
+            // Land on the start of the symbol rather than selecting it.
+            view.select_range(range.start..range.start, window, cx);
+        });
+    }
+
+    fn server_event(
+        &mut self,
+        language: &str,
+        event: ServerEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ServerEvent::Diagnostics {
+                uri,
+                version,
+                diagnostics,
+            } => {
+                let Some(path) = path_from_uri(&uri) else {
+                    return;
+                };
+                let errors = diagnostics
+                    .iter()
+                    .filter(|d| severity(d.severity) == Severity::Error)
+                    .count();
+                let warnings = diagnostics
+                    .iter()
+                    .filter(|d| severity(d.severity) == Severity::Warning)
+                    .count();
+                self.lsp.counts.insert(path.clone(), (errors, warnings));
+                self.apply_diagnostics(language, &path, version, &diagnostics, cx);
+            }
+            ServerEvent::Progress {
+                title,
+                message,
+                percentage,
+                done,
+                ..
+            } => {
+                if let Some(server) = self.lsp.servers.get_mut(language) {
+                    server.status = ServerStatus::Ready;
+                    server.progress = (!done).then(|| {
+                        let mut text = title.unwrap_or_default();
+                        if let Some(message) = message {
+                            if !text.is_empty() {
+                                text.push_str(": ");
+                            }
+                            text.push_str(&message);
+                        }
+                        if let Some(percentage) = percentage {
+                            let _ = write!(text, " {percentage}%");
+                        }
+                        text
+                    });
+                }
+            }
+            ServerEvent::Exited { status } => {
+                tracing::warn!(language, ?status, "language server exited");
+                if let Some(server) = self.lsp.servers.get_mut(language) {
+                    server.status = ServerStatus::Exited;
+                    server.progress = None;
+                }
+            }
+            ServerEvent::LogMessage { message, .. } | ServerEvent::ShowMessage { message, .. } => {
+                tracing::debug!(language, "{message}");
+            }
+        }
+        if let Some(server) = self.lsp.servers.get_mut(language)
+            && server.status == ServerStatus::Starting
+            && server.handle.capabilities().is_some()
+        {
+            server.status = ServerStatus::Ready;
+        }
+        cx.notify();
+    }
+
+    fn apply_diagnostics(
+        &mut self,
+        language: &str,
+        path: &Path,
+        version: Option<i32>,
+        diagnostics: &[lsp_types::Diagnostic],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(encoding) = self
+            .lsp
+            .servers
+            .get(language)
+            .map(|server| server.handle.position_encoding())
+        else {
+            return;
+        };
+        for item in &self.items {
+            let Some(document) = self.lsp.documents.get(&item.editor.entity_id()) else {
+                continue;
+            };
+            if document.path != path {
+                continue;
+            }
+            // Place them on the text they were computed for; edits since
+            // then move them along in the view.
+            let (_, buffer_version, rope) = version
+                .and_then(|version| document.versions.iter().find(|(v, ..)| *v == version))
+                .unwrap_or_else(|| document.latest());
+            let converted = diagnostics
+                .iter()
+                .map(|diagnostic| Diagnostic {
+                    range: lsp_range_to_offsets(rope, diagnostic.range, encoding),
+                    severity: severity(diagnostic.severity),
+                    message: diagnostic.message.clone(),
+                    source: diagnostic.source.clone(),
+                })
+                .collect();
+            let buffer_version = *buffer_version;
+            item.editor.update(cx, |view, cx| {
+                view.set_diagnostics(buffer_version, converted, cx);
+            });
+        }
+    }
+
+    pub(super) fn lsp_summary(&self) -> LspSummary {
+        let (errors, warnings) = self
+            .lsp
+            .counts
+            .values()
+            .fold((0, 0), |(e, w), (de, dw)| (e + de, w + dw));
+        let activity = self.lsp.servers.values().find_map(|server| {
+            let name = server.handle.name();
+            match server.status {
+                ServerStatus::Starting => Some(format!("{name}: starting")),
+                ServerStatus::Exited => Some(format!("{name}: stopped")),
+                ServerStatus::Ready => server
+                    .progress
+                    .as_ref()
+                    .map(|progress| format!("{name}: {progress}")),
+            }
+        });
+        LspSummary {
+            errors,
+            warnings,
+            activity,
+        }
+    }
+}

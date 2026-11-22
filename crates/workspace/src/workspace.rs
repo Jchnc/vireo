@@ -1,3 +1,4 @@
+mod lsp;
 mod project;
 mod sidebar;
 
@@ -17,6 +18,8 @@ use vireo_ui::gpui::{
 
 use vireo_ui::ActiveVireoTheme as _;
 
+use self::lsp::Lsp;
+pub(crate) use self::lsp::LspSummary;
 use self::project::Project;
 use self::sidebar::Sidebar;
 use crate::actions::{
@@ -46,6 +49,7 @@ pub struct Workspace {
     items: Vec<Item>,
     active: usize,
     project: Option<Project>,
+    lsp: Lsp,
     sidebar: Sidebar,
     search_panel: Entity<SearchPanel>,
     finder: Option<(Entity<FileFinder>, Subscription)>,
@@ -83,6 +87,7 @@ impl Workspace {
             items: Vec::new(),
             active: 0,
             project: None,
+            lsp: Lsp::default(),
             sidebar: Sidebar::default(),
             search_panel,
             finder: None,
@@ -125,17 +130,33 @@ impl Workspace {
             view.set_path(path, cx);
             view
         });
-        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-            EditorEvent::Changed | EditorEvent::Saved => {
-                this.sync_window_title(window, cx);
-                cx.notify();
-            }
-            EditorEvent::SelectionsChanged => cx.notify(),
-            // Answered once a language server is attached.
-            EditorEvent::CompletionRequested { .. }
-            | EditorEvent::HoverRequested { .. }
-            | EditorEvent::DefinitionRequested { .. } => {}
-        });
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |this, editor, event, window, cx| match *event {
+                EditorEvent::Changed => {
+                    this.lsp_changed(editor, cx);
+                    this.sync_window_title(window, cx);
+                    cx.notify();
+                }
+                EditorEvent::Saved => {
+                    this.lsp_saved(editor, window, cx);
+                    this.sync_window_title(window, cx);
+                    cx.notify();
+                }
+                EditorEvent::SelectionsChanged => cx.notify(),
+                EditorEvent::CompletionRequested { offset, trigger } => {
+                    this.lsp_complete(editor, offset, trigger, window, cx);
+                }
+                EditorEvent::HoverRequested { offset } => {
+                    this.lsp_hover(editor, offset, window, cx);
+                }
+                EditorEvent::DefinitionRequested { offset } => {
+                    this.lsp_definition(editor, offset, window, cx);
+                }
+            },
+        );
+        self.lsp_open(&view, window, cx);
         let item = Item {
             editor: view,
             _events: events,
@@ -147,6 +168,8 @@ impl Workspace {
                 .active_editor()
                 .is_some_and(|editor| is_pristine(editor, cx))
         {
+            let replaced = self.items[self.active].editor.clone();
+            self.lsp_close(&replaced);
             self.items[self.active] = item;
         } else {
             let index = if self.items.is_empty() {
@@ -196,6 +219,7 @@ impl Workspace {
         let Some(index) = self.index_of(editor) else {
             return;
         };
+        self.lsp_close(editor);
         self.items.remove(index);
         if index < self.active || self.active >= self.items.len() {
             self.active = self.active.saturating_sub(1);
@@ -639,7 +663,9 @@ impl Render for Workspace {
                 let tabs = tab_bar::render(self, cx);
                 let view = editor.read(cx);
                 let language = view.language().map(|language| language.name());
-                let status = status_bar::render(view.editor(), language, cx).into_any_element();
+                let summary = self.lsp_summary();
+                let status =
+                    status_bar::render(view.editor(), language, &summary, cx).into_any_element();
                 let main = v_flex()
                     .size_full()
                     .child(tabs)
@@ -649,7 +675,7 @@ impl Render for Workspace {
             }
             None => (
                 self.render_empty(cx).into_any_element(),
-                status_bar::render_empty(cx).into_any_element(),
+                status_bar::render_empty(&self.lsp_summary(), cx).into_any_element(),
             ),
         };
 
