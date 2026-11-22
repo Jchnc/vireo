@@ -13,8 +13,13 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+futures.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+vireo-platform.workspace = true
+vireo-theme.workspace = true
+vireo-ui.workspace = true
+vireo-workspace.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

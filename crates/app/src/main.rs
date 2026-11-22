@@ -1,7 +1,13 @@
+mod themes;
+
 use std::time::Instant;
 
 use anyhow::{Result, bail};
-use tracing::{Level, info};
+use tracing::{Level, error, info};
+use vireo_theme::Appearance;
+use vireo_ui::gpui::{App, WindowAppearance};
+
+use crate::themes::Themes;
 
 const STARTUP_TIME_FLAG: &str = "--startup-time";
 
@@ -20,14 +26,42 @@ fn main() -> Result<()> {
         bail!("unexpected argument: {extra}");
     }
 
-    let elapsed = started.elapsed();
-    if print_startup_only {
-        println!("{}", elapsed.as_micros());
-        return Ok(());
-    }
+    let themes = Themes::load(vireo_platform::config_dir().map(|dir| dir.join("themes")));
 
-    info!(startup_ms = elapsed.as_secs_f64() * 1000.0, "ready");
+    vireo_ui::application().run(move |cx| {
+        vireo_ui::init(cx);
+        let themes = themes.activate(system_appearance(cx), cx);
+
+        let window = match vireo_workspace::open_main_window(cx) {
+            Ok(window) => window,
+            Err(err) => {
+                error!("failed to open the main window: {err:#}");
+                cx.quit();
+                return;
+            }
+        };
+
+        let _ = window.update(cx, move |_, window, _| {
+            window.on_next_frame(move |_, cx| {
+                let elapsed = started.elapsed();
+                if print_startup_only {
+                    println!("{}", elapsed.as_micros());
+                    cx.quit();
+                    return;
+                }
+                info!(startup_ms = elapsed.as_secs_f64() * 1000.0, "first frame");
+                themes.watch(cx);
+            });
+        });
+    });
     Ok(())
+}
+
+fn system_appearance(cx: &App) -> Appearance {
+    match cx.window_appearance() {
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Appearance::Light,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
+    }
 }
 
 fn init_tracing() {

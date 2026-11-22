@@ -6979,8 +6979,13 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "criterion",
+ "futures",
  "tracing",
  "tracing-subscriber",
+ "vireo-platform",
+ "vireo-theme",
+ "vireo-ui",
+ "vireo-workspace",
 ]
 
 [[package]]
