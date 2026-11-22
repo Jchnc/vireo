@@ -7122,6 +7122,17 @@ name = "vireo-platform"
 version = "0.0.0"
 
 [[package]]
+name = "vireo-project"
+version = "0.0.0"
+dependencies = [
+ "ignore",
+ "notify 9.0.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "vireo-theme"
 version = "0.0.0"
 dependencies = [
