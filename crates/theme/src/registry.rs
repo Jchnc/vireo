@@ -1,0 +1,212 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use toml::{Table, Value};
+
+use crate::error::{LoadError, ThemeError};
+use crate::theme::{Appearance, Theme};
+
+const VIREO_DARK: &str = include_str!("../themes/vireo-dark.toml");
+const VIREO_LIGHT: &str = include_str!("../themes/vireo-light.toml");
+
+#[derive(Clone)]
+struct Entry {
+    table: Table,
+    theme: Arc<Theme>,
+    /// Directory the theme was loaded from; `None` for built-ins.
+    origin: Option<PathBuf>,
+}
+
+/// Built-in and user themes by name.
+pub struct ThemeRegistry {
+    entries: BTreeMap<String, Entry>,
+    dark: Arc<Theme>,
+    light: Arc<Theme>,
+}
+
+impl ThemeRegistry {
+    /// Registry holding only "Vireo Dark" and "Vireo Light".
+    pub fn with_builtins() -> Self {
+        let dark = builtin(VIREO_DARK);
+        let light = builtin(VIREO_LIGHT);
+        let entries = [&dark, &light]
+            .map(|entry| (entry.theme.name.clone(), entry.clone()))
+            .into();
+        Self {
+            entries,
+            dark: dark.theme,
+            light: light.theme,
+        }
+    }
+
+    /// Loads every `*.toml` file in `dir`, replacing themes previously loaded from it.
+    ///
+    /// A broken file is reported and skipped; the others still load.
+    pub fn load_dir(&mut self, dir: &Path) -> Vec<LoadError> {
+        self.entries
+            .retain(|_, entry| entry.origin.as_deref() != Some(dir));
+
+        let mut errors = Vec::new();
+        let paths = match toml_files(dir) {
+            Ok(paths) => paths,
+            Err(source) => {
+                errors.push(LoadError {
+                    path: dir.to_owned(),
+                    source,
+                });
+                return errors;
+            }
+        };
+
+        let mut tables: BTreeMap<String, Table> = self
+            .entries
+            .iter()
+            .map(|(name, entry)| (name.clone(), entry.table.clone()))
+            .collect();
+        let mut pending = Vec::new();
+        for path in paths {
+            match read_theme_file(&path) {
+                Ok(parsed) if tables.contains_key(&parsed.name) => errors.push(LoadError {
+                    path,
+                    source: ThemeError::DuplicateName(parsed.name),
+                }),
+                Ok(parsed) => {
+                    tables.insert(parsed.name.clone(), parsed.table);
+                    pending.push((parsed.name, path, parsed.text));
+                }
+                Err(source) => errors.push(LoadError { path, source }),
+            }
+        }
+
+        for (name, path, text) in pending {
+            match build(&name, &text, &tables) {
+                Ok(theme) => {
+                    self.entries.insert(
+                        name.clone(),
+                        Entry {
+                            table: tables[&name].clone(),
+                            theme: Arc::new(theme),
+                            origin: Some(dir.to_owned()),
+                        },
+                    );
+                }
+                Err(source) => errors.push(LoadError { path, source }),
+            }
+        }
+        errors
+    }
+
+    /// Theme with the given name.
+    pub fn get(&self, name: &str) -> Option<&Arc<Theme>> {
+        self.entries.get(name).map(|entry| &entry.theme)
+    }
+
+    /// Names of all registered themes in alphabetical order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
+
+    /// Built-in theme for the given appearance.
+    pub fn default_for(&self, appearance: Appearance) -> &Arc<Theme> {
+        match appearance {
+            Appearance::Dark => &self.dark,
+            Appearance::Light => &self.light,
+        }
+    }
+}
+
+fn builtin(source: &str) -> Entry {
+    Entry {
+        table: source.parse().expect("built-in theme is valid TOML"),
+        theme: Arc::new(Theme::from_toml(source).expect("built-in theme is valid")),
+        origin: None,
+    }
+}
+
+fn toml_files(dir: &Path) -> Result<Vec<PathBuf>, ThemeError> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "toml") && path.is_file() {
+            paths.push(path);
+        }
+    }
+    // Directory order is arbitrary; sorting makes duplicate-name errors deterministic.
+    paths.sort();
+    Ok(paths)
+}
+
+struct ParsedFile {
+    name: String,
+    table: Table,
+    text: String,
+}
+
+fn read_theme_file(path: &Path) -> Result<ParsedFile, ThemeError> {
+    let text = fs::read_to_string(path)?;
+    let table: Table = text.parse()?;
+    let name = match table.get("name") {
+        Some(Value::String(name)) => name.clone(),
+        _ => return Err(ThemeError::MissingName),
+    };
+    Ok(ParsedFile { name, table, text })
+}
+
+fn build(name: &str, text: &str, tables: &BTreeMap<String, Table>) -> Result<Theme, ThemeError> {
+    if tables[name].contains_key("extends") {
+        let resolved = resolve(name, tables, &mut Vec::new())?;
+        Theme::from_table(resolved)
+    } else {
+        // Parsing the original text keeps line and column in error messages.
+        Theme::from_toml(text)
+    }
+}
+
+fn resolve(
+    name: &str,
+    tables: &BTreeMap<String, Table>,
+    chain: &mut Vec<String>,
+) -> Result<Table, ThemeError> {
+    chain.push(name.to_owned());
+    let mut table = tables[name].clone();
+    let Some(parent) = table.remove("extends") else {
+        return Ok(table);
+    };
+    let Value::String(parent) = parent else {
+        return Err(ThemeError::ExtendsNotString);
+    };
+    if chain.contains(&parent) {
+        chain.push(parent);
+        return Err(ThemeError::Cycle(chain.join(" -> ")));
+    }
+    if !tables.contains_key(&parent) {
+        return Err(ThemeError::UnknownParent {
+            theme: name.to_owned(),
+            parent,
+        });
+    }
+    let mut merged = resolve(&parent, tables, chain)?;
+    deep_merge(&mut merged, table);
+    Ok(merged)
+}
+
+fn deep_merge(base: &mut Table, overlay: Table) {
+    for (key, value) in overlay {
+        match value {
+            Value::Table(overlay) => match base.get_mut(&key) {
+                Some(Value::Table(base)) => deep_merge(base, overlay),
+                _ => {
+                    base.insert(key, Value::Table(overlay));
+                }
+            },
+            value => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

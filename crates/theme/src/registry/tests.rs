@@ -1,0 +1,200 @@
+use tempfile::TempDir;
+
+use super::*;
+use crate::color::Color;
+
+const DARK_SOURCE: &str = include_str!("../../themes/vireo-dark.toml");
+
+fn luminance(c: Color) -> f64 {
+    let linear = |v: u8| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+fn contrast(a: Color, b: Color) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+fn write(dir: &TempDir, file: &str, text: &str) {
+    fs::write(dir.path().join(file), text).expect("temp file is writable");
+}
+
+#[test]
+fn builtins_are_registered_and_default_per_appearance() {
+    let registry = ThemeRegistry::with_builtins();
+    assert_eq!(
+        registry.names().collect::<Vec<_>>(),
+        ["Vireo Dark", "Vireo Light"]
+    );
+    assert_eq!(registry.default_for(Appearance::Dark).name, "Vireo Dark");
+    assert_eq!(registry.default_for(Appearance::Light).name, "Vireo Light");
+    assert!(registry.get("Vireo Dark").is_some());
+    assert!(registry.get("missing").is_none());
+}
+
+#[test]
+fn builtin_text_meets_wcag_aa() {
+    let registry = ThemeRegistry::with_builtins();
+    for name in registry.names() {
+        let c = &registry.get(name).expect("listed").colors;
+        for (fg, bg, what) in [
+            (c.text, c.background, "text on background"),
+            (c.text, c.surface, "text on surface"),
+            (c.text_muted, c.background, "muted text on background"),
+            (c.editor_foreground, c.editor_background, "editor text"),
+            (c.accent_foreground, c.accent, "accent foreground"),
+        ] {
+            let ratio = contrast(fg, bg);
+            assert!(ratio >= 4.5, "{name}: {what} contrast {ratio:.2} < 4.5");
+        }
+    }
+}
+
+#[test]
+fn dark_theme_is_not_pure_black() {
+    let registry = ThemeRegistry::with_builtins();
+    let colors = &registry.default_for(Appearance::Dark).colors;
+    assert_ne!(colors.background, Color::rgb(0, 0, 0));
+    assert_ne!(colors.editor_background, Color::rgb(0, 0, 0));
+}
+
+#[test]
+fn syntax_accepts_shorthand_and_table() {
+    let registry = ThemeRegistry::with_builtins();
+    let syntax = &registry.default_for(Appearance::Dark).syntax;
+    assert_eq!(syntax["keyword"].color, Some(Color::rgb(0xc3, 0x9a, 0xf0)));
+    assert!(!syntax["keyword"].italic);
+    assert!(syntax["comment"].italic);
+}
+
+#[test]
+fn extends_merges_nested_tables_over_parent() {
+    let dir = TempDir::new().expect("temp dir");
+    write(
+        &dir,
+        "a.toml",
+        "name = \"A\"\nextends = \"Vireo Dark\"\n[colors]\naccent = \"#ff0000\"\n[syntax]\nkeyword = \"#00ff00\"\n",
+    );
+    write(
+        &dir,
+        "b.toml",
+        "name = \"B\"\nextends = \"A\"\n[colors]\nerror = \"#0000ff\"\n[window]\nopacity = 0.5\n",
+    );
+    let mut registry = ThemeRegistry::with_builtins();
+    assert!(registry.load_dir(dir.path()).is_empty());
+
+    let dark = registry.get("Vireo Dark").expect("built-in");
+    let b = registry.get("B").expect("loaded");
+    assert_eq!(b.colors.accent, Color::rgb(255, 0, 0));
+    assert_eq!(b.colors.error, Color::rgb(0, 0, 255));
+    assert_eq!(b.colors.background, dark.colors.background);
+    assert_eq!(b.syntax["keyword"].color, Some(Color::rgb(0, 255, 0)));
+    assert_eq!(b.syntax["string"], dark.syntax["string"]);
+    assert!((b.window.opacity - 0.5).abs() < f32::EPSILON);
+    assert_eq!(b.window.backdrop, dark.window.backdrop);
+}
+
+#[test]
+fn extends_cycle_is_an_error() {
+    let dir = TempDir::new().expect("temp dir");
+    write(&dir, "a.toml", "name = \"A\"\nextends = \"B\"\n");
+    write(&dir, "b.toml", "name = \"B\"\nextends = \"A\"\n");
+    let errors = ThemeRegistry::with_builtins().load_dir(dir.path());
+    assert_eq!(errors.len(), 2);
+    let message = errors[0].to_string();
+    assert!(
+        message.contains("cyclic `extends`: A -> B -> A"),
+        "{message}"
+    );
+}
+
+#[test]
+fn unknown_parent_is_an_error() {
+    let dir = TempDir::new().expect("temp dir");
+    write(&dir, "a.toml", "name = \"A\"\nextends = \"Nope\"\n");
+    let errors = ThemeRegistry::with_builtins().load_dir(dir.path());
+    assert!(matches!(errors[0].source, ThemeError::UnknownParent { .. }));
+}
+
+#[test]
+fn unknown_field_reports_name_and_line() {
+    let dir = TempDir::new().expect("temp dir");
+    let text = DARK_SOURCE
+        .replace("name = \"Vireo Dark\"", "name = \"Typo\"")
+        .replace("accent = ", "acent = ");
+    write(&dir, "typo.toml", &text);
+    let errors = ThemeRegistry::with_builtins().load_dir(dir.path());
+    let message = errors[0].source.to_string();
+    assert!(message.contains("unknown field `acent`"), "{message}");
+    assert!(message.contains("line 15"), "{message}");
+}
+
+#[test]
+fn invalid_opacity_is_rejected() {
+    let text = DARK_SOURCE.replace("opacity = 1.0", "opacity = 1.5");
+    assert!(matches!(
+        Theme::from_toml(&text),
+        Err(ThemeError::InvalidOpacity(_))
+    ));
+}
+
+#[test]
+fn invalid_color_message_is_clear() {
+    let text = DARK_SOURCE.replace("#1c1e24", "blue");
+    let message = Theme::from_toml(&text).expect_err("bad color").to_string();
+    assert!(message.contains("invalid color \"blue\""), "{message}");
+}
+
+#[test]
+fn bad_file_does_not_block_good_ones() {
+    let dir = TempDir::new().expect("temp dir");
+    write(&dir, "bad.toml", "name = [");
+    write(&dir, "noname.toml", "appearance = \"dark\"\n");
+    write(
+        &dir,
+        "good.toml",
+        "name = \"Good\"\nextends = \"Vireo Light\"\n",
+    );
+    write(&dir, "notes.txt", "ignored");
+    let mut registry = ThemeRegistry::with_builtins();
+    let errors = registry.load_dir(dir.path());
+    assert_eq!(errors.len(), 2);
+    assert!(errors.iter().any(|e| e.path.ends_with("bad.toml")));
+    assert!(registry.get("Good").is_some());
+}
+
+#[test]
+fn builtin_name_cannot_be_redefined() {
+    let dir = TempDir::new().expect("temp dir");
+    write(&dir, "dup.toml", "name = \"Vireo Dark\"\n");
+    let errors = ThemeRegistry::with_builtins().load_dir(dir.path());
+    assert!(matches!(errors[0].source, ThemeError::DuplicateName(_)));
+}
+
+#[test]
+fn reloading_a_dir_replaces_its_themes() {
+    let dir = TempDir::new().expect("temp dir");
+    write(&dir, "a.toml", "name = \"A\"\nextends = \"Vireo Dark\"\n");
+    let mut registry = ThemeRegistry::with_builtins();
+    assert!(registry.load_dir(dir.path()).is_empty());
+    fs::remove_file(dir.path().join("a.toml")).expect("file exists");
+    write(&dir, "c.toml", "name = \"C\"\nextends = \"Vireo Dark\"\n");
+    assert!(registry.load_dir(dir.path()).is_empty());
+    assert!(registry.get("A").is_none());
+    assert!(registry.get("C").is_some());
+    assert_eq!(registry.names().count(), 3);
+}
+
+#[test]
+fn missing_dir_is_reported() {
+    let dir = TempDir::new().expect("temp dir");
+    let errors = ThemeRegistry::with_builtins().load_dir(&dir.path().join("nope"));
+    assert_eq!(errors.len(), 1);
+}

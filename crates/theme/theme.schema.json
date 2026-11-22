@@ -1,0 +1,322 @@
+{
+  "$defs": {
+    "Appearance": {
+      "description": "Light or dark base of a theme.",
+      "oneOf": [
+        {
+          "const": "light",
+          "description": "Light background, dark text.",
+          "type": "string"
+        },
+        {
+          "const": "dark",
+          "description": "Dark background, light text.",
+          "type": "string"
+        }
+      ]
+    },
+    "Backdrop": {
+      "description": "Window backdrop material.\n\nPlatforms that lack a material fall back at render time.",
+      "oneOf": [
+        {
+          "const": "opaque",
+          "description": "Plain opaque window.",
+          "type": "string"
+        },
+        {
+          "const": "transparent",
+          "description": "Transparent window without blur.",
+          "type": "string"
+        },
+        {
+          "const": "blurred",
+          "description": "Blurred content behind the window.",
+          "type": "string"
+        },
+        {
+          "const": "mica",
+          "description": "Windows 11 Mica.",
+          "type": "string"
+        },
+        {
+          "const": "mica_alt",
+          "description": "Windows 11 Mica Alt.",
+          "type": "string"
+        }
+      ]
+    },
+    "Color": {
+      "description": "Color as #rrggbb or #rrggbbaa.",
+      "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+      "type": "string"
+    },
+    "Fonts": {
+      "additionalProperties": false,
+      "description": "Typography.",
+      "properties": {
+        "editor_family": {
+          "description": "Editor font family; `monospace` selects the platform monospace font.",
+          "type": "string"
+        },
+        "editor_line_height": {
+          "description": "Editor line height as a multiple of the editor font size.",
+          "format": "float",
+          "type": "number"
+        },
+        "editor_size": {
+          "description": "Editor font size in logical pixels.",
+          "format": "float",
+          "type": "number"
+        },
+        "ui_family": {
+          "description": "Interface font family; `system-ui` selects the platform interface font.",
+          "type": "string"
+        },
+        "ui_size": {
+          "description": "Interface font size in logical pixels.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "Radius": {
+      "additionalProperties": false,
+      "description": "Corner radii in logical pixels.",
+      "properties": {
+        "large": {
+          "description": "Panels and dialogs.",
+          "format": "float",
+          "type": "number"
+        },
+        "medium": {
+          "description": "Buttons and menus.",
+          "format": "float",
+          "type": "number"
+        },
+        "small": {
+          "description": "Small controls such as tabs and inputs.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "SyntaxStyle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Color"
+        },
+        {
+          "$ref": "#/$defs/SyntaxStyleTable"
+        }
+      ]
+    },
+    "SyntaxStyleTable": {
+      "additionalProperties": false,
+      "properties": {
+        "bold": {
+          "default": false,
+          "type": "boolean"
+        },
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "italic": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "UiColors": {
+      "additionalProperties": false,
+      "description": "Interface colors.",
+      "properties": {
+        "accent": {
+          "$ref": "#/$defs/Color",
+          "description": "Brand and primary action color."
+        },
+        "accent_foreground": {
+          "$ref": "#/$defs/Color",
+          "description": "Text drawn on top of `accent`."
+        },
+        "active": {
+          "$ref": "#/$defs/Color",
+          "description": "Overlay for pressed or selected elements."
+        },
+        "background": {
+          "$ref": "#/$defs/Color",
+          "description": "Window background behind all panels."
+        },
+        "border": {
+          "$ref": "#/$defs/Color",
+          "description": "Default border."
+        },
+        "border_focused": {
+          "$ref": "#/$defs/Color",
+          "description": "Border of the focused element."
+        },
+        "cursor": {
+          "$ref": "#/$defs/Color",
+          "description": "Text cursor."
+        },
+        "editor_active_line_background": {
+          "$ref": "#/$defs/Color",
+          "description": "Highlight of the cursor line."
+        },
+        "editor_active_line_number": {
+          "$ref": "#/$defs/Color",
+          "description": "Line number of the cursor line."
+        },
+        "editor_background": {
+          "$ref": "#/$defs/Color",
+          "description": "Editor text area background."
+        },
+        "editor_foreground": {
+          "$ref": "#/$defs/Color",
+          "description": "Editor default text."
+        },
+        "editor_line_number": {
+          "$ref": "#/$defs/Color",
+          "description": "Line numbers in the gutter."
+        },
+        "elevated_surface": {
+          "$ref": "#/$defs/Color",
+          "description": "Popovers, menus and dialogs."
+        },
+        "error": {
+          "$ref": "#/$defs/Color",
+          "description": "Errors and destructive actions."
+        },
+        "hover": {
+          "$ref": "#/$defs/Color",
+          "description": "Overlay for hovered elements."
+        },
+        "info": {
+          "$ref": "#/$defs/Color",
+          "description": "Informational messages."
+        },
+        "scrollbar_thumb": {
+          "$ref": "#/$defs/Color",
+          "description": "Scrollbar thumb."
+        },
+        "selection": {
+          "$ref": "#/$defs/Color",
+          "description": "Selected text and list items."
+        },
+        "sidebar_background": {
+          "$ref": "#/$defs/Color",
+          "description": "Sidebar background."
+        },
+        "statusbar_background": {
+          "$ref": "#/$defs/Color",
+          "description": "Status bar background."
+        },
+        "success": {
+          "$ref": "#/$defs/Color",
+          "description": "Success states."
+        },
+        "surface": {
+          "$ref": "#/$defs/Color",
+          "description": "Panels and other raised regions."
+        },
+        "tab_active_background": {
+          "$ref": "#/$defs/Color",
+          "description": "Background of the active tab."
+        },
+        "tab_inactive_background": {
+          "$ref": "#/$defs/Color",
+          "description": "Background of inactive tabs."
+        },
+        "text": {
+          "$ref": "#/$defs/Color",
+          "description": "Primary text."
+        },
+        "text_disabled": {
+          "$ref": "#/$defs/Color",
+          "description": "Text of disabled controls."
+        },
+        "text_muted": {
+          "$ref": "#/$defs/Color",
+          "description": "Secondary text such as hints and labels."
+        },
+        "titlebar_background": {
+          "$ref": "#/$defs/Color",
+          "description": "Title bar background."
+        },
+        "warning": {
+          "$ref": "#/$defs/Color",
+          "description": "Warnings."
+        }
+      },
+      "type": "object"
+    },
+    "WindowStyle": {
+      "additionalProperties": false,
+      "description": "Window material and opacity.",
+      "properties": {
+        "backdrop": {
+          "$ref": "#/$defs/Backdrop",
+          "description": "Backdrop material."
+        },
+        "opacity": {
+          "description": "Window opacity from 0.0 to 1.0.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Complete visual definition of the application.",
+  "properties": {
+    "appearance": {
+      "$ref": "#/$defs/Appearance",
+      "description": "Light or dark base."
+    },
+    "colors": {
+      "$ref": "#/$defs/UiColors",
+      "description": "Interface colors."
+    },
+    "extends": {
+      "description": "Name of a theme to inherit from; keys set here override it.",
+      "type": "string"
+    },
+    "fonts": {
+      "$ref": "#/$defs/Fonts",
+      "description": "Typography."
+    },
+    "name": {
+      "description": "Unique theme name, also used by `extends`.",
+      "type": "string"
+    },
+    "radius": {
+      "$ref": "#/$defs/Radius",
+      "description": "Corner radii in logical pixels."
+    },
+    "syntax": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SyntaxStyle"
+      },
+      "description": "Syntax styles keyed by tree-sitter capture name, such as `keyword`.",
+      "type": "object"
+    },
+    "window": {
+      "$ref": "#/$defs/WindowStyle",
+      "description": "Window material and opacity."
+    }
+  },
+  "title": "Theme",
+  "type": "object"
+}

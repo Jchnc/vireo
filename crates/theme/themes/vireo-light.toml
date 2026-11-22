@@ -1,0 +1,66 @@
+#:schema ./../theme.schema.json
+
+name = "Vireo Light"
+appearance = "light"
+
+[colors]
+background = "#fafafb"
+surface = "#f2f3f5"
+elevated_surface = "#ffffff"
+border = "#dcdee4"
+border_focused = "#2f6bdd"
+text = "#1f2430"
+text_muted = "#5b6273"
+text_disabled = "#9aa0ae"
+accent = "#2f6bdd"
+accent_foreground = "#ffffff"
+hover = "#0000000d"
+active = "#00000017"
+selection = "#2f6bdd33"
+error = "#d13a49"
+warning = "#b26b00"
+success = "#2e8540"
+info = "#1d7ab8"
+titlebar_background = "#eceef1"
+statusbar_background = "#eceef1"
+sidebar_background = "#f3f4f6"
+tab_active_background = "#ffffff"
+tab_inactive_background = "#eceef1"
+editor_background = "#ffffff"
+editor_foreground = "#252a36"
+editor_line_number = "#a2a8b5"
+editor_active_line_number = "#4a5163"
+editor_active_line_background = "#0000000a"
+cursor = "#2f6bdd"
+scrollbar_thumb = "#00000033"
+
+[syntax]
+keyword = "#8a3fc9"
+string = "#2f7d32"
+comment = { color = "#8a90a0", italic = true }
+function = "#2458c9"
+type = "#9a6700"
+constant = "#b4501f"
+number = "#b4501f"
+variable = "#252a36"
+property = "#0b6a8a"
+operator = "#4a5163"
+punctuation = "#6a7183"
+attribute = "#9a6700"
+tag = "#c0303f"
+
+[fonts]
+ui_family = "system-ui"
+ui_size = 13.0
+editor_family = "monospace"
+editor_size = 14.0
+editor_line_height = 1.5
+
+[radius]
+small = 4.0
+medium = 6.0
+large = 10.0
+
+[window]
+backdrop = "mica"
+opacity = 1.0
