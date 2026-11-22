@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 
 const TARGET_WARN_BYTES: u64 = 10 * GIB;
 const GIB: u64 = 1 << 30;
-const USAGE: &str = "usage: cargo xtask <command>\n\ncommands:\n  clean    reclaim disk space (build artifacts, cargo cache, git objects)";
+const USAGE: &str = "usage: cargo xtask <command>\n\ncommands:\n  clean    reclaim disk space (stale build artifacts, git objects)";
 
 fn main() {
     if let Err(err) = run() {
@@ -39,20 +39,8 @@ fn run() -> Result<()> {
 }
 
 fn clean(root: &Path, target: &Path) {
-    let cache_dirs = cargo_cache_dirs();
-    let measure = || {
-        (
-            dir_size(target),
-            cache_dirs.iter().map(|dir| dir_size(dir)).sum::<u64>(),
-        )
-    };
-
-    let (target_before, cache_before) = measure();
-    println!(
-        "before: target {}, cargo cache {}",
-        human(target_before),
-        human(cache_before)
-    );
+    let before = dir_size(target);
+    println!("before: target {}", human(before));
 
     run_tool(
         root,
@@ -60,21 +48,13 @@ fn clean(root: &Path, target: &Path) {
         &["sweep", "--time", "7"],
         Some("cargo-sweep"),
     );
-    run_tool(
-        root,
-        "cargo",
-        &["cache", "--autoclean"],
-        Some("cargo-cache"),
-    );
     run_tool(root, "git", &["gc", "--prune=now", "--quiet"], None);
 
-    let (target_after, cache_after) = measure();
+    let after = dir_size(target);
     println!(
-        "after:  target {} (freed {}), cargo cache {} (freed {})",
-        human(target_after),
-        human(target_before.saturating_sub(target_after)),
-        human(cache_after),
-        human(cache_before.saturating_sub(cache_after)),
+        "after:  target {} (freed {})",
+        human(after),
+        human(before.saturating_sub(after))
     );
 }
 
@@ -142,16 +122,6 @@ fn extract_target_directory(json: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn cargo_cache_dirs() -> Vec<PathBuf> {
-    let home = env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| {
-        env::var_os("USERPROFILE")
-            .or_else(|| env::var_os("HOME"))
-            .map(|home| PathBuf::from(home).join(".cargo"))
-    });
-    home.map(|home| vec![home.join("registry"), home.join("git")])
-        .unwrap_or_default()
 }
 
 // Sums file sizes without following symlinks; unreadable entries count as
