@@ -1,0 +1,23 @@
+//! Interface layer over GPUI: application bootstrap and theming.
+//!
+//! The rest of Vireo reaches GPUI through [`gpui`], so a GPUI upgrade is
+//! absorbed here.
+
+#![warn(missing_docs)]
+
+mod theme;
+
+pub use gpui_kit as gpui;
+pub use theme::{ActiveVireoTheme, apply_theme, color, window_background};
+
+use gpui_kit::{App, Application};
+
+/// Creates the platform application with the bundled icon assets.
+pub fn application() -> Application {
+    gpui_kit::platform::application().with_assets(gpui_kit::assets::Assets)
+}
+
+/// Registers the component library. Call once before opening windows.
+pub fn init(cx: &mut App) {
+    gpui_kit::init(cx);
+}

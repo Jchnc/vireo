@@ -1,0 +1,15 @@
+[package]
+name = "vireo-ui"
+description = "Vireo interface layer over GPUI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+vireo-theme.workspace = true
+
+[lints]
+workspace = true
