@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::StreamExt as _;
@@ -7,6 +7,8 @@ use futures::channel::mpsc;
 use tracing::{info, warn};
 use vireo_theme::{Appearance, Theme, ThemeRegistry, ThemeWatcher};
 use vireo_ui::gpui::App;
+
+const SCHEMA_FILE: &str = "theme.schema.json";
 
 /// Built-in themes plus those in the user theme directory.
 pub struct Themes {
@@ -54,6 +56,7 @@ impl ActiveThemes {
             warn!("cannot create {}: {err}", dir.display());
             return;
         }
+        write_schema(&dir);
 
         let (tx, mut rx) = mpsc::unbounded();
         let watcher = match ThemeWatcher::new(&dir, move |paths| {
@@ -88,5 +91,18 @@ impl ActiveThemes {
 
     fn current(&self) -> Option<Arc<Theme>> {
         self.registry.get(&self.active).map(Arc::clone)
+    }
+}
+
+// Theme files reference this with `#:schema ./theme.schema.json`, which gives
+// editors validation and completion. Rewritten only when it changed.
+fn write_schema(dir: &Path) {
+    let path = dir.join(SCHEMA_FILE);
+    let schema = vireo_theme::json_schema();
+    if fs::read_to_string(&path).is_ok_and(|current| current == schema) {
+        return;
+    }
+    if let Err(err) = fs::write(&path, schema) {
+        warn!("cannot write {}: {err}", path.display());
     }
 }
