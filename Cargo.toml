@@ -17,6 +17,7 @@ vireo-language = { path = "crates/language" }
 vireo-lsp = { path = "crates/lsp" }
 vireo-platform = { path = "crates/platform" }
 vireo-project = { path = "crates/project" }
+vireo-remote = { path = "crates/remote" }
 vireo-search = { path = "crates/search" }
 vireo-theme = { path = "crates/theme" }
 vireo-ui = { path = "crates/ui" }
@@ -45,6 +46,10 @@ grep-matcher = "0.1.9"
 grep-regex = "0.1.14"
 grep-searcher = "0.1.17"
 lsp-types = "0.97.0"
+keyring = "4.2.0"
+russh = { version = "0.65.4", default-features = false, features = ["flate2", "ring", "rsa"] }
+russh-sftp = "4.0.0"
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util"] }
 which = "8.0.6"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"

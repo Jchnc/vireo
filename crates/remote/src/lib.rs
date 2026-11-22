@@ -1,0 +1,44 @@
+//! SSH connections and SFTP file access.
+//!
+//! [`Session::connect`] opens an authenticated connection, asking the user
+//! through [`Prompts`] whenever a decision or secret is needed. [`RemoteFs`]
+//! exposes a session's files through [`vireo_fs::Fs`], and [`Session::exec`]
+//! runs commands on the host.
+//!
+//! The application has no async runtime of its own, so this crate runs a
+//! small private one. Every future returned here is an ordinary future that
+//! any executor can poll; the work itself happens on the crate's threads.
+//!
+//! Remote files appear under per-host virtual roots (see [`RemoteFs`] and
+//! [`is_remote_path`]) so they travel through the application as plain
+//! [`std::path::PathBuf`]s.
+
+mod agent;
+mod auth;
+mod config;
+mod credentials;
+mod error;
+mod fs;
+mod paths;
+mod prompts;
+mod runtime;
+mod session;
+
+#[cfg(test)]
+mod agent_tests;
+#[cfg(test)]
+mod connect_tests;
+#[cfg(test)]
+mod fs_tests;
+#[cfg(test)]
+mod testing;
+
+pub use agent::AgentConfig;
+pub use auth::CREDENTIAL_SERVICE;
+pub use config::{HostConfig, default_config_path, resolve, ssh_config_hosts};
+pub use credentials::{CredentialStore, KeyringStore, MemoryStore};
+pub use error::RemoteError;
+pub use fs::RemoteFs;
+pub use paths::{alias_of, is_remote_path, root_for, root_name};
+pub use prompts::{PasswordAnswer, Prompts};
+pub use session::{ConnectOptions, ExecOutput, MAX_EXEC_OUTPUT, Session};
