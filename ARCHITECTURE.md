@@ -6,13 +6,13 @@ Crates live in `crates/` and are named `vireo-<name>`. `app` is the only binary.
 
 ## Layers
 
-Existing crates: `app`, `workspace`, `editor-view`, `ui`, `language`, `project`, `search`, `theme`, `editor-core` and `platform`. The rest are planned and are created when their phase starts.
+Existing crates: `app`, `workspace`, `editor-view`, `ui`, `language`, `lsp`, `project`, `search`, `theme`, `editor-core` and `platform`. The rest are planned and are created when their phase starts.
 
 | Layer | Crates | Role |
 | --- | --- | --- |
 | App | `app` | Binary entry point; wires everything together. |
 | UI | `ui`, `editor-view`, `workspace` | `ui` is the only crate that depends on GPUI and re-exports it; `editor-view`, `workspace` and the `app` wiring reach GPUI through `ui`. |
-| Services | `language`, `project`, `search`, `remote`, `lsp`, `theme`, `extensions`, `terminal`, `git`, `markdown` | `language` detects languages and parses them incrementally with tree-sitter for highlighting. `project` lists folders lazily, keeps the file index and watches for changes; `search` ranks paths for quick open and searches file contents. `remote` implements `Fs` over SSH/SFTP. `extensions` hosts Luau and parses manifests. `theme` and `extensions` define the formats third parties write against. |
+| Services | `language`, `lsp`, `project`, `search`, `remote`, `theme`, `extensions`, `terminal`, `git`, `markdown` | `language` detects languages and parses them incrementally with tree-sitter for highlighting. `lsp` runs language servers over JSON-RPC and converts positions; the editor view stays unaware of it and the workspace bridges the two. `project` lists folders lazily, keeps the file index and watches for changes; `search` ranks paths for quick open and searches file contents. `remote` implements `Fs` over SSH/SFTP. `extensions` hosts Luau and parses manifests. `theme` and `extensions` define the formats third parties write against. |
 | Core | `editor-core`, `fs`, `platform` | `editor-core` is the rope-backed text buffer. `fs` defines the `Fs` trait and its local implementation. `platform` isolates OS-specific code behind `cfg` and traits. |
 
 `platform` is the only crate allowed to use `unsafe`; the workspace denies `unsafe_code` everywhere else.
