@@ -1,0 +1,297 @@
+//! Language lookup by name, file name, extension and shebang.
+
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+};
+
+use crate::language::{DEFS, Def, Language};
+
+pub(crate) struct RegistryInner {
+    languages: Vec<Arc<Language>>,
+}
+
+impl RegistryInner {
+    pub(crate) fn by_name(&self, name: &str) -> Option<Arc<Language>> {
+        self.languages
+            .iter()
+            .find(|l| {
+                let def = l.def();
+                def.name.eq_ignore_ascii_case(name)
+                    || def.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+            })
+            .cloned()
+    }
+}
+
+/// The languages are built once per process so that injections can find
+/// each other and queries compile once however many registries exist.
+pub(crate) fn global() -> &'static RegistryInner {
+    static INNER: OnceLock<RegistryInner> = OnceLock::new();
+    INNER.get_or_init(|| RegistryInner {
+        languages: DEFS
+            .iter()
+            .map(|def| Arc::new(Language::new(def)))
+            .collect(),
+    })
+}
+
+/// The bundled languages and the rules that pick one for a file.
+///
+/// Cheap to build: grammars are plain function pointers and queries compile
+/// the first time a language is used. All registries share the same
+/// [`Language`] values.
+pub struct LanguageRegistry {
+    inner: &'static RegistryInner,
+}
+
+impl Default for LanguageRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LanguageRegistry {
+    /// Registers every bundled language.
+    pub fn new() -> Self {
+        Self { inner: global() }
+    }
+
+    /// Picks the language of a file.
+    ///
+    /// Tries the file name, then the extension (both case-insensitive), then
+    /// the `#!` line given as `first_line`. Returns `None` for plain text.
+    pub fn for_path(&self, path: &Path, first_line: Option<&str>) -> Option<Arc<Language>> {
+        let file_name = path.file_name().and_then(|n| n.to_str());
+        let extension = path.extension().and_then(|e| e.to_str());
+
+        if let Some(name) = file_name
+            && let Some(found) = self.find(|d| {
+                d.file_names
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(name))
+            })
+        {
+            return Some(found);
+        }
+        if let Some(ext) = extension
+            && let Some(found) = self.find(|d| {
+                d.extensions
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(ext))
+            })
+        {
+            return Some(found);
+        }
+        let interpreter = interpreter(first_line?)?;
+        self.find(|d| d.interpreters.contains(&interpreter.as_str()))
+    }
+
+    /// Finds a language by display name or alias, ignoring case.
+    pub fn by_name(&self, name: &str) -> Option<Arc<Language>> {
+        self.inner.by_name(name)
+    }
+
+    /// Display names of the languages a user can pick, in registration order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.inner
+            .languages
+            .iter()
+            .filter(|l| !l.def().hidden)
+            .map(|l| l.name())
+    }
+
+    fn find(&self, matches: impl Fn(&Def) -> bool) -> Option<Arc<Language>> {
+        self.inner
+            .languages
+            .iter()
+            .find(|l| !l.def().hidden && matches(l.def()))
+            .cloned()
+    }
+}
+
+/// Interpreter named by a `#!` line, without directory or version suffix:
+/// `#!/usr/bin/env -S python3.12 -u` gives `python`.
+fn interpreter(first_line: &str) -> Option<String> {
+    let rest = first_line
+        .trim_start_matches('\u{feff}')
+        .strip_prefix("#!")?;
+    let mut words = rest.split_whitespace();
+    let mut program = words.next()?;
+    if basename(program) == "env" {
+        // Skip env's own options and `NAME=value` assignments.
+        program = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
+    }
+    let name = basename(program);
+    let trimmed = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    Some(if trimmed.is_empty() { name } else { trimmed }.to_ascii_lowercase())
+}
+
+fn basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn detect(path: &str, first_line: Option<&str>) -> Option<String> {
+        LanguageRegistry::new()
+            .for_path(Path::new(path), first_line)
+            .map(|l| l.name().to_owned())
+    }
+
+    #[test]
+    fn extensions_map_to_languages() {
+        let cases = [
+            ("src/main.rs", "Rust"),
+            ("Cargo.toml", "TOML"),
+            ("a.json", "JSON"),
+            ("a.jsonc", "JSON"),
+            ("a.js", "JavaScript"),
+            ("a.mjs", "JavaScript"),
+            ("a.cjs", "JavaScript"),
+            ("a.jsx", "JavaScript"),
+            ("a.ts", "TypeScript"),
+            ("a.mts", "TypeScript"),
+            ("a.cts", "TypeScript"),
+            ("a.tsx", "TSX"),
+            ("a.py", "Python"),
+            ("a.pyi", "Python"),
+            ("a.go", "Go"),
+            ("a.c", "C"),
+            ("a.h", "C"),
+            ("a.cc", "C++"),
+            ("a.cpp", "C++"),
+            ("a.cxx", "C++"),
+            ("a.hpp", "C++"),
+            ("a.hh", "C++"),
+            ("a.hxx", "C++"),
+            ("a.html", "HTML"),
+            ("a.htm", "HTML"),
+            ("a.css", "CSS"),
+            ("a.sh", "Bash"),
+            ("a.bash", "Bash"),
+            ("a.zsh", "Bash"),
+            ("a.yml", "YAML"),
+            ("a.yaml", "YAML"),
+            ("a.md", "Markdown"),
+            ("a.markdown", "Markdown"),
+            ("a.lua", "Lua"),
+        ];
+        for (path, name) in cases {
+            assert_eq!(detect(path, None).as_deref(), Some(name), "{path}");
+        }
+    }
+
+    #[test]
+    fn extensions_ignore_case() {
+        assert_eq!(detect("MAIN.RS", None).as_deref(), Some("Rust"));
+        assert_eq!(detect("Index.HTML", None).as_deref(), Some("HTML"));
+        assert_eq!(detect("a.Tsx", None).as_deref(), Some("TSX"));
+    }
+
+    #[test]
+    fn well_known_file_names() {
+        for (path, name) in [
+            ("Cargo.lock", "TOML"),
+            ("/home/a/.bashrc", "Bash"),
+            (".zshrc", "Bash"),
+            (".profile", "Bash"),
+            (".bash_profile", "Bash"),
+        ] {
+            assert_eq!(detect(path, None).as_deref(), Some(name), "{path}");
+        }
+    }
+
+    #[test]
+    fn shebang_decides_when_the_name_does_not() {
+        for (line, name) in [
+            ("#!/usr/bin/env python3", "Python"),
+            ("#!/usr/bin/python3.12", "Python"),
+            ("#!/usr/bin/env -S python3 -u", "Python"),
+            ("#!/bin/sh", "Bash"),
+            ("#!/bin/bash -e", "Bash"),
+            ("#!/usr/bin/env zsh", "Bash"),
+            ("#!/usr/bin/env node", "JavaScript"),
+            ("#!/usr/bin/env lua", "Lua"),
+        ] {
+            assert_eq!(
+                detect("script", Some(line)).as_deref(),
+                Some(name),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn extension_wins_over_shebang() {
+        assert_eq!(
+            detect("tool.py", Some("#!/bin/sh")).as_deref(),
+            Some("Python")
+        );
+    }
+
+    #[test]
+    fn unknown_input_is_plain_text() {
+        assert_eq!(detect("notes.txt", None), None);
+        assert_eq!(detect("README", None), None);
+        assert_eq!(detect("Makefile", None), None);
+        assert_eq!(detect("script", Some("not a shebang")), None);
+        assert_eq!(detect("script", Some("#!/usr/bin/env ruby")), None);
+        assert_eq!(detect("script", Some("#!")), None);
+        assert_eq!(detect("script", Some("")), None);
+    }
+
+    #[test]
+    fn internal_grammars_are_not_selectable() {
+        let registry = LanguageRegistry::new();
+        assert!(registry.names().all(|n| n != "Markdown Inline"));
+        assert!(registry.by_name("markdown_inline").is_some());
+        assert_eq!(registry.names().count(), 16);
+    }
+
+    #[test]
+    fn names_and_aliases_resolve_ignoring_case() {
+        let registry = LanguageRegistry::new();
+        for (query, name) in [
+            ("rust", "Rust"),
+            ("Rust", "Rust"),
+            ("RS", "Rust"),
+            ("c++", "C++"),
+            ("cpp", "C++"),
+            ("ts", "TypeScript"),
+            ("tsx", "TSX"),
+            ("sh", "Bash"),
+            ("yml", "YAML"),
+            ("md", "Markdown"),
+            ("py", "Python"),
+        ] {
+            assert_eq!(
+                registry
+                    .by_name(query)
+                    .map(|l| l.name().to_owned())
+                    .as_deref(),
+                Some(name),
+                "{query}"
+            );
+        }
+        assert!(registry.by_name("cobol").is_none());
+    }
+
+    #[test]
+    fn comment_tokens() {
+        let registry = LanguageRegistry::new();
+        let get = |name| registry.by_name(name).expect("bundled language");
+        assert_eq!(get("rust").line_comment(), Some("// "));
+        assert_eq!(get("rust").block_comment(), Some(("/*", "*/")));
+        assert_eq!(get("json").line_comment(), None);
+        assert_eq!(get("json").block_comment(), None);
+        assert_eq!(get("css").line_comment(), None);
+        assert_eq!(get("css").block_comment(), Some(("/*", "*/")));
+        assert_eq!(get("html").block_comment(), Some(("<!-- ", " -->")));
+        assert_eq!(get("markdown").block_comment(), Some(("<!-- ", " -->")));
+        assert_eq!(get("python").line_comment(), Some("# "));
+        assert_eq!(get("lua").line_comment(), Some("-- "));
+    }
+}

@@ -1,0 +1,16 @@
+//! Language detection, tree-sitter parsing and syntax highlighting.
+//!
+//! A [`LanguageRegistry`] picks a [`Language`] for a file. A [`Syntax`] parses
+//! the buffer's rope with it, incrementally from the buffer's
+//! [`TextChange`](vireo_editor_core::TextChange) log, and answers
+//! [`highlights`](Syntax::highlights) for the visible byte range.
+
+mod highlight;
+mod language;
+mod registry;
+mod syntax;
+
+pub use highlight::{Highlight, HighlightSpan};
+pub use language::{Language, QueryCompileError};
+pub use registry::LanguageRegistry;
+pub use syntax::{MAX_PARSE_BYTES, Syntax};

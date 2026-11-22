@@ -1,0 +1,372 @@
+use std::{
+    fmt::Write as _,
+    ops::Range,
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+};
+
+use ropey::Rope;
+use vireo_language::{Highlight, HighlightSpan, Language, LanguageRegistry, Syntax};
+
+fn language(name: &str) -> Arc<Language> {
+    LanguageRegistry::new()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no language {name}"))
+}
+
+fn parse(name: &str, text: &str) -> (Rope, Syntax) {
+    let rope = Rope::from_str(text);
+    let syntax = Syntax::parse(language(name), &rope, None, &AtomicBool::new(false))
+        .expect("parsing is not cancelled");
+    (rope, syntax)
+}
+
+/// Highlighted pieces of `text` as `(source text, class)`.
+fn pieces<'t>(text: &'t str, spans: &[HighlightSpan]) -> Vec<(&'t str, Highlight)> {
+    spans
+        .iter()
+        .map(|s| (&text[s.range.clone()], s.highlight))
+        .collect()
+}
+
+fn highlighted(name: &str, text: &str) -> Vec<(String, Highlight)> {
+    let (rope, syntax) = parse(name, text);
+    pieces(text, &syntax.highlights(&rope, 0..text.len()))
+        .into_iter()
+        .map(|(t, h)| (t.to_owned(), h))
+        .collect()
+}
+
+fn has(found: &[(String, Highlight)], text: &str, highlight: Highlight) -> bool {
+    found.iter().any(|(t, h)| t == text && *h == highlight)
+}
+
+#[track_caller]
+fn assert_has(found: &[(String, Highlight)], text: &str, highlight: Highlight) {
+    assert!(
+        has(found, text, highlight),
+        "{text:?} is not {highlight:?} in {found:?}"
+    );
+}
+
+#[test]
+fn every_query_compiles() {
+    let registry = LanguageRegistry::new();
+    let mut names: Vec<&str> = registry.names().collect();
+    names.push("markdown_inline");
+    assert!(names.len() >= 16);
+    for name in names {
+        language(name)
+            .warm_up()
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}
+
+#[test]
+fn rust_snippet_gets_the_expected_classes() {
+    let text = "fn main() {\n    let n = 42; // note\n    let s = \"hi\";\n}\n";
+    let found = highlighted("rust", text);
+    assert_has(&found, "fn", Highlight::Keyword);
+    assert_has(&found, "let", Highlight::Keyword);
+    assert_has(&found, "main", Highlight::Function);
+    assert_has(&found, "42", Highlight::Number);
+    assert_has(&found, "// note", Highlight::Comment);
+    assert_has(&found, "\"hi\"", Highlight::String);
+}
+
+#[test]
+fn rust_nesting_prefers_the_innermost_capture() {
+    let text = "#[derive(Debug)]\nstruct A { s: &'static str }\n";
+    let found = highlighted("rust", text);
+    assert_has(&found, "derive", Highlight::Attribute);
+    assert_has(&found, "Debug", Highlight::Type);
+    assert_has(&found, "A", Highlight::Type);
+    assert_has(&found, "s", Highlight::Property);
+}
+
+#[test]
+fn rust_doc_comments_and_macros_keep_their_own_class() {
+    let text = "/// docs\nfn f() { println!(\"x\"); }\n";
+    let found = highlighted("rust", text);
+    assert_has(&found, "/// docs\n", Highlight::Comment);
+    assert_has(&found, "println!", Highlight::Function);
+}
+
+#[test]
+fn text_predicates_see_across_rope_chunks() {
+    // Every line holds an all-caps name that only the `#match?` rule turns
+    // into a constant; chunk boundaries fall inside some of the names.
+    let line = "const ABCDEFGHIJKLMNOPQRSTUVWXYZ: u32 = 1;\n";
+    let lines = 3_000;
+    let text = line.repeat(lines);
+    let (rope, syntax) = parse("rust", &text);
+    assert!(
+        rope.chunks().count() > 10,
+        "the test needs a multi-chunk rope"
+    );
+
+    let spans = syntax.highlights(&rope, 0..text.len());
+    let constants = spans
+        .iter()
+        .filter(|s| s.highlight == Highlight::Constant)
+        .count();
+    assert_eq!(constants, lines);
+}
+
+#[test]
+fn json_keys_are_properties_and_values_are_not() {
+    let found = highlighted("json", "{\"key\": \"value\", \"n\": [1, true, null]}\n");
+    assert_has(&found, "\"key\"", Highlight::Property);
+    assert_has(&found, "\"value\"", Highlight::String);
+    assert_has(&found, "1", Highlight::Number);
+    assert_has(&found, "true", Highlight::Constant);
+    assert_has(&found, "null", Highlight::Constant);
+}
+
+#[test]
+fn toml_tables_and_keys() {
+    let found = highlighted("toml", "# c\n[package]\nname = \"x\"\nn = 3\n");
+    assert_has(&found, "package", Highlight::Type);
+    assert_has(&found, "name", Highlight::Property);
+    assert_has(&found, "\"x\"", Highlight::String);
+    assert_has(&found, "3", Highlight::Number);
+    assert_has(&found, "# c", Highlight::Comment);
+}
+
+#[test]
+fn markdown_inline_spans_come_from_the_injected_grammar() {
+    let found = highlighted(
+        "markdown",
+        "# Title\n\nSome *emphasis*, **strong** and `code`.\n",
+    );
+    assert_has(&found, "Title", Highlight::Keyword);
+    assert_has(&found, "emphasis", Highlight::Type);
+    assert_has(&found, "strong", Highlight::Constant);
+    assert_has(&found, "code", Highlight::String);
+}
+
+#[test]
+fn markdown_fenced_code_uses_the_named_language() {
+    let text = "text\n\n```rust\nfn f() {}\n```\n\n```py\ndef g(): pass\n```\n";
+    let found = highlighted("markdown", text);
+    assert_has(&found, "fn", Highlight::Keyword);
+    assert_has(&found, "f", Highlight::Function);
+    assert_has(&found, "def", Highlight::Keyword);
+    assert_has(&found, "g", Highlight::Function);
+}
+
+#[test]
+fn markdown_unknown_fence_language_is_left_plain() {
+    let text = "```cobol\nMOVE 1 TO X.\n```\n";
+    let found = highlighted("markdown", text);
+    assert!(!found.iter().any(|(t, _)| t.contains("MOVE")), "{found:?}");
+}
+
+#[test]
+fn markdown_quote_continuations_do_not_leak_into_inline_text() {
+    let found = highlighted("markdown", "> some *quoted* text\n> more\n");
+    assert_has(&found, "quoted", Highlight::Type);
+}
+
+#[test]
+fn html_script_and_style_are_highlighted_by_their_grammars() {
+    let text = "<div class=\"a\">x</div>\n<script>const a = 1;</script>\n<style>p { color: red; }</style>\n";
+    let found = highlighted("html", text);
+    assert_has(&found, "div", Highlight::Tag);
+    assert_has(&found, "class", Highlight::Attribute);
+    assert_has(&found, "const", Highlight::Keyword);
+    assert_has(&found, "1", Highlight::Number);
+    assert_has(&found, "color", Highlight::Property);
+}
+
+#[test]
+fn html_blocks_and_inline_tags_in_markdown_are_highlighted() {
+    let block = highlighted("markdown", "<div>\n<script>let a = 1;</script>\n</div>\n");
+    assert_has(&block, "div", Highlight::Tag);
+    assert_has(&block, "let", Highlight::Keyword);
+
+    let inline = highlighted("markdown", "text with <b>bold</b> tags\n");
+    assert_has(&inline, "b", Highlight::Tag);
+}
+
+const SAMPLES: &[(&str, &str)] = &[
+    (
+        "rust",
+        "use std::io;\n#[derive(Debug)]\nstruct Foo<'a> { x: &'a str, n: u32 }\n/// dóc 😀\nfn main() { let s = \"é😀\"; let n = 42 + 1.5; // hi ✓\n Some(x).map(|v| v + 1); println!(\"{}\", self::FOO); }\n",
+    ),
+    (
+        "toml",
+        "# c é\n[package]\nname = \"x😀\"\nd = { a = true, b.c = [1, 2] }\n[[bin]]\n\"q\" = 1979-05-27\n",
+    ),
+    (
+        "json",
+        "{\"a\": [1, 2.5, true, null], \"b\\n\": \"s😀\"} // c\n",
+    ),
+    (
+        "javascript",
+        "const f = (a) => { return `x${a}é` + 1; };\nclass A extends B { m() { this.x = 'y'; } }\nconst e = <div className=\"a\">hi</div>;\n",
+    ),
+    (
+        "typescript",
+        "interface A { x: number }\nfunction f<T>(a: T): string { return a as any; } // é\n",
+    ),
+    (
+        "tsx",
+        "const e = <div className=\"a\">{x as number}</div>;\n",
+    ),
+    (
+        "python",
+        "@dec\nclass A(B):\n    def f(self, x: int = 1):\n        return f\"v{x}é\" + 'a'  # c 😀\n",
+    ),
+    (
+        "go",
+        "package main\nimport \"fmt\"\nfunc main() { x := 1; fmt.Println(\"a😀\", x) } // é\n",
+    ),
+    (
+        "c",
+        "#include <stdio.h>\nint main(void) { char *s = \"é\"; return 0; } // c\n",
+    ),
+    (
+        "cpp",
+        "#include <vector>\nclass A { public: int f() const; };\nstd::vector<int> v; auto x = nullptr; // é\n",
+    ),
+    (
+        "html",
+        "<!doctype html>\n<div class=\"a\">é</div>\n<script>const a = '😀';</script>\n<style>a { color: red; }</style>\n",
+    ),
+    (
+        "css",
+        "@media (min-width: 1px) { .a > b { color: #fff; margin: 1px; } }\n:root { --x: 1; } /* é */\n",
+    ),
+    (
+        "bash",
+        "#!/bin/bash\nfor i in 1 2; do echo \"$i é\" | grep x; done\nFOO=bar\nif [ -f x ]; then ls; fi\n",
+    ),
+    ("yaml", "a: 1\nb:\n  - x\n  - \"y😀\"\nc: true # é\n"),
+    (
+        "markdown",
+        "# Tïtle\n\nSome *em* and **strong** and `code` [l](http://x).\n\n```rust\nfn f() {}\n```\n\n- item\n> quote *x* 😀\n",
+    ),
+    (
+        "lua",
+        "local function f(a) return a + 1 end\nprint(\"x😀\", f(2)) -- é\nlocal t = { a = 1 }\n",
+    ),
+];
+
+#[track_caller]
+fn assert_well_formed(text: &str, spans: &[HighlightSpan], range: &Range<usize>) {
+    let mut previous_end = 0;
+    for span in spans {
+        let Range { start, end } = span.range;
+        assert!(start < end, "empty span {span:?}");
+        assert!(start >= previous_end, "unsorted or overlapping at {span:?}");
+        assert!(
+            start >= range.start && end <= range.end,
+            "{span:?} leaves {range:?}"
+        );
+        assert!(
+            text.is_char_boundary(start) && text.is_char_boundary(end),
+            "{span:?} splits a character"
+        );
+        previous_end = end;
+    }
+}
+
+#[test]
+fn spans_are_sorted_disjoint_clipped_and_on_char_boundaries() {
+    for (name, text) in SAMPLES {
+        let (rope, syntax) = parse(name, text);
+        let len = text.len();
+        let ranges = [0..len, 0..len / 2, len / 3..len, 7..9, len..len, 3..3];
+        for range in ranges {
+            let spans = syntax.highlights(&rope, range.clone());
+            // Only spans clipped to a range that cuts through a character
+            // could split one, and the editor asks for line-aligned ranges.
+            let aligned = text.is_char_boundary(range.start) && text.is_char_boundary(range.end);
+            if aligned {
+                assert_well_formed(text, &spans, &range);
+            }
+            assert!(spans.windows(2).all(|w| w[0].range.end <= w[1].range.start));
+        }
+        let all = syntax.highlights(&rope, 0..len);
+        assert!(!all.is_empty(), "{name} produced no spans");
+    }
+}
+
+#[test]
+fn ranges_past_the_end_are_clamped() {
+    let text = "fn f() {}\n";
+    let (rope, syntax) = parse("rust", text);
+    let spans = syntax.highlights(&rope, 0..10_000);
+    assert_well_formed(text, &spans, &(0..text.len()));
+    assert_eq!(syntax.highlights(&rope, 5_000..6_000).len(), 0);
+    #[allow(clippy::reversed_empty_ranges)]
+    let reversed = 4..2;
+    assert_eq!(syntax.highlights(&rope, reversed).len(), 0);
+}
+
+#[test]
+fn a_range_gives_the_same_spans_as_the_whole_document_clipped() {
+    let mut text = String::new();
+    for i in 0..200 {
+        write!(
+            text,
+            "fn f{i}(a: u32) -> &'static str {{\n    let x = {i}; // item\n    \"s\"\n}}\n"
+        )
+        .unwrap();
+    }
+    let (rope, syntax) = parse("rust", &text);
+    let all = syntax.highlights(&rope, 0..text.len());
+
+    let line_start = |row: usize| rope.line_to_byte(row);
+    let range = line_start(300)..line_start(400);
+    let expected: Vec<HighlightSpan> = all
+        .iter()
+        .filter(|s| s.range.end > range.start && s.range.start < range.end)
+        .map(|s| HighlightSpan {
+            range: s.range.start.max(range.start)..s.range.end.min(range.end),
+            highlight: s.highlight,
+        })
+        .collect();
+    assert_ne!(expected.len(), 0);
+    assert_eq!(syntax.highlights(&rope, range), expected);
+}
+
+#[test]
+fn registry_hands_out_working_languages_for_paths() {
+    let registry = LanguageRegistry::new();
+    let rust = registry
+        .for_path(Path::new("src/lib.rs"), None)
+        .expect("rust");
+    let rope = Rope::from_str("fn f() {}\n");
+    let syntax = Syntax::parse(rust.clone(), &rope, None, &AtomicBool::new(false)).expect("parse");
+    assert_eq!(syntax.language().name(), "Rust");
+    assert!(Arc::ptr_eq(syntax.language(), &rust));
+}
+
+#[test]
+fn registry_languages_and_syntax_can_be_shared_between_threads() {
+    fn check<T: Send + Sync>() {}
+    check::<LanguageRegistry>();
+    check::<Language>();
+    check::<Syntax>();
+
+    let text = "fn main() { let n = 1; }\n";
+    let (rope, syntax) = parse("rust", text);
+    let expected = syntax.highlights(&rope, 0..text.len());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let fresh = Syntax::parse(
+                    language("rust"),
+                    &rope,
+                    Some((&syntax, &[])),
+                    &AtomicBool::new(false),
+                )
+                .expect("parse");
+                assert_eq!(fresh.highlights(&rope, 0..text.len()), expected);
+                assert_eq!(syntax.highlights(&rope, 0..text.len()), expected);
+            });
+        }
+    });
+}
