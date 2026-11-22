@@ -1,10 +1,12 @@
 //! The open folder: file tree, file index and watching for outside changes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use vireo_project::{ChangeKind, FileIndex, PathChange, ProjectWatcher};
+use vireo_fs::Fs;
+use vireo_project::{ChangeKind, FileIndex, IgnoreCache, PathChange, ProjectWatcher};
 use vireo_ui::gpui::{
     AppContext as _, Context, Entity, Focusable as _, PathPromptOptions, Subscription, Task, Window,
 };
@@ -13,8 +15,27 @@ use super::Workspace;
 use crate::actions::OpenFolder;
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
 
+// Files indexed for quick open in a remote folder; listing one over the
+// network is slow, so very large trees are cut short.
+const REMOTE_INDEX_LIMIT: usize = 100_000;
+
+/// Where an open folder lives.
+pub(super) enum ProjectSource {
+    Local,
+    /// On another machine, reached through `fs`. Paths under `fs_root`
+    /// belong to it; `label` names the machine in the interface.
+    Remote {
+        fs: Arc<dyn Fs>,
+        /// The same file system, for mapping paths to the host's.
+        sftp: vireo_remote::RemoteFs,
+        fs_root: PathBuf,
+        label: String,
+    },
+}
+
 pub(super) struct Project {
     pub(super) root: PathBuf,
+    pub(super) source: ProjectSource,
     pub(super) panel: Entity<ProjectPanel>,
     /// `None` until the first scan finishes.
     pub(super) index: Option<FileIndex>,
@@ -49,8 +70,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Makes `root` the open folder, replacing any previous one. Open tabs
-    /// stay as they are.
+    /// Makes the local folder `root` the open folder, replacing any previous
+    /// one. Open tabs stay as they are.
     pub(super) fn set_project(
         &mut self,
         root: PathBuf,
@@ -60,7 +81,50 @@ impl Workspace {
         let root = std::fs::canonicalize(&root)
             .map(strip_verbatim)
             .unwrap_or(root);
-        let panel = cx.new(|cx| ProjectPanel::new(root.clone(), cx));
+        self.open_project(root, ProjectSource::Local, window, cx);
+    }
+
+    /// The file system of a remote project that `path` belongs to; `None`
+    /// for local files.
+    pub(super) fn remote_fs(&self, path: &Path) -> Option<Arc<dyn Fs>> {
+        match &self.project.as_ref()?.source {
+            ProjectSource::Remote { fs, fs_root, .. } if path.starts_with(fs_root) => {
+                Some(Arc::clone(fs))
+            }
+            _ => None,
+        }
+    }
+
+    /// The remote file system of a remote project that `path` belongs to.
+    pub(super) fn remote_mapping(&self, path: &Path) -> Option<vireo_remote::RemoteFs> {
+        match &self.project.as_ref()?.source {
+            ProjectSource::Remote { sftp, fs_root, .. } if path.starts_with(fs_root) => {
+                Some(sftp.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Opens `root` from `source` as the folder of this window.
+    pub(super) fn open_project(
+        &mut self,
+        root: PathBuf,
+        source: ProjectSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ignore = IgnoreCache::new();
+        let remote_fs = match &source {
+            ProjectSource::Local => None,
+            ProjectSource::Remote { fs, .. } => Some(Arc::clone(fs)),
+        };
+        let panel = cx.new(|cx| {
+            ProjectPanel::new(
+                root.clone(),
+                remote_fs.clone().map(|fs| (fs, ignore.clone())),
+                cx,
+            )
+        });
         let panel_events =
             cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
                 ProjectPanelEvent::OpenFile { path, focus } => {
@@ -74,9 +138,19 @@ impl Workspace {
 
         let scan = cx.spawn({
             let root = root.clone();
+            let remote_fs = remote_fs.clone();
+            let ignore = ignore.clone();
             async move |this, cx| {
                 let index = cx
-                    .background_spawn(async move { FileIndex::scan(&root) })
+                    .background_spawn(async move {
+                        match remote_fs {
+                            Some(fs) => {
+                                FileIndex::scan_with_cache(fs, &ignore, &root, REMOTE_INDEX_LIMIT)
+                                    .await
+                            }
+                            None => FileIndex::scan(&root),
+                        }
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if let Some(project) = this.project.as_mut()
@@ -89,14 +163,19 @@ impl Workspace {
             }
         });
 
+        // Remote folders are not watched; they refresh when reopened.
         let (sender, mut receiver) = mpsc::unbounded::<Vec<PathChange>>();
-        let watcher = match ProjectWatcher::new(&root, move |changes| {
-            let _ = sender.unbounded_send(changes);
-        }) {
-            Ok(watcher) => Some(watcher),
-            Err(err) => {
-                tracing::warn!(root = %root.display(), "file watching is off: {err}");
-                None
+        let watcher = if remote_fs.is_some() {
+            None
+        } else {
+            match ProjectWatcher::new(&root, move |changes| {
+                let _ = sender.unbounded_send(changes);
+            }) {
+                Ok(watcher) => Some(watcher),
+                Err(err) => {
+                    tracing::warn!(root = %root.display(), "file watching is off: {err}");
+                    None
+                }
             }
         };
         let changes = cx.spawn_in(window, async move |this, cx| {
@@ -112,10 +191,13 @@ impl Workspace {
             }
         });
 
+        // Searching file contents runs locally for now.
+        let search_root = remote_fs.is_none().then(|| root.clone());
         self.search_panel
-            .update(cx, |panel, cx| panel.set_root(Some(root.clone()), cx));
+            .update(cx, |panel, cx| panel.set_root(search_root, cx));
         self.project = Some(Project {
             root,
+            source,
             panel,
             index: None,
             _watcher: watcher,

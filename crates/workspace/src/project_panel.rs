@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use vireo_project::{DirEntry, EntryKind, PathChange, list_dir};
+use vireo_fs::Fs;
+use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list_dir_with};
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
@@ -60,6 +61,9 @@ struct Row {
 /// The tree view over one folder.
 pub(crate) struct ProjectPanel {
     root: PathBuf,
+    /// Set for folders on another file system, listed through it; local
+    /// folders use the faster direct listing.
+    remote: Option<(Arc<dyn Fs>, IgnoreCache)>,
     // Children of every directory listed so far, including collapsed ones,
     // so that collapsing and expanding again is instant.
     children: HashMap<PathBuf, Arc<[DirEntry]>>,
@@ -80,10 +84,15 @@ impl Focusable for ProjectPanel {
 }
 
 impl ProjectPanel {
-    pub(crate) fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        root: PathBuf,
+        remote: Option<(Arc<dyn Fs>, IgnoreCache)>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self {
             expanded: HashSet::from([root.clone()]),
             root: root.clone(),
+            remote,
             children: HashMap::new(),
             rows: Vec::new(),
             selected: None,
@@ -98,9 +107,15 @@ impl ProjectPanel {
     /// Lists `dir` in the background and rebuilds the rows when done.
     fn load(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         let root = self.root.clone();
+        let remote = self.remote.clone();
         let task = cx.background_spawn({
             let dir = dir.clone();
-            async move { list_dir(&root, &dir) }
+            async move {
+                match remote {
+                    Some((fs, cache)) => list_dir_with(fs.as_ref(), &cache, &root, &dir).await,
+                    None => list_dir(&root, &dir),
+                }
+            }
         });
         cx.spawn(async move |this, cx| {
             let entries = match task.await {

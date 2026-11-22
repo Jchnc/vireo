@@ -1,10 +1,13 @@
 mod lsp;
 mod project;
+mod remote;
 mod sidebar;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use vireo_fs::Fs;
 
 use vireo_editor_core::{Buffer, Editor, Point};
 use vireo_editor_view::{EditorEvent, EditorView};
@@ -20,13 +23,14 @@ use vireo_ui::ActiveVireoTheme as _;
 
 use self::lsp::Lsp;
 pub(crate) use self::lsp::LspSummary;
-use self::project::Project;
+use self::project::{Project, ProjectSource};
 use self::sidebar::Sidebar;
 use crate::actions::{
     CloseTab, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open, PreviousTab, Save, SaveAs,
     shortcut_label,
 };
 use crate::file_finder::{FileFinder, FileFinderEvent};
+use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::{status_bar, tab_bar};
 
@@ -53,6 +57,8 @@ pub struct Workspace {
     sidebar: Sidebar,
     search_panel: Entity<SearchPanel>,
     finder: Option<(Entity<FileFinder>, Subscription)>,
+    quick_input: Option<(Entity<QuickInput>, Subscription)>,
+    remote_status: Option<String>,
     focus_handle: FocusHandle,
     _search_events: Subscription,
     close_confirmed: bool,
@@ -91,6 +97,8 @@ impl Workspace {
             sidebar: Sidebar::default(),
             search_panel,
             finder: None,
+            quick_input: None,
+            remote_status: None,
             _search_events: search_events,
             focus_handle: cx.focus_handle(),
             close_confirmed: false,
@@ -194,10 +202,59 @@ impl Workspace {
             self.activate(index, window, cx);
             return;
         }
+        if let Some(fs) = self.remote_fs(&path) {
+            Self::open_remote(&fs, path, window, cx);
+            return;
+        }
+        // A remote path must never reach the local file system: on Windows
+        // it would make the system look for a network server.
+        if vireo_remote::is_remote_path(&path) {
+            report(
+                window,
+                cx,
+                "The file could not be opened.",
+                "Its host is not connected. Connect to it again to open its files.",
+            );
+            return;
+        }
         match load(&path) {
             Ok(editor) => self.add_item(editor, Some(path), true, window, cx),
             Err(message) => report(window, cx, "The file could not be opened.", &message),
         }
+    }
+
+    /// Reads a file over the network and opens it once it arrives.
+    fn open_remote(fs: &Arc<dyn Fs>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let read = fs.read(&path);
+        cx.spawn_in(window, async move |this, cx| {
+            let bytes = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Opened twice while the first read was in flight.
+                if let Some(index) = this
+                    .items
+                    .iter()
+                    .position(|item| item.editor.read(cx).path() == Some(path.as_path()))
+                {
+                    this.activate(index, window, cx);
+                    return;
+                }
+                let editor = match bytes {
+                    Ok(bytes) => Editor::from_bytes(&bytes, &path).map_err(|err| err.to_string()),
+                    // A new file in a remote folder starts empty, like locally.
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        Ok(Editor::new(Buffer::default()))
+                    }
+                    Err(err) => Err(err.to_string()),
+                };
+                match editor {
+                    Ok(editor) => this.add_item(editor, Some(path), true, window, cx),
+                    Err(message) => {
+                        report(window, cx, "The file could not be opened.", &message);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,11 +343,16 @@ impl Workspace {
     }
 
     fn folder_name(&self) -> Option<String> {
-        let root = &self.project.as_ref()?.root;
-        Some(root.file_name().map_or_else(
+        let project = self.project.as_ref()?;
+        let root = &project.root;
+        let name = root.file_name().map_or_else(
             || root.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
-        ))
+        );
+        Some(match &project.source {
+            ProjectSource::Remote { label, .. } => format!("{name} [{label}]"),
+            ProjectSource::Local => name,
+        })
     }
 
     /// Opens `path` and selects `range`, byte offsets within 0-based `line`.
@@ -405,6 +467,14 @@ impl Workspace {
     }
 
     fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        let remote = self.active_editor().cloned().and_then(|editor| {
+            let remote = self.remote_mapping(editor.read(cx).path()?)?;
+            Some((editor, remote))
+        });
+        if let Some((editor, remote)) = remote {
+            self.save_remote_as(editor, remote, window, cx);
+            return;
+        }
         if let Some(editor) = self.active_editor().cloned() {
             Self::save_as_then(&editor, window, cx, Box::new(|_, _, _| {}));
         }
@@ -440,6 +510,30 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: Then,
     ) {
+        let remote = editor
+            .read(cx)
+            .path()
+            .and_then(|path| Some((self.remote_fs(path)?, path.to_path_buf())));
+        if let Some((fs, path)) = remote {
+            // Marked saved as the write starts, so edits made while it is in
+            // flight read as unsaved; a failed write takes the mark back.
+            let bytes = editor.read(cx).editor().encode();
+            editor.update(cx, EditorView::mark_saved);
+            let write = fs.write(&path, bytes);
+            let editor = editor.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let result = write.await;
+                let _ = this.update_in(cx, |this, window, cx| match result {
+                    Ok(()) => then(this, window, cx),
+                    Err(err) => {
+                        editor.update(cx, EditorView::mark_unsaved);
+                        report(window, cx, "The file could not be saved.", &err.to_string());
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         match editor.update(cx, EditorView::save) {
             None => Self::save_as_then(editor, window, cx, then),
             Some(Ok(())) => then(self, window, cx),
@@ -623,6 +717,7 @@ impl Workspace {
             ("New File", "n"),
             ("Open File", "o"),
             ("Open Folder", "k o"),
+            ("Connect to Host", "k r"),
         ];
         if self.project.is_some() {
             rows.extend([("Go to File", "p"), ("Find in Folder", "shift-f")]);
@@ -663,7 +758,10 @@ impl Render for Workspace {
                 let tabs = tab_bar::render(self, cx);
                 let view = editor.read(cx);
                 let language = view.language().map(|language| language.name());
-                let summary = self.lsp_summary();
+                let mut summary = self.lsp_summary();
+                if let Some(activity) = self.remote_activity() {
+                    summary.activity = Some(activity.to_string());
+                }
                 let status =
                     status_bar::render(view.editor(), language, &summary, cx).into_any_element();
                 let main = v_flex()
@@ -675,7 +773,14 @@ impl Render for Workspace {
             }
             None => (
                 self.render_empty(cx).into_any_element(),
-                status_bar::render_empty(&self.lsp_summary(), cx).into_any_element(),
+                status_bar::render_empty(
+                    &LspSummary {
+                        activity: self.remote_activity().map(|activity| activity.to_string()),
+                        ..self.lsp_summary()
+                    },
+                    cx,
+                )
+                .into_any_element(),
             ),
         };
 
@@ -695,6 +800,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_explorer))
             .on_action(cx.listener(Self::show_search))
             .on_action(cx.listener(Self::go_to_file))
+            .on_action(cx.listener(Self::connect_to_host))
             .on_mouse_move(cx.listener(Self::resize_sidebar))
             .relative()
             .size_full()
@@ -710,6 +816,18 @@ impl Render for Workspace {
                     .child(div().flex_1().min_w_0().h_full().child(main)),
             )
             .child(status)
+            .when_some(self.quick_input.as_ref(), |el, (input, _)| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(TITLE_BAR_HEIGHT + 8.0))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(input.clone()),
+                )
+            })
             .when_some(self.finder.as_ref(), |el, (finder, _)| {
                 el.child(
                     div()

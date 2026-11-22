@@ -227,6 +227,10 @@ impl Workspace {
         ) else {
             return;
         };
+        // Language servers run locally and cannot read remote files.
+        if self.remote_fs(&path).is_some() {
+            return;
+        }
         let buffer = view.editor().buffer();
         let (rope, version) = (buffer.rope().clone(), buffer.version());
         let Some(server) = self.server_for(&language, &path, window, cx) else {

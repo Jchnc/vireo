@@ -8585,8 +8585,10 @@ dependencies = [
  "tracing",
  "vireo-editor-core",
  "vireo-editor-view",
+ "vireo-fs",
  "vireo-lsp",
  "vireo-project",
+ "vireo-remote",
  "vireo-search",
  "vireo-ui",
 ]

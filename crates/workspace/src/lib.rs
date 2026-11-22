@@ -6,6 +6,7 @@
 mod actions;
 mod file_finder;
 mod project_panel;
+mod quick_input;
 mod search_panel;
 mod status_bar;
 mod tab_bar;
@@ -30,6 +31,7 @@ pub fn init(cx: &mut App) {
     project_panel::init(cx);
     file_finder::init(cx);
     search_panel::init(cx);
+    quick_input::init(cx);
 }
 
 /// Opens the main window, centered on the primary display, editing `path`

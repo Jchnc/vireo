@@ -276,6 +276,22 @@ impl EditorView {
         }
     }
 
+    /// Marks the text as saved, for saves the caller performs itself, such
+    /// as over the network, and emits [`EditorEvent::Saved`].
+    pub fn mark_saved(&mut self, cx: &mut Context<Self>) {
+        self.editor.mark_saved();
+        cx.emit(EditorEvent::Saved);
+        cx.notify();
+    }
+
+    /// Forgets the saved state after a save started with
+    /// [`EditorView::mark_saved`] failed, so the text reads as modified.
+    pub fn mark_unsaved(&mut self, cx: &mut Context<Self>) {
+        self.editor.mark_unsaved();
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
     // ---- change tracking ----
 
     pub(crate) fn apply<R>(

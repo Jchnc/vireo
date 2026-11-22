@@ -18,7 +18,8 @@ actions!(
         ToggleSidebar,
         ShowExplorer,
         ShowSearch,
-        GoToFile
+        GoToFile,
+        ConnectToHost
     ]
 );
 
@@ -46,6 +47,15 @@ pub(crate) fn init(cx: &mut App) {
                 "ctrl-k ctrl-o"
             },
             OpenFolder,
+            context,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-r"
+            } else {
+                "ctrl-k ctrl-r"
+            },
+            ConnectToHost,
             context,
         ),
         KeyBinding::new(secondary!("s"), Save, context),
