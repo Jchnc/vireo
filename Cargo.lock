@@ -803,6 +803,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-platform"
+version = "0.0.0"
+
+[[package]]
 name = "vireo-theme"
 version = "0.0.0"
 dependencies = [

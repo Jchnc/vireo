@@ -10,6 +10,9 @@ rust-version = "1.99"
 publish = false
 
 [workspace.dependencies]
+vireo-platform = { path = "crates/platform" }
+vireo-theme = { path = "crates/theme" }
+
 anyhow = "1.0.104"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
