@@ -1,22 +1,35 @@
-use std::path::{Path, PathBuf};
+mod project;
+mod sidebar;
 
-use vireo_editor_core::{Buffer, Editor};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use vireo_editor_core::{Buffer, Editor, Point};
 use vireo_editor_view::{EditorEvent, EditorView};
 use vireo_ui::gpui::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, PromptLevel, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptLevel,
+    Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use vireo_ui::ActiveVireoTheme as _;
 
+use self::project::Project;
+use self::sidebar::Sidebar;
 use crate::actions::{
-    CloseTab, KEY_CONTEXT, NewFile, NextTab, Open, PreviousTab, Save, SaveAs, shortcut_label,
+    CloseTab, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open, PreviousTab, Save, SaveAs,
+    shortcut_label,
 };
+use crate::file_finder::{FileFinder, FileFinderEvent};
+use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::{status_bar, tab_bar};
 
 const UNTITLED: &str = "Untitled";
+// Where the quick-open panel hangs from: just below the title bar.
+const TITLE_BAR_HEIGHT: f32 = 34.0;
 
 // Continuation run once a save or a confirmation completes. Boxed so that
 // chained confirmations (saving several files in turn) have a nameable type.
@@ -27,19 +40,26 @@ struct Item {
     _events: Subscription,
 }
 
-/// Root view of a Vireo window: open files as tabs between the title and
-/// status bars.
+/// Root view of a Vireo window: an optional folder in the sidebar and open
+/// files as tabs, between the title and status bars.
 pub struct Workspace {
     items: Vec<Item>,
     active: usize,
+    project: Option<Project>,
+    sidebar: Sidebar,
+    search_panel: Entity<SearchPanel>,
+    finder: Option<(Entity<FileFinder>, Subscription)>,
     focus_handle: FocusHandle,
+    _search_events: Subscription,
     close_confirmed: bool,
 }
 
 impl Workspace {
-    /// Creates the workspace, editing `path` when given.
+    /// Creates the workspace, opening `path` when given: a directory opens
+    /// as the project folder, anything else as a file.
     ///
-    /// A path that does not exist yet opens as an empty file saved there.
+    /// A file path that does not exist yet opens as an empty file saved
+    /// there.
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let workspace = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -48,13 +68,33 @@ impl Workspace {
                 .unwrap_or(true)
         });
 
+        let search_panel = cx.new(|cx| SearchPanel::new(window, cx));
+        let search_events = cx.subscribe_in(
+            &search_panel,
+            window,
+            |this, _, event: &SearchPanelEvent, window, cx| match event {
+                SearchPanelEvent::Open { path, line, range } => {
+                    this.open_at(path, *line, range.clone(), window, cx);
+                }
+            },
+        );
+
         let mut this = Self {
             items: Vec::new(),
             active: 0,
+            project: None,
+            sidebar: Sidebar::default(),
+            search_panel,
+            finder: None,
+            _search_events: search_events,
             focus_handle: cx.focus_handle(),
             close_confirmed: false,
         };
         match path {
+            Some(path) if path.is_dir() => {
+                this.set_project(path, window, cx);
+                this.focus_active(window, cx);
+            }
             Some(path) => this.open_path(path, window, cx),
             None => this.focus_active(window, cx),
         }
@@ -194,13 +234,112 @@ impl Workspace {
         self.active
     }
 
+    /// Brings the window title, the edited marker and the file tree
+    /// highlight in line with the active tab.
     fn sync_window_title(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = match self.active_editor() {
-            Some(editor) => format!("{} - Vireo", file_name(editor.read(cx).path())),
-            None => "Vireo".to_owned(),
-        };
-        window.set_window_title(&title);
+        let path = self
+            .active_editor()
+            .and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
+        let mut parts = Vec::new();
+        if let Some(editor) = self.active_editor() {
+            parts.push(file_name(editor.read(cx).path()).to_string());
+        }
+        if let Some(name) = self.folder_name() {
+            parts.push(name);
+        }
+        parts.push("Vireo".to_owned());
+        window.set_window_title(&parts.join(" - "));
         window.set_window_edited(self.items.iter().any(|item| is_dirty(&item.editor, cx)));
+        if let Some(project) = &self.project {
+            project
+                .panel
+                .update(cx, |panel, cx| panel.set_active_file(path.as_deref(), cx));
+        }
+    }
+
+    fn folder_name(&self) -> Option<String> {
+        let root = &self.project.as_ref()?.root;
+        Some(root.file_name().map_or_else(
+            || root.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ))
+    }
+
+    /// Opens `path` and selects `range`, byte offsets within 0-based `line`.
+    fn open_at(
+        &mut self,
+        path: &Path,
+        line: u32,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_path(path.to_path_buf(), window, cx);
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        if editor.read(cx).path() != Some(path) {
+            return;
+        }
+        editor.update(cx, |view, cx| {
+            let buffer = view.editor().buffer();
+            let row = line as usize;
+            let start = buffer.point_to_offset(Point {
+                row,
+                column: range.start,
+            });
+            let end = buffer.point_to_offset(Point {
+                row,
+                column: range.end,
+            });
+            view.select_range(start..end, window, cx);
+        });
+    }
+
+    /// Focuses the search query, seeded with the editor selection when it
+    /// is a short single-line piece of text.
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = self.active_editor().and_then(|editor| {
+            let editor = editor.read(cx).editor();
+            let range = editor.selections().newest().range();
+            let text = editor.buffer().slice(range).to_string();
+            (!text.is_empty() && !text.contains('\n') && text.len() <= 200).then_some(text)
+        });
+        self.search_panel.update(cx, |panel, cx| {
+            if let Some(seed) = &seed {
+                panel.set_query(seed, window, cx);
+            }
+            panel.focus_query(true, window, cx);
+        });
+    }
+
+    fn render_search(&self) -> AnyElement {
+        self.search_panel.clone().into_any_element()
+    }
+
+    fn go_to_file(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = &self.project else {
+            self.open(&Open, window, cx);
+            return;
+        };
+        let paths: Arc<[Arc<str>]> = project
+            .index
+            .as_ref()
+            .map_or_else(|| Arc::from([]), |index| index.paths().into());
+        let root = project.root.clone();
+        let finder = cx.new(|cx| FileFinder::new(root, paths, window, cx));
+        let events = cx.subscribe_in(&finder, window, |this, _, event, window, cx| {
+            this.finder = None;
+            match event {
+                FileFinderEvent::Confirmed(path) => this.open_path(path.clone(), window, cx),
+                FileFinderEvent::Dismissed => this.focus_active(window, cx),
+            }
+            cx.notify();
+        });
+        let handle = finder.focus_handle(cx);
+        window.focus(&handle, cx);
+        self.finder = Some((finder, events));
+        cx.notify();
     }
 
     // --- Actions ---------------------------------------------------------
@@ -433,24 +572,35 @@ impl Workspace {
 
     fn render_title(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let title: SharedString = match self.active_editor() {
-            Some(editor) => file_name(editor.read(cx).path()),
-            None => "Vireo".into(),
-        };
+        let folder = self.folder_name();
+        let file = self
+            .active_editor()
+            .map(|editor| file_name(editor.read(cx).path()));
         TitleBar::new().child(
             h_flex()
+                .gap_1p5()
                 .text_size(px(12.0))
-                .text_color(theme.muted_foreground)
-                .child(title),
+                .when_some(folder, |el, folder| {
+                    el.child(div().text_color(theme.foreground).child(folder))
+                })
+                .when_some(file, |el, file| {
+                    el.child(div().text_color(theme.muted_foreground).child(file))
+                }),
         )
     }
 
-    fn render_empty(cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_empty(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let rows = [("New File", "N"), ("Open File", "O")];
+        let mut rows = vec![
+            ("New File", "n"),
+            ("Open File", "o"),
+            ("Open Folder", "k o"),
+        ];
+        if self.project.is_some() {
+            rows.extend([("Go to File", "p"), ("Find in Folder", "shift-f")]);
+        }
         div()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .flex()
             .items_center()
             .justify_center()
@@ -459,16 +609,16 @@ impl Workspace {
                 v_flex()
                     .gap_2()
                     .text_size(px(13.0))
-                    .children(rows.into_iter().map(|(label, key)| {
+                    .children(rows.into_iter().map(|(label, keys)| {
                         h_flex()
-                            .w(px(220.0))
+                            .w(px(260.0))
                             .justify_between()
                             .child(div().text_color(theme.muted_foreground).child(label))
                             .child(
                                 div()
                                     .text_color(theme.muted_foreground)
                                     .opacity(0.7)
-                                    .child(shortcut_label(key)),
+                                    .child(shortcut_label(keys)),
                             )
                     })),
             )
@@ -478,25 +628,23 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.render_title(cx);
+        let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
 
-        let body = match self.active_editor().cloned() {
+        let (main, status) = match self.active_editor().cloned() {
             Some(editor) => {
                 let tabs = tab_bar::render(self, cx);
-                let status = status_bar::render(editor.read(cx).editor(), cx);
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
+                let status = status_bar::render(editor.read(cx).editor(), cx).into_any_element();
+                let main = v_flex()
+                    .size_full()
                     .child(tabs)
                     .child(div().flex_1().min_h_0().child(editor))
-                    .child(status)
-                    .into_any_element()
+                    .into_any_element();
+                (main, status)
             }
-            None => v_flex()
-                .flex_1()
-                .min_h_0()
-                .child(Self::render_empty(cx))
-                .child(status_bar::render_empty(cx))
-                .into_any_element(),
+            None => (
+                self.render_empty(cx).into_any_element(),
+                status_bar::render_empty(cx).into_any_element(),
+            ),
         };
 
         let theme = cx.theme();
@@ -505,16 +653,43 @@ impl Render for Workspace {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::open))
+            .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
+            .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::show_explorer))
+            .on_action(cx.listener(Self::show_search))
+            .on_action(cx.listener(Self::go_to_file))
+            .on_mouse_move(cx.listener(Self::resize_sidebar))
+            .relative()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(title)
-            .child(body)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .children(sidebar)
+                    .child(div().flex_1().min_w_0().h_full().child(main)),
+            )
+            .child(status)
+            .when_some(self.finder.as_ref(), |el, (finder, _)| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(TITLE_BAR_HEIGHT + 8.0))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(finder.clone()),
+                )
+            })
     }
 }
 

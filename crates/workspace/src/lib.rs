@@ -4,6 +4,9 @@
 #![warn(missing_docs)]
 
 mod actions;
+mod file_finder;
+mod project_panel;
+mod search_panel;
 mod status_bar;
 mod tab_bar;
 mod workspace;
@@ -24,6 +27,9 @@ pub use workspace::Workspace;
 pub fn init(cx: &mut App) {
     vireo_editor_view::init(cx);
     actions::init(cx);
+    project_panel::init(cx);
+    file_finder::init(cx);
+    search_panel::init(cx);
 }
 
 /// Opens the main window, centered on the primary display, editing `path`

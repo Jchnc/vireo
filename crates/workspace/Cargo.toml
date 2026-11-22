@@ -1,6 +1,6 @@
 [package]
 name = "vireo-workspace"
-description = "Vireo main window layout"
+description = "Vireo main window: project, tabs, finder and search"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,9 +9,16 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+futures.workspace = true
+tracing.workspace = true
 vireo-editor-core.workspace = true
 vireo-editor-view.workspace = true
+vireo-project.workspace = true
+vireo-search.workspace = true
 vireo-ui.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

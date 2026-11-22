@@ -6,7 +6,20 @@ pub(crate) const KEY_CONTEXT: &str = "Workspace";
 
 actions!(
     workspace,
-    [NewFile, Open, Save, SaveAs, CloseTab, NextTab, PreviousTab]
+    [
+        NewFile,
+        Open,
+        OpenFolder,
+        Save,
+        SaveAs,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        ToggleSidebar,
+        ShowExplorer,
+        ShowSearch,
+        GoToFile
+    ]
 );
 
 // `KeyBinding::new` takes literal platform modifiers, so the primary
@@ -26,6 +39,15 @@ pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(secondary!("n"), NewFile, context),
         KeyBinding::new(secondary!("o"), Open, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-o"
+            } else {
+                "ctrl-k ctrl-o"
+            },
+            OpenFolder,
+            context,
+        ),
         KeyBinding::new(secondary!("s"), Save, context),
         KeyBinding::new(secondary!("shift-s"), SaveAs, context),
         KeyBinding::new(secondary!("w"), CloseTab, context),
@@ -33,17 +55,54 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
         KeyBinding::new(secondary!("pagedown"), NextTab, context),
         KeyBinding::new(secondary!("pageup"), PreviousTab, context),
+        KeyBinding::new(secondary!("b"), ToggleSidebar, context),
+        KeyBinding::new(secondary!("shift-e"), ShowExplorer, context),
+        KeyBinding::new(secondary!("shift-f"), ShowSearch, context),
+        KeyBinding::new(secondary!("p"), GoToFile, context),
     ]);
     if cfg!(not(target_os = "macos")) {
         cx.bind_keys([KeyBinding::new("ctrl-f4", CloseTab, context)]);
     }
 }
 
-/// Human-readable form of a primary-modifier shortcut, such as `Ctrl+O`.
-pub(crate) fn shortcut_label(key: &str) -> String {
-    if cfg!(target_os = "macos") {
-        format!("\u{2318}{key}")
-    } else {
-        format!("Ctrl+{key}")
+/// Human-readable form of a shortcut on the primary modifier, such as
+/// `shift-f` as `Ctrl+Shift+F`. Space-separated strokes form a chord.
+pub(crate) fn shortcut_label(keys: &str) -> String {
+    let mac = cfg!(target_os = "macos");
+    keys.split(' ')
+        .map(|stroke| {
+            let keys = stroke.split('-').map(|key| match key {
+                "shift" if mac => "\u{21e7}".to_owned(),
+                "shift" => "Shift".to_owned(),
+                "alt" if mac => "\u{2325}".to_owned(),
+                "alt" => "Alt".to_owned(),
+                "pageup" => "PgUp".to_owned(),
+                "pagedown" => "PgDn".to_owned(),
+                key => key.to_uppercase(),
+            });
+            if mac {
+                std::iter::once("\u{2318}".to_owned())
+                    .chain(keys)
+                    .collect::<String>()
+            } else {
+                std::iter::once("Ctrl".to_owned())
+                    .chain(keys)
+                    .collect::<Vec<_>>()
+                    .join("+")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::shortcut_label;
+
+    #[test]
+    fn labels_read_like_menus() {
+        assert_eq!(shortcut_label("n"), "Ctrl+N");
+        assert_eq!(shortcut_label("shift-f"), "Ctrl+Shift+F");
+        assert_eq!(shortcut_label("k o"), "Ctrl+K Ctrl+O");
     }
 }
