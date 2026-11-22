@@ -87,12 +87,17 @@ pub fn list_dir(root: &Path, dir: &Path) -> io::Result<Vec<DirEntry>> {
         });
     }
 
+    sort_entries(&mut entries);
+    Ok(entries)
+}
+
+/// Directories first, then files, each in natural order.
+pub(crate) fn sort_entries(entries: &mut [DirEntry]) {
     entries.sort_by(|a, b| {
         (a.kind == EntryKind::File)
             .cmp(&(b.kind == EntryKind::File))
             .then_with(|| natural_cmp(&a.name, &b.name))
     });
-    Ok(entries)
 }
 
 /// Names in `dir` that the ignore rules let through.
@@ -115,7 +120,7 @@ fn not_ignored_names(root: &Path, dir: &Path) -> HashSet<OsString> {
 }
 
 #[cfg(windows)]
-fn has_hidden_flag(metadata: &fs::Metadata) -> bool {
+pub(crate) fn has_hidden_flag(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
 
     const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
@@ -123,13 +128,13 @@ fn has_hidden_flag(metadata: &fs::Metadata) -> bool {
 }
 
 #[cfg(not(windows))]
-fn has_hidden_flag(_metadata: &fs::Metadata) -> bool {
+pub(crate) fn has_hidden_flag(_metadata: &fs::Metadata) -> bool {
     false
 }
 
 /// Case-insensitive order where digit runs compare by value, so `file2`
 /// sorts before `file10`. Falls back to the raw names to stay a total order.
-fn natural_cmp(a: &str, b: &str) -> Ordering {
+pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
     let mut a_chars = a.chars().peekable();
     let mut b_chars = b.chars().peekable();
     loop {

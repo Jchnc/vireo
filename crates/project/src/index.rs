@@ -6,6 +6,9 @@ use std::sync::mpsc;
 
 use ignore::WalkState;
 
+use vireo_fs::Fs;
+
+use crate::fs_listing::{IgnoreCache, scan_files};
 use crate::walk;
 use crate::watcher::{ChangeKind, PathChange};
 
@@ -17,6 +20,7 @@ use crate::watcher::{ChangeKind, PathChange};
 pub struct FileIndex {
     root: PathBuf,
     paths: Vec<Arc<str>>,
+    truncated: bool,
 }
 
 impl FileIndex {
@@ -29,7 +33,47 @@ impl FileIndex {
         Self {
             root: root.to_path_buf(),
             paths,
+            truncated: false,
         }
+    }
+
+    /// Scans `root` through `fs`, which may be remote, and returns the sorted
+    /// index.
+    ///
+    /// Directories are listed breadth-first, up to eight at a time. The rules
+    /// are the same as [`FileIndex::scan`]'s, with the ignore files read
+    /// through `fs` and not followed above `root`. At most `limit` files are
+    /// kept; [`FileIndex::truncated`] tells whether more existed, in which
+    /// case which ones are kept depends on the order the listings complete. An
+    /// unreadable `root` gives an empty index.
+    ///
+    /// The index is not kept up to date by [`FileIndex::apply`] for created
+    /// or modified paths, which it checks on the local disk; scan again to
+    /// refresh a remote one.
+    pub async fn scan_with(fs: Arc<dyn Fs>, root: &Path, limit: usize) -> Self {
+        Self::scan_with_cache(fs, &IgnoreCache::new(), root, limit).await
+    }
+
+    /// Like [`FileIndex::scan_with`], reusing the ignore files `cache`
+    /// already holds, such as those fetched to list folders.
+    pub async fn scan_with_cache(
+        fs: Arc<dyn Fs>,
+        cache: &IgnoreCache,
+        root: &Path,
+        limit: usize,
+    ) -> Self {
+        let (mut paths, truncated) = scan_files(fs, cache, root, limit).await;
+        paths.sort_unstable();
+        Self {
+            root: root.to_path_buf(),
+            paths,
+            truncated,
+        }
+    }
+
+    /// Whether a scan stopped at its file limit, so the index is incomplete.
+    pub fn truncated(&self) -> bool {
+        self.truncated
     }
 
     /// The directory the paths are relative to.
