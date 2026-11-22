@@ -6,12 +6,12 @@ Crates live in `crates/` and are named `vireo-<name>`. `app` is the only binary.
 
 ## Layers
 
-Only `app` exists today. The rest are planned and are created when their phase starts.
+Existing crates: `app`, `workspace`, `ui`, `theme` and `platform`. The rest are planned and are created when their phase starts.
 
 | Layer | Crates | Role |
 | --- | --- | --- |
 | App | `app` | Binary entry point; wires everything together. |
-| UI | `ui`, `editor-view`, `workspace` | `ui` is a thin widget layer over GPUI. Together with `editor-view` and `workspace`, these are the only crates that touch GPUI. |
+| UI | `ui`, `editor-view`, `workspace` | `ui` is the only crate that depends on GPUI and re-exports it; `editor-view`, `workspace` and the `app` wiring reach GPUI through `ui`. |
 | Services | `remote`, `lsp`, `theme`, `extensions`, `terminal`, `git`, `markdown` | `remote` implements `Fs` over SSH/SFTP. `extensions` hosts Luau and parses manifests. `theme` and `extensions` define the formats third parties write against. |
 | Core | `editor-core`, `fs`, `platform` | `editor-core` is the rope-backed text buffer. `fs` defines the `Fs` trait and its local implementation. `platform` isolates OS-specific code behind `cfg` and traits. |
 

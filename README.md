@@ -4,7 +4,7 @@ Vireo is a fast, light desktop IDE written in Rust on top of GPUI. It targets Wi
 
 ## Status
 
-Early development, Phase 0: workspace, tooling and a binary entry point. There is no usable editor yet. Everything beyond that, including the editor, remote files, language servers and extensions, is planned.
+Early development, Phase 1: the application window, themes and live theme reload. There is no usable editor yet. Everything beyond that, including the editor, remote files, language servers and extensions, is planned.
 
 ## Requirements
 
@@ -18,6 +18,28 @@ cargo build --workspace
 cargo run -p vireo-app
 cargo test --workspace
 ```
+
+## Themes
+
+Vireo ships Vireo Dark and Vireo Light and follows the system appearance. Custom themes are TOML files in the user theme directory:
+
+- Windows: `%APPDATA%\Vireo\themes`
+- macOS: `~/Library/Application Support/Vireo/themes`
+- Linux: `$XDG_CONFIG_HOME/vireo/themes` or `~/.config/vireo/themes`
+
+A theme can extend another and set only what it changes:
+
+```toml
+#:schema ./theme.schema.json
+
+name = "My Theme"
+extends = "Vireo Dark"
+
+[colors]
+accent = "#e6a15a"
+```
+
+Vireo writes `theme.schema.json` next to your themes so editors with TOML schema support validate and complete them. Saving a theme file applies it immediately.
 
 ## Disk maintenance
 
