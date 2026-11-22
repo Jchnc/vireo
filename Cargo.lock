@@ -7342,6 +7342,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-fs"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "tempfile",
+]
+
+[[package]]
 name = "vireo-language"
 version = "0.0.0"
 dependencies = [
