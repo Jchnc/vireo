@@ -1,0 +1,28 @@
+[package]
+name = "vireo-search"
+description = "Fuzzy path matching and project-wide text search for Vireo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+grep-matcher.workspace = true
+grep-regex.workspace = true
+grep-searcher.workspace = true
+ignore.workspace = true
+nucleo-matcher.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+tempfile.workspace = true
+
+[[bench]]
+name = "fuzzy"
+harness = false
+
+[lints]
+workspace = true
