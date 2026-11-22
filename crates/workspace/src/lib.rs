@@ -1,9 +1,11 @@
-//! Main window: title bar, editor and status bar, plus file commands.
+//! Main window: title bar, tabs of open files and status bar, plus file
+//! commands.
 
 #![warn(missing_docs)]
 
 mod actions;
 mod status_bar;
+mod tab_bar;
 mod workspace;
 
 use std::path::PathBuf;
