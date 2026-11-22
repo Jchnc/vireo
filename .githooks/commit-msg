@@ -1,0 +1,37 @@
+#!/bin/sh
+# Validates Conventional Commits headers and rejects attribution trailers.
+msg_file="$1"
+fail() { echo "commit-msg: $1" >&2; exit 1; }
+
+# Strip git comment lines so only the real message is checked.
+body=$(grep -v '^#' "$msg_file")
+header=$(printf '%s\n' "$body" | grep -m1 -v '^[[:space:]]*$')
+
+[ -n "$header" ] || fail "empty commit message"
+
+# Auto-generated messages are exempt from the header format.
+case "$header" in
+  "Merge "*|"Revert "*|"fixup! "*|"squash! "*) auto=1 ;;
+  *) auto=0 ;;
+esac
+
+if [ "$auto" -eq 0 ]; then
+  pattern='^(feat|fix|perf|refactor|test|docs|build|ci|chore|style)(\([a-z0-9][a-z0-9._/-]*\))?!?: .+$'
+  printf '%s\n' "$header" | grep -Eq "$pattern" \
+    || fail "header must be '<type>(<scope>)?(!)?: <summary>' with type feat|fix|perf|refactor|test|docs|build|ci|chore|style"
+  [ "${#header}" -le 72 ] || fail "header is ${#header} chars, max is 72"
+  summary=${header#*: }
+  case "$summary" in
+    [a-z0-9]*) ;;
+    *) fail "summary must start with a lowercase letter" ;;
+  esac
+  case "$summary" in
+    *.) fail "summary must not end with a period" ;;
+  esac
+fi
+
+printf '%s\n' "$body" | grep -Eiq '^[[:space:]]*co-authored-by:' \
+  && fail "Co-authored-by trailers are not allowed"
+printf '%s\n' "$body" | grep -Eiq 'generated (with|by)' \
+  && fail "generated-by tool attributions are not allowed"
+exit 0
