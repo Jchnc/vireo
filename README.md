@@ -4,7 +4,7 @@ Vireo is a fast, light desktop IDE written in Rust on top of GPUI. It targets Wi
 
 ## Status
 
-Early development, Phase 6: a folder-based editor with syntax highlighting and language servers. Open a folder to browse it in a file tree, jump to any file with quick open, search the whole folder, and edit files in tabs with multiple cursors and IME input. Sixteen languages are highlighted with tree-sitter. When a language server is installed (rust-analyzer, typescript-language-server, pyright, gopls, clangd and others), Vireo starts it on demand for errors and warnings, completion, hover documentation and go to definition. Remote files and extensions are planned.
+Early development, Phase 7: a folder-based editor with syntax highlighting, language servers and remote folders over SSH. Open a local folder or one on a remote host, browse it in a file tree, jump to any file with quick open, search local folders, and edit files in tabs with multiple cursors and IME input. Sixteen languages are highlighted with tree-sitter, and installed language servers provide errors, completion, hover and go to definition for local files. Extensions are planned.
 
 ## Requirements
 
@@ -28,6 +28,7 @@ On macOS, Cmd replaces Ctrl.
 | Action | Shortcut |
 | --- | --- |
 | New file / open file / open folder | Ctrl+N / Ctrl+O / Ctrl+K Ctrl+O |
+| Connect to host | Ctrl+K Ctrl+R |
 | Save / save as | Ctrl+S / Ctrl+Shift+S |
 | Go to file | Ctrl+P |
 | Search in folder | Ctrl+Shift+F (Alt+C case, Alt+W word, Alt+R regex) |
@@ -38,6 +39,12 @@ On macOS, Cmd replaces Ctrl.
 | Move line up / down | Alt+Up / Alt+Down |
 | Toggle comment | Ctrl+/ |
 | Completion / go to definition | Ctrl+Space / F12 or Ctrl+click |
+
+## Remote folders
+
+Connect to Host (Ctrl+K Ctrl+R) lists the hosts in `~/.ssh/config` and also accepts `user@host` or `user@host:port`. Vireo checks the host against `~/.ssh/known_hosts` and asks before trusting a new one; it refuses to connect when a known host presents a different key. It signs in with the SSH agent, then your key files (asking for a passphrase when needed), then a password, which it can keep in the system keychain. Files are read and written over SFTP; saves go through a temporary file so a dropped connection never truncates a file.
+
+Not yet available for remote folders: project search, watching for outside changes, language servers, and `ProxyJump` hosts.
 
 ## Themes
 
