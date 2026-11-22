@@ -4,7 +4,7 @@ Vireo is a fast, light desktop IDE written in Rust on top of GPUI. It targets Wi
 
 ## Status
 
-Early development, Phase 1: the application window, themes and live theme reload. There is no usable editor yet. Everything beyond that, including the editor, remote files, language servers and extensions, is planned.
+Early development, Phase 2: the headless text buffer (undo history, multi-cursor selections, streaming file loading and atomic saves) on top of the themed application window. Text is not shown in the window yet. Everything beyond that, including the editor, remote files, language servers and extensions, is planned.
 
 ## Requirements
 
