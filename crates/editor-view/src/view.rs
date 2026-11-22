@@ -1,0 +1,818 @@
+//! The editor entity: state, commands, mouse and scroll handling.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use vireo_editor_core::{
+    Buffer, ClipboardText, Editor, Motion, Point as BufferPoint, SaveError, Selections,
+};
+use vireo_ui::gpui::{
+    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, HitboxId,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _, Subscription,
+    Task, Window, div, point, px, size,
+};
+
+use crate::actions::{
+    AddCursorAbove, AddCursorBelow, Backspace, CollapseSelections, Copy, Cut, Delete, DeleteLines,
+    DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Home, KEY_CONTEXT, MoveDown, MoveLeft,
+    MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
+    MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, Redo, SelectAll, SelectDown,
+    SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown, SelectPageUp,
+    SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft, SelectWordRight, Tab,
+    ToggleComment, Undo,
+};
+use crate::element::EditorElement;
+use crate::geometry::{
+    Granularity, clamp_scroll, count_f32, drag_scroll_speed, floor_index, max_scroll_left,
+    max_scroll_top, scroll_for_thumb, thumb,
+};
+use crate::lines::{LineCache, ShapedRow, TextStyle};
+
+const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+const DRAG_TICK: Duration = Duration::from_millis(16);
+/// Thickness of the scrollbar hit area.
+pub(crate) const BAR_THICKNESS: f32 = 10.0;
+/// Gap between the scrollbar thumb and the edge of its hit area.
+pub(crate) const BAR_INSET: f32 = 2.0;
+/// Marks clipboard text that was copied as whole lines.
+const LINE_MODE: &str = "vireo-line-mode";
+const COMMENT_PREFIX: &str = "// ";
+
+/// Changes of an [`EditorView`] that the surrounding UI may want to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorEvent {
+    /// The text changed. A [`EditorEvent::SelectionsChanged`] follows.
+    Changed,
+    /// The cursors or selections moved.
+    SelectionsChanged,
+    /// The text was written to its file.
+    Saved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Axis {
+    Vertical,
+    Horizontal,
+}
+
+/// Geometry of the last painted frame, used to interpret input.
+#[derive(Clone, Copy)]
+pub(crate) struct Layout {
+    pub bounds: Bounds<Pixels>,
+    pub line_height: f32,
+    pub gutter: f32,
+}
+
+impl Layout {
+    pub(crate) fn text_width(&self) -> f32 {
+        (self.bounds.size.width.as_f32() - self.gutter).max(0.0)
+    }
+
+    pub(crate) fn height(&self) -> f32 {
+        self.bounds.size.height.as_f32()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Bar {
+    pub axis: Axis,
+    pub track: Bounds<Pixels>,
+    pub thumb: Bounds<Pixels>,
+}
+
+struct SelectionDrag {
+    granularity: Granularity,
+    anchor: Range<usize>,
+    position: Point<Pixels>,
+}
+
+enum Drag {
+    Selection(SelectionDrag),
+    Thumb { axis: Axis, grab: f32 },
+}
+
+/// A code editor view over an [`Editor`].
+pub struct EditorView {
+    editor: Editor,
+    path: Option<PathBuf>,
+    focus_handle: FocusHandle,
+    pub(crate) lines: LineCache,
+    pub(crate) style: Option<TextStyle>,
+    pub(crate) layout: Option<Layout>,
+    pub(crate) scroll_top: f32,
+    pub(crate) scroll_left: f32,
+    /// Widest line shaped so far; the horizontal scroll extent. It only
+    /// grows until the font changes, since measuring every line of a large
+    /// file on each edit would cost more than the accuracy is worth.
+    pub(crate) max_line_width: f32,
+    pub(crate) reveal_pending: bool,
+    pub(crate) marked: Option<Range<usize>>,
+    pub(crate) cursor_visible: bool,
+    pub(crate) hover_bar: Option<Axis>,
+    pub(crate) dragging_bar: Option<Axis>,
+    drag: Option<Drag>,
+    blink: Task<()>,
+    drag_ticks: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<EditorEvent> for EditorView {}
+
+impl Focusable for EditorView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EditorView {
+    /// Creates a view that edits `editor`.
+    pub fn new(editor: Editor, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        let subscriptions = vec![
+            cx.on_focus(&focus_handle, window, |this, window, cx| {
+                this.restart_blink(window, cx);
+            }),
+            cx.on_blur(&focus_handle, window, |this, _, cx| this.stop_blink(cx)),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.restart_blink(window, cx);
+                } else {
+                    this.stop_blink(cx);
+                }
+            }),
+        ];
+        Self {
+            editor,
+            path: None,
+            focus_handle,
+            lines: LineCache::default(),
+            style: None,
+            layout: None,
+            scroll_top: 0.0,
+            scroll_left: 0.0,
+            max_line_width: 0.0,
+            reveal_pending: false,
+            marked: None,
+            cursor_visible: true,
+            hover_bar: None,
+            dragging_bar: None,
+            drag: None,
+            blink: Task::ready(()),
+            drag_ticks: Task::ready(()),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The edited document.
+    pub fn editor(&self) -> &Editor {
+        &self.editor
+    }
+
+    /// Mutable access to the document for commands the view does not
+    /// bind itself. Marks the view for repaint but emits no events.
+    pub fn editor_mut(&mut self, cx: &mut Context<Self>) -> &mut Editor {
+        self.reveal_pending = true;
+        cx.notify();
+        &mut self.editor
+    }
+
+    /// The file this document is saved to, if it has one.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Sets the file this document is saved to.
+    pub fn set_path(&mut self, path: Option<PathBuf>) {
+        self.path = path;
+    }
+
+    /// Writes the document to its path and emits [`EditorEvent::Saved`].
+    ///
+    /// Returns `None` when no path is set.
+    pub fn save(&mut self, cx: &mut Context<Self>) -> Option<Result<(), SaveError>> {
+        let path = self.path.clone()?;
+        let result = self.editor.save(&path);
+        if result.is_ok() {
+            cx.emit(EditorEvent::Saved);
+            cx.notify();
+        }
+        Some(result)
+    }
+
+    // ---- change tracking ----
+
+    pub(crate) fn apply<R>(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Editor) -> R,
+    ) -> R {
+        self.run(true, window, cx, edit)
+    }
+
+    /// Runs `edit` and reports what it changed. Drags pass `reveal = false`
+    /// so the pointer, not the cursor margin, drives scrolling.
+    fn run<R>(
+        &mut self,
+        reveal: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Editor) -> R,
+    ) -> R {
+        let version = self.editor.buffer().version();
+        let before: Selections = self.editor.selections().clone();
+        let result = edit(&mut self.editor);
+        let changed = self.editor.buffer().version() != version;
+        let moved = *self.editor.selections() != before;
+        if changed || moved {
+            self.marked = None;
+            self.reveal_pending |= reveal;
+            self.restart_blink(window, cx);
+            if changed {
+                window.notify_text_input_changed(&self.focus_handle);
+                cx.emit(EditorEvent::Changed);
+            }
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.emit(EditorEvent::SelectionsChanged);
+            cx.notify();
+        }
+        result
+    }
+
+    // ---- cursor blink ----
+
+    fn restart_blink(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.cursor_visible = true;
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
+        // Replacing the task cancels the previous timer, so every edit or
+        // move restarts the visible phase.
+        self.blink = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BLINK_INTERVAL).await;
+                let toggled = this.update(cx, |this, cx| {
+                    this.cursor_visible = !this.cursor_visible;
+                    cx.notify();
+                });
+                if toggled.is_err() {
+                    break;
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    fn stop_blink(&mut self, cx: &mut Context<Self>) {
+        self.blink = Task::ready(());
+        self.cursor_visible = true;
+        cx.notify();
+    }
+
+    // ---- scrolling ----
+
+    fn scroll_limits(&self) -> Option<(f32, f32)> {
+        let layout = self.layout?;
+        let content = self.max_line_width + self.style.as_ref()?.digit_width;
+        Some((
+            max_scroll_top(self.editor.buffer().line_count(), layout.line_height),
+            max_scroll_left(content, layout.text_width()),
+        ))
+    }
+
+    /// Scrolls to the given offsets, clamped; returns whether anything moved.
+    pub(crate) fn set_scroll(&mut self, top: f32, left: f32) -> bool {
+        let Some((max_top, max_left)) = self.scroll_limits() else {
+            return false;
+        };
+        let top = clamp_scroll(top, max_top);
+        let left = clamp_scroll(left, max_left);
+        let moved = (top - self.scroll_top).abs() > 0.01 || (left - self.scroll_left).abs() > 0.01;
+        self.scroll_top = top;
+        self.scroll_left = left;
+        moved
+    }
+
+    pub(crate) fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let Some(layout) = self.layout else { return };
+        let mut delta = event.delta.pixel_delta(px(layout.line_height));
+        if matches!(event.delta, ScrollDelta::Pixels(_)) {
+            // Touchpads rarely scroll along one axis exactly; locking to the
+            // dominant axis stops text from drifting sideways.
+            if delta.y.abs() >= delta.x.abs() {
+                delta.x = px(0.0);
+            } else {
+                delta.y = px(0.0);
+            }
+        }
+        if event.modifiers.shift && delta.x == px(0.0) {
+            delta = point(delta.y, px(0.0));
+        }
+        if self.set_scroll(
+            self.scroll_top - delta.y.as_f32(),
+            self.scroll_left - delta.x.as_f32(),
+        ) {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn bar(&self, axis: Axis) -> Option<Bar> {
+        let layout = self.layout?;
+        let (max_top, max_left) = self.scroll_limits()?;
+        let origin = layout.bounds.origin;
+        let width = layout.bounds.size.width.as_f32();
+        let inset = BAR_INSET;
+        let (track, thumb_bounds) = match axis {
+            Axis::Vertical => {
+                let height = layout.height();
+                let (start, length) = thumb(self.scroll_top, max_top, height, height)?;
+                let x = origin.x + px(width - BAR_THICKNESS);
+                (
+                    Bounds::new(point(x, origin.y), size(px(BAR_THICKNESS), px(height))),
+                    Bounds::new(
+                        point(x + px(inset), origin.y + px(start)),
+                        size(px(BAR_THICKNESS - 2.0 * inset), px(length)),
+                    ),
+                )
+            }
+            Axis::Horizontal => {
+                let text_width = layout.text_width();
+                let (start, length) = thumb(self.scroll_left, max_left, text_width, text_width)?;
+                let x = origin.x + px(layout.gutter);
+                let y = origin.y + px(layout.height() - BAR_THICKNESS);
+                (
+                    Bounds::new(point(x, y), size(px(text_width), px(BAR_THICKNESS))),
+                    Bounds::new(
+                        point(x + px(start), y + px(inset)),
+                        size(px(length), px(BAR_THICKNESS - 2.0 * inset)),
+                    ),
+                )
+            }
+        };
+        Some(Bar {
+            axis,
+            track,
+            thumb: thumb_bounds,
+        })
+    }
+
+    fn bar_at(&self, position: Point<Pixels>) -> Option<Bar> {
+        [Axis::Vertical, Axis::Horizontal]
+            .into_iter()
+            .filter_map(|axis| self.bar(axis))
+            .find(|bar| bar.track.contains(&position))
+    }
+
+    fn drag_thumb(
+        &mut self,
+        axis: Axis,
+        grab: f32,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bar) = self.bar(axis) else { return };
+        let Some((max_top, max_left)) = self.scroll_limits() else {
+            return;
+        };
+        let (cursor, track_start, track_length, thumb_length, max) = match axis {
+            Axis::Vertical => (
+                position.y,
+                bar.track.top(),
+                bar.track.size.height,
+                bar.thumb.size.height,
+                max_top,
+            ),
+            Axis::Horizontal => (
+                position.x,
+                bar.track.left(),
+                bar.track.size.width,
+                bar.thumb.size.width,
+                max_left,
+            ),
+        };
+        let scroll = scroll_for_thumb(
+            (cursor - track_start).as_f32() - grab,
+            thumb_length.as_f32(),
+            track_length.as_f32(),
+            max,
+        );
+        let moved = match axis {
+            Axis::Vertical => self.set_scroll(scroll, self.scroll_left),
+            Axis::Horizontal => self.set_scroll(self.scroll_top, scroll),
+        };
+        if moved {
+            cx.notify();
+        }
+    }
+
+    // ---- hit testing ----
+
+    pub(crate) fn shaped_row(&mut self, row: usize, window: &Window) -> Option<Rc<ShapedRow>> {
+        let style = self.style.as_ref()?;
+        let buffer = self.editor.buffer();
+        let marked = marked_columns(buffer, self.marked.as_ref(), row);
+        Some(self.lines.row(buffer, row, style, marked, window))
+    }
+
+    pub(crate) fn offset_for_position(
+        &mut self,
+        position: Point<Pixels>,
+        window: &Window,
+    ) -> Option<usize> {
+        let layout = self.layout?;
+        let y = (position.y - layout.bounds.top())
+            .as_f32()
+            .clamp(0.0, (layout.height() - 1.0).max(0.0));
+        let last_row = self.editor.buffer().line_count().saturating_sub(1);
+        let row = floor_index((y + self.scroll_top) / layout.line_height).min(last_row);
+        let x = (position.x - layout.bounds.left()).as_f32() - layout.gutter + self.scroll_left;
+        let shaped = self.shaped_row(row, window)?;
+        let column = shaped.column_for_x(px(x.max(0.0)));
+        Some(
+            self.editor
+                .buffer()
+                .point_to_offset(BufferPoint { row, column }),
+        )
+    }
+
+    /// Top-left corner in window coordinates of the character at `offset`.
+    pub(crate) fn position_of(&mut self, offset: usize, window: &Window) -> Option<Point<Pixels>> {
+        let layout = self.layout?;
+        let at = self.editor.buffer().offset_to_point(offset);
+        let shaped = self.shaped_row(at.row, window)?;
+        let x = layout.bounds.left() + px(layout.gutter) + shaped.x_for_column(at.column)
+            - px(self.scroll_left);
+        let y = layout.bounds.top() + px(count_f32(at.row) * layout.line_height - self.scroll_top);
+        Some(point(x, y))
+    }
+
+    // ---- mouse ----
+
+    pub(crate) fn mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        hitbox: HitboxId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        let Some(layout) = self.layout else { return };
+
+        if let Some(bar) = self.bar_at(event.position) {
+            let (cursor, thumb_start, thumb_length) = match bar.axis {
+                Axis::Vertical => (event.position.y, bar.thumb.top(), bar.thumb.size.height),
+                Axis::Horizontal => (event.position.x, bar.thumb.left(), bar.thumb.size.width),
+            };
+            let grab = if bar.thumb.contains(&event.position) {
+                (cursor - thumb_start).as_f32()
+            } else {
+                thumb_length.as_f32() / 2.0
+            };
+            self.drag = Some(Drag::Thumb {
+                axis: bar.axis,
+                grab,
+            });
+            self.dragging_bar = Some(bar.axis);
+            window.capture_pointer(hitbox);
+            self.drag_thumb(bar.axis, grab, event.position, cx);
+            return;
+        }
+
+        let in_gutter = (event.position.x - layout.bounds.left()).as_f32() < layout.gutter;
+        let granularity = if in_gutter {
+            Granularity::Line
+        } else {
+            Granularity::from_click_count(event.click_count)
+        };
+        let Some(offset) = self.offset_for_position(event.position, window) else {
+            return;
+        };
+        let row = self.editor.buffer().offset_to_point(offset).row;
+
+        match granularity {
+            Granularity::Character if event.modifiers.alt => {
+                self.apply(window, cx, |editor| editor.add_cursor(offset));
+                return;
+            }
+            Granularity::Character => {
+                let extend = event.modifiers.shift;
+                self.apply(window, cx, |editor| editor.set_cursor(offset, extend));
+            }
+            Granularity::Word => self.apply(window, cx, |editor| editor.select_word_at(offset)),
+            Granularity::Line => self.apply(window, cx, |editor| editor.select_line(row)),
+        }
+        let anchor = self.editor.selections().newest().range();
+        self.drag = Some(Drag::Selection(SelectionDrag {
+            granularity,
+            anchor,
+            position: event.position,
+        }));
+        window.capture_pointer(hitbox);
+        self.drag_ticks = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DRAG_TICK).await;
+                let keep_going = this
+                    .update_in(cx, |this, window, cx| this.drag_tick(window, cx))
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+    }
+
+    pub(crate) fn mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.drag.is_some() && event.pressed_button != Some(MouseButton::Left) {
+            self.end_drag(cx);
+        }
+        match &mut self.drag {
+            Some(Drag::Selection(drag)) => {
+                drag.position = event.position;
+                self.drag_selection(window, cx);
+            }
+            Some(Drag::Thumb { axis, grab }) => {
+                let (axis, grab) = (*axis, *grab);
+                self.drag_thumb(axis, grab, event.position, cx);
+            }
+            None => {
+                let hover = self.bar_at(event.position).map(|bar| bar.axis);
+                if hover != self.hover_bar {
+                    self.hover_bar = hover;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            self.drag_ticks = Task::ready(());
+            self.dragging_bar = None;
+            cx.notify();
+        }
+    }
+
+    fn drag_selection(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(Drag::Selection(drag)) = &self.drag else {
+            return;
+        };
+        let (granularity, anchor, position) =
+            (drag.granularity, drag.anchor.clone(), drag.position);
+        let Some(offset) = self.offset_for_position(position, window) else {
+            return;
+        };
+        let row = self.editor.buffer().offset_to_point(offset).row;
+        self.run(false, window, cx, |editor| match granularity {
+            Granularity::Character => editor.set_cursor(offset, true),
+            Granularity::Word | Granularity::Line => {
+                // The editor already knows word and line boundaries; select
+                // the unit under the pointer and join it with the first one.
+                if granularity == Granularity::Word {
+                    editor.select_word_at(offset);
+                } else {
+                    editor.select_line(row);
+                }
+                let unit = editor.selections().newest().range();
+                let (fixed, moving) = if unit.start < anchor.start {
+                    (anchor.end, unit.start)
+                } else {
+                    (anchor.start, unit.end.max(anchor.end))
+                };
+                editor.set_cursor(fixed, false);
+                editor.set_cursor(moving, true);
+            }
+        });
+    }
+
+    /// Scrolls while the pointer is held beyond an edge, even if it stops
+    /// moving. Returns whether the drag is still active.
+    fn drag_tick(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(Drag::Selection(drag)) = &self.drag else {
+            return false;
+        };
+        let position = drag.position;
+        let Some(layout) = self.layout else {
+            return false;
+        };
+        let beyond = |value: Pixels, low: Pixels, high: Pixels| {
+            if value < low {
+                (value - low).as_f32()
+            } else if value > high {
+                (value - high).as_f32()
+            } else {
+                0.0
+            }
+        };
+        let text_left = layout.bounds.left() + px(layout.gutter);
+        let dy = beyond(position.y, layout.bounds.top(), layout.bounds.bottom());
+        let dx = beyond(position.x, text_left, layout.bounds.right());
+        let step = |distance: f32| {
+            if distance == 0.0 {
+                0.0
+            } else {
+                drag_scroll_speed(distance, layout.line_height)
+            }
+        };
+        if self.set_scroll(self.scroll_top + step(dy), self.scroll_left + step(dx)) {
+            self.drag_selection(window, cx);
+            cx.notify();
+        }
+        true
+    }
+
+    // ---- commands ----
+
+    fn page(&mut self, down: bool, extend: bool, window: &Window, cx: &mut Context<Self>) {
+        let (rows, line_height) = self.layout.map_or((30, 20.0), |layout| {
+            (
+                floor_index(layout.height() / layout.line_height)
+                    .saturating_sub(1)
+                    .max(1),
+                layout.line_height,
+            )
+        });
+        let motion = if down { Motion::Down } else { Motion::Up };
+        let distance = count_f32(rows) * line_height;
+        let top = if down {
+            self.scroll_top + distance
+        } else {
+            self.scroll_top - distance
+        };
+        self.set_scroll(top, self.scroll_left);
+        self.apply(window, cx, |editor| {
+            for _ in 0..rows {
+                editor.move_cursors(motion, extend);
+            }
+        });
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        write_clipboard(self.editor.copy(), cx);
+    }
+
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        let clipboard = self.apply(window, cx, Editor::cut);
+        write_clipboard(clipboard, cx);
+    }
+
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let Some(text) = item.text() else { return };
+        let clipboard = ClipboardText {
+            line_mode: item
+                .metadata()
+                .is_some_and(|metadata| metadata == LINE_MODE),
+            text,
+        };
+        self.apply(window, cx, |editor| editor.paste(&clipboard));
+    }
+
+    // ---- text input (see input.rs) ----
+
+    pub(crate) fn replace_selection_or_marked(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        match range.or_else(|| self.marked.clone()) {
+            Some(range) => {
+                let end = range.start + text.len();
+                self.apply(window, cx, |editor| {
+                    editor.replace_range(range, text);
+                    editor.set_cursor(end, false);
+                });
+            }
+            None => self.apply(window, cx, |editor| editor.insert(text)),
+        }
+    }
+}
+
+fn write_clipboard(clipboard: ClipboardText, cx: &mut App) {
+    if clipboard.text.is_empty() {
+        return;
+    }
+    let item = if clipboard.line_mode {
+        ClipboardItem::new_string_with_metadata(clipboard.text, LINE_MODE.to_owned())
+    } else {
+        ClipboardItem::new_string(clipboard.text)
+    };
+    cx.write_to_clipboard(item);
+}
+
+/// The part of the composing range that lies on `row`, in byte columns.
+pub(crate) fn marked_columns(
+    buffer: &Buffer,
+    marked: Option<&Range<usize>>,
+    row: usize,
+) -> Option<Range<usize>> {
+    let marked = marked?;
+    let start = buffer.offset_to_point(marked.start);
+    let end = buffer.offset_to_point(marked.end);
+    if row < start.row || row > end.row {
+        return None;
+    }
+    let from = if row == start.row { start.column } else { 0 };
+    let to = if row == end.row {
+        end.column
+    } else {
+        buffer.line_len(row)
+    };
+    Some(from..to)
+}
+
+/// Registers handlers that edit through a closure over the [`Editor`].
+macro_rules! edit_actions {
+    ($root:expr, $cx:expr, { $($action:ident => |$editor:ident| $body:expr,)* }) => {{
+        let root = $root;
+        $(
+            let root = root.on_action($cx.listener(|this, _: &$action, window, cx| {
+                this.apply(window, cx, |$editor| {
+                    $body;
+                });
+            }));
+        )*
+        root
+    }};
+}
+
+impl Render for EditorView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div()
+            .size_full()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle);
+        let root = edit_actions!(root, cx, {
+            MoveLeft => |e| e.move_cursors(Motion::Left, false),
+            MoveRight => |e| e.move_cursors(Motion::Right, false),
+            MoveUp => |e| e.move_cursors(Motion::Up, false),
+            MoveDown => |e| e.move_cursors(Motion::Down, false),
+            SelectLeft => |e| e.move_cursors(Motion::Left, true),
+            SelectRight => |e| e.move_cursors(Motion::Right, true),
+            SelectUp => |e| e.move_cursors(Motion::Up, true),
+            SelectDown => |e| e.move_cursors(Motion::Down, true),
+            MoveWordLeft => |e| e.move_cursors(Motion::WordLeft, false),
+            MoveWordRight => |e| e.move_cursors(Motion::WordRight, false),
+            SelectWordLeft => |e| e.move_cursors(Motion::WordLeft, true),
+            SelectWordRight => |e| e.move_cursors(Motion::WordRight, true),
+            Home => |e| e.move_cursors(Motion::SmartHome, false),
+            End => |e| e.move_cursors(Motion::LineEnd, false),
+            SelectHome => |e| e.move_cursors(Motion::SmartHome, true),
+            SelectEnd => |e| e.move_cursors(Motion::LineEnd, true),
+            MoveToStart => |e| e.move_cursors(Motion::DocumentStart, false),
+            MoveToEnd => |e| e.move_cursors(Motion::DocumentEnd, false),
+            SelectToStart => |e| e.move_cursors(Motion::DocumentStart, true),
+            SelectToEnd => |e| e.move_cursors(Motion::DocumentEnd, true),
+            Backspace => |e| e.backspace(),
+            Delete => |e| e.delete(),
+            DeleteWordLeft => |e| e.delete_word_left(),
+            DeleteWordRight => |e| e.delete_word_right(),
+            Newline => |e| e.newline(),
+            Tab => |e| e.tab(),
+            Outdent => |e| e.outdent(),
+            SelectAll => |e| e.select_all(),
+            Undo => |e| e.undo(),
+            Redo => |e| e.redo(),
+            SelectNextOccurrence => |e| e.select_next_occurrence(),
+            AddCursorAbove => |e| e.add_cursor_above(),
+            AddCursorBelow => |e| e.add_cursor_below(),
+            MoveLinesUp => |e| e.move_lines_up(),
+            MoveLinesDown => |e| e.move_lines_down(),
+            DuplicateLines => |e| e.duplicate_lines(),
+            DeleteLines => |e| e.delete_lines(),
+            ToggleComment => |e| e.toggle_line_comment(COMMENT_PREFIX),
+            CollapseSelections => |e| {
+                let head = e.selections().newest().head;
+                e.set_cursor(head, false);
+            },
+        });
+        root.on_action(
+            cx.listener(|this, _: &PageUp, window, cx| this.page(false, false, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &PageDown, window, cx| this.page(true, false, window, cx)))
+        .on_action(
+            cx.listener(|this, _: &SelectPageUp, window, cx| this.page(false, true, window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &SelectPageDown, window, cx| this.page(true, true, window, cx)),
+        )
+        .on_action(cx.listener(Self::copy))
+        .on_action(cx.listener(Self::cut))
+        .on_action(cx.listener(Self::paste))
+        .child(EditorElement::new(cx.entity()))
+    }
+}

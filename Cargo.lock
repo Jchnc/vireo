@@ -7108,6 +7108,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-editor-view"
+version = "0.0.0"
+dependencies = [
+ "tracing",
+ "unicode-width",
+ "vireo-editor-core",
+ "vireo-ui",
+]
+
+[[package]]
 name = "vireo-platform"
 version = "0.0.0"
 

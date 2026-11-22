@@ -1,0 +1,509 @@
+//! Custom element that lays out and paints visible lines directly.
+
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use vireo_editor_core::Point as BufferPoint;
+use vireo_ui::gpui::{
+    App, Bounds, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId,
+    ElementInputHandler, Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
+    InspectorElementId, IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextAlign, Window, fill, point,
+    px, relative, size,
+};
+use vireo_ui::{ActiveVireoTheme as _, color};
+
+use crate::geometry::{GUTTER_PADDING_RIGHT, count_f32, gutter_width, reveal, visible_rows};
+use crate::lines::{ShapedRow, TextStyle};
+use crate::view::{Axis, EditorView, Layout};
+
+const CURSOR_WIDTH: f32 = 2.0;
+const SELECTION_RADIUS: f32 = 2.0;
+const BAR_RADIUS: f32 = 3.0;
+/// Lines kept between the cursor and the viewport edge after autoscroll.
+const REVEAL_MARGIN_LINES: f32 = 3.0;
+/// Columns kept between the cursor and the side edges after autoscroll.
+const REVEAL_MARGIN_COLUMNS: f32 = 3.0;
+const IDLE_BAR_OPACITY: f32 = 0.55;
+const UNFOCUSED_SELECTION_OPACITY: f32 = 0.5;
+
+pub(crate) struct EditorElement {
+    view: Entity<EditorView>,
+}
+
+impl EditorElement {
+    pub(crate) fn new(view: Entity<EditorView>) -> Self {
+        Self { view }
+    }
+}
+
+impl IntoElement for EditorElement {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+/// Everything computed in prepaint that paint draws.
+pub(crate) struct Frame {
+    hitbox: Hitbox,
+    text_hitbox: Hitbox,
+    text_cursor: CursorStyle,
+    bounds: Bounds<Pixels>,
+    text_bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    background: Hsla,
+    active_line: Hsla,
+    selection: Hsla,
+    cursor: Hsla,
+    active_rows: Vec<Bounds<Pixels>>,
+    selections: Vec<Bounds<Pixels>>,
+    cursors: Vec<Bounds<Pixels>>,
+    lines: Vec<(Point<Pixels>, Rc<ShapedRow>)>,
+    numbers: Vec<(Point<Pixels>, ShapedLine)>,
+    bars: Vec<(Bounds<Pixels>, Hsla)>,
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Frame;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.0).into();
+        style.size.height = relative(1.0).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.view
+            .update(cx, |view, cx| view.prepare(bounds, window, cx))
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        frame: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus_handle = self.view.read(cx).focus_handle(cx);
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(frame.bounds, self.view.clone()),
+            cx,
+        );
+        self.register_mouse_handlers(frame, window);
+        window.set_cursor_style(frame.text_cursor, &frame.text_hitbox);
+
+        window.paint_quad(fill(frame.bounds, frame.background));
+        for row in &frame.active_rows {
+            window.paint_quad(fill(*row, frame.active_line));
+        }
+
+        let line_height = frame.line_height;
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: frame.text_bounds,
+            }),
+            |window| {
+                for selection in &frame.selections {
+                    window.paint_quad(
+                        fill(*selection, frame.selection).corner_radii(px(SELECTION_RADIUS)),
+                    );
+                }
+                for (origin, row) in &frame.lines {
+                    paint_line(&row.line, *origin, line_height, window, cx);
+                }
+                for cursor in &frame.cursors {
+                    window.paint_quad(fill(*cursor, frame.cursor));
+                }
+            },
+        );
+        for (origin, number) in &frame.numbers {
+            paint_line(number, *origin, line_height, window, cx);
+        }
+        for (thumb, color) in &frame.bars {
+            window.paint_quad(fill(*thumb, *color).corner_radii(px(BAR_RADIUS)));
+        }
+    }
+}
+
+fn paint_line(
+    line: &ShapedLine,
+    origin: Point<Pixels>,
+    line_height: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if line.len() == 0 {
+        return;
+    }
+    if let Err(error) = line.paint(origin, line_height, TextAlign::Left, None, window, cx) {
+        tracing::warn!(%error, "failed to paint a text line");
+    }
+}
+
+impl EditorElement {
+    fn register_mouse_handlers(&self, frame: &Frame, window: &mut Window) {
+        let view = self.view.clone();
+        let hitbox = frame.hitbox.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                view.update(cx, |view, cx| view.mouse_down(event, hitbox.id, window, cx));
+            }
+        });
+
+        let view = self.view.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                view.update(cx, |view, cx| view.mouse_move(event, window, cx));
+            }
+        });
+
+        let view = self.view.clone();
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                view.update(cx, EditorView::end_drag);
+            }
+        });
+
+        let view = self.view.clone();
+        let hitbox = frame.hitbox.clone();
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                view.update(cx, |view, cx| view.scroll_wheel(event, cx));
+            }
+        });
+    }
+}
+
+/// Frame-relative positions of rows.
+struct Grid {
+    bounds: Bounds<Pixels>,
+    origin_x: Pixels,
+    line_height: f32,
+    scroll_top: f32,
+    newline_width: Pixels,
+}
+
+impl Grid {
+    fn row_top(&self, row: usize) -> Pixels {
+        self.bounds.top() + px(count_f32(row) * self.line_height - self.scroll_top)
+    }
+
+    /// Full-width band behind a row.
+    fn band(&self, row: usize) -> Bounds<Pixels> {
+        Bounds::new(
+            point(self.bounds.left(), self.row_top(row)),
+            size(self.bounds.size.width, px(self.line_height)),
+        )
+    }
+
+    /// Box of one row between two horizontal text positions.
+    fn line_box(&self, row: usize, from: Pixels, to: Pixels) -> Bounds<Pixels> {
+        Bounds::new(
+            point(self.origin_x + from, self.row_top(row)),
+            size(to - from, px(self.line_height)),
+        )
+    }
+}
+
+#[derive(Default)]
+struct Decorations {
+    active_rows: Vec<Bounds<Pixels>>,
+    selections: Vec<Bounds<Pixels>>,
+    cursors: Vec<Bounds<Pixels>>,
+    /// Rows holding a cursor head, ascending.
+    cursor_rows: Vec<usize>,
+}
+
+impl EditorView {
+    /// Lays out the visible part of the document for one frame.
+    fn prepare(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Frame {
+        let theme = Arc::clone(cx.vireo_theme());
+        let colors = &theme.colors;
+        let style = TextStyle::resolve(self.editor().settings().tab_width, window, cx);
+        if self
+            .lines
+            .validate(self.editor().buffer().version(), &style)
+        {
+            self.max_line_width = 0.0;
+        }
+        self.style = Some(style.clone());
+
+        let line_count = self.editor().buffer().line_count();
+        let line_height = style.line_height.as_f32();
+        let gutter = gutter_width(line_count, style.digit_width);
+        let layout = Layout {
+            bounds,
+            line_height,
+            gutter,
+        };
+        self.layout = Some(layout);
+
+        if self.reveal_pending {
+            self.reveal_pending = false;
+            self.reveal_newest_cursor(window);
+        }
+        self.set_scroll(self.scroll_top, self.scroll_left);
+
+        let rows = visible_rows(self.scroll_top, layout.height(), line_height, line_count);
+        let mut shaped = Vec::with_capacity(rows.len());
+        for row in rows.clone() {
+            if let Some(shaped_row) = self.shaped_row(row, window) {
+                self.max_line_width = self.max_line_width.max(shaped_row.line.width().as_f32());
+                shaped.push(shaped_row);
+            }
+        }
+        // Width measured just now can only widen the scroll range, but a
+        // stale offset from before a font change must still be pulled in.
+        self.set_scroll(self.scroll_top, self.scroll_left);
+
+        let focused = self.focus_handle(cx).is_focused(window) && window.is_window_active();
+        let to_hsla = |value| Hsla::from(color(value));
+
+        let text_left = bounds.left() + px(gutter);
+        let text_bounds =
+            Bounds::from_corners(point(text_left, bounds.top()), bounds.bottom_right());
+        let grid = Grid {
+            bounds,
+            origin_x: text_left - px(self.scroll_left),
+            line_height,
+            scroll_top: self.scroll_top,
+            newline_width: px(style.digit_width / 2.0),
+        };
+        let decorations = self.decorations(&rows, &shaped, &grid, focused && self.cursor_visible);
+
+        let selection_color = to_hsla(colors.selection);
+        let numbers = line_numbers(
+            &rows,
+            &decorations.cursor_rows,
+            [
+                to_hsla(colors.editor_line_number),
+                to_hsla(colors.editor_active_line_number),
+            ],
+            &style,
+            &grid,
+            gutter,
+            window,
+        );
+        let bars = self.thumbs(to_hsla(colors.scrollbar_thumb));
+
+        Frame {
+            hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            text_hitbox: window.insert_hitbox(text_bounds, HitboxBehavior::Normal),
+            text_cursor: if self.hover_bar.is_some() {
+                CursorStyle::Arrow
+            } else {
+                CursorStyle::IBeam
+            },
+            bounds,
+            text_bounds,
+            line_height: px(line_height),
+            background: to_hsla(colors.editor_background),
+            active_line: to_hsla(colors.editor_active_line_background),
+            selection: if focused {
+                selection_color
+            } else {
+                selection_color.opacity(UNFOCUSED_SELECTION_OPACITY)
+            },
+            cursor: to_hsla(colors.cursor),
+            active_rows: decorations.active_rows,
+            selections: decorations.selections,
+            cursors: decorations.cursors,
+            lines: rows
+                .zip(shaped)
+                .map(|(row, shaped_row)| (point(grid.origin_x, grid.row_top(row)), shaped_row))
+                .collect(),
+            numbers,
+            bars,
+        }
+    }
+
+    fn thumbs(&self, color: Hsla) -> Vec<(Bounds<Pixels>, Hsla)> {
+        [Axis::Vertical, Axis::Horizontal]
+            .into_iter()
+            .filter_map(|axis| {
+                let bar = self.bar(axis)?;
+                let active = self.hover_bar == Some(axis) || self.dragging_bar == Some(axis);
+                let opacity = if active { 1.0 } else { IDLE_BAR_OPACITY };
+                Some((bar.thumb, color.opacity(opacity)))
+            })
+            .collect()
+    }
+
+    /// Active line bands, selection rectangles and cursors of the visible rows.
+    fn decorations(
+        &self,
+        rows: &Range<usize>,
+        shaped: &[Rc<ShapedRow>],
+        grid: &Grid,
+        show_cursors: bool,
+    ) -> Decorations {
+        let mut out = Decorations::default();
+        if rows.is_empty() {
+            return out;
+        }
+        let buffer = self.editor().buffer();
+        let (first, last) = (rows.start, rows.end - 1);
+        let first_offset = buffer.point_to_offset(BufferPoint {
+            row: first,
+            column: 0,
+        });
+        let last_offset = buffer.point_to_offset(BufferPoint {
+            row: last,
+            column: usize::MAX,
+        });
+        // Selections are sorted and disjoint, so the visible ones form a
+        // contiguous run; this keeps thousands of off-screen cursors free.
+        let all = self.editor().selections().iter().as_slice();
+        let start = all.partition_point(|selection| selection.range().end < first_offset);
+        for selection in all[start..]
+            .iter()
+            .take_while(|selection| selection.range().start <= last_offset)
+        {
+            let range = selection.range();
+            let from = buffer.offset_to_point(range.start);
+            let to = buffer.offset_to_point(range.end);
+            let head = buffer.offset_to_point(selection.head);
+
+            if (first..=last).contains(&head.row) {
+                if out.cursor_rows.last() != Some(&head.row) {
+                    out.cursor_rows.push(head.row);
+                    if selection.is_empty() {
+                        out.active_rows.push(grid.band(head.row));
+                    }
+                }
+                if show_cursors {
+                    let x = shaped[head.row - first].x_for_column(head.column);
+                    out.cursors
+                        .push(grid.line_box(head.row, x, x + px(CURSOR_WIDTH)));
+                }
+            }
+
+            if selection.is_empty() {
+                continue;
+            }
+            for row in from.row.max(first)..=to.row.min(last) {
+                let from_column = if row == from.row { from.column } else { 0 };
+                let to_column = if row == to.row {
+                    to.column
+                } else {
+                    buffer.line_len(row)
+                };
+                let shaped_row = &shaped[row - first];
+                let left = shaped_row.x_for_column(from_column);
+                let mut right = shaped_row.x_for_column(to_column);
+                if row < to.row {
+                    right += grid.newline_width;
+                }
+                out.selections.push(grid.line_box(row, left, right));
+            }
+        }
+        out
+    }
+
+    /// Scrolls the newest cursor into view with a margin around it.
+    fn reveal_newest_cursor(&mut self, window: &Window) {
+        let Some(layout) = self.layout else { return };
+        let Some(digit_width) = self.style.as_ref().map(|style| style.digit_width) else {
+            return;
+        };
+        let head = self.editor().selections().newest().head;
+        let at = self.editor().buffer().offset_to_point(head);
+
+        let top = count_f32(at.row) * layout.line_height;
+        let new_top = reveal(
+            self.scroll_top,
+            layout.height(),
+            top,
+            top + layout.line_height,
+            REVEAL_MARGIN_LINES * layout.line_height,
+        );
+        let Some(shaped) = self.shaped_row(at.row, window) else {
+            return;
+        };
+        self.max_line_width = self.max_line_width.max(shaped.line.width().as_f32());
+        let x = shaped.x_for_column(at.column).as_f32();
+        let new_left = reveal(
+            self.scroll_left,
+            layout.text_width(),
+            x,
+            x + CURSOR_WIDTH,
+            REVEAL_MARGIN_COLUMNS * digit_width,
+        );
+        self.set_scroll(new_top, new_left);
+    }
+}
+
+/// Right-aligned numbers of `rows`; rows in `cursor_rows` use the second color.
+fn line_numbers(
+    rows: &Range<usize>,
+    cursor_rows: &[usize],
+    [inactive, active]: [Hsla; 2],
+    style: &TextStyle,
+    grid: &Grid,
+    gutter: f32,
+    window: &Window,
+) -> Vec<(Point<Pixels>, ShapedLine)> {
+    let right = grid.bounds.left() + px(gutter - GUTTER_PADDING_RIGHT);
+    rows.clone()
+        .map(|row| {
+            let color = if cursor_rows.binary_search(&row).is_ok() {
+                active
+            } else {
+                inactive
+            };
+            let line = shape_number(row + 1, color, style, window);
+            (point(right - line.width(), grid.row_top(row)), line)
+        })
+        .collect()
+}
+
+fn shape_number(number: usize, color: Hsla, style: &TextStyle, window: &Window) -> ShapedLine {
+    let text = SharedString::from(number.to_string());
+    let run = vireo_ui::gpui::TextRun {
+        len: text.len(),
+        font: style.font.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, style.size, &[run], None)
+}

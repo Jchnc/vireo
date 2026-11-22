@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 vireo-editor-core = { path = "crates/editor-core" }
+vireo-editor-view = { path = "crates/editor-view" }
 vireo-platform = { path = "crates/platform" }
 vireo-theme = { path = "crates/theme" }
 vireo-ui = { path = "crates/ui" }

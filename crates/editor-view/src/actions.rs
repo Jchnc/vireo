@@ -1,0 +1,178 @@
+//! Editor actions and their default key bindings.
+
+use vireo_ui::gpui;
+use vireo_ui::gpui::{App, KeyBinding};
+
+/// `ctrl-` on Windows and Linux, `cmd-` on macOS. `KeyBinding::new` cannot
+/// resolve the `secondary-` alias on its own.
+macro_rules! secondary {
+    ($keys:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $keys)
+        } else {
+            concat!("ctrl-", $keys)
+        }
+    };
+}
+
+pub(crate) const KEY_CONTEXT: &str = "Editor";
+
+vireo_ui::gpui::actions!(
+    editor,
+    [
+        MoveLeft,
+        MoveRight,
+        MoveUp,
+        MoveDown,
+        SelectLeft,
+        SelectRight,
+        SelectUp,
+        SelectDown,
+        MoveWordLeft,
+        MoveWordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        Home,
+        End,
+        SelectHome,
+        SelectEnd,
+        MoveToStart,
+        MoveToEnd,
+        SelectToStart,
+        SelectToEnd,
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
+        Backspace,
+        Delete,
+        DeleteWordLeft,
+        DeleteWordRight,
+        Newline,
+        Tab,
+        Outdent,
+        SelectAll,
+        Copy,
+        Cut,
+        Paste,
+        Undo,
+        Redo,
+        SelectNextOccurrence,
+        AddCursorAbove,
+        AddCursorBelow,
+        MoveLinesUp,
+        MoveLinesDown,
+        DuplicateLines,
+        DeleteLines,
+        ToggleComment,
+        CollapseSelections,
+    ]
+);
+
+/// Registers the editor key bindings. Call once at startup, after the
+/// interface layer is initialized.
+pub fn init(cx: &mut App) {
+    cx.bind_keys(bindings());
+}
+
+fn bindings() -> Vec<KeyBinding> {
+    let context = Some(KEY_CONTEXT);
+    let mut bindings = vec![
+        KeyBinding::new("left", MoveLeft, context),
+        KeyBinding::new("right", MoveRight, context),
+        KeyBinding::new("up", MoveUp, context),
+        KeyBinding::new("down", MoveDown, context),
+        KeyBinding::new("shift-left", SelectLeft, context),
+        KeyBinding::new("shift-right", SelectRight, context),
+        KeyBinding::new("shift-up", SelectUp, context),
+        KeyBinding::new("shift-down", SelectDown, context),
+        KeyBinding::new("home", Home, context),
+        KeyBinding::new("end", End, context),
+        KeyBinding::new("shift-home", SelectHome, context),
+        KeyBinding::new("shift-end", SelectEnd, context),
+        KeyBinding::new(secondary!("home"), MoveToStart, context),
+        KeyBinding::new(secondary!("end"), MoveToEnd, context),
+        KeyBinding::new(secondary!("shift-home"), SelectToStart, context),
+        KeyBinding::new(secondary!("shift-end"), SelectToEnd, context),
+        KeyBinding::new("pageup", PageUp, context),
+        KeyBinding::new("pagedown", PageDown, context),
+        KeyBinding::new("shift-pageup", SelectPageUp, context),
+        KeyBinding::new("shift-pagedown", SelectPageDown, context),
+        KeyBinding::new("backspace", Backspace, context),
+        KeyBinding::new("shift-backspace", Backspace, context),
+        KeyBinding::new("delete", Delete, context),
+        KeyBinding::new("enter", Newline, context),
+        KeyBinding::new("shift-enter", Newline, context),
+        KeyBinding::new("tab", Tab, context),
+        KeyBinding::new("shift-tab", Outdent, context),
+        KeyBinding::new(secondary!("a"), SelectAll, context),
+        KeyBinding::new(secondary!("c"), Copy, context),
+        KeyBinding::new(secondary!("x"), Cut, context),
+        KeyBinding::new(secondary!("v"), Paste, context),
+        KeyBinding::new(secondary!("z"), Undo, context),
+        KeyBinding::new(secondary!("shift-z"), Redo, context),
+        KeyBinding::new(secondary!("y"), Redo, context),
+        KeyBinding::new(secondary!("d"), SelectNextOccurrence, context),
+        KeyBinding::new(secondary!("alt-up"), AddCursorAbove, context),
+        KeyBinding::new(secondary!("alt-down"), AddCursorBelow, context),
+        KeyBinding::new("alt-up", MoveLinesUp, context),
+        KeyBinding::new("alt-down", MoveLinesDown, context),
+        KeyBinding::new(secondary!("shift-d"), DuplicateLines, context),
+        KeyBinding::new(secondary!("shift-k"), DeleteLines, context),
+        KeyBinding::new(secondary!("/"), ToggleComment, context),
+        KeyBinding::new("escape", CollapseSelections, context),
+    ];
+    bindings.extend(word_bindings(context));
+    #[cfg(target_os = "macos")]
+    bindings.extend(macos_line_bindings(context));
+    bindings
+}
+
+// Kept separate because the keystroke strings must be 'static literals.
+fn word_bindings(context: Option<&str>) -> Vec<KeyBinding> {
+    if cfg!(target_os = "macos") {
+        vec![
+            KeyBinding::new("alt-left", MoveWordLeft, context),
+            KeyBinding::new("alt-right", MoveWordRight, context),
+            KeyBinding::new("alt-shift-left", SelectWordLeft, context),
+            KeyBinding::new("alt-shift-right", SelectWordRight, context),
+            KeyBinding::new("alt-backspace", DeleteWordLeft, context),
+            KeyBinding::new("alt-delete", DeleteWordRight, context),
+        ]
+    } else {
+        vec![
+            KeyBinding::new("ctrl-left", MoveWordLeft, context),
+            KeyBinding::new("ctrl-right", MoveWordRight, context),
+            KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
+            KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
+            KeyBinding::new("ctrl-backspace", DeleteWordLeft, context),
+            KeyBinding::new("ctrl-delete", DeleteWordRight, context),
+        ]
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_line_bindings(context: Option<&str>) -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("cmd-left", Home, context),
+        KeyBinding::new("cmd-right", End, context),
+        KeyBinding::new("cmd-shift-left", SelectHome, context),
+        KeyBinding::new("cmd-shift-right", SelectEnd, context),
+        KeyBinding::new("cmd-up", MoveToStart, context),
+        KeyBinding::new("cmd-down", MoveToEnd, context),
+        KeyBinding::new("cmd-shift-up", SelectToStart, context),
+        KeyBinding::new("cmd-shift-down", SelectToEnd, context),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // KeyBinding::new panics on a malformed keystroke, which would otherwise
+    // only surface when the application starts.
+    #[test]
+    fn default_bindings_parse() {
+        assert!(bindings().len() > 40);
+    }
+}
