@@ -1,0 +1,44 @@
+# Architecture
+
+Vireo is a Cargo workspace of small crates arranged in four layers. Dependencies point downward only: a crate may depend on crates in its own layer or below, never above.
+
+Crates live in `crates/` and are named `vireo-<name>`. `app` is the only binary. `xtask` holds maintenance tasks (`cargo xtask clean`).
+
+## Layers
+
+Only `app` exists today. The rest are planned and are created when their phase starts.
+
+| Layer | Crates | Role |
+| --- | --- | --- |
+| App | `app` | Binary entry point; wires everything together. |
+| UI | `ui`, `editor-view`, `workspace` | `ui` is a thin widget layer over GPUI. Together with `editor-view` and `workspace`, these are the only crates that touch GPUI. |
+| Services | `remote`, `lsp`, `theme`, `extensions`, `terminal`, `git`, `markdown` | `remote` implements `Fs` over SSH/SFTP. `extensions` hosts Luau and parses manifests. `theme` and `extensions` define the formats third parties write against. |
+| Core | `editor-core`, `fs`, `platform` | `editor-core` is the rope-backed text buffer. `fs` defines the `Fs` trait and its local implementation. `platform` isolates OS-specific code behind `cfg` and traits. |
+
+`platform` is the only crate allowed to use `unsafe`; the workspace denies `unsafe_code` everywhere else.
+
+## Principles
+
+- The core is independent of the UI and testable headless, without opening a window.
+- Nothing heavy runs before the first frame. Grammars, language servers, git and extensions load afterwards.
+- Code outside the UI layer never depends on GPUI, so a GPUI upgrade touches one layer.
+- A trait is introduced when there are two implementations, such as local and remote `Fs`.
+- Nothing outside `platform` assumes Windows.
+
+## Performance budgets
+
+Initial targets, to be recalibrated against measurements. A change that breaks a budget needs a justification in its commit message.
+
+| Metric | Target |
+| --- | --- |
+| Cold start to first frame | < 150 ms |
+| Key press to screen | <= 1 frame |
+| Open a 1 GB file, first screen | < 300 ms |
+| Scrolling a large file | No dropped frames at 120 Hz |
+| Idle RAM, medium project | < 150 MB |
+
+## Extensions
+
+Planned. An extension is a folder with an `extension.toml` manifest and, when logic is needed, Luau scripts. Extensions can add languages, themes, icons, and UI/UX. Languages, themes and icons are declarative. UI/UX extensions describe the interface through a declarative Luau API that Vireo renders with its own widgets; extensions never access GPUI.
+
+Each extension runs in its own Luau VM, off the typing and render path, driven by events and activated on demand. Bundled languages and themes are built as extensions with the same API.
