@@ -6,7 +6,7 @@ Crates live in `crates/` and are named `vireo-<name>`. `app` is the only binary.
 
 ## Layers
 
-Existing crates: `app`, `workspace`, `ui`, `theme`, `editor-core` and `platform`. The rest are planned and are created when their phase starts.
+Existing crates: `app`, `workspace`, `editor-view`, `ui`, `theme`, `editor-core` and `platform`. The rest are planned and are created when their phase starts.
 
 | Layer | Crates | Role |
 | --- | --- | --- |
