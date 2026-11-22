@@ -38,19 +38,26 @@ mod tests {
 
     use super::*;
 
-    const SCHEMA_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/theme.schema.json");
+    // Resolved when the test runs: a path baked in at compile time goes stale
+    // when checkouts in different directories share one target directory.
+    fn schema_path() -> std::path::PathBuf {
+        std::path::PathBuf::from(
+            std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+        )
+        .join("theme.schema.json")
+    }
 
     #[test]
     fn committed_schema_is_up_to_date() {
         let expected = format!("{}\n", json_schema());
         if std::env::var_os("VIREO_UPDATE_SCHEMA").is_some() {
-            fs::write(SCHEMA_PATH, &expected).expect("schema file is writable");
+            fs::write(schema_path(), &expected).expect("schema file is writable");
             return;
         }
         // Compared as values: in a full workspace build, feature unification
         // switches serde_json to insertion order, which reorders the keys.
         let actual: Value = serde_json::from_str(
-            &fs::read_to_string(SCHEMA_PATH).expect("theme.schema.json exists"),
+            &fs::read_to_string(schema_path()).expect("theme.schema.json exists"),
         )
         .expect("theme.schema.json is valid JSON");
         let expected: Value = serde_json::from_str(&expected).expect("generated schema is JSON");
