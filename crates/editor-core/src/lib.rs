@@ -6,8 +6,11 @@
 
 #![warn(missing_docs)]
 
+mod buffer;
+mod history;
 mod io;
 mod line_ending;
 
+pub use buffer::{Buffer, Edit, EditError, Point};
 pub use io::{LoadError, LoadedText, SaveError, load, load_preview, save};
 pub use line_ending::LineEnding;

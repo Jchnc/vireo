@@ -1,0 +1,841 @@
+use std::borrow::Cow;
+use std::ops::Range;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use ropey::{Rope, RopeSlice};
+use thiserror::Error;
+
+use crate::history::{History, Step};
+use crate::io::{self, LoadError, LoadedText, SaveError};
+use crate::line_ending::LineEnding;
+
+/// A position in a buffer as a zero-based row and a byte column within that row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Point {
+    /// Zero-based line index.
+    pub row: usize,
+    /// Byte offset from the start of the line.
+    pub column: usize,
+}
+
+/// Replacement of a byte range with new text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edit {
+    /// Range to replace; empty for a pure insertion.
+    pub range: Range<usize>,
+    /// Replacement text; empty for a pure deletion.
+    pub text: String,
+}
+
+/// Reason a set of edits was rejected. The buffer is left unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum EditError {
+    /// A range is reversed or ends past the end of the buffer.
+    #[error("range {start}..{end} is out of bounds for a buffer of {len} bytes")]
+    OutOfBounds {
+        /// Start of the offending range.
+        start: usize,
+        /// End of the offending range.
+        end: usize,
+        /// Buffer length in bytes.
+        len: usize,
+    },
+    /// An offset falls inside a multi-byte character.
+    #[error("offset {0} is not on a character boundary")]
+    NotCharBoundary(usize),
+    /// Two ranges share bytes.
+    #[error("edit ranges {first:?} and {second:?} overlap")]
+    Overlapping {
+        /// The earlier of the two ranges.
+        first: Range<usize>,
+        /// The later of the two ranges.
+        second: Range<usize>,
+    },
+}
+
+/// Text buffer with undo history and dirty tracking.
+///
+/// Content is stored with `\n` line breaks only; the on-disk line ending and
+/// byte order mark are kept aside and restored by [`Buffer::save`].
+#[derive(Debug, Clone)]
+pub struct Buffer {
+    rope: Rope,
+    line_ending: LineEnding,
+    bom: bool,
+    history: History,
+    version: u64,
+}
+
+impl Default for Buffer {
+    fn default() -> Self {
+        Self::from_rope(Rope::new(), LineEnding::native())
+    }
+}
+
+impl Buffer {
+    /// Creates a buffer from raw file text, detecting and normalizing its line endings.
+    pub fn new(text: &str) -> Self {
+        let line_ending = LineEnding::detect(text);
+        Self::from_rope(Rope::from_str(&LineEnding::normalize(text)), line_ending)
+    }
+
+    /// Creates a buffer from text that already uses `\n` line breaks only.
+    pub fn from_rope(rope: Rope, line_ending: LineEnding) -> Self {
+        Self {
+            rope,
+            line_ending,
+            bom: false,
+            history: History::new(),
+            version: 0,
+        }
+    }
+
+    /// Opens a file; see [`crate::load`] for the accepted formats.
+    pub fn open(path: &Path) -> Result<Self, LoadError> {
+        io::load(path).map(Self::from)
+    }
+
+    /// Writes the content atomically with the original line ending and byte
+    /// order mark, then marks the buffer as saved.
+    pub fn save(&mut self, path: &Path) -> Result<(), SaveError> {
+        io::save(path, &self.rope, self.line_ending, self.bom)?;
+        self.mark_saved();
+        Ok(())
+    }
+
+    /// The underlying rope.
+    pub fn rope(&self) -> &Rope {
+        &self.rope
+    }
+
+    /// Length in bytes.
+    pub fn len(&self) -> usize {
+        self.rope.len_bytes()
+    }
+
+    /// Whether the buffer holds no text.
+    pub fn is_empty(&self) -> bool {
+        self.rope.len_bytes() == 0
+    }
+
+    /// Number of lines; a trailing `\n` starts a last empty line.
+    pub fn line_count(&self) -> usize {
+        self.rope.len_lines()
+    }
+
+    /// Line `row` including its trailing `\n`, if any.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `row >= self.line_count()`.
+    pub fn line(&self, row: usize) -> RopeSlice<'_> {
+        self.rope.line(row)
+    }
+
+    /// Length in bytes of line `row` excluding its trailing `\n`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `row >= self.line_count()`.
+    pub fn line_len(&self, row: usize) -> usize {
+        let line = self.rope.line(row);
+        let len = line.len_bytes();
+        if len > 0 && line.byte(len - 1) == b'\n' {
+            len - 1
+        } else {
+            len
+        }
+    }
+
+    /// Converts a byte offset to a point; offsets past the end map to the end.
+    pub fn offset_to_point(&self, offset: usize) -> Point {
+        let offset = offset.min(self.len());
+        let row = self.rope.byte_to_line(offset);
+        Point {
+            row,
+            column: offset - self.rope.line_to_byte(row),
+        }
+    }
+
+    /// Converts a point to a byte offset.
+    ///
+    /// A row past the last line maps to the last line, and a column past the
+    /// end of its line maps to the line end.
+    pub fn point_to_offset(&self, point: Point) -> usize {
+        let row = point.row.min(self.line_count() - 1);
+        self.rope.line_to_byte(row) + point.column.min(self.line_len(row))
+    }
+
+    /// Text in `range`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range is out of bounds or not on character boundaries.
+    pub fn slice(&self, range: Range<usize>) -> RopeSlice<'_> {
+        self.rope.byte_slice(range)
+    }
+
+    /// Line ending restored on save.
+    pub fn line_ending(&self) -> LineEnding {
+        self.line_ending
+    }
+
+    /// Sets the line ending restored on save; this is not an undoable change.
+    pub fn set_line_ending(&mut self, line_ending: LineEnding) {
+        self.line_ending = line_ending;
+    }
+
+    /// Counter that increases on every change, including undo and redo.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Applies `edits` as one atomic change.
+    ///
+    /// Ranges refer to the text before the change, must lie on character
+    /// boundaries and must not overlap (touching is fine). Inserted text is
+    /// normalized to `\n`. Returns the ranges of the inserted texts in the new
+    /// text, in ascending document order.
+    pub fn edit(
+        &mut self,
+        edits: impl IntoIterator<Item = Edit>,
+    ) -> Result<Vec<Range<usize>>, EditError> {
+        self.edit_at(edits, Instant::now())
+    }
+
+    pub(crate) fn edit_at(
+        &mut self,
+        edits: impl IntoIterator<Item = Edit>,
+        now: Instant,
+    ) -> Result<Vec<Range<usize>>, EditError> {
+        let mut edits: Vec<Edit> = edits.into_iter().collect();
+        for edit in &mut edits {
+            if let Cow::Owned(text) = LineEnding::normalize(&edit.text) {
+                edit.text = text;
+            }
+        }
+        // Stable, with empty ranges first, so insertions at one spot keep call order.
+        edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
+        self.validate(&edits)?;
+        let (ranges, inverse) = apply(&mut self.rope, &edits);
+        if edits
+            .iter()
+            .any(|edit| !edit.range.is_empty() || !edit.text.is_empty())
+        {
+            self.history.record(inverse, now);
+            self.version += 1;
+        }
+        Ok(ranges)
+    }
+
+    fn validate(&self, sorted: &[Edit]) -> Result<(), EditError> {
+        let len = self.len();
+        for edit in sorted {
+            let Range { start, end } = edit.range;
+            if start > end || end > len {
+                return Err(EditError::OutOfBounds { start, end, len });
+            }
+            for offset in [start, end] {
+                if offset < len && self.rope.byte(offset) & 0xC0 == 0x80 {
+                    return Err(EditError::NotCharBoundary(offset));
+                }
+            }
+        }
+        for pair in sorted.windows(2) {
+            if pair[0].range.end > pair[1].range.start {
+                return Err(EditError::Overlapping {
+                    first: pair[0].range.clone(),
+                    second: pair[1].range.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Reverts the latest undo step.
+    ///
+    /// Returns the ranges the revert touched, in the new text, for placing
+    /// cursors; or `None` when there is nothing to undo.
+    pub fn undo(&mut self) -> Option<Vec<Range<usize>>> {
+        let step = self.history.take_undo()?;
+        let (inverse, ranges) = self.apply_step(&step);
+        self.history.push_redo(inverse);
+        Some(ranges)
+    }
+
+    /// Re-applies the latest undone step; counterpart of [`Buffer::undo`].
+    pub fn redo(&mut self) -> Option<Vec<Range<usize>>> {
+        let step = self.history.take_redo()?;
+        let (inverse, ranges) = self.apply_step(&step);
+        self.history.push_undo(inverse);
+        Some(ranges)
+    }
+
+    fn apply_step(&mut self, step: &Step) -> (Step, Vec<Range<usize>>) {
+        let mut inverse = Step::default();
+        let mut ranges = Vec::new();
+        for change in step.changes.iter().rev() {
+            let (applied, undone) = apply(&mut self.rope, change);
+            ranges = applied;
+            inverse.changes.push(undone);
+        }
+        self.version += 1;
+        (inverse, ranges)
+    }
+
+    /// Whether [`Buffer::undo`] has anything to revert.
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    /// Whether [`Buffer::redo`] has anything to re-apply.
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// Ends the current undo group so the next edit starts a new step.
+    pub fn break_undo_group(&mut self) {
+        self.history.break_group();
+    }
+
+    /// Sets how close in time consecutive edits must be to share an undo step.
+    pub fn set_group_interval(&mut self, interval: Duration) {
+        self.history.set_interval(interval);
+    }
+
+    /// Remembers the current content as the saved state.
+    pub fn mark_saved(&mut self) {
+        self.history.mark_saved();
+    }
+
+    /// Whether the content differs from the state at the last [`Buffer::mark_saved`].
+    ///
+    /// Undoing back to the saved state makes the buffer clean again.
+    pub fn is_dirty(&self) -> bool {
+        self.history.is_dirty()
+    }
+}
+
+impl From<LoadedText> for Buffer {
+    fn from(loaded: LoadedText) -> Self {
+        Self {
+            bom: loaded.bom,
+            ..Self::from_rope(loaded.rope, loaded.line_ending)
+        }
+    }
+}
+
+/// Applies validated, ascending, non-overlapping edits.
+///
+/// Returns the inserted ranges in the new text and the edits that revert the change.
+fn apply(rope: &mut Rope, edits: &[Edit]) -> (Vec<Range<usize>>, Vec<Edit>) {
+    let mut ranges = Vec::with_capacity(edits.len());
+    let mut inverse = Vec::with_capacity(edits.len());
+    let mut removed = 0;
+    let mut added = 0;
+    for edit in edits {
+        let start = edit.range.start - removed + added;
+        let end = start + edit.text.len();
+        ranges.push(start..end);
+        inverse.push(Edit {
+            range: start..end,
+            text: rope.byte_slice(edit.range.clone()).to_string(),
+        });
+        removed += edit.range.len();
+        added += edit.text.len();
+    }
+    // Back to front so earlier offsets stay valid.
+    for edit in edits.iter().rev() {
+        let start = rope.byte_to_char(edit.range.start);
+        let end = rope.byte_to_char(edit.range.end);
+        if start < end {
+            rope.remove(start..end);
+        }
+        if !edit.text.is_empty() {
+            rope.insert(start, &edit.text);
+        }
+    }
+    (ranges, inverse)
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn ins(at: usize, text: &str) -> Edit {
+        Edit {
+            range: at..at,
+            text: text.to_owned(),
+        }
+    }
+
+    fn rep(range: Range<usize>, text: &str) -> Edit {
+        Edit {
+            range,
+            text: text.to_owned(),
+        }
+    }
+
+    fn text(buffer: &Buffer) -> String {
+        buffer.rope().to_string()
+    }
+
+    #[test]
+    fn rejects_out_of_bounds() {
+        let mut buffer = Buffer::new("abc");
+        assert_eq!(
+            buffer.edit([rep(2..9, "")]),
+            Err(EditError::OutOfBounds {
+                start: 2,
+                end: 9,
+                len: 3
+            })
+        );
+        #[allow(clippy::reversed_empty_ranges)]
+        let reversed = rep(2..1, "");
+        assert!(matches!(
+            buffer.edit([reversed]),
+            Err(EditError::OutOfBounds { .. })
+        ));
+        assert_eq!(text(&buffer), "abc");
+        assert_eq!(buffer.version(), 0);
+    }
+
+    #[test]
+    fn rejects_offsets_inside_characters() {
+        let mut buffer = Buffer::new("aé");
+        assert_eq!(
+            buffer.edit([ins(2, "x")]),
+            Err(EditError::NotCharBoundary(2))
+        );
+        assert_eq!(
+            buffer.edit([rep(0..2, "")]),
+            Err(EditError::NotCharBoundary(2))
+        );
+        assert_eq!(text(&buffer), "aé");
+    }
+
+    #[test]
+    fn rejects_overlap_and_changes_nothing() {
+        let mut buffer = Buffer::new("abcdef");
+        let result = buffer.edit([rep(0..3, "x"), rep(2..4, "y")]);
+        assert_eq!(
+            result,
+            Err(EditError::Overlapping {
+                first: 0..3,
+                second: 2..4
+            })
+        );
+        assert!(buffer.edit([rep(1..4, "x"), ins(2, "y")]).is_err());
+        assert_eq!(text(&buffer), "abcdef");
+        assert!(!buffer.can_undo());
+    }
+
+    #[test]
+    fn invalid_edit_among_valid_ones_changes_nothing() {
+        let mut buffer = Buffer::new("abc");
+        assert!(buffer.edit([ins(0, "x"), ins(10, "y")]).is_err());
+        assert_eq!(text(&buffer), "abc");
+    }
+
+    #[test]
+    fn adjacent_edits_are_allowed() {
+        let mut buffer = Buffer::new("abcd");
+        let ranges = buffer.edit([rep(0..2, "X"), rep(2..4, "Y")]).unwrap();
+        assert_eq!(text(&buffer), "XY");
+        assert_eq!(ranges, vec![0..1, 1..2]);
+    }
+
+    #[test]
+    fn multi_edit_ranges_use_post_edit_coordinates() {
+        let mut buffer = Buffer::new("hello world");
+        let ranges = buffer
+            .edit([ins(11, "!!"), ins(0, ">> "), rep(5..6, "_")])
+            .unwrap();
+        assert_eq!(text(&buffer), ">> hello_world!!");
+        assert_eq!(ranges, vec![0..3, 8..9, 14..16]);
+        assert_eq!(buffer.slice(ranges[2].clone()).to_string(), "!!");
+    }
+
+    #[test]
+    fn inserts_at_one_offset_keep_call_order() {
+        let mut buffer = Buffer::new("ab");
+        buffer.edit([ins(1, "x"), ins(1, "y")]).unwrap();
+        assert_eq!(text(&buffer), "axyb");
+    }
+
+    #[test]
+    fn deletion_shrinks_following_ranges() {
+        let mut buffer = Buffer::new("abcdef");
+        let ranges = buffer.edit([rep(0..3, ""), ins(5, "Z")]).unwrap();
+        assert_eq!(text(&buffer), "deZf");
+        assert_eq!(ranges, vec![0..0, 2..3]);
+    }
+
+    #[test]
+    fn inserted_text_is_normalized() {
+        let mut buffer = Buffer::new("");
+        let ranges = buffer.edit([ins(0, "a\r\nb\rc")]).unwrap();
+        assert_eq!(text(&buffer), "a\nb\nc");
+        assert_eq!(ranges, vec![0..5]);
+    }
+
+    #[test]
+    fn no_op_edit_is_not_a_change() {
+        let mut buffer = Buffer::new("abc");
+        buffer.edit([ins(1, "")]).unwrap();
+        buffer.edit([]).unwrap();
+        assert_eq!(buffer.version(), 0);
+        assert!(!buffer.can_undo());
+        assert!(!buffer.is_dirty());
+    }
+
+    #[test]
+    fn version_grows_on_edit_undo_and_redo() {
+        let mut buffer = Buffer::new("");
+        buffer.edit([ins(0, "a")]).unwrap();
+        assert_eq!(buffer.version(), 1);
+        buffer.undo();
+        assert_eq!(buffer.version(), 2);
+        buffer.redo();
+        assert_eq!(buffer.version(), 3);
+    }
+
+    #[test]
+    fn undo_and_redo_round_trip() {
+        let mut buffer = Buffer::new("one two");
+        let t0 = Instant::now();
+        buffer.edit_at([rep(0..3, "1"), ins(7, "!")], t0).unwrap();
+        assert_eq!(text(&buffer), "1 two!");
+        assert_eq!(buffer.undo(), Some(vec![0..3, 7..7]));
+        assert_eq!(text(&buffer), "one two");
+        assert!(buffer.can_redo());
+        assert_eq!(buffer.redo(), Some(vec![0..1, 5..6]));
+        assert_eq!(text(&buffer), "1 two!");
+        assert!(!buffer.can_redo());
+    }
+
+    #[test]
+    fn undo_and_redo_on_empty_history() {
+        let mut buffer = Buffer::new("x");
+        assert_eq!(buffer.undo(), None);
+        assert_eq!(buffer.redo(), None);
+    }
+
+    #[test]
+    fn edits_close_in_time_share_a_step() {
+        let mut buffer = Buffer::new("");
+        let t0 = Instant::now();
+        buffer.edit_at([ins(0, "a")], t0).unwrap();
+        buffer
+            .edit_at([ins(1, "b")], t0 + Duration::from_millis(300))
+            .unwrap();
+        buffer
+            .edit_at([ins(2, "c")], t0 + Duration::from_millis(500))
+            .unwrap();
+        buffer.undo();
+        assert_eq!(text(&buffer), "");
+        assert!(!buffer.can_undo());
+    }
+
+    #[test]
+    fn edits_far_apart_in_time_get_separate_steps() {
+        let mut buffer = Buffer::new("");
+        let t0 = Instant::now();
+        buffer.edit_at([ins(0, "a")], t0).unwrap();
+        buffer
+            .edit_at([ins(1, "b")], t0 + Duration::from_millis(301))
+            .unwrap();
+        buffer.undo();
+        assert_eq!(text(&buffer), "a");
+        buffer.undo();
+        assert_eq!(text(&buffer), "");
+    }
+
+    #[test]
+    fn group_interval_is_configurable() {
+        let mut buffer = Buffer::new("");
+        buffer.set_group_interval(Duration::from_secs(5));
+        let t0 = Instant::now();
+        buffer.edit_at([ins(0, "a")], t0).unwrap();
+        buffer
+            .edit_at([ins(1, "b")], t0 + Duration::from_secs(4))
+            .unwrap();
+        buffer.undo();
+        assert_eq!(text(&buffer), "");
+    }
+
+    #[test]
+    fn break_undo_group_splits_steps() {
+        let mut buffer = Buffer::new("");
+        let t0 = Instant::now();
+        buffer.edit_at([ins(0, "a")], t0).unwrap();
+        buffer.break_undo_group();
+        buffer.edit_at([ins(1, "b")], t0).unwrap();
+        buffer.edit_at([ins(2, "c")], t0).unwrap();
+        buffer.undo();
+        assert_eq!(text(&buffer), "a");
+    }
+
+    #[test]
+    fn grouped_changes_undo_and_redo_in_order() {
+        let mut buffer = Buffer::new("xyz");
+        let t0 = Instant::now();
+        buffer.edit_at([ins(0, "ab")], t0).unwrap();
+        buffer.edit_at([rep(1..4, "Q")], t0).unwrap();
+        buffer.edit_at([ins(0, "<")], t0).unwrap();
+        let after = text(&buffer);
+        buffer.undo();
+        assert_eq!(text(&buffer), "xyz");
+        buffer.redo();
+        assert_eq!(text(&buffer), after);
+    }
+
+    #[test]
+    fn undo_and_redo_do_not_merge_with_new_edits() {
+        let mut buffer = Buffer::new("");
+        let t0 = Instant::now();
+        buffer.edit_at([ins(0, "a")], t0).unwrap();
+        buffer.break_undo_group();
+        buffer.edit_at([ins(1, "b")], t0).unwrap();
+        buffer.undo();
+        buffer.redo();
+        buffer.edit_at([ins(2, "c")], t0).unwrap();
+        buffer.undo();
+        assert_eq!(text(&buffer), "ab");
+    }
+
+    #[test]
+    fn new_edit_clears_redo() {
+        let mut buffer = Buffer::new("");
+        let t0 = Instant::now();
+        buffer.edit_at([ins(0, "a")], t0).unwrap();
+        buffer.undo();
+        assert!(buffer.can_redo());
+        buffer.edit_at([ins(0, "b")], t0).unwrap();
+        assert!(!buffer.can_redo());
+        assert_eq!(buffer.redo(), None);
+        assert_eq!(text(&buffer), "b");
+    }
+
+    #[test]
+    fn dirty_tracking_follows_history() {
+        let mut buffer = Buffer::new("a");
+        let t0 = Instant::now();
+        assert!(!buffer.is_dirty());
+        buffer.edit_at([ins(1, "b")], t0).unwrap();
+        assert!(buffer.is_dirty());
+        buffer.mark_saved();
+        assert!(!buffer.is_dirty());
+        buffer.edit_at([ins(2, "c")], t0).unwrap();
+        assert!(buffer.is_dirty());
+        buffer.undo();
+        assert!(!buffer.is_dirty());
+        buffer.undo();
+        assert!(buffer.is_dirty());
+        buffer.redo();
+        assert!(!buffer.is_dirty());
+    }
+
+    #[test]
+    fn saving_closes_the_undo_group() {
+        let mut buffer = Buffer::new("");
+        let t0 = Instant::now();
+        buffer.edit_at([ins(0, "a")], t0).unwrap();
+        buffer.mark_saved();
+        buffer.edit_at([ins(1, "b")], t0).unwrap();
+        assert!(buffer.is_dirty());
+        buffer.undo();
+        assert!(!buffer.is_dirty());
+        assert_eq!(text(&buffer), "a");
+    }
+
+    #[test]
+    fn saved_state_in_discarded_redo_branch_stays_dirty() {
+        let mut buffer = Buffer::new("");
+        let t0 = Instant::now();
+        buffer.edit_at([ins(0, "a")], t0).unwrap();
+        buffer.break_undo_group();
+        buffer.edit_at([ins(1, "b")], t0).unwrap();
+        buffer.mark_saved();
+        buffer.undo();
+        buffer.edit_at([ins(1, "c")], t0).unwrap();
+        assert!(buffer.is_dirty());
+        buffer.undo();
+        assert!(buffer.is_dirty());
+        buffer.undo();
+        assert!(buffer.is_dirty());
+    }
+
+    #[test]
+    fn crlf_is_normalized_and_restored() {
+        let mut buffer = Buffer::new("a\r\nb\r\n");
+        assert_eq!(buffer.line_ending(), LineEnding::CrLf);
+        assert_eq!(text(&buffer), "a\nb\n");
+        buffer.edit([ins(1, "\r\nx")]).unwrap();
+        assert_eq!(text(&buffer), "a\nx\nb\n");
+        assert_eq!(saved(&mut buffer), b"a\r\nx\r\nb\r\n");
+        buffer.set_line_ending(LineEnding::Lf);
+        assert_eq!(saved(&mut buffer), b"a\nx\nb\n");
+    }
+
+    #[test]
+    fn save_restores_line_endings_across_chunks() {
+        let source = "line\r\n".repeat(5000);
+        let mut buffer = Buffer::new(&source);
+        assert_eq!(saved(&mut buffer), source.as_bytes());
+    }
+
+    #[test]
+    fn open_and_save_keep_bom_and_mark_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bom.txt");
+        std::fs::write(&path, b"\xEF\xBB\xBFhi\r\n").unwrap();
+        let mut buffer = Buffer::open(&path).unwrap();
+        assert_eq!(text(&buffer), "hi\n");
+        buffer.edit([ins(2, "!")]).unwrap();
+        assert!(buffer.is_dirty());
+        buffer.save(&path).unwrap();
+        assert!(!buffer.is_dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xEF\xBB\xBFhi!\r\n");
+    }
+
+    fn saved(buffer: &mut Buffer) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.txt");
+        buffer.save(&path).unwrap();
+        std::fs::read(&path).unwrap()
+    }
+
+    #[test]
+    fn default_buffer_is_empty() {
+        let buffer = Buffer::default();
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.line_count(), 1);
+        assert_eq!(buffer.line_ending(), LineEnding::native());
+    }
+
+    #[test]
+    fn line_queries() {
+        let buffer = Buffer::new("ab\n\nécd\n");
+        assert_eq!(buffer.line_count(), 4);
+        assert_eq!(buffer.line(0).to_string(), "ab\n");
+        assert_eq!(buffer.line_len(0), 2);
+        assert_eq!(buffer.line_len(1), 0);
+        assert_eq!(buffer.line_len(2), 4);
+        assert_eq!(buffer.line_len(3), 0);
+        assert_eq!(buffer.len(), 9);
+    }
+
+    #[test]
+    fn point_conversions_with_multibyte_text() {
+        let buffer = Buffer::new("ab\n\nécd\n");
+        assert_eq!(buffer.offset_to_point(0), Point { row: 0, column: 0 });
+        assert_eq!(buffer.offset_to_point(2), Point { row: 0, column: 2 });
+        assert_eq!(buffer.offset_to_point(3), Point { row: 1, column: 0 });
+        assert_eq!(buffer.offset_to_point(6), Point { row: 2, column: 2 });
+        assert_eq!(buffer.offset_to_point(9), Point { row: 3, column: 0 });
+        assert_eq!(buffer.point_to_offset(Point { row: 2, column: 2 }), 6);
+        for offset in [0, 2, 3, 4, 6, 8, 9] {
+            let point = buffer.offset_to_point(offset);
+            assert_eq!(buffer.point_to_offset(point), offset);
+        }
+    }
+
+    #[test]
+    fn point_conversions_clamp() {
+        let buffer = Buffer::new("ab\ncd");
+        assert_eq!(buffer.point_to_offset(Point { row: 0, column: 99 }), 2);
+        assert_eq!(buffer.point_to_offset(Point { row: 9, column: 1 }), 4);
+        assert_eq!(buffer.point_to_offset(Point { row: 9, column: 99 }), 5);
+        assert_eq!(buffer.offset_to_point(99), Point { row: 1, column: 2 });
+    }
+
+    fn arb_text() -> impl Strategy<Value = String> {
+        proptest::collection::vec(
+            prop_oneof![
+                Just("a"),
+                Just("b"),
+                Just("é"),
+                Just("日"),
+                Just("😀"),
+                Just("\n"),
+            ],
+            0..12,
+        )
+        .prop_map(|parts| parts.concat())
+    }
+
+    type RawEdits = (Vec<u16>, Vec<String>);
+
+    fn arb_raw_edits() -> impl Strategy<Value = RawEdits> {
+        (
+            proptest::collection::vec(any::<u16>(), 0..8),
+            proptest::collection::vec(arb_text(), 4),
+        )
+    }
+
+    // Snaps raw numbers to char boundaries of `model`, sorts them and pairs
+    // them up so the resulting ranges are valid and non-overlapping.
+    fn build_edits(model: &str, (raw, texts): RawEdits) -> Vec<Edit> {
+        let boundaries: Vec<usize> = model
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain([model.len()])
+            .collect();
+        let mut offsets: Vec<usize> = raw
+            .iter()
+            .map(|n| boundaries[usize::from(*n) % boundaries.len()])
+            .collect();
+        offsets.sort_unstable();
+        offsets
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(texts)
+            .map(|([start, end], text)| Edit {
+                range: *start..*end,
+                text,
+            })
+            .collect()
+    }
+
+    fn sorted(edits: &[Edit]) -> Vec<Edit> {
+        let mut sorted = edits.to_vec();
+        sorted.sort_by_key(|edit| (edit.range.start, edit.range.end));
+        sorted
+    }
+
+    proptest! {
+        #[test]
+        fn matches_string_model_and_history_round_trips(
+            initial in arb_text(),
+            steps in proptest::collection::vec(arb_raw_edits(), 1..12),
+        ) {
+            let mut buffer = Buffer::new(&initial);
+            let mut model = initial.clone();
+            let base = Instant::now();
+            for (index, raw) in steps.into_iter().enumerate() {
+                let edits = sorted(&build_edits(&model, raw));
+                let at = base + Duration::from_secs(index as u64);
+                let ranges = buffer.edit_at(edits.clone(), at).unwrap();
+                for edit in edits.iter().rev() {
+                    model.replace_range(edit.range.clone(), &edit.text);
+                }
+                prop_assert_eq!(text(&buffer), model.clone());
+                prop_assert_eq!(ranges.len(), edits.len());
+                for (range, edit) in ranges.iter().zip(&edits) {
+                    prop_assert_eq!(buffer.slice(range.clone()).to_string(), edit.text.clone());
+                }
+            }
+            let final_text = model;
+            while buffer.undo().is_some() {}
+            prop_assert_eq!(text(&buffer), initial);
+            while buffer.redo().is_some() {}
+            prop_assert_eq!(text(&buffer), final_text);
+        }
+    }
+}

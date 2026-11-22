@@ -22,3 +22,7 @@ workspace = true
 [[bench]]
 name = "io"
 harness = false
+
+[[bench]]
+name = "buffer"
+harness = false
