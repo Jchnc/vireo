@@ -10,7 +10,7 @@ git config core.hooksPath .githooks
 
 The hooks run:
 
-- `pre-commit`: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
+- `pre-commit`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
 - `commit-msg`: validates the Conventional Commits format and rejects `Co-authored-by` trailers.
 - `pre-push`: `cargo test --workspace` and `cargo deny check`.
 
