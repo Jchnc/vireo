@@ -14,7 +14,7 @@ mod line_ending;
 mod movement;
 mod selection;
 
-pub use buffer::{Buffer, Edit, EditError, Point};
+pub use buffer::{Buffer, Edit, EditError, Point, TextChange};
 pub use editor::{ClipboardText, Editor, EditorSettings};
 pub use io::{LoadError, LoadedText, SaveError, load, load_preview, save};
 pub use line_ending::LineEnding;

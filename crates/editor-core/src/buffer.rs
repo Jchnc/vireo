@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -27,6 +28,31 @@ pub struct Edit {
     /// Replacement text; empty for a pure deletion.
     pub text: String,
 }
+
+/// One edit as it was applied, in the terms incremental parsers expect:
+/// byte offsets and points before (`old_end`) and after (`new_end`) it.
+///
+/// Changes of one version are applied in order, each against the text left
+/// by the previous one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextChange {
+    /// Start of the replaced range.
+    pub start: usize,
+    /// End of the replaced range in the text before the change.
+    pub old_end: usize,
+    /// End of the inserted text in the text after the change.
+    pub new_end: usize,
+    /// `start` as a point.
+    pub start_point: Point,
+    /// `old_end` as a point in the text before the change.
+    pub old_end_point: Point,
+    /// `new_end` as a point in the text after the change.
+    pub new_end_point: Point,
+}
+
+// Versions kept in the change log. Consumers further behind start over from
+// the full text, which is always correct, just slower.
+const CHANGE_LOG_LEN: usize = 256;
 
 /// Reason a set of edits was rejected. The buffer is left unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -65,6 +91,7 @@ pub struct Buffer {
     bom: bool,
     history: History,
     version: u64,
+    changes: VecDeque<(u64, Vec<TextChange>)>,
 }
 
 impl Default for Buffer {
@@ -88,6 +115,7 @@ impl Buffer {
             bom: false,
             history: History::new(),
             version: 0,
+            changes: VecDeque::new(),
         }
     }
 
@@ -199,12 +227,40 @@ impl Buffer {
         let version = self.version + 1;
         *self = other;
         self.version = version;
+        self.changes.clear();
         true
     }
 
     /// Counter that increases on every change, including undo and redo.
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// The changes that turned the text at `version` into the current text,
+    /// in order, or `None` when they are no longer known (too old, or the
+    /// content was replaced wholesale) and the text must be taken anew.
+    pub fn changes_since(&self, version: u64) -> Option<Vec<TextChange>> {
+        if version == self.version {
+            return Some(Vec::new());
+        }
+        let oldest = self.changes.front()?.0;
+        if version + 1 < oldest || version > self.version {
+            return None;
+        }
+        Some(
+            self.changes
+                .iter()
+                .filter(|(at, _)| *at > version)
+                .flat_map(|(_, changes)| changes.iter().copied())
+                .collect(),
+        )
+    }
+
+    fn log_changes(&mut self, changes: Vec<TextChange>) {
+        if self.changes.len() == CHANGE_LOG_LEN {
+            self.changes.pop_front();
+        }
+        self.changes.push_back((self.version, changes));
     }
 
     /// Applies `edits` as one atomic change.
@@ -234,13 +290,12 @@ impl Buffer {
         // Stable, with empty ranges first, so insertions at one spot keep call order.
         edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
         self.validate(&edits)?;
-        let (ranges, inverse) = apply(&mut self.rope, &edits);
-        if edits
-            .iter()
-            .any(|edit| !edit.range.is_empty() || !edit.text.is_empty())
-        {
+        let mut changes = Vec::new();
+        let (ranges, inverse) = apply(&mut self.rope, &edits, &mut changes);
+        if !changes.is_empty() {
             self.history.record(inverse, now);
             self.version += 1;
+            self.log_changes(changes);
         }
         Ok(ranges)
     }
@@ -291,12 +346,14 @@ impl Buffer {
     fn apply_step(&mut self, step: &Step) -> (Step, Vec<Range<usize>>) {
         let mut inverse = Step::default();
         let mut ranges = Vec::new();
+        let mut changes = Vec::new();
         for change in step.changes.iter().rev() {
-            let (applied, undone) = apply(&mut self.rope, change);
+            let (applied, undone) = apply(&mut self.rope, change, &mut changes);
             ranges = applied;
             inverse.changes.push(undone);
         }
         self.version += 1;
+        self.log_changes(changes);
         (inverse, ranges)
     }
 
@@ -351,7 +408,19 @@ impl From<LoadedText> for Buffer {
 /// Applies validated, ascending, non-overlapping edits.
 ///
 /// Returns the inserted ranges in the new text and the edits that revert the change.
-fn apply(rope: &mut Rope, edits: &[Edit]) -> (Vec<Range<usize>>, Vec<Edit>) {
+fn point_at(rope: &Rope, offset: usize) -> Point {
+    let row = rope.byte_to_line(offset);
+    Point {
+        row,
+        column: offset - rope.line_to_byte(row),
+    }
+}
+
+fn apply(
+    rope: &mut Rope,
+    edits: &[Edit],
+    changes: &mut Vec<TextChange>,
+) -> (Vec<Range<usize>>, Vec<Edit>) {
     let mut ranges = Vec::with_capacity(edits.len());
     let mut inverse = Vec::with_capacity(edits.len());
     let mut removed = 0;
@@ -369,6 +438,11 @@ fn apply(rope: &mut Rope, edits: &[Edit]) -> (Vec<Range<usize>>, Vec<Edit>) {
     }
     // Back to front so earlier offsets stay valid.
     for edit in edits.iter().rev() {
+        if edit.range.is_empty() && edit.text.is_empty() {
+            continue;
+        }
+        let start_point = point_at(rope, edit.range.start);
+        let old_end_point = point_at(rope, edit.range.end);
         let start = rope.byte_to_char(edit.range.start);
         let end = rope.byte_to_char(edit.range.end);
         if start < end {
@@ -377,6 +451,15 @@ fn apply(rope: &mut Rope, edits: &[Edit]) -> (Vec<Range<usize>>, Vec<Edit>) {
         if !edit.text.is_empty() {
             rope.insert(start, &edit.text);
         }
+        let new_end = edit.range.start + edit.text.len();
+        changes.push(TextChange {
+            start: edit.range.start,
+            old_end: edit.range.end,
+            new_end,
+            start_point,
+            old_end_point,
+            new_end_point: point_at(rope, new_end),
+        });
     }
     (ranges, inverse)
 }
@@ -386,6 +469,50 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn changes_since_replays_edits_in_order() {
+        let mut buffer = Buffer::from_rope(Rope::from_str("ab\ncd"), LineEnding::Lf);
+        let start = buffer.version();
+        // Applied back to front: the later range first, so offsets hold.
+        buffer.edit([ins(0, "x"), rep(3..4, "\n")]).expect("valid");
+        assert_eq!(buffer.rope().to_string(), "xab\n\nd");
+        let changes = buffer.changes_since(start).expect("logged");
+        assert_eq!(changes.len(), 2);
+        assert_eq!(
+            (changes[0].start, changes[0].old_end, changes[0].new_end),
+            (3, 4, 4)
+        );
+        assert_eq!(changes[0].old_end_point, Point { row: 1, column: 1 });
+        assert_eq!(changes[0].new_end_point, Point { row: 2, column: 0 });
+        assert_eq!(
+            (changes[1].start, changes[1].old_end, changes[1].new_end),
+            (0, 0, 1)
+        );
+
+        let middle = buffer.version();
+        buffer.undo();
+        assert_eq!(buffer.changes_since(middle).expect("logged").len(), 2);
+        assert_eq!(buffer.changes_since(start).expect("logged").len(), 4);
+        assert_eq!(buffer.changes_since(buffer.version()), Some(Vec::new()));
+    }
+
+    #[test]
+    fn changes_since_gives_up_when_history_is_gone() {
+        let mut buffer = Buffer::default();
+        for _ in 0..CHANGE_LOG_LEN + 2 {
+            let len = buffer.len();
+            buffer.edit([ins(len, "a")]).expect("valid");
+        }
+        assert!(buffer.changes_since(0).is_none());
+        let recent = buffer.version() - 3;
+        assert_eq!(buffer.changes_since(recent).expect("logged").len(), 3);
+
+        let mut replaced = buffer.clone();
+        let version = replaced.version();
+        assert!(replaced.replace_with(Buffer::default()));
+        assert!(replaced.changes_since(version).is_none());
+    }
 
     fn ins(at: usize, text: &str) -> Edit {
         Edit {
