@@ -67,6 +67,10 @@ impl History {
         self.group_open = false;
     }
 
+    pub(crate) fn mark_unsaved(&mut self) {
+        self.saved = None;
+    }
+
     /// Records the inverse of a fresh change, merging it into the open group
     /// when it follows the previous change closely enough.
     pub(crate) fn record(&mut self, inverse: Vec<Edit>, now: Instant) {

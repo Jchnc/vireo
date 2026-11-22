@@ -6,7 +6,7 @@ use std::path::Path;
 use ropey::Rope;
 
 use crate::buffer::{Buffer, Edit, Point};
-use crate::io::{LoadError, SaveError};
+use crate::io::{self, LoadError, SaveError};
 use crate::line_ending::LineEnding;
 use crate::movement::{
     self, display_column, line_end, line_start, move_down, move_up, next_grapheme, next_word_end,
@@ -86,23 +86,56 @@ impl Editor {
         Buffer::open(path).map(Self::new)
     }
 
+    /// Decodes `bytes` into a new editor; `path` only labels errors.
+    pub fn from_bytes(bytes: &[u8], path: &Path) -> Result<Self, LoadError> {
+        io::decode(bytes, path).map(|loaded| Self::new(Buffer::from(loaded)))
+    }
+
     /// Reloads the text from `path`, keeping the cursors where they were as
     /// far as the new text allows. Undo history is cleared.
     ///
     /// Returns whether the text on disk differed from the buffer.
     pub fn reload(&mut self, path: &Path) -> Result<bool, LoadError> {
         let loaded = Buffer::open(path)?;
+        Ok(self.replace_buffer(loaded))
+    }
+
+    /// Like [`Editor::reload`], for content already read; `path` only labels
+    /// errors.
+    pub fn reload_from_bytes(&mut self, bytes: &[u8], path: &Path) -> Result<bool, LoadError> {
+        let loaded = io::decode(bytes, path)?;
+        Ok(self.replace_buffer(Buffer::from(loaded)))
+    }
+
+    fn replace_buffer(&mut self, loaded: Buffer) -> bool {
         if !self.buffer.replace_with(loaded) {
-            return Ok(false);
+            return false;
         }
         self.undo_selections.clear();
         self.selections.clamp(self.buffer.len());
-        Ok(true)
+        true
     }
 
     /// Writes the buffer to `path` and marks it clean.
     pub fn save(&mut self, path: &Path) -> Result<(), SaveError> {
         self.buffer.save(path)
+    }
+
+    /// The file content as [`Editor::save`] would write it.
+    pub fn encode(&self) -> Vec<u8> {
+        self.buffer.encode()
+    }
+
+    /// Marks the current text as saved, after the caller wrote
+    /// [`Editor::encode`] somewhere itself.
+    pub fn mark_saved(&mut self) {
+        self.buffer.mark_saved();
+    }
+
+    /// Undoes [`Editor::mark_saved`] when that write failed, so the editor
+    /// reads dirty again.
+    pub fn mark_unsaved(&mut self) {
+        self.buffer.mark_unsaved();
     }
 
     /// Whether the text differs from the last save or load.
@@ -1041,6 +1074,46 @@ mod tests {
 ",
             "reload clears the history"
         );
+    }
+
+    #[test]
+    fn from_bytes_and_reload_from_bytes_mirror_the_disk_paths() {
+        let path = Path::new("remote/f.txt");
+        let mut e = Editor::from_bytes(b"hello world\r\n", path).unwrap();
+        assert_eq!(e.buffer.rope().to_string(), "hello world\n");
+        assert!(!e.is_dirty());
+        assert_eq!(e.encode(), b"hello world\r\n");
+        e.set_cursor(11, false);
+        let version = e.buffer().version();
+
+        assert!(!e.reload_from_bytes(b"hello world\r\n", path).unwrap());
+        assert_eq!(e.buffer().version(), version);
+
+        assert!(e.reload_from_bytes(b"hello\r\n", path).unwrap());
+        assert_eq!(e.buffer.rope().to_string(), "hello\n");
+        assert_eq!(e.selections().newest().head, 6, "cursor is clamped");
+        assert!(!e.is_dirty());
+
+        let error = e.reload_from_bytes(b"\xFF", path).unwrap_err();
+        assert!(error.to_string().contains("f.txt"));
+        assert_eq!(
+            e.buffer.rope().to_string(),
+            "hello\n",
+            "failure keeps the text"
+        );
+    }
+
+    #[test]
+    fn mark_saved_and_unsaved_follow_an_external_save() {
+        let mut e = Editor::from_bytes(b"a", Path::new("f")).unwrap();
+        e.set_cursor(1, false);
+        e.insert("b");
+        assert!(e.is_dirty());
+        assert_eq!(e.encode(), b"ab");
+        e.mark_saved();
+        assert!(!e.is_dirty());
+        e.mark_unsaved();
+        assert!(e.is_dirty());
     }
 
     #[test]

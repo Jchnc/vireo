@@ -187,6 +187,20 @@ fn count_newlines(text: &str) -> usize {
     text.bytes().filter(|&byte| byte == b'\n').count()
 }
 
+/// Decodes file content already in memory, as [`load`] would after reading it.
+///
+/// `path` only labels errors; nothing is read from it. This lets files that
+/// come from a remote file system be opened without touching the disk.
+pub fn decode(bytes: &[u8], path: &Path) -> Result<LoadedText, LoadError> {
+    let invalid = |offset| LoadError::InvalidUtf8 {
+        path: path.to_path_buf(),
+        offset,
+    };
+    let mut decoder = Decoder::new();
+    decoder.push(bytes).map_err(invalid)?;
+    decoder.finish().map_err(invalid)
+}
+
 /// Reads the whole file, streaming it into a rope in large chunks.
 pub fn load(path: &Path) -> Result<LoadedText, LoadError> {
     load_chunked(path, CHUNK_SIZE)
@@ -216,13 +230,7 @@ pub fn load_preview(path: &Path, max_bytes: usize) -> Result<LoadedText, LoadErr
         };
         bytes.truncate(end);
     }
-    let invalid = |offset| LoadError::InvalidUtf8 {
-        path: path.to_path_buf(),
-        offset,
-    };
-    let mut decoder = Decoder::new();
-    decoder.push(&bytes).map_err(invalid)?;
-    decoder.finish().map_err(invalid)
+    decode(&bytes, path)
 }
 
 fn load_chunked(path: &Path, chunk_size: usize) -> Result<LoadedText, LoadError> {
@@ -279,6 +287,15 @@ pub fn save(path: &Path, rope: &Rope, line_ending: LineEnding, bom: bool) -> Res
     Ok(())
 }
 
+/// The bytes [`save`] writes for `rope`: `line_ending` breaks and an optional
+/// BOM.
+pub fn encode(rope: &Rope, line_ending: LineEnding, bom: bool) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(rope.len_bytes() + BOM.len());
+    // Writing to a Vec cannot fail.
+    let _ = write_content(&mut bytes, rope, line_ending, bom);
+    bytes
+}
+
 fn temp_path(path: &Path) -> PathBuf {
     let mut name = OsString::from(".");
     name.push(path.file_name().unwrap_or_default());
@@ -286,14 +303,12 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn write_temp(
-    temp: &Path,
+fn write_content(
+    writer: &mut impl Write,
     rope: &Rope,
     line_ending: LineEnding,
     bom: bool,
-    permissions: Option<fs::Permissions>,
 ) -> io::Result<()> {
-    let mut writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, File::create(temp)?);
     if bom {
         writer.write_all(&BOM)?;
     }
@@ -311,6 +326,18 @@ fn write_temp(
             }
         }
     }
+    Ok(())
+}
+
+fn write_temp(
+    temp: &Path,
+    rope: &Rope,
+    line_ending: LineEnding,
+    bom: bool,
+    permissions: Option<fs::Permissions>,
+) -> io::Result<()> {
+    let mut writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, File::create(temp)?);
+    write_content(&mut writer, rope, line_ending, bom)?;
     let file = writer
         .into_inner()
         .map_err(io::IntoInnerError::into_error)?;
@@ -503,6 +530,42 @@ mod tests {
         let error = save(&path, &Rope::from_str("x"), LineEnding::Lf, false).unwrap_err();
         assert!(matches!(error, SaveError::Io { .. }));
         assert!(error.to_string().contains("f.txt"));
+    }
+
+    #[test]
+    fn decode_and_encode_match_load_and_save_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases: [&[u8]; 8] = [
+            b"",
+            b"a\nb\n",
+            b"a\r\nb\r\n",
+            b"\xEF\xBB\xBFa\nb",
+            b"\xEF\xBB\xBFa\r\nb\r\n",
+            b"a\r\nb\r\nc\nd\re",
+            b"a\rb\r",
+            "é€\r\n😀\r\n".as_bytes(),
+        ];
+        for bytes in cases {
+            let path = write(&dir, bytes);
+            let loaded = load(&path).unwrap();
+            let decoded = decode(bytes, &path).unwrap();
+            assert_eq!(decoded.rope, loaded.rope, "{bytes:?}");
+            assert_eq!(decoded.line_ending, loaded.line_ending, "{bytes:?}");
+            assert_eq!(decoded.bom, loaded.bom, "{bytes:?}");
+
+            let encoded = encode(&decoded.rope, decoded.line_ending, decoded.bom);
+            save(&path, &loaded.rope, loaded.line_ending, loaded.bom).unwrap();
+            assert_eq!(encoded, fs::read(&path).unwrap(), "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn decode_reports_invalid_utf8_with_the_given_path() {
+        let error = decode(b"abc\xFF", Path::new("remote/f.txt")).unwrap_err();
+        assert!(matches!(error, LoadError::InvalidUtf8 { offset: 3, .. }));
+        assert!(error.to_string().contains("f.txt"));
+        let error = decode(b"ab\xE2\x82", Path::new("f")).unwrap_err();
+        assert!(matches!(error, LoadError::InvalidUtf8 { offset: 2, .. }));
     }
 
     proptest! {

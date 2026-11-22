@@ -16,7 +16,7 @@ mod selection;
 
 pub use buffer::{Buffer, Edit, EditError, Point, TextChange};
 pub use editor::{ClipboardText, Editor, EditorSettings};
-pub use io::{LoadError, LoadedText, SaveError, load, load_preview, save};
+pub use io::{LoadError, LoadedText, SaveError, decode, encode, load, load_preview, save};
 pub use line_ending::LineEnding;
 pub use movement::{
     display_column, document_end, document_start, line_end, line_start, move_down, move_up,

@@ -124,6 +124,12 @@ impl Buffer {
         io::load(path).map(Self::from)
     }
 
+    /// The file content as [`Buffer::save`] would write it, with the buffer's
+    /// line ending and byte order mark.
+    pub fn encode(&self) -> Vec<u8> {
+        io::encode(&self.rope, self.line_ending, self.bom)
+    }
+
     /// Writes the content atomically with the original line ending and byte
     /// order mark, then marks the buffer as saved.
     pub fn save(&mut self, path: &Path) -> Result<(), SaveError> {
@@ -386,6 +392,15 @@ impl Buffer {
     /// Remembers the current content as the saved state.
     pub fn mark_saved(&mut self) {
         self.history.mark_saved();
+    }
+
+    /// Forgets the saved state, so the buffer reads as dirty until the next
+    /// [`Buffer::mark_saved`].
+    ///
+    /// For asynchronous saves that marked the buffer saved up front and then
+    /// failed.
+    pub fn mark_unsaved(&mut self) {
+        self.history.mark_unsaved();
     }
 
     /// Whether the content differs from the state at the last [`Buffer::mark_saved`].
@@ -787,6 +802,26 @@ mod tests {
         assert!(buffer.is_dirty());
         buffer.redo();
         assert!(!buffer.is_dirty());
+    }
+
+    #[test]
+    fn mark_unsaved_makes_a_clean_buffer_dirty_until_saved_again() {
+        let mut buffer = Buffer::new("a");
+        buffer.mark_saved();
+        assert!(!buffer.is_dirty());
+        buffer.mark_unsaved();
+        assert!(buffer.is_dirty());
+        buffer.mark_saved();
+        assert!(!buffer.is_dirty());
+    }
+
+    #[test]
+    fn encode_applies_line_ending_and_bom() {
+        let mut buffer =
+            Buffer::from(crate::decode(b"\xEF\xBB\xBFa\r\nb", Path::new("f")).unwrap());
+        assert_eq!(buffer.encode(), b"\xEF\xBB\xBFa\r\nb");
+        buffer.set_line_ending(LineEnding::Lf);
+        assert_eq!(buffer.encode(), b"\xEF\xBB\xBFa\nb");
     }
 
     #[test]
