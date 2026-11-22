@@ -284,6 +284,12 @@ impl Buffer {
         (inverse, ranges)
     }
 
+    /// Number of steps [`Buffer::undo`] can revert. It grows by one when an
+    /// edit starts a new step and stays put when an edit joins the open group.
+    pub fn undo_depth(&self) -> usize {
+        self.history.undo_depth()
+    }
+
     /// Whether [`Buffer::undo`] has anything to revert.
     pub fn can_undo(&self) -> bool {
         self.history.can_undo()

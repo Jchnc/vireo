@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod buffer;
+mod editor;
 mod history;
 mod io;
 mod line_ending;
@@ -14,6 +15,7 @@ mod movement;
 mod selection;
 
 pub use buffer::{Buffer, Edit, EditError, Point};
+pub use editor::{ClipboardText, Editor, EditorSettings};
 pub use io::{LoadError, LoadedText, SaveError, load, load_preview, save};
 pub use line_ending::LineEnding;
 pub use movement::{

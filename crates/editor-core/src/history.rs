@@ -45,6 +45,10 @@ impl History {
         !self.undo.is_empty()
     }
 
+    pub(crate) fn undo_depth(&self) -> usize {
+        self.undo.len()
+    }
+
     pub(crate) fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }

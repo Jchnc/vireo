@@ -1,0 +1,1789 @@
+//! Editing commands over a buffer and its selections.
+
+use std::ops::Range;
+use std::path::Path;
+
+use ropey::Rope;
+
+use crate::buffer::{Buffer, Edit, Point};
+use crate::io::{LoadError, SaveError};
+use crate::line_ending::LineEnding;
+use crate::movement::{
+    self, display_column, line_end, line_start, move_down, move_up, next_grapheme, next_word_end,
+    prev_grapheme, prev_word_start,
+};
+use crate::selection::{Motion, Selection, Selections};
+
+/// Indentation preferences used by tab, outdent and cursor movement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorSettings {
+    /// Display width of a tab stop, and the size of one indent level.
+    pub tab_width: usize,
+    /// Indent with spaces instead of tab characters.
+    pub insert_spaces: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            tab_width: 4,
+            insert_spaces: true,
+        }
+    }
+}
+
+/// Text exchanged with the system clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardText {
+    /// The copied text, always with `\n` line breaks.
+    pub text: String,
+    /// Whether the text holds whole lines copied from empty selections.
+    pub line_mode: bool,
+}
+
+/// A buffer together with its selections and the commands that edit them.
+///
+/// Every mutating command is one undoable buffer edit.
+#[derive(Debug, Clone)]
+pub struct Editor {
+    buffer: Buffer,
+    selections: Selections,
+    settings: EditorSettings,
+    // Selections from before each undo step, indexed by step, so undo puts
+    // the cursors back where they were rather than around restored text.
+    undo_selections: Vec<Selections>,
+}
+
+/// How offsets inside `range` move after an edit that rearranges lines.
+struct Shift {
+    range: Range<usize>,
+    forward: usize,
+    back: usize,
+}
+
+impl Shift {
+    fn apply(shifts: &[Self], offset: usize) -> usize {
+        shifts
+            .iter()
+            .find(|shift| shift.range.contains(&offset) || shift.range.end == offset)
+            .map_or(offset, |shift| offset + shift.forward - shift.back)
+    }
+}
+
+impl Editor {
+    /// An editor over `buffer` with one cursor at the start.
+    pub fn new(buffer: Buffer) -> Self {
+        Self {
+            buffer,
+            selections: Selections::single(Selection::cursor(0)),
+            settings: EditorSettings::default(),
+            undo_selections: Vec::new(),
+        }
+    }
+
+    /// Loads the file at `path` into a new editor.
+    pub fn open(path: &Path) -> Result<Self, LoadError> {
+        Buffer::open(path).map(Self::new)
+    }
+
+    /// Writes the buffer to `path` and marks it clean.
+    pub fn save(&mut self, path: &Path) -> Result<(), SaveError> {
+        self.buffer.save(path)
+    }
+
+    /// Whether the text differs from the last save or load.
+    pub fn is_dirty(&self) -> bool {
+        self.buffer.is_dirty()
+    }
+
+    /// The edited text.
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+
+    /// The current selections.
+    pub fn selections(&self) -> &Selections {
+        &self.selections
+    }
+
+    /// The indentation settings.
+    pub fn settings(&self) -> &EditorSettings {
+        &self.settings
+    }
+
+    /// Mutable access to the indentation settings.
+    pub fn settings_mut(&mut self) -> &mut EditorSettings {
+        &mut self.settings
+    }
+
+    /// Row and 0-based character column of the newest selection's head.
+    pub fn cursor_point(&self) -> Point {
+        let head = self.selections.newest().head;
+        let rope = self.buffer.rope();
+        Point {
+            row: rope.byte_to_line(head),
+            column: self
+                .buffer
+                .slice(line_start(rope, head)..head)
+                .chars()
+                .count(),
+        }
+    }
+
+    // Typing
+
+    /// Replaces every selection with `text`.
+    pub fn insert(&mut self, text: &str) {
+        let edits = self
+            .selections
+            .iter()
+            .map(|s| Edit {
+                range: s.range(),
+                text: text.to_owned(),
+            })
+            .collect();
+        self.edit_each(edits, false, |range| Selection::cursor(range.end));
+    }
+
+    /// Replaces `range` (clamped to the newest selection's line) with `text`.
+    ///
+    /// Used for input-method composition; the cursor ends after the text.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str) {
+        let rope = self.buffer.rope();
+        let head = self.selections.newest().head;
+        let (first, last) = (line_start(rope, head), line_end(rope, head));
+        let start = self.floor_boundary(range.start.clamp(first, last));
+        let end = self.floor_boundary(range.end.clamp(start, last));
+        let text = LineEnding::normalize(text).into_owned();
+        let inserted = text.len();
+        let edit = Edit {
+            range: start..end,
+            text,
+        };
+        let Some(ranges) = self.apply(vec![edit], false) else {
+            return;
+        };
+        self.selections.transform_ranges(&[(start..end, inserted)]);
+        self.replace_newest(Selection::cursor(ranges[0].end));
+    }
+
+    /// Splits the line, copying its indentation and trimming trailing blanks.
+    pub fn newline(&mut self) {
+        let rope = self.buffer.rope();
+        let mut edits: Vec<Edit> = Vec::with_capacity(self.selections.len());
+        let mut floor = 0;
+        for selection in &self.selections {
+            let range = selection.range();
+            let line = line_start(rope, range.start);
+            let before = rope.byte_slice(line..range.start).to_string();
+            let kept = before.trim_end_matches([' ', '\t']).len();
+            let start = (line + kept).max(floor);
+            let end = range.end.max(start);
+            floor = end;
+            edits.push(Edit {
+                range: start..end,
+                text: format!("\n{}", &before[..leading_indent_len(&before)]),
+            });
+        }
+        self.edit_each(edits, true, |range| Selection::cursor(range.end));
+    }
+
+    /// Deletes the selection, or the previous grapheme.
+    ///
+    /// Inside leading spaces (with space indentation) it steps back to the
+    /// previous tab stop.
+    pub fn backspace(&mut self) {
+        let tab_width = self.settings.tab_width.max(1);
+        let spaces = self.settings.insert_spaces;
+        self.delete_by(|rope, s| {
+            if !s.is_empty() || s.head == 0 {
+                return s.range();
+            }
+            let column = s.head - line_start(rope, s.head);
+            let in_indent = rope
+                .byte_slice(s.head - column..s.head)
+                .bytes()
+                .all(|b| b == b' ');
+            let start = if spaces && column > 0 && in_indent {
+                s.head - (column - (column - 1) / tab_width * tab_width)
+            } else {
+                prev_grapheme(rope, s.head)
+            };
+            start..s.head
+        });
+    }
+
+    /// Deletes the selection, or the next grapheme.
+    pub fn delete(&mut self) {
+        self.delete_by(|rope, s| {
+            if s.is_empty() {
+                s.head..next_grapheme(rope, s.head)
+            } else {
+                s.range()
+            }
+        });
+    }
+
+    /// Deletes the selection, or back to the previous word start.
+    pub fn delete_word_left(&mut self) {
+        self.delete_by(|rope, s| {
+            if s.is_empty() {
+                prev_word_start(rope, s.head)..s.head
+            } else {
+                s.range()
+            }
+        });
+    }
+
+    /// Deletes the selection, or forward to the next word end.
+    pub fn delete_word_right(&mut self) {
+        self.delete_by(|rope, s| {
+            if s.is_empty() {
+                s.head..next_word_end(rope, s.head)
+            } else {
+                s.range()
+            }
+        });
+    }
+
+    /// Inserts indentation up to the next tab stop, or indents the touched lines
+    /// when a selection spans several lines.
+    pub fn tab(&mut self) {
+        let rope = self.buffer.rope();
+        let multiline = self.selections.iter().any(|s| {
+            let range = s.range();
+            rope.byte_to_line(range.start) != rope.byte_to_line(range.end)
+        });
+        if multiline {
+            self.indent_lines();
+            return;
+        }
+        let tab_width = self.settings.tab_width.max(1);
+        let spaces = self.settings.insert_spaces;
+        let edits = self
+            .selections
+            .iter()
+            .map(|s| {
+                let range = s.range();
+                let text = if spaces {
+                    let column = display_column(rope, range.start, tab_width);
+                    " ".repeat(tab_width - column % tab_width)
+                } else {
+                    "\t".to_owned()
+                };
+                Edit { range, text }
+            })
+            .collect();
+        self.edit_each(edits, false, |range| Selection::cursor(range.end));
+    }
+
+    /// Removes one indent level from every touched line.
+    pub fn outdent(&mut self) {
+        let rope = self.buffer.rope();
+        let tab_width = self.settings.tab_width.max(1);
+        let edits = self
+            .touched_rows()
+            .into_iter()
+            .filter_map(|row| {
+                let start = rope.line_to_byte(row);
+                let line = rope.byte_slice(start..line_end(rope, start)).to_string();
+                let len = if line.starts_with('\t') {
+                    1
+                } else {
+                    line.bytes()
+                        .take(tab_width)
+                        .take_while(|&b| b == b' ')
+                        .count()
+                };
+                (len > 0).then(|| Edit {
+                    range: start..start + len,
+                    text: String::new(),
+                })
+            })
+            .collect();
+        self.edit_transform(edits, true);
+    }
+
+    // Cursors and selections
+
+    /// Applies `motion` to every cursor, extending the selections when `extend`.
+    pub fn move_cursors(&mut self, motion: Motion, extend: bool) {
+        self.buffer.break_undo_group();
+        self.selections
+            .move_cursors(self.buffer.rope(), motion, extend, self.settings.tab_width);
+    }
+
+    /// Collapses to a single cursor at `offset`; with `extend` the newest anchor stays.
+    pub fn set_cursor(&mut self, offset: usize, extend: bool) {
+        self.buffer.break_undo_group();
+        let offset = self.floor_boundary(offset);
+        let anchor = if extend {
+            self.selections.newest().anchor
+        } else {
+            offset
+        };
+        self.selections = Selections::single(Selection::new(anchor, offset));
+    }
+
+    /// Adds a cursor at `offset` and makes it the newest.
+    pub fn add_cursor(&mut self, offset: usize) {
+        self.buffer.break_undo_group();
+        let offset = self.floor_boundary(offset);
+        self.selections.add(Selection::cursor(offset));
+    }
+
+    /// Selects the word around `offset`.
+    pub fn select_word_at(&mut self, offset: usize) {
+        self.buffer.break_undo_group();
+        let offset = self.floor_boundary(offset);
+        self.selections.select_word_at(self.buffer.rope(), offset);
+    }
+
+    /// Selects line `row` including its line break.
+    pub fn select_line(&mut self, row: usize) {
+        self.buffer.break_undo_group();
+        let row = row.min(self.buffer.line_count() - 1);
+        let start = self.buffer.rope().line_to_byte(row);
+        self.selections = Selections::single(Selection::new(start, self.line_after(row)));
+    }
+
+    /// Selects the whole text.
+    pub fn select_all(&mut self) {
+        self.buffer.break_undo_group();
+        self.selections.select_all(self.buffer.rope());
+    }
+
+    /// Adds a cursor on the line above every selection head.
+    pub fn add_cursor_above(&mut self) {
+        self.add_cursors_vertically(true);
+    }
+
+    /// Adds a cursor on the line below every selection head.
+    pub fn add_cursor_below(&mut self) {
+        self.add_cursors_vertically(false);
+    }
+
+    /// Selects the word at an empty newest cursor, otherwise adds the next
+    /// occurrence of the newest selection's text, wrapping around the end.
+    pub fn select_next_occurrence(&mut self) {
+        self.buffer.break_undo_group();
+        let rope = self.buffer.rope();
+        let newest = *self.selections.newest();
+        if newest.is_empty() {
+            let word = movement::word_range(rope, newest.head);
+            if !word.is_empty() {
+                self.replace_newest(Selection::new(word.start, word.end));
+            }
+            return;
+        }
+        let range = newest.range();
+        let needle = rope.byte_slice(range.clone()).to_string();
+        let text = rope.to_string();
+        let (after, before): (Vec<usize>, Vec<usize>) = text
+            .match_indices(&needle)
+            .map(|(index, _)| index)
+            .partition(|&index| index >= range.end);
+        // Touching selections would merge, so candidates must keep a gap.
+        let found = after.into_iter().chain(before).find(|&start| {
+            self.selections.iter().all(|s| {
+                let taken = s.range();
+                start > taken.end || start + needle.len() < taken.start
+            })
+        });
+        if let Some(start) = found {
+            self.selections
+                .add(Selection::new(start, start + needle.len()));
+        }
+    }
+
+    // Lines
+
+    /// Copies the touched lines below themselves.
+    pub fn duplicate_lines(&mut self) {
+        let rope = self.buffer.rope();
+        let mut edits = Vec::new();
+        let mut shifts = Vec::new();
+        let mut grown = 0;
+        for (first, last) in self.line_blocks() {
+            let start = rope.line_to_byte(first);
+            let end = line_end(rope, rope.line_to_byte(last));
+            let content = rope.byte_slice(start..end).to_string();
+            let next = self.line_after(last);
+            let (at, text) = if next > end {
+                (next, content + "\n")
+            } else {
+                (end, format!("\n{content}"))
+            };
+            grown += text.len();
+            shifts.push(Shift {
+                range: start..next,
+                forward: grown,
+                back: 0,
+            });
+            edits.push(Edit {
+                range: at..at,
+                text,
+            });
+        }
+        self.edit_shifting(edits, &shifts);
+    }
+
+    /// Deletes the touched lines.
+    pub fn delete_lines(&mut self) {
+        let rope = self.buffer.rope();
+        let edits: Vec<Edit> = self
+            .line_blocks()
+            .into_iter()
+            .map(|(first, last)| {
+                let start = rope.line_to_byte(first);
+                let next = self.line_after(last);
+                // The last line has no break of its own, so the previous one goes.
+                let start = if next == rope.len_bytes() {
+                    start.saturating_sub(1)
+                } else {
+                    start
+                };
+                Edit {
+                    range: start..next,
+                    text: String::new(),
+                }
+            })
+            .collect();
+        let Some(ranges) = self.apply(edits, true) else {
+            return;
+        };
+        let rope = self.buffer.rope();
+        let items = ranges
+            .iter()
+            .map(|r| Selection::cursor(line_start(rope, r.start)))
+            .collect();
+        self.selections.set(items);
+    }
+
+    /// Swaps the touched lines with the line above; a no-op at the top.
+    pub fn move_lines_up(&mut self) {
+        self.move_lines(true);
+    }
+
+    /// Swaps the touched lines with the line below; a no-op at the bottom.
+    pub fn move_lines_down(&mut self) {
+        self.move_lines(false);
+    }
+
+    /// Comments the touched lines with `prefix` at their shared indent, or
+    /// removes it when every non-blank line already carries it.
+    pub fn toggle_line_comment(&mut self, prefix: &str) {
+        let marker = prefix.trim_end();
+        if marker.is_empty() {
+            return;
+        }
+        let prefix = LineEnding::normalize(prefix);
+        let rope = self.buffer.rope();
+        let lines: Vec<(usize, String)> = self
+            .touched_rows()
+            .into_iter()
+            .map(|row| {
+                let start = rope.line_to_byte(row);
+                let text = rope.byte_slice(start..line_end(rope, start)).to_string();
+                (start, text)
+            })
+            .filter(|(_, line)| !line.trim().is_empty())
+            .collect();
+        let Some(indent) = lines.iter().map(|(_, l)| leading_indent_len(l)).min() else {
+            return;
+        };
+        let commented = lines
+            .iter()
+            .all(|(_, line)| line[leading_indent_len(line)..].starts_with(marker));
+        let edits = lines
+            .iter()
+            .map(|(start, line)| {
+                if commented {
+                    let at = start + leading_indent_len(line);
+                    let len = if line[at - start..].starts_with(&*prefix) {
+                        prefix.len()
+                    } else {
+                        marker.len()
+                    };
+                    Edit {
+                        range: at..at + len,
+                        text: String::new(),
+                    }
+                } else {
+                    Edit {
+                        range: start + indent..start + indent,
+                        text: prefix.to_string(),
+                    }
+                }
+            })
+            .collect();
+        self.edit_transform(edits, true);
+    }
+
+    // Clipboard
+
+    /// The selected text, or the touched lines when every selection is empty.
+    pub fn copy(&self) -> ClipboardText {
+        let rope = self.buffer.rope();
+        if self.selections.iter().all(Selection::is_empty) {
+            let mut text = String::new();
+            for row in self.touched_rows() {
+                let start = rope.line_to_byte(row);
+                text.push_str(&rope.byte_slice(start..line_end(rope, start)).to_string());
+                text.push('\n');
+            }
+            return ClipboardText {
+                text,
+                line_mode: true,
+            };
+        }
+        let parts: Vec<String> = self
+            .selections
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| rope.byte_slice(s.range()).to_string())
+            .collect();
+        ClipboardText {
+            text: parts.join("\n"),
+            line_mode: false,
+        }
+    }
+
+    /// Copies, then removes the selected text or the touched lines.
+    pub fn cut(&mut self) -> ClipboardText {
+        let clip = self.copy();
+        if clip.line_mode {
+            self.delete_lines();
+        } else {
+            let edits = self
+                .selections
+                .iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| Edit {
+                    range: s.range(),
+                    text: String::new(),
+                })
+                .collect();
+            self.edit_transform(edits, true);
+        }
+        clip
+    }
+
+    /// Inserts `clip`.
+    ///
+    /// Line-mode text goes above each cursor's line. When the clipboard holds
+    /// as many lines as there are cursors, each cursor gets one line.
+    pub fn paste(&mut self, clip: &ClipboardText) {
+        if clip.text.is_empty() {
+            return;
+        }
+        let text = LineEnding::normalize(&clip.text);
+        let parts: Vec<&str> = if clip.line_mode {
+            text.split_inclusive('\n').collect()
+        } else {
+            text.split('\n').collect()
+        };
+        let distribute = self.selections.len() > 1 && parts.len() == self.selections.len();
+        let part = |index: usize| if distribute { parts[index] } else { &*text };
+        if clip.line_mode && self.selections.iter().all(Selection::is_empty) {
+            let rope = self.buffer.rope();
+            let mut edits: Vec<Edit> = Vec::new();
+            for (index, s) in self.selections.iter().enumerate() {
+                let at = line_start(rope, s.head);
+                let mut piece = part(index).to_owned();
+                if !piece.ends_with('\n') {
+                    piece.push('\n');
+                }
+                // One edit per row keeps cursor transformation unambiguous.
+                match edits.last_mut() {
+                    Some(last) if last.range.start == at => last.text.push_str(&piece),
+                    _ => edits.push(Edit {
+                        range: at..at,
+                        text: piece,
+                    }),
+                }
+            }
+            self.edit_transform(edits, true);
+            return;
+        }
+        let edits = self
+            .selections
+            .iter()
+            .enumerate()
+            .map(|(index, s)| Edit {
+                range: s.range(),
+                text: part(index).to_owned(),
+            })
+            .collect();
+        self.edit_each(edits, true, |range| Selection::cursor(range.end));
+    }
+
+    // History
+
+    /// Reverts the last change group and restores the selections it started from.
+    pub fn undo(&mut self) {
+        let step = self.buffer.undo_depth();
+        let Some(ranges) = self.buffer.undo() else {
+            return;
+        };
+        if let Some(before) = step
+            .checked_sub(1)
+            .and_then(|index| self.undo_selections.get(index))
+        {
+            self.selections = before.clone();
+            self.selections.clamp(self.buffer.len());
+        } else {
+            let items = ranges.iter().map(|r| Selection::new(r.start, r.end));
+            self.selections.set(items.collect());
+        }
+    }
+
+    /// Reapplies the last undone change group with cursors after the new text.
+    pub fn redo(&mut self) {
+        if let Some(ranges) = self.buffer.redo() {
+            let items = ranges.iter().map(|r| Selection::cursor(r.end));
+            self.selections.set(items.collect());
+        }
+    }
+
+    // Helpers
+
+    fn floor_boundary(&self, offset: usize) -> usize {
+        let rope = self.buffer.rope();
+        rope.char_to_byte(rope.byte_to_char(offset.min(rope.len_bytes())))
+    }
+
+    /// Start of the line after `row`, or the text end for the last line.
+    fn line_after(&self, row: usize) -> usize {
+        let rope = self.buffer.rope();
+        if row + 1 < rope.len_lines() {
+            rope.line_to_byte(row + 1)
+        } else {
+            rope.len_bytes()
+        }
+    }
+
+    fn apply(&mut self, edits: Vec<Edit>, isolated: bool) -> Option<Vec<Range<usize>>> {
+        if isolated {
+            self.buffer.break_undo_group();
+        }
+        let depth = self.buffer.undo_depth();
+        let before = self.selections.clone();
+        // Commands only build valid edits; a rejected one leaves the text untouched.
+        let ranges = self.buffer.edit(edits).ok()?;
+        if self.buffer.undo_depth() > depth {
+            self.undo_selections.truncate(depth);
+            self.undo_selections.push(before);
+        }
+        if isolated {
+            self.buffer.break_undo_group();
+        }
+        Some(ranges)
+    }
+
+    /// Applies one edit per selection and places each selection from the
+    /// range its edit now covers.
+    fn edit_each(
+        &mut self,
+        edits: Vec<Edit>,
+        isolated: bool,
+        place: impl Fn(&Range<usize>) -> Selection,
+    ) {
+        let newest = self.selections.newest_index();
+        let Some(ranges) = self.apply(edits, isolated) else {
+            return;
+        };
+        let items = ranges.iter().map(place).collect();
+        self.set_keeping_newest(items, newest);
+    }
+
+    /// Applies edits and moves the selections through them.
+    fn edit_transform(&mut self, edits: Vec<Edit>, isolated: bool) {
+        if edits.is_empty() {
+            return;
+        }
+        let changes: Vec<(Range<usize>, usize)> = edits
+            .iter()
+            .map(|e| (e.range.clone(), e.text.len()))
+            .collect();
+        if self.apply(edits, isolated).is_some() {
+            self.selections.transform_ranges(&changes);
+        }
+    }
+
+    fn edit_shifting(&mut self, edits: Vec<Edit>, shifts: &[Shift]) {
+        if edits.is_empty() || self.apply(edits, true).is_none() {
+            return;
+        }
+        // Moving a line below the last one leaves no next line for a selection end to point at.
+        let len = self.buffer.len();
+        self.selections.map(|s| Selection {
+            anchor: Shift::apply(shifts, s.anchor).min(len),
+            head: Shift::apply(shifts, s.head).min(len),
+            goal: s.goal,
+        });
+    }
+
+    fn delete_by(&mut self, range_of: impl Fn(&Rope, &Selection) -> Range<usize>) {
+        let rope = self.buffer.rope();
+        let mut floor = 0;
+        let edits = self
+            .selections
+            .iter()
+            .map(|s| {
+                let range = range_of(rope, s);
+                let start = range.start.max(floor);
+                let end = range.end.max(start);
+                floor = end;
+                Edit {
+                    range: start..end,
+                    text: String::new(),
+                }
+            })
+            .collect();
+        self.edit_each(edits, false, |range| Selection::cursor(range.start));
+    }
+
+    /// Replaces the selections; `items[newest]` stays the newest one.
+    fn set_keeping_newest(&mut self, mut items: Vec<Selection>, newest: usize) {
+        let Some(last) = items.len().checked_sub(1) else {
+            return;
+        };
+        items.swap(newest.min(last), last);
+        self.selections.set(items);
+    }
+
+    fn replace_newest(&mut self, selection: Selection) {
+        let newest = self.selections.newest_index();
+        let mut items: Vec<Selection> = self.selections.iter().copied().collect();
+        items[newest] = selection;
+        self.set_keeping_newest(items, newest);
+    }
+
+    /// Rows covered by the selections; a selection ending at a line start
+    /// does not touch that last line.
+    fn touched_rows(&self) -> Vec<usize> {
+        let rope = self.buffer.rope();
+        let mut rows = Vec::new();
+        for s in &self.selections {
+            let range = s.range();
+            let first = rope.byte_to_line(range.start);
+            let mut last = rope.byte_to_line(range.end);
+            if last > first && range.end == rope.line_to_byte(last) {
+                last -= 1;
+            }
+            rows.extend(first..=last);
+        }
+        rows.dedup();
+        rows
+    }
+
+    /// Inclusive row ranges of consecutive touched rows.
+    fn line_blocks(&self) -> Vec<(usize, usize)> {
+        let mut blocks: Vec<(usize, usize)> = Vec::new();
+        for row in self.touched_rows() {
+            match blocks.last_mut() {
+                Some((_, last)) if *last + 1 == row => *last = row,
+                _ => blocks.push((row, row)),
+            }
+        }
+        blocks
+    }
+
+    fn indent_lines(&mut self) {
+        let rope = self.buffer.rope();
+        let unit = if self.settings.insert_spaces {
+            " ".repeat(self.settings.tab_width.max(1))
+        } else {
+            "\t".to_owned()
+        };
+        let edits = self
+            .touched_rows()
+            .into_iter()
+            .filter(|&row| self.buffer.line_len(row) > 0)
+            .map(|row| {
+                let start = rope.line_to_byte(row);
+                Edit {
+                    range: start..start,
+                    text: unit.clone(),
+                }
+            })
+            .collect();
+        self.edit_transform(edits, true);
+    }
+
+    fn move_lines(&mut self, up: bool) {
+        let rope = self.buffer.rope();
+        let mut edits = Vec::new();
+        let mut shifts = Vec::new();
+        for (first, last) in self.line_blocks() {
+            let neighbor = if up {
+                first.checked_sub(1)
+            } else {
+                Some(last + 1).filter(|&row| row < rope.len_lines())
+            };
+            let Some(neighbor) = neighbor else {
+                continue;
+            };
+            let start = rope.line_to_byte(first);
+            let end = line_end(rope, rope.line_to_byte(last));
+            let other_start = rope.line_to_byte(neighbor);
+            let other_end = line_end(rope, other_start);
+            let block = rope.byte_slice(start..end).to_string();
+            let other = rope.byte_slice(other_start..other_end).to_string();
+            let step = other.len() + 1;
+            let (range, text, forward, back) = if up {
+                (other_start..end, format!("{block}\n{other}"), 0, step)
+            } else {
+                (start..other_end, format!("{other}\n{block}"), step, 0)
+            };
+            edits.push(Edit { range, text });
+            shifts.push(Shift {
+                range: start..self.line_after(last),
+                forward,
+                back,
+            });
+        }
+        self.edit_shifting(edits, &shifts);
+    }
+
+    fn add_cursors_vertically(&mut self, up: bool) {
+        self.buffer.break_undo_group();
+        let rope = self.buffer.rope();
+        let tab_width = self.settings.tab_width;
+        let last_row = rope.len_lines() - 1;
+        let added: Vec<Selection> = self
+            .selections
+            .iter()
+            .filter(|s| {
+                let row = rope.byte_to_line(s.head);
+                if up { row > 0 } else { row < last_row }
+            })
+            .map(|s| {
+                let (offset, goal) = if up {
+                    move_up(rope, s.head, s.goal, tab_width)
+                } else {
+                    move_down(rope, s.head, s.goal, tab_width)
+                };
+                Selection {
+                    goal: Some(goal),
+                    ..Selection::cursor(offset)
+                }
+            })
+            .collect();
+        for selection in added {
+            self.selections.add(selection);
+        }
+    }
+}
+
+/// Byte length of the leading spaces and tabs of `line`.
+fn leading_indent_len(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t']).len()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::redundant_closure_for_method_calls,
+        reason = "uniform `|e| e.command()` keeps the scenario table readable"
+    )]
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// Builds an editor from text with markers: `|` cursor, `{a}` forward
+    /// selection, `<a>` reversed selection. The last marker is the newest.
+    fn editor(marked: &str) -> Editor {
+        let mut text = String::new();
+        let mut items = Vec::new();
+        let mut open = 0;
+        for c in marked.chars() {
+            match c {
+                '|' => items.push(Selection::cursor(text.len())),
+                '{' | '<' => open = text.len(),
+                '}' => items.push(Selection::new(open, text.len())),
+                '>' => items.push(Selection::new(text.len(), open)),
+                _ => text.push(c),
+            }
+        }
+        let mut editor = Editor::new(Buffer::new(&text));
+        if !items.is_empty() {
+            editor.selections.set(items);
+        }
+        editor
+    }
+
+    fn render(editor: &Editor) -> String {
+        let text = editor.buffer.rope().to_string();
+        let mut marks: Vec<(usize, char)> = Vec::new();
+        for s in editor.selections() {
+            let range = s.range();
+            if range.is_empty() {
+                marks.push((range.start, '|'));
+            } else if s.is_reversed() {
+                marks.push((range.start, '<'));
+                marks.push((range.end, '>'));
+            } else {
+                marks.push((range.start, '{'));
+                marks.push((range.end, '}'));
+            }
+        }
+        let mut out = String::new();
+        for (index, c) in text.char_indices() {
+            out.extend(marks.iter().filter(|(at, _)| *at == index).map(|m| m.1));
+            out.push(c);
+        }
+        out.extend(
+            marks
+                .iter()
+                .filter(|(at, _)| *at == text.len())
+                .map(|m| m.1),
+        );
+        out
+    }
+
+    fn run(marked: &str, command: impl FnOnce(&mut Editor)) -> String {
+        let mut e = editor(marked);
+        command(&mut e);
+        render(&e)
+    }
+
+    fn plain(text: &str) -> ClipboardText {
+        ClipboardText {
+            text: text.to_owned(),
+            line_mode: false,
+        }
+    }
+
+    fn lines(text: &str) -> ClipboardText {
+        ClipboardText {
+            text: text.to_owned(),
+            line_mode: true,
+        }
+    }
+
+    #[test]
+    fn insert_at_cursor_and_replace_selection() {
+        assert_eq!(run("ab|c", |e| e.insert("X")), "abX|c");
+        assert_eq!(run("a{bc}d", |e| e.insert("X")), "aX|d");
+        assert_eq!(run("a<bc>d", |e| e.insert("")), "a|d");
+        assert_eq!(run("|", |e| e.insert("é😀")), "é😀|");
+    }
+
+    #[test]
+    fn insert_multi_cursor() {
+        assert_eq!(run("|a|b{c}", |e| e.insert("X")), "X|aX|bX|");
+        let mut e = editor("a|b|c");
+        e.insert("é");
+        assert_eq!(e.buffer.rope().to_string(), "aébéc");
+        assert_eq!(e.selections().newest().head, 6);
+    }
+
+    #[test]
+    fn insert_normalizes_crlf() {
+        let mut e = editor("|");
+        e.insert("a\r\nb\rc");
+        assert_eq!(e.buffer.rope().to_string(), "a\nb\nc");
+        assert_eq!(render(&e), "a\nb\nc|");
+    }
+
+    #[test]
+    fn crlf_files_stay_crlf_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        std::fs::write(&path, "a\r\nb\r\n").unwrap();
+        let mut e = Editor::open(&path).unwrap();
+        assert_eq!(e.buffer.rope().to_string(), "a\nb\n");
+        assert!(!e.is_dirty());
+        e.set_cursor(1, false);
+        e.newline();
+        assert!(e.is_dirty());
+        e.save(&path).unwrap();
+        assert!(!e.is_dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\r\n\r\nb\r\n");
+    }
+
+    #[test]
+    fn typing_groups_into_one_undo_step() {
+        let mut e = editor("|");
+        for c in ["a", "b", "c"] {
+            e.insert(c);
+        }
+        e.undo();
+        assert_eq!(render(&e), "|");
+        assert!(!e.buffer.can_undo());
+        e.redo();
+        assert_eq!(render(&e), "abc|");
+    }
+
+    #[test]
+    fn motion_breaks_the_undo_group() {
+        let mut e = editor("|");
+        e.insert("a");
+        e.move_cursors(Motion::Left, false);
+        e.insert("b");
+        e.undo();
+        assert_eq!(render(&e), "|a");
+        e.undo();
+        assert_eq!(render(&e), "|");
+    }
+
+    #[test]
+    fn replace_range_swaps_marked_text() {
+        let mut e = editor("ab|\ncd");
+        e.replace_range(0..2, "かな");
+        assert_eq!(render(&e), "かな|\ncd");
+        e.replace_range(0..6, "x");
+        assert_eq!(render(&e), "x|\ncd");
+    }
+
+    #[test]
+    fn replace_range_is_limited_to_the_line() {
+        let mut e = editor("ab|\ncd");
+        e.replace_range(1..100, "X");
+        assert_eq!(render(&e), "aX|\ncd");
+        let mut e = editor("a|\ncd");
+        e.replace_range(0..1, "é");
+        e.replace_range(2..2, "z");
+        assert_eq!(e.buffer.rope().to_string(), "éz\ncd");
+    }
+
+    #[test]
+    fn replace_range_keeps_other_cursors() {
+        assert_eq!(
+            run("a|b\nc|d", |e| e.replace_range(4..5, "XY")),
+            "a|b\ncXY|"
+        );
+    }
+
+    #[test]
+    fn newline_copies_indent_and_trims_trailing_blanks() {
+        assert_eq!(run("  ab|", |e| e.newline()), "  ab\n  |");
+        assert_eq!(run("  ab  |", |e| e.newline()), "  ab\n  |");
+        assert_eq!(run("\tab|cd", |e| e.newline()), "\tab\n\t|cd");
+        assert_eq!(run("    |", |e| e.newline()), "\n    |");
+        assert_eq!(run("  |  ab", |e| e.newline()), "\n  |  ab");
+        assert_eq!(run("|", |e| e.newline()), "\n|");
+        assert_eq!(run("a{bc}d", |e| e.newline()), "a\n|d");
+    }
+
+    #[test]
+    fn newline_multi_cursor_and_undo() {
+        let mut e = editor(" a| b|");
+        e.newline();
+        assert_eq!(render(&e), " a\n | b\n |");
+        e.undo();
+        assert_eq!(render(&e), " a| b|");
+    }
+
+    #[test]
+    fn newline_is_its_own_undo_step() {
+        let mut e = editor("|");
+        e.insert("a");
+        e.newline();
+        e.insert("b");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "a\n");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "a");
+    }
+
+    #[test]
+    fn backspace_single_and_selection() {
+        assert_eq!(run("ab|c", |e| e.backspace()), "a|c");
+        assert_eq!(run("|abc", |e| e.backspace()), "|abc");
+        assert_eq!(run("a{bc}d", |e| e.backspace()), "a|d");
+        assert_eq!(run("é😀|", |e| e.backspace()), "é|");
+        assert_eq!(run("e\u{301}|x", |e| e.backspace()), "|x");
+        assert_eq!(run("a\n|b", |e| e.backspace()), "a|b");
+    }
+
+    #[test]
+    fn backspace_in_indent_goes_to_previous_tab_stop() {
+        assert_eq!(run("      |x", |e| e.backspace()), "    |x");
+        assert_eq!(run("    |x", |e| e.backspace()), "|x");
+        assert_eq!(run(" |x", |e| e.backspace()), "|x");
+        assert_eq!(run("a   |x", |e| e.backspace()), "a  |x");
+        assert_eq!(run("\t|x", |e| e.backspace()), "|x");
+        let mut e = editor("      |x");
+        e.settings_mut().insert_spaces = false;
+        e.backspace();
+        assert_eq!(render(&e), "     |x");
+    }
+
+    #[test]
+    fn backspace_multi_cursor() {
+        assert_eq!(run("  |  |  x", |e| e.backspace()), "|  x");
+        assert_eq!(run("a|b|c", |e| e.backspace()), "|c");
+        assert_eq!(run("ab|c\nde|f", |e| e.backspace()), "a|c\nd|f");
+    }
+
+    #[test]
+    fn delete_forward() {
+        assert_eq!(run("a|bc", |e| e.delete()), "a|c");
+        assert_eq!(run("abc|", |e| e.delete()), "abc|");
+        assert_eq!(run("a{b}c", |e| e.delete()), "a|c");
+        assert_eq!(run("a|\nb", |e| e.delete()), "a|b");
+        assert_eq!(run("|😀x", |e| e.delete()), "|x");
+        assert_eq!(run("|a|b|c", |e| e.delete()), "|");
+        assert_eq!(run("|", |e| e.delete()), "|");
+    }
+
+    #[test]
+    fn delete_words() {
+        assert_eq!(run("foo bar|", |e| e.delete_word_left()), "foo |");
+        assert_eq!(run("|foo bar", |e| e.delete_word_right()), "| bar");
+        assert_eq!(run("|", |e| e.delete_word_left()), "|");
+        assert_eq!(run("|", |e| e.delete_word_right()), "|");
+        assert_eq!(run("a{b}c", |e| e.delete_word_left()), "a|c");
+        assert_eq!(
+            run("one tw|o\nthree fo|ur", |e| e.delete_word_left()),
+            "one |o\nthree |ur"
+        );
+        assert_eq!(run("héllo| wörld", |e| e.delete_word_left()), "| wörld");
+    }
+
+    #[test]
+    fn tab_inserts_to_next_stop() {
+        assert_eq!(run("|", |e| e.tab()), "    |");
+        assert_eq!(run("ab|", |e| e.tab()), "ab  |");
+        assert_eq!(run("abcd|", |e| e.tab()), "abcd    |");
+        assert_eq!(run("a|b|", |e| e.tab()), "a   |b  |");
+        assert_eq!(run("a{bc}d", |e| e.tab()), "a   |d");
+        assert_eq!(run("😀|", |e| e.tab()), "😀  |");
+    }
+
+    #[test]
+    fn tab_with_tab_characters_and_width() {
+        let mut e = editor("a|");
+        e.settings_mut().insert_spaces = false;
+        e.tab();
+        assert_eq!(render(&e), "a\t|");
+        let mut e = editor("a|");
+        e.settings_mut().tab_width = 2;
+        e.tab();
+        assert_eq!(render(&e), "a |");
+    }
+
+    #[test]
+    fn tab_indents_multiline_selection() {
+        assert_eq!(run("{a\nb\n\nc}", |e| e.tab()), "    {a\n    b\n\n    c}");
+        assert_eq!(run("a{b\nc}d", |e| e.tab()), "    a{b\n    c}d");
+        assert_eq!(run("{a\nb\n}c", |e| e.tab()), "    {a\n    b\n}c");
+        let mut e = editor("{a\nb}");
+        e.settings_mut().insert_spaces = false;
+        e.tab();
+        assert_eq!(render(&e), "\t{a\n\tb}");
+    }
+
+    #[test]
+    fn outdent_removes_one_level() {
+        assert_eq!(run("      a|", |e| e.outdent()), "  a|");
+        assert_eq!(run("  a|", |e| e.outdent()), "a|");
+        assert_eq!(run("\ta|", |e| e.outdent()), "a|");
+        assert_eq!(run("a|", |e| e.outdent()), "a|");
+        assert_eq!(run("    {a\n  b\nc}", |e| e.outdent()), "{a\nb\nc}");
+        assert_eq!(run("|  a", |e| e.outdent()), "|a");
+        assert_eq!(run("  |a", |e| e.outdent()), "|a");
+        assert_eq!(run("é|", |e| e.outdent()), "é|");
+    }
+
+    #[test]
+    fn indent_undoes_in_one_step() {
+        let mut e = editor("{a\nb}");
+        e.tab();
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "a\nb");
+        assert!(!e.buffer.can_undo());
+    }
+
+    #[test]
+    fn move_cursors_delegates() {
+        assert_eq!(
+            run("a|bc", |e| e.move_cursors(Motion::Right, false)),
+            "ab|c"
+        );
+        assert_eq!(
+            run("a|bc", |e| e.move_cursors(Motion::Right, true)),
+            "a{b}c"
+        );
+        assert_eq!(
+            run("a|b\ncd", |e| e.move_cursors(Motion::Down, false)),
+            "ab\nc|d"
+        );
+        assert_eq!(
+            run("a|b", |e| e.move_cursors(Motion::LineEnd, false)),
+            "ab|"
+        );
+    }
+
+    #[test]
+    fn set_cursor_collapses_and_extends() {
+        assert_eq!(run("|a|b{cd}", |e| e.set_cursor(1, false)), "a|bcd");
+        assert_eq!(run("a|bcd", |e| e.set_cursor(3, true)), "a{bc}d");
+        assert_eq!(run("a{bc}d", |e| e.set_cursor(0, true)), "<a>bcd");
+        assert_eq!(run("é|", |e| e.set_cursor(100, false)), "é|");
+        assert_eq!(run("éa|", |e| e.set_cursor(1, false)), "|éa");
+    }
+
+    #[test]
+    fn add_cursor_and_select_word() {
+        let mut e = editor("ab|cd");
+        e.add_cursor(4);
+        assert_eq!(render(&e), "ab|cd|");
+        assert_eq!(e.selections().newest().head, 4);
+        assert_eq!(run("foo b|ar", |e| e.select_word_at(6)), "foo {bar}");
+        assert_eq!(run("|", |e| e.select_word_at(0)), "|");
+        assert_eq!(run("|", |e| e.select_word_at(50)), "|");
+    }
+
+    #[test]
+    fn select_line_includes_break() {
+        assert_eq!(run("a|\nb\nc", |e| e.select_line(0)), "{a\n}b\nc");
+        assert_eq!(run("a|\nb\nc", |e| e.select_line(2)), "a\nb\n{c}");
+        assert_eq!(run("a|\nb", |e| e.select_line(99)), "a\n{b}");
+        assert_eq!(run("|", |e| e.select_line(0)), "|");
+    }
+
+    #[test]
+    fn select_all_covers_text() {
+        assert_eq!(run("a|b😀", |e| e.select_all()), "{ab😀}");
+        assert_eq!(run("|", |e| e.select_all()), "|");
+    }
+
+    #[test]
+    fn cursors_above_and_below() {
+        assert_eq!(run("ab\ncd|\nef", |e| e.add_cursor_above()), "ab|\ncd|\nef");
+        assert_eq!(run("ab\ncd|\nef", |e| e.add_cursor_below()), "ab\ncd|\nef|");
+        assert_eq!(run("a|b", |e| e.add_cursor_above()), "a|b");
+        assert_eq!(run("a|b", |e| e.add_cursor_below()), "a|b");
+        assert_eq!(
+            run("abc\nd|\nxyz", |e| e.add_cursor_above()),
+            "a|bc\nd|\nxyz"
+        );
+    }
+
+    #[test]
+    fn repeated_cursor_adding_extends_the_column() {
+        let mut e = editor("a\nb\nc|\nd");
+        e.add_cursor_above();
+        e.add_cursor_above();
+        assert_eq!(render(&e), "a|\nb|\nc|\nd");
+        e.add_cursor_below();
+        assert_eq!(render(&e), "a|\nb|\nc|\nd|");
+        e.add_cursor_below();
+        assert_eq!(render(&e), "a|\nb|\nc|\nd|");
+    }
+
+    #[test]
+    fn select_next_occurrence_word_then_matches() {
+        let mut e = editor("foo bar foo baz foo");
+        e.set_cursor(1, false);
+        e.select_next_occurrence();
+        assert_eq!(render(&e), "{foo} bar foo baz foo");
+        e.select_next_occurrence();
+        assert_eq!(render(&e), "{foo} bar {foo} baz foo");
+        e.select_next_occurrence();
+        assert_eq!(render(&e), "{foo} bar {foo} baz {foo}");
+        e.select_next_occurrence();
+        assert_eq!(render(&e), "{foo} bar {foo} baz {foo}");
+        assert_eq!(e.selections().len(), 3);
+    }
+
+    #[test]
+    fn select_next_occurrence_wraps() {
+        let mut e = editor("foo x {foo}");
+        e.select_next_occurrence();
+        assert_eq!(render(&e), "{foo} x {foo}");
+        assert_eq!(e.selections().newest().range(), 0..3);
+        assert_eq!(run("é|é é", |e| e.select_next_occurrence()), "{éé} é");
+    }
+
+    #[test]
+    fn select_next_occurrence_noops() {
+        assert_eq!(run("a\n|\nb", |e| e.select_next_occurrence()), "a\n|\nb");
+        assert_eq!(run("{ab}", |e| e.select_next_occurrence()), "{ab}");
+    }
+
+    #[test]
+    fn duplicate_lines_cases() {
+        assert_eq!(run("a|b\ncd", |e| e.duplicate_lines()), "ab\na|b\ncd");
+        assert_eq!(run("ab\nc|d", |e| e.duplicate_lines()), "ab\ncd\nc|d");
+        assert_eq!(
+            run("{ab\ncd}\nef", |e| e.duplicate_lines()),
+            "ab\ncd\n{ab\ncd}\nef"
+        );
+        assert_eq!(run("|", |e| e.duplicate_lines()), "\n|");
+        assert_eq!(run("a|\nb|", |e| e.duplicate_lines()), "a\nb\na|\nb|");
+        assert_eq!(run("é|\n", |e| e.duplicate_lines()), "é\né|\n");
+        assert_eq!(run("{ab\n}cd", |e| e.duplicate_lines()), "ab\n{ab\n}cd");
+        assert_eq!(run("a|\nb\nc|", |e| e.duplicate_lines()), "a\na|\nb\nc\nc|");
+    }
+
+    #[test]
+    fn duplicate_lines_undo() {
+        let mut e = editor("a|b\ncd");
+        e.duplicate_lines();
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "ab\ncd");
+        assert!(!e.buffer.can_undo());
+    }
+
+    #[test]
+    fn delete_lines_cases() {
+        assert_eq!(run("a|b\ncd\nef", |e| e.delete_lines()), "|cd\nef");
+        assert_eq!(run("ab\nc|d\nef", |e| e.delete_lines()), "ab\n|ef");
+        assert_eq!(run("ab\ncd\ne|f", |e| e.delete_lines()), "ab\n|cd");
+        assert_eq!(run("a|b", |e| e.delete_lines()), "|");
+        assert_eq!(run("|", |e| e.delete_lines()), "|");
+        assert_eq!(run("{ab\ncd}\nef", |e| e.delete_lines()), "|ef");
+        assert_eq!(run("a|\nb\nc|\nd", |e| e.delete_lines()), "|b\n|d");
+        assert_eq!(run("ab\ncd\n|", |e| e.delete_lines()), "ab\n|cd");
+    }
+
+    #[test]
+    fn delete_lines_undo_restores_cursor() {
+        let mut e = editor("ab\nc|d\nef");
+        e.delete_lines();
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "ab\ncd\nef");
+        assert_eq!(
+            render(&e),
+            "ab
+c|d
+ef"
+        );
+    }
+
+    #[test]
+    fn move_lines_up_and_down() {
+        assert_eq!(run("ab\nc|d", |e| e.move_lines_up()), "c|d\nab");
+        assert_eq!(run("a|b\ncd", |e| e.move_lines_down()), "cd\na|b");
+        assert_eq!(run("a|b\ncd", |e| e.move_lines_up()), "a|b\ncd");
+        assert_eq!(run("ab\nc|d", |e| e.move_lines_down()), "ab\nc|d");
+        assert_eq!(run("|", |e| e.move_lines_up()), "|");
+        assert_eq!(run("|", |e| e.move_lines_down()), "|");
+        assert_eq!(run("a\n{b\nc}\nd", |e| e.move_lines_up()), "{b\nc}\na\nd");
+        assert_eq!(run("a\n{b\nc}\nd", |e| e.move_lines_down()), "a\nd\n{b\nc}");
+        assert_eq!(run("é\n😀|", |e| e.move_lines_up()), "😀|\né");
+        assert_eq!(run("a\n{b\n}c\nd", |e| e.move_lines_up()), "{b\n}a\nc\nd");
+    }
+
+    #[test]
+    fn move_lines_multi_cursor() {
+        assert_eq!(run("a\nb|\nc\nd|", |e| e.move_lines_up()), "b|\na\nd|\nc");
+        assert_eq!(run("|a\nb\n|c\nd", |e| e.move_lines_down()), "b\n|a\nd\n|c");
+        assert_eq!(run("|a\nb\n|c", |e| e.move_lines_down()), "b\n|a\n|c");
+    }
+
+    #[test]
+    fn move_lines_undo() {
+        let mut e = editor("ab\nc|d");
+        e.move_lines_up();
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "ab\ncd");
+    }
+
+    #[test]
+    fn toggle_comment_adds_at_minimum_indent() {
+        assert_eq!(run("a|b", |e| e.toggle_line_comment("// ")), "// a|b");
+        assert_eq!(
+            run("{  a\n    b\n\n  c}", |e| e.toggle_line_comment("// ")),
+            "{  // a\n  //   b\n\n  // c}"
+        );
+        assert_eq!(run("|", |e| e.toggle_line_comment("// ")), "|");
+        assert_eq!(run("  |", |e| e.toggle_line_comment("// ")), "  |");
+    }
+
+    #[test]
+    fn toggle_comment_removes_when_all_commented() {
+        assert_eq!(run("// a|b", |e| e.toggle_line_comment("// ")), "a|b");
+        assert_eq!(run("//a|b", |e| e.toggle_line_comment("// ")), "a|b");
+        assert_eq!(
+            run("{  // a\n\n  //b}", |e| e.toggle_line_comment("// ")),
+            "{  a\n\n  b}"
+        );
+        assert_eq!(
+            run("é // x|", |e| e.toggle_line_comment("// ")),
+            "// é // x|"
+        );
+    }
+
+    #[test]
+    fn toggle_comment_mixed_lines_comments_everything() {
+        assert_eq!(
+            run("{// a\nb\n  // c}", |e| e.toggle_line_comment("// ")),
+            "// {// a\n// b\n//   // c}"
+        );
+    }
+
+    #[test]
+    fn toggle_comment_undo_is_one_step() {
+        let mut e = editor("{a\nb}");
+        e.toggle_line_comment("# ");
+        assert_eq!(e.buffer.rope().to_string(), "# a\n# b");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "a\nb");
+        assert!(!e.buffer.can_undo());
+    }
+
+    #[test]
+    fn copy_selection_and_lines() {
+        assert_eq!(editor("a{bc}d").copy(), plain("bc"));
+        assert_eq!(editor("a{b}c|d{e}").copy(), plain("b\ne"));
+        assert_eq!(editor("ab|\ncd").copy(), lines("ab\n"));
+        assert_eq!(editor("a|b\nc\nd|e").copy(), lines("ab\nde\n"));
+        assert_eq!(editor("|a|b\nc").copy(), lines("ab\n"));
+        assert_eq!(editor("|").copy(), lines("\n"));
+    }
+
+    #[test]
+    fn cut_removes_what_was_copied() {
+        let mut e = editor("a{bc}d");
+        assert_eq!(e.cut(), plain("bc"));
+        assert_eq!(render(&e), "a|d");
+        let mut e = editor("ab\nc|d\nef");
+        assert_eq!(e.cut(), lines("cd\n"));
+        assert_eq!(render(&e), "ab\n|ef");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "ab\ncd\nef");
+    }
+
+    #[test]
+    fn cut_keeps_empty_cursors_next_to_selections() {
+        let mut e = editor("{ab}c|d");
+        e.cut();
+        assert_eq!(render(&e), "|c|d");
+    }
+
+    #[test]
+    fn paste_plain_text() {
+        assert_eq!(run("a|b", |e| e.paste(&plain("XY"))), "aXY|b");
+        assert_eq!(run("a{b}c", |e| e.paste(&plain("XY"))), "aXY|c");
+        assert_eq!(run("a|b|", |e| e.paste(&plain("XY"))), "aXY|bXY|");
+        assert_eq!(run("|", |e| e.paste(&plain("1\r\n2"))), "1\n2|");
+        assert_eq!(run("a|", |e| e.paste(&plain(""))), "a|");
+    }
+
+    #[test]
+    fn paste_distributes_lines_over_cursors() {
+        assert_eq!(
+            run("a|\nb|\nc|", |e| e.paste(&plain("1\n2\n3"))),
+            "a1|\nb2|\nc3|"
+        );
+        assert_eq!(
+            run("a|\nb|\nc|", |e| e.paste(&plain("1\n2"))),
+            "a1\n2|\nb1\n2|\nc1\n2|"
+        );
+    }
+
+    #[test]
+    fn paste_line_mode_goes_above_cursor_line() {
+        assert_eq!(run("a|b\ncd", |e| e.paste(&lines("X\n"))), "X\na|b\ncd");
+        assert_eq!(run("ab\nc|d", |e| e.paste(&lines("X\n"))), "ab\nX\nc|d");
+        assert_eq!(run("|", |e| e.paste(&lines("X"))), "X\n|");
+        assert_eq!(run("a|\nb|", |e| e.paste(&lines("X\n"))), "X\na|\nX\nb|");
+        assert_eq!(run("a|\nb|", |e| e.paste(&lines("X\nY\n"))), "X\na|\nY\nb|");
+        assert_eq!(run("a|b|", |e| e.paste(&lines("X\n"))), "X\nX\na|b|");
+    }
+
+    #[test]
+    fn paste_line_mode_over_selection_is_plain() {
+        assert_eq!(run("a{b}c", |e| e.paste(&lines("X\n"))), "aX\n|c");
+    }
+
+    #[test]
+    fn copy_paste_round_trip_of_lines() {
+        let mut e = editor("a|b\ncd");
+        let clip = e.copy();
+        e.move_cursors(Motion::Down, false);
+        e.paste(&clip);
+        assert_eq!(e.buffer.rope().to_string(), "ab\nab\ncd");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "ab\ncd");
+    }
+
+    #[test]
+    fn paste_is_a_separate_undo_step() {
+        let mut e = editor("|");
+        e.insert("a");
+        e.paste(&plain("b"));
+        e.insert("c");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "ab");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "a");
+    }
+
+    #[test]
+    fn undo_restores_cursor_and_selection() {
+        let mut e = editor("a{bc}d");
+        e.insert("X");
+        e.undo();
+        assert_eq!(render(&e), "a{bc}d");
+        e.redo();
+        assert_eq!(render(&e), "aX|d");
+        let mut e = editor("ab|c");
+        e.insert("X");
+        e.undo();
+        assert_eq!(render(&e), "ab|c");
+    }
+
+    #[test]
+    fn undo_puts_the_cursor_back_after_deleting() {
+        let mut e = editor("ab|c");
+        e.backspace();
+        assert_eq!(render(&e), "a|c");
+        e.undo();
+        assert_eq!(render(&e), "ab|c");
+        let mut e = editor("a|bc");
+        e.delete();
+        e.undo();
+        assert_eq!(render(&e), "a|bc");
+    }
+
+    #[test]
+    fn undo_of_a_typing_group_returns_to_its_start() {
+        let mut e = editor("x|");
+        for ch in ["a", "b", "c"] {
+            e.insert(ch);
+        }
+        e.undo();
+        assert_eq!(render(&e), "x|");
+    }
+
+    #[test]
+    fn undo_and_redo_without_history_do_nothing() {
+        let mut e = editor("a|b");
+        e.undo();
+        e.redo();
+        assert_eq!(render(&e), "a|b");
+    }
+
+    #[test]
+    fn undo_multi_cursor_insert() {
+        let mut e = editor("a|b|c");
+        e.insert("X");
+        e.undo();
+        assert_eq!(render(&e), "a|b|c");
+    }
+
+    #[test]
+    fn cursor_point_counts_characters() {
+        let e = editor("ab\n😀é|x");
+        assert_eq!(e.cursor_point(), Point { row: 1, column: 2 });
+        assert_eq!(editor("|").cursor_point(), Point { row: 0, column: 0 });
+    }
+
+    #[test]
+    fn empty_document_commands_do_not_panic() {
+        let mut e = editor("|");
+        e.backspace();
+        e.delete();
+        e.delete_word_left();
+        e.delete_word_right();
+        e.outdent();
+        e.delete_lines();
+        e.move_lines_up();
+        e.move_lines_down();
+        e.toggle_line_comment("// ");
+        e.select_next_occurrence();
+        e.add_cursor_above();
+        e.add_cursor_below();
+        e.undo();
+        e.redo();
+        assert_eq!(e.buffer.len(), 0);
+        assert_eq!(e.copy(), lines("\n"));
+    }
+
+    #[derive(Debug, Clone)]
+    enum Command {
+        Insert(String),
+        ReplaceRange(usize, usize, String),
+        Newline,
+        Backspace,
+        Delete,
+        DeleteWordLeft,
+        DeleteWordRight,
+        Tab,
+        Outdent,
+        Move(usize, bool),
+        SetCursor(usize, bool),
+        AddCursor(usize),
+        SelectWordAt(usize),
+        SelectLine(usize),
+        SelectAll,
+        AddAbove,
+        AddBelow,
+        SelectNext,
+        Duplicate,
+        DeleteLines,
+        MoveUp,
+        MoveDown,
+        Comment,
+        Copy,
+        Cut,
+        Paste(String, bool),
+        Undo,
+        Redo,
+    }
+
+    const MOTIONS: [Motion; 11] = [
+        Motion::Left,
+        Motion::Right,
+        Motion::WordLeft,
+        Motion::WordRight,
+        Motion::Up,
+        Motion::Down,
+        Motion::LineStart,
+        Motion::LineEnd,
+        Motion::SmartHome,
+        Motion::DocumentStart,
+        Motion::DocumentEnd,
+    ];
+
+    fn text_strategy() -> impl Strategy<Value = String> {
+        proptest::collection::vec(
+            prop_oneof![
+                Just("a"),
+                Just("é"),
+                Just("😀"),
+                Just(" "),
+                Just("\t"),
+                Just("\n"),
+                Just("\r\n"),
+                Just("foo"),
+                Just("//"),
+                Just("e\u{301}"),
+            ],
+            0..6,
+        )
+        .prop_map(|parts| parts.concat())
+    }
+
+    fn command_strategy() -> impl Strategy<Value = Command> {
+        prop_oneof![
+            text_strategy().prop_map(Command::Insert),
+            (0..40usize, 0..40usize, text_strategy())
+                .prop_map(|(a, b, t)| Command::ReplaceRange(a, b, t)),
+            Just(Command::Newline),
+            Just(Command::Backspace),
+            Just(Command::Delete),
+            Just(Command::DeleteWordLeft),
+            Just(Command::DeleteWordRight),
+            Just(Command::Tab),
+            Just(Command::Outdent),
+            (0..MOTIONS.len(), any::<bool>()).prop_map(|(m, x)| Command::Move(m, x)),
+            (0..60usize, any::<bool>()).prop_map(|(o, x)| Command::SetCursor(o, x)),
+            (0..60usize).prop_map(Command::AddCursor),
+            (0..60usize).prop_map(Command::SelectWordAt),
+            (0..10usize).prop_map(Command::SelectLine),
+            Just(Command::SelectAll),
+            Just(Command::AddAbove),
+            Just(Command::AddBelow),
+            Just(Command::SelectNext),
+            Just(Command::Duplicate),
+            Just(Command::DeleteLines),
+            Just(Command::MoveUp),
+            Just(Command::MoveDown),
+            Just(Command::Comment),
+            Just(Command::Copy),
+            Just(Command::Cut),
+            (text_strategy(), any::<bool>()).prop_map(|(t, l)| Command::Paste(t, l)),
+            Just(Command::Undo),
+            Just(Command::Redo),
+        ]
+    }
+
+    fn run_command(e: &mut Editor, command: &Command) {
+        match command {
+            Command::Insert(t) => e.insert(t),
+            Command::ReplaceRange(a, b, t) => e.replace_range(*a..*b, t),
+            Command::Newline => e.newline(),
+            Command::Backspace => e.backspace(),
+            Command::Delete => e.delete(),
+            Command::DeleteWordLeft => e.delete_word_left(),
+            Command::DeleteWordRight => e.delete_word_right(),
+            Command::Tab => e.tab(),
+            Command::Outdent => e.outdent(),
+            Command::Move(m, x) => e.move_cursors(MOTIONS[*m], *x),
+            Command::SetCursor(o, x) => e.set_cursor(*o, *x),
+            Command::AddCursor(o) => e.add_cursor(*o),
+            Command::SelectWordAt(o) => e.select_word_at(*o),
+            Command::SelectLine(r) => e.select_line(*r),
+            Command::SelectAll => e.select_all(),
+            Command::AddAbove => e.add_cursor_above(),
+            Command::AddBelow => e.add_cursor_below(),
+            Command::SelectNext => e.select_next_occurrence(),
+            Command::Duplicate => e.duplicate_lines(),
+            Command::DeleteLines => e.delete_lines(),
+            Command::MoveUp => e.move_lines_up(),
+            Command::MoveDown => e.move_lines_down(),
+            Command::Comment => e.toggle_line_comment("// "),
+            Command::Copy => {
+                e.copy();
+            }
+            Command::Cut => {
+                e.cut();
+            }
+            Command::Paste(text, line_mode) => e.paste(&ClipboardText {
+                text: text.clone(),
+                line_mode: *line_mode,
+            }),
+            Command::Undo => e.undo(),
+            Command::Redo => e.redo(),
+        }
+    }
+
+    fn assert_valid(e: &Editor) {
+        let text = e.buffer.rope().to_string();
+        assert!(!text.contains('\r'));
+        let mut previous_end = None;
+        for s in e.selections() {
+            for offset in [s.anchor, s.head] {
+                assert!(offset <= text.len(), "{s:?} beyond {}", text.len());
+                assert!(text.is_char_boundary(offset), "{s:?} in {text:?}");
+            }
+            if let Some(end) = previous_end {
+                assert!(end < s.range().start);
+            }
+            previous_end = Some(s.range().end);
+        }
+        assert!(e.selections().newest_index() < e.selections().len());
+    }
+
+    proptest! {
+        #[test]
+        fn random_commands_keep_selections_valid(
+            initial in text_strategy(),
+            commands in proptest::collection::vec(command_strategy(), 1..40),
+        ) {
+            let mut e = Editor::new(Buffer::new(&initial));
+            for command in &commands {
+                run_command(&mut e, command);
+                assert_valid(&e);
+            }
+        }
+
+        #[test]
+        fn undoing_everything_restores_the_original_text(
+            initial in text_strategy(),
+            commands in proptest::collection::vec(command_strategy(), 1..30),
+        ) {
+            let mut e = Editor::new(Buffer::new(&initial));
+            let original = e.buffer.rope().to_string();
+            for command in &commands {
+                if !matches!(command, Command::Undo | Command::Redo) {
+                    run_command(&mut e, command);
+                }
+            }
+            while e.buffer.can_undo() {
+                e.undo();
+                assert_valid(&e);
+            }
+            prop_assert_eq!(e.buffer.rope().to_string(), original);
+        }
+    }
+}
