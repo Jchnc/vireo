@@ -7010,6 +7010,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-workspace"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "vireo-ui",
+]
+
+[[package]]
 name = "vswhom"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

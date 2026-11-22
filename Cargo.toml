@@ -13,6 +13,7 @@ publish = false
 vireo-platform = { path = "crates/platform" }
 vireo-theme = { path = "crates/theme" }
 vireo-ui = { path = "crates/ui" }
+vireo-workspace = { path = "crates/workspace" }
 
 anyhow = "1.0.104"
 tracing = "0.1.44"
