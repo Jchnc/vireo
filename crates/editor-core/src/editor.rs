@@ -86,6 +86,20 @@ impl Editor {
         Buffer::open(path).map(Self::new)
     }
 
+    /// Reloads the text from `path`, keeping the cursors where they were as
+    /// far as the new text allows. Undo history is cleared.
+    ///
+    /// Returns whether the text on disk differed from the buffer.
+    pub fn reload(&mut self, path: &Path) -> Result<bool, LoadError> {
+        let loaded = Buffer::open(path)?;
+        if !self.buffer.replace_with(loaded) {
+            return Ok(false);
+        }
+        self.undo_selections.clear();
+        self.selections.clamp(self.buffer.len());
+        Ok(true)
+    }
+
     /// Writes the buffer to `path` and marks it clean.
     pub fn save(&mut self, path: &Path) -> Result<(), SaveError> {
         self.buffer.save(path)
@@ -987,6 +1001,46 @@ mod tests {
         e.insert("a\r\nb\rc");
         assert_eq!(e.buffer.rope().to_string(), "a\nb\nc");
         assert_eq!(render(&e), "a\nb\nc|");
+    }
+
+    #[test]
+    fn reload_picks_up_external_changes_and_keeps_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        std::fs::write(
+            &path,
+            "hello world
+",
+        )
+        .unwrap();
+        let mut e = Editor::open(&path).unwrap();
+        e.set_cursor(6, false);
+        let version = e.buffer().version();
+
+        assert!(!e.reload(&path).unwrap(), "unchanged file is a no-op");
+        assert_eq!(e.buffer().version(), version);
+
+        std::fs::write(
+            &path, "hello
+",
+        )
+        .unwrap();
+        assert!(e.reload(&path).unwrap());
+        assert_eq!(
+            e.buffer.rope().to_string(),
+            "hello
+"
+        );
+        assert!(e.buffer().version() > version);
+        assert_eq!(e.selections().newest().head, 6);
+        assert!(!e.is_dirty());
+        e.undo();
+        assert_eq!(
+            e.buffer.rope().to_string(),
+            "hello
+",
+            "reload clears the history"
+        );
     }
 
     #[test]

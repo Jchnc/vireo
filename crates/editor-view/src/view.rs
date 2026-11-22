@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use vireo_editor_core::{
-    Buffer, ClipboardText, Editor, Motion, Point as BufferPoint, SaveError, Selections,
+    Buffer, ClipboardText, Editor, LoadError, Motion, Point as BufferPoint, SaveError, Selections,
 };
 use vireo_ui::gpui::{
     App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, HitboxId,
@@ -200,6 +200,27 @@ impl EditorView {
             cx.notify();
         }
         Some(result)
+    }
+
+    /// Reloads the document from its file after an outside change.
+    ///
+    /// Returns whether the text changed; `Ok(false)` also when no path is
+    /// set or the file matches the buffer, as after the editor's own save.
+    pub fn reload(&mut self, window: &Window, cx: &mut Context<Self>) -> Result<bool, LoadError> {
+        let Some(path) = self.path.clone() else {
+            return Ok(false);
+        };
+        self.run(false, window, cx, |editor| editor.reload(&path))
+    }
+
+    /// Selects `range` (byte offsets, clamped to the text) and scrolls it
+    /// into view.
+    pub fn select_range(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) {
+        self.apply(window, cx, |editor| {
+            let len = editor.buffer().len();
+            editor.set_cursor(range.start.min(len), false);
+            editor.set_cursor(range.end.min(len), true);
+        });
     }
 
     // ---- change tracking ----

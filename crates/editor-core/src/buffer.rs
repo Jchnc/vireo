@@ -186,6 +186,22 @@ impl Buffer {
         self.line_ending = line_ending;
     }
 
+    /// Replaces the whole content with `other`, as freshly loaded and
+    /// saved, when it differs. Undo history is cleared.
+    ///
+    /// Returns whether anything changed. The version keeps increasing so
+    /// observers see the reload as a change.
+    pub fn replace_with(&mut self, other: Buffer) -> bool {
+        if self.rope == other.rope && self.line_ending == other.line_ending && self.bom == other.bom
+        {
+            return false;
+        }
+        let version = self.version + 1;
+        *self = other;
+        self.version = version;
+        true
+    }
+
     /// Counter that increases on every change, including undo and redo.
     pub fn version(&self) -> u64 {
         self.version
