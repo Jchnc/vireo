@@ -1,0 +1,30 @@
+//! Language Server Protocol client.
+//!
+//! [`LanguageServer`] starts one server process, keeps its documents in sync and answers
+//! the editor's questions (hover, definition, completion, signature help). Results are
+//! plain futures that any executor can drive; nothing here needs an async runtime.
+//! [`ServerRegistry`] knows which servers exist for each language and which are installed.
+//!
+//! Positions in the API are Vireo [`Point`](vireo_editor_core::Point)s with byte columns.
+//! Everything crossing to or from the server goes through [`PositionEncoding`] conversions.
+
+#![warn(missing_docs)]
+
+mod error;
+mod position;
+mod registry;
+mod server;
+mod transport;
+mod uri;
+
+#[cfg(test)]
+mod testing;
+
+pub use error::LspError;
+pub use lsp_types;
+pub use position::{
+    PositionEncoding, lsp_position, lsp_range, offset_from_lsp, point_from_lsp, range_from_lsp,
+};
+pub use registry::{LanguageEntry, ServerRegistry};
+pub use server::{CompletionResult, LanguageServer, ServerConfig, ServerEvent};
+pub use uri::{path_from_uri, uri_from_path};

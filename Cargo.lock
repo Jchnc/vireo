@@ -7369,6 +7369,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-lsp"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "lsp-types",
+ "ropey 1.6.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "vireo-editor-core",
+ "which",
+]
+
+[[package]]
 name = "vireo-platform"
 version = "0.0.0"
 

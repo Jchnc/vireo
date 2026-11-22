@@ -1,0 +1,942 @@
+//! A running language server process and the requests Vireo makes of it.
+
+use std::future::Future;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStderr, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
+use std::time::{Duration, Instant};
+
+use futures::channel::oneshot;
+use lsp_types::{
+    CompletionItem, CompletionResponse, Diagnostic, GotoDefinitionResponse, Hover, Location,
+    LogMessageParams, MessageType, NumberOrString, Position, ProgressParams, ProgressParamsValue,
+    PublishDiagnosticsParams, ServerCapabilities, ShowMessageParams, SignatureHelp,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncSaveOptions, Uri,
+    WorkDoneProgress,
+};
+use ropey::Rope;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use vireo_editor_core::{Point, TextChange};
+
+use crate::LspError;
+use crate::position::{PositionEncoding, lsp_position};
+use crate::transport::{Callback, Handler, Transport};
+use crate::uri::uri_from_path;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+// How long a server gets to answer `shutdown` and to exit afterwards.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+// Beyond this many edits in one notification, resending the text is cheaper than checking
+// each edit against the later ones.
+const MAX_INCREMENTAL_CHANGES: usize = 64;
+
+/// How to start a language server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// Name shown to the user and used to tell servers apart.
+    pub name: String,
+    /// Executable, either a path or a name to look up on `PATH`.
+    pub command: PathBuf,
+    /// Arguments passed to the executable.
+    pub args: Vec<String>,
+    /// LSP language ids the server handles, such as `rust` or `typescriptreact`.
+    pub language_ids: Vec<String>,
+}
+
+/// Something the server reported on its own initiative.
+///
+/// Events are delivered in the order the server sent them, on a background thread.
+#[derive(Debug, Clone)]
+pub enum ServerEvent {
+    /// The full set of diagnostics for one document, replacing the previous set.
+    Diagnostics {
+        /// Document the diagnostics belong to.
+        uri: Uri,
+        /// Document version the diagnostics were computed for, when the server says.
+        version: Option<i32>,
+        /// Positions use the server's [`PositionEncoding`].
+        diagnostics: Vec<Diagnostic>,
+    },
+    /// Progress of a long-running server task such as indexing.
+    Progress {
+        /// Identifies the task across its begin, report and end messages.
+        token: String,
+        /// Set on the first message of a task.
+        title: Option<String>,
+        /// Detail of the current step.
+        message: Option<String>,
+        /// Completion from 0 to 100, when the server knows.
+        percentage: Option<u32>,
+        /// The task finished.
+        done: bool,
+    },
+    /// A message for the server log (`window/logMessage`).
+    LogMessage {
+        /// Severity.
+        level: MessageType,
+        /// Text of the message.
+        message: String,
+    },
+    /// A message the server wants the user to see (`window/showMessage`).
+    ShowMessage {
+        /// Severity.
+        level: MessageType,
+        /// Text of the message.
+        message: String,
+    },
+    /// The server stopped; every pending request has failed.
+    Exited {
+        /// Exit code, when the process was ours and reported one.
+        status: Option<i32>,
+    },
+}
+
+/// Normalized answer to a completion request.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CompletionResult {
+    /// Candidates, in the server's order.
+    pub items: Vec<CompletionItem>,
+    /// The list is partial and must be requested again as the user types.
+    pub is_incomplete: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyncKind {
+    None,
+    Full,
+    Incremental,
+}
+
+struct Negotiated {
+    capabilities: ServerCapabilities,
+    encoding: PositionEncoding,
+    sync: SyncKind,
+    save: bool,
+    save_text: bool,
+}
+
+impl Negotiated {
+    fn new(capabilities: ServerCapabilities) -> Self {
+        let encoding = PositionEncoding::from_kind(capabilities.position_encoding.as_ref());
+        let sync = match &capabilities.text_document_sync {
+            // A server that says nothing is assumed to want whole documents.
+            None => SyncKind::Full,
+            Some(TextDocumentSyncCapability::Kind(kind)) => sync_kind(*kind),
+            Some(TextDocumentSyncCapability::Options(options)) => {
+                options.change.map_or(SyncKind::None, sync_kind)
+            }
+        };
+        let (save, save_text) = match &capabilities.text_document_sync {
+            Some(TextDocumentSyncCapability::Options(options)) => match &options.save {
+                Some(TextDocumentSyncSaveOptions::Supported(enabled)) => (*enabled, false),
+                Some(TextDocumentSyncSaveOptions::SaveOptions(save)) => {
+                    (true, save.include_text.unwrap_or(false))
+                }
+                None => (false, false),
+            },
+            _ => (false, false),
+        };
+        Self {
+            capabilities,
+            encoding,
+            sync,
+            save,
+            save_text,
+        }
+    }
+}
+
+fn sync_kind(kind: TextDocumentSyncKind) -> SyncKind {
+    if kind == TextDocumentSyncKind::INCREMENTAL {
+        SyncKind::Incremental
+    } else if kind == TextDocumentSyncKind::FULL {
+        SyncKind::Full
+    } else {
+        SyncKind::None
+    }
+}
+
+// Work that needs the negotiated settings. It gets the error instead when the handshake failed.
+type Task = Box<dyn FnOnce(Result<&Negotiated, &LspError>) + Send>;
+
+enum Gate {
+    Starting(Vec<Task>),
+    Ready,
+    Failed(LspError),
+}
+
+// Everything sent to the server goes through the gate, so what callers issue before the
+// handshake ends is replayed in the same order once it has.
+struct Core {
+    transport: Transport,
+    gate: Mutex<Gate>,
+    negotiated: OnceLock<Negotiated>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Core {
+    fn submit(&self, task: Task) {
+        let mut gate = lock(&self.gate);
+        match &mut *gate {
+            Gate::Starting(queue) => queue.push(task),
+            Gate::Ready => task(Ok(self.ready())),
+            Gate::Failed(error) => task(Err(error)),
+        }
+    }
+
+    fn ready(&self) -> &Negotiated {
+        self.negotiated
+            .get()
+            .expect("negotiated settings are stored before the gate opens")
+    }
+
+    fn open(&self, negotiated: Negotiated) {
+        // Only the handshake thread calls this, once.
+        let _ = self.negotiated.set(negotiated);
+        let mut gate = lock(&self.gate);
+        let Gate::Starting(queue) = std::mem::replace(&mut *gate, Gate::Ready) else {
+            return;
+        };
+        for task in queue {
+            task(Ok(self.ready()));
+        }
+    }
+
+    fn fail(&self, error: &LspError) {
+        let mut gate = lock(&self.gate);
+        let Gate::Starting(queue) = std::mem::replace(&mut *gate, Gate::Failed(error.clone()))
+        else {
+            return;
+        };
+        for task in queue {
+            task(Err(error));
+        }
+    }
+}
+
+/// A language server and the connection to it.
+///
+/// Calls may be made as soon as [`start`](Self::start) returns. The handshake runs in the
+/// background and everything issued meanwhile is sent after it, in call order. Messages
+/// sent from one thread reach the server in the order they were issued, notifications
+/// and requests alike, so a request always sees the document changes made before it.
+pub struct LanguageServer {
+    name: String,
+    core: Arc<Core>,
+    child: Option<Arc<Mutex<Child>>>,
+}
+
+impl LanguageServer {
+    /// Starts the server process for the workspace at `root` and begins the handshake.
+    ///
+    /// `on_event` runs on a background thread, in order; keep it short, for instance by
+    /// forwarding into a channel. Fails when the executable cannot be found or started.
+    pub fn start(
+        config: &ServerConfig,
+        root: &Path,
+        on_event: impl Fn(ServerEvent) + Send + 'static,
+    ) -> Result<Self, LspError> {
+        // Checked first so a bad root does not leave a process behind.
+        let root_uri = uri_from_path(root)?;
+        let program = which::which(&config.command)
+            .map_err(|_| LspError::NotFound(config.command.display().to_string()))?;
+        let mut command = Command::new(program);
+        command
+            .args(&config.args)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // A GUI app must not flash a console for every server it starts.
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| LspError::Spawn(format!("{}: {error}", config.command.display())))?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            kill_child(&mut child);
+            return Err(LspError::Spawn("missing standard streams".to_owned()));
+        };
+        drain_stderr(&config.name, stderr);
+        let child = Arc::new(Mutex::new(child));
+        Self::connect(
+            &config.name,
+            stdout,
+            stdin,
+            Some(Arc::clone(&child)),
+            &root_uri,
+            root,
+            on_event,
+        )
+        .inspect_err(|_| kill_child(&mut lock(&child)))
+    }
+
+    pub(crate) fn connect<R, W>(
+        name: &str,
+        reader: R,
+        writer: W,
+        child: Option<Arc<Mutex<Child>>>,
+        root_uri: &Uri,
+        root: &Path,
+        on_event: impl Fn(ServerEvent) + Send + 'static,
+    ) -> Result<Self, LspError>
+    where
+        R: Read + Send + 'static,
+        W: Write + Send + 'static,
+    {
+        let handler = EventHandler {
+            on_event: Box::new(on_event),
+            child: child.clone(),
+        };
+        let transport = Transport::spawn(name, reader, writer, Box::new(handler))?;
+        let core = Arc::new(Core {
+            transport,
+            gate: Mutex::new(Gate::Starting(Vec::new())),
+            negotiated: OnceLock::new(),
+        });
+        // Sent from here so it is the first thing the server receives.
+        let answer = core
+            .transport
+            .request_future("initialize", initialize_params(root_uri, root));
+        let for_thread = Arc::clone(&core);
+        std::thread::Builder::new()
+            .name(format!("lsp-{name}-handshake"))
+            .spawn(move || finish_handshake(&for_thread, answer))
+            .map_err(|error| LspError::Spawn(error.to_string()))?;
+        Ok(Self {
+            name: name.to_owned(),
+            core,
+            child,
+        })
+    }
+
+    /// Name from the [`ServerConfig`].
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// What the server announced it can do, or `None` until the handshake has finished.
+    pub fn capabilities(&self) -> Option<&ServerCapabilities> {
+        self.core.negotiated.get().map(|n| &n.capabilities)
+    }
+
+    /// Unit of the columns in every position exchanged with the server. UTF-16 until the
+    /// handshake has finished, which is also what the server assumes if it never chooses.
+    pub fn position_encoding(&self) -> PositionEncoding {
+        self.core
+            .negotiated
+            .get()
+            .map_or(PositionEncoding::Utf16, |n| n.encoding)
+    }
+
+    /// Tells the server a document was opened with `text`.
+    ///
+    /// `text` is copied into a string right away, so avoid opening very large files.
+    pub fn did_open(
+        &self,
+        path: &Path,
+        language_id: &str,
+        version: i32,
+        text: &Rope,
+    ) -> Result<(), LspError> {
+        let uri = uri_from_path(path)?;
+        let params = json!({"textDocument": {
+            "uri": uri.as_str(),
+            "languageId": language_id,
+            "version": version,
+            "text": text.to_string(),
+        }});
+        self.notify_when_ready("textDocument/didOpen", params);
+        Ok(())
+    }
+
+    /// Tells the server a document changed.
+    ///
+    /// `changes` are those the buffer logged between the version the server has and
+    /// `after`, as returned by `Buffer::changes_since`; pass an empty slice when they are
+    /// unknown and the whole text is sent. `before` is the text the server has now.
+    ///
+    /// The edits are sent incrementally when the server supports it and each edit's
+    /// position can be derived cheaply and exactly:
+    ///
+    /// - With UTF-8 positions the buffer's byte columns are used as they are.
+    /// - With UTF-16 positions a column depends on the text at that step, which is only
+    ///   at hand for a single edit with `before` given. Otherwise the whole text is sent.
+    /// - Edits whose inserted text a later edit rewrote, and very long edit lists, are sent
+    ///   as the whole text too.
+    pub fn did_change(
+        &self,
+        path: &Path,
+        version: i32,
+        before: Option<&Rope>,
+        changes: &[TextChange],
+        after: &Rope,
+    ) -> Result<(), LspError> {
+        let uri = uri_from_path(path)?;
+        let before = before.cloned();
+        let changes = changes.to_vec();
+        let after = after.clone();
+        let transport = self.core.transport.clone();
+        self.core.submit(Box::new(move |negotiated| {
+            let Ok(negotiated) = negotiated else { return };
+            if negotiated.sync == SyncKind::None {
+                return;
+            }
+            let content = content_changes(negotiated, before.as_ref(), &changes, &after);
+            transport.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": {"uri": uri.as_str(), "version": version},
+                    "contentChanges": content,
+                }),
+            );
+        }));
+        Ok(())
+    }
+
+    /// Tells the server a document was saved. `text` is only sent when the server asked for it.
+    pub fn did_save(&self, path: &Path, text: Option<&Rope>) -> Result<(), LspError> {
+        let uri = uri_from_path(path)?;
+        let text = text.cloned();
+        let transport = self.core.transport.clone();
+        self.core.submit(Box::new(move |negotiated| {
+            let Ok(negotiated) = negotiated else { return };
+            if !negotiated.save {
+                return;
+            }
+            let mut params = json!({"textDocument": {"uri": uri.as_str()}});
+            if let (true, Some(text)) = (negotiated.save_text, &text) {
+                params["text"] = Value::String(text.to_string());
+            }
+            transport.notify("textDocument/didSave", params);
+        }));
+        Ok(())
+    }
+
+    /// Tells the server a document was closed.
+    pub fn did_close(&self, path: &Path) -> Result<(), LspError> {
+        let uri = uri_from_path(path)?;
+        let params = json!({"textDocument": {"uri": uri.as_str()}});
+        self.notify_when_ready("textDocument/didClose", params);
+        Ok(())
+    }
+
+    /// Hover information at `point`. `rope` is the text the server currently has.
+    pub fn hover(
+        &self,
+        path: &Path,
+        rope: &Rope,
+        point: Point,
+    ) -> impl Future<Output = Result<Option<Hover>, LspError>> + Send + use<> {
+        self.request(
+            "textDocument/hover",
+            position_params(path, rope, point, None),
+        )
+    }
+
+    /// Where the symbol at `point` is defined; links are reduced to their target selection.
+    pub fn definition(
+        &self,
+        path: &Path,
+        rope: &Rope,
+        point: Point,
+    ) -> impl Future<Output = Result<Vec<Location>, LspError>> + Send + use<> {
+        let answer = self.request::<Value, _>(
+            "textDocument/definition",
+            position_params(path, rope, point, None),
+        );
+        async move { definition_locations(answer.await?) }
+    }
+
+    /// Completion candidates at `point`. `trigger` is the character that was just typed
+    /// when it is one the server listed as a trigger character.
+    pub fn completion(
+        &self,
+        path: &Path,
+        rope: &Rope,
+        point: Point,
+        trigger: Option<char>,
+    ) -> impl Future<Output = Result<CompletionResult, LspError>> + Send + use<> {
+        let context = match trigger {
+            Some(character) => json!({"triggerKind": 2, "triggerCharacter": character.to_string()}),
+            None => json!({"triggerKind": 1}),
+        };
+        let answer = self.request::<Value, _>(
+            "textDocument/completion",
+            position_params(path, rope, point, Some(context)),
+        );
+        async move { completion_result(answer.await?) }
+    }
+
+    /// Fills in the details the server left out of a completion item.
+    pub fn resolve_completion(
+        &self,
+        item: &CompletionItem,
+    ) -> impl Future<Output = Result<CompletionItem, LspError>> + Send + use<> {
+        let params =
+            serde_json::to_value(item).map_err(|error| LspError::Protocol(error.to_string()));
+        self.request("completionItem/resolve", move |_| params)
+    }
+
+    /// Signature help for the call surrounding `point`.
+    pub fn signature_help(
+        &self,
+        path: &Path,
+        rope: &Rope,
+        point: Point,
+    ) -> impl Future<Output = Result<Option<SignatureHelp>, LspError>> + Send + use<> {
+        self.request(
+            "textDocument/signatureHelp",
+            position_params(path, rope, point, None),
+        )
+    }
+
+    /// Asks the server to shut down and waits for it, killing the process if it lingers
+    /// past about two seconds. Blocks, so call it off the UI thread.
+    pub fn shutdown(self) {
+        let deadline = Instant::now() + SHUTDOWN_GRACE;
+        let (sender, receiver) = mpsc::channel();
+        self.dispatch(
+            "shutdown",
+            |_| Ok(Value::Null),
+            Box::new(move |result| {
+                let _ = sender.send(result);
+            }),
+        );
+        // A server that never answers is killed below like one that never exits.
+        let _ = receiver.recv_timeout(SHUTDOWN_GRACE);
+        self.notify_when_ready("exit", Value::Null);
+        if let Some(child) = &self.child {
+            while Instant::now() < deadline {
+                if matches!(lock(child).try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        // Drop kills what is left.
+    }
+
+    fn notify_when_ready(&self, method: &'static str, params: Value) {
+        let transport = self.core.transport.clone();
+        self.core.submit(Box::new(move |negotiated| {
+            if negotiated.is_ok() {
+                transport.notify(method, params);
+            }
+        }));
+    }
+
+    fn dispatch(
+        &self,
+        method: &'static str,
+        params: impl FnOnce(&Negotiated) -> Result<Value, LspError> + Send + 'static,
+        callback: Callback,
+    ) {
+        let transport = self.core.transport.clone();
+        self.core.submit(Box::new(move |negotiated| {
+            match negotiated.map_err(Clone::clone).and_then(params) {
+                Ok(params) => transport.request(method, params, callback),
+                Err(error) => callback(Err(error)),
+            }
+        }));
+    }
+
+    // The request is queued when this is called, not when the future is first polled,
+    // which is what keeps it ordered with the notifications around it.
+    fn request<T, P>(
+        &self,
+        method: &'static str,
+        params: P,
+    ) -> impl Future<Output = Result<T, LspError>> + Send + use<T, P>
+    where
+        T: DeserializeOwned + Send + 'static,
+        P: FnOnce(&Negotiated) -> Result<Value, LspError> + Send + 'static,
+    {
+        let (sender, receiver) = oneshot::channel();
+        self.dispatch(
+            method,
+            params,
+            Box::new(move |result| {
+                let _ = sender.send(result);
+            }),
+        );
+        async move {
+            let value = receiver.await.unwrap_or(Err(LspError::ServerExited))?;
+            serde_json::from_value(value).map_err(|error| LspError::Protocol(error.to_string()))
+        }
+    }
+}
+
+impl Drop for LanguageServer {
+    fn drop(&mut self) {
+        if let Some(child) = &self.child {
+            kill_child(&mut lock(child));
+        }
+    }
+}
+
+fn finish_handshake(core: &Core, answer: impl Future<Output = Result<Value, LspError>>) {
+    match futures::executor::block_on(answer) {
+        Ok(result) => {
+            let capabilities = result.get("capabilities").cloned().unwrap_or(Value::Null);
+            let capabilities = serde_json::from_value(capabilities).unwrap_or_else(|error| {
+                tracing::warn!(%error, "unreadable server capabilities, assuming none");
+                ServerCapabilities::default()
+            });
+            core.transport.notify("initialized", json!({}));
+            core.open(Negotiated::new(capabilities));
+        }
+        Err(error) => {
+            tracing::warn!(%error, "language server handshake failed");
+            core.fail(&LspError::Initialize(error.to_string()));
+        }
+    }
+}
+
+fn client_capabilities() -> Value {
+    json!({
+        "general": {"positionEncodings": ["utf-8", "utf-16"]},
+        "textDocument": {
+            "synchronization": {
+                "dynamicRegistration": false,
+                "willSave": false,
+                "willSaveWaitUntil": false,
+                "didSave": true,
+            },
+            "completion": {
+                "dynamicRegistration": false,
+                "contextSupport": true,
+                "completionItem": {
+                    "snippetSupport": false,
+                    "labelDetailsSupport": true,
+                    "insertReplaceSupport": false,
+                    "documentationFormat": ["markdown", "plaintext"],
+                    "resolveSupport": {"properties": ["documentation", "detail"]},
+                },
+            },
+            "hover": {
+                "dynamicRegistration": false,
+                "contentFormat": ["markdown", "plaintext"],
+            },
+            "definition": {"dynamicRegistration": false, "linkSupport": true},
+            "publishDiagnostics": {"relatedInformation": false, "versionSupport": true},
+            "signatureHelp": {
+                "dynamicRegistration": false,
+                "signatureInformation": {
+                    "documentationFormat": ["markdown", "plaintext"],
+                },
+            },
+        },
+        "window": {"workDoneProgress": true},
+        "workspace": {"configuration": true, "workspaceFolders": true},
+    })
+}
+
+fn initialize_params(root_uri: &Uri, root: &Path) -> Value {
+    let folder = root.file_name().map_or_else(
+        || "workspace".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    json!({
+        "processId": std::process::id(),
+        "clientInfo": {"name": "Vireo", "version": env!("CARGO_PKG_VERSION")},
+        "rootUri": root_uri.as_str(),
+        "workspaceFolders": [{"uri": root_uri.as_str(), "name": folder}],
+        "capabilities": client_capabilities(),
+    })
+}
+
+fn position_json(position: Position) -> Value {
+    json!({"line": position.line, "character": position.character})
+}
+
+fn position_params(
+    path: &Path,
+    rope: &Rope,
+    point: Point,
+    context: Option<Value>,
+) -> impl FnOnce(&Negotiated) -> Result<Value, LspError> + Send + use<> {
+    let uri = uri_from_path(path);
+    let rope = rope.clone();
+    move |negotiated| {
+        let uri = uri?;
+        let position = lsp_position(&rope, point, negotiated.encoding);
+        let mut params = json!({
+            "textDocument": {"uri": uri.as_str()},
+            "position": position_json(position),
+        });
+        if let Some(context) = context {
+            params["context"] = context;
+        }
+        Ok(params)
+    }
+}
+
+fn definition_locations(value: Value) -> Result<Vec<Location>, LspError> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let response: GotoDefinitionResponse =
+        serde_json::from_value(value).map_err(|error| LspError::Protocol(error.to_string()))?;
+    Ok(match response {
+        GotoDefinitionResponse::Scalar(location) => vec![location],
+        GotoDefinitionResponse::Array(locations) => locations,
+        GotoDefinitionResponse::Link(links) => links
+            .into_iter()
+            .map(|link| Location::new(link.target_uri, link.target_selection_range))
+            .collect(),
+    })
+}
+
+fn completion_result(value: Value) -> Result<CompletionResult, LspError> {
+    if value.is_null() {
+        return Ok(CompletionResult::default());
+    }
+    let response: CompletionResponse =
+        serde_json::from_value(value).map_err(|error| LspError::Protocol(error.to_string()))?;
+    Ok(match response {
+        CompletionResponse::Array(items) => CompletionResult {
+            items,
+            is_incomplete: false,
+        },
+        CompletionResponse::List(list) => CompletionResult {
+            items: list.items,
+            is_incomplete: list.is_incomplete,
+        },
+    })
+}
+
+fn content_changes(
+    negotiated: &Negotiated,
+    before: Option<&Rope>,
+    changes: &[TextChange],
+    after: &Rope,
+) -> Vec<Value> {
+    if negotiated.sync == SyncKind::Incremental
+        && let Some(edits) = incremental_changes(negotiated.encoding, before, changes, after)
+    {
+        return edits;
+    }
+    vec![json!({"text": after.to_string()})]
+}
+
+// `None` means the edits cannot be expressed exactly and the whole text must be sent.
+fn incremental_changes(
+    encoding: PositionEncoding,
+    before: Option<&Rope>,
+    changes: &[TextChange],
+    after: &Rope,
+) -> Option<Vec<Value>> {
+    if changes.is_empty() || changes.len() > MAX_INCREMENTAL_CHANGES {
+        return None;
+    }
+    let mut edits = Vec::with_capacity(changes.len());
+    for (index, change) in changes.iter().enumerate() {
+        let (start, end) = match encoding {
+            PositionEncoding::Utf8 => (
+                Position::new(
+                    to_u32(change.start_point.row)?,
+                    to_u32(change.start_point.column)?,
+                ),
+                Position::new(
+                    to_u32(change.old_end_point.row)?,
+                    to_u32(change.old_end_point.column)?,
+                ),
+            ),
+            // The line text at this step is only known for the first edit, from `before`.
+            PositionEncoding::Utf16 if changes.len() == 1 => {
+                let before = before?;
+                (
+                    lsp_position(before, change.start_point, encoding),
+                    lsp_position(before, change.old_end_point, encoding),
+                )
+            }
+            PositionEncoding::Utf16 => return None,
+        };
+        let inserted = inserted_range(change, &changes[index + 1..])?;
+        let text = after.get_byte_slice(inserted)?.to_string();
+        edits.push(json!({
+            "range": {"start": position_json(start), "end": position_json(end)},
+            "text": text,
+        }));
+    }
+    Some(edits)
+}
+
+fn to_u32(value: usize) -> Option<u32> {
+    u32::try_from(value).ok()
+}
+
+// Where the text `change` inserted ended up once `later` edits were applied, or `None` if
+// one of them touched it. Edits before the insertion shift it; edits after leave it alone.
+fn inserted_range(change: &TextChange, later: &[TextChange]) -> Option<Range<usize>> {
+    let (mut start, mut end) = (change.start, change.new_end);
+    if start == end {
+        return Some(start..end);
+    }
+    for next in later {
+        if next.old_end <= start {
+            start = start - next.old_end + next.new_end;
+            end = end - next.old_end + next.new_end;
+        } else if next.start < end {
+            return None;
+        }
+    }
+    Some(start..end)
+}
+
+struct EventHandler {
+    on_event: Box<dyn Fn(ServerEvent) + Send>,
+    child: Option<Arc<Mutex<Child>>>,
+}
+
+impl Handler for EventHandler {
+    fn notification(&mut self, method: &str, params: Value) {
+        let event = match method {
+            "textDocument/publishDiagnostics" => parse::<PublishDiagnosticsParams>(method, params)
+                .map(|params| ServerEvent::Diagnostics {
+                    uri: params.uri,
+                    version: params.version,
+                    diagnostics: params.diagnostics,
+                }),
+            "$/progress" => parse::<ProgressParams>(method, params).map(progress_event),
+            "window/logMessage" => {
+                parse::<LogMessageParams>(method, params).map(|params| ServerEvent::LogMessage {
+                    level: params.typ,
+                    message: params.message,
+                })
+            }
+            "window/showMessage" => {
+                parse::<ShowMessageParams>(method, params).map(|params| ServerEvent::ShowMessage {
+                    level: params.typ,
+                    message: params.message,
+                })
+            }
+            _ => {
+                tracing::trace!(method, "ignoring server notification");
+                None
+            }
+        };
+        if let Some(event) = event {
+            (self.on_event)(event);
+        }
+    }
+
+    fn closed(self: Box<Self>) {
+        let status = self
+            .child
+            .as_ref()
+            .and_then(|child| wait_for_exit(child, SHUTDOWN_GRACE));
+        (self.on_event)(ServerEvent::Exited { status });
+    }
+}
+
+fn parse<T: DeserializeOwned>(method: &str, params: Value) -> Option<T> {
+    serde_json::from_value(params)
+        .inspect_err(|error| tracing::warn!(method, %error, "unreadable server notification"))
+        .ok()
+}
+
+fn progress_event(params: ProgressParams) -> ServerEvent {
+    let token = match params.token {
+        NumberOrString::Number(number) => number.to_string(),
+        NumberOrString::String(text) => text,
+    };
+    let ProgressParamsValue::WorkDone(progress) = params.value;
+    let (title, message, percentage, done) = match progress {
+        WorkDoneProgress::Begin(begin) => {
+            (Some(begin.title), begin.message, begin.percentage, false)
+        }
+        WorkDoneProgress::Report(report) => (None, report.message, report.percentage, false),
+        WorkDoneProgress::End(end) => (None, end.message, None, true),
+    };
+    ServerEvent::Progress {
+        token,
+        title,
+        message,
+        percentage,
+        done,
+    }
+}
+
+// The streams are closed, so the process is exiting or stuck; kill it if it does not go on its own.
+fn wait_for_exit(child: &Mutex<Child>, grace: Duration) -> Option<i32> {
+    let deadline = Instant::now() + grace;
+    loop {
+        {
+            let mut child = lock(child);
+            match child.try_wait() {
+                Ok(Some(status)) => return status.code(),
+                Ok(None) if Instant::now() >= deadline => {
+                    kill_child(&mut child);
+                    return child.wait().ok().and_then(|status| status.code());
+                }
+                Ok(None) => {}
+                Err(_) => return None,
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn kill_child(child: &mut Child) {
+    if !matches!(child.try_wait(), Ok(None)) {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // npm shims run the real server as a grandchild that `kill` alone leaves behind.
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    let _ = child.kill();
+}
+
+// A server that logs to stderr would block once the pipe fills if nobody read it.
+fn drain_stderr(name: &str, stderr: ChildStderr) {
+    let name = name.to_owned();
+    let spawned = std::thread::Builder::new()
+        .name(format!("lsp-{name}-stderr"))
+        .spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let text = String::from_utf8_lossy(&line);
+                        tracing::debug!(server = %name, "{}", text.trim_end());
+                    }
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not start stderr reader");
+    }
+}
+
+#[cfg(test)]
+mod tests;
