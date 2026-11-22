@@ -11,7 +11,15 @@ mod element;
 mod geometry;
 mod input;
 mod lines;
+mod syntax;
 mod view;
 
-pub use actions::init;
 pub use view::{EditorEvent, EditorView};
+pub use vireo_language::Language;
+
+/// Registers the key bindings and the bundled languages. Call once at
+/// startup.
+pub fn init(cx: &mut vireo_ui::gpui::App) {
+    actions::init(cx);
+    syntax::init(cx);
+}

@@ -122,7 +122,7 @@ impl Workspace {
     ) {
         let view = cx.new(|cx| {
             let mut view = EditorView::new(editor, window, cx);
-            view.set_path(path);
+            view.set_path(path, cx);
             view
         });
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
@@ -440,7 +440,7 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                editor.update(cx, |view, _| view.set_path(Some(path)));
+                editor.update(cx, |view, cx| view.set_path(Some(path), cx));
                 this.save_then(&editor, window, cx, then);
                 this.sync_window_title(window, cx);
                 cx.notify();
@@ -633,7 +633,9 @@ impl Render for Workspace {
         let (main, status) = match self.active_editor().cloned() {
             Some(editor) => {
                 let tabs = tab_bar::render(self, cx);
-                let status = status_bar::render(editor.read(cx).editor(), cx).into_any_element();
+                let view = editor.read(cx);
+                let language = view.language().map(|language| language.name());
+                let status = status_bar::render(view.editor(), language, cx).into_any_element();
                 let main = v_flex()
                     .size_full()
                     .child(tabs)

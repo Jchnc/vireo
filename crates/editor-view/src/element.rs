@@ -256,10 +256,12 @@ impl EditorView {
         let theme = Arc::clone(cx.vireo_theme());
         let colors = &theme.colors;
         let style = TextStyle::resolve(self.editor().settings().tab_width, window, cx);
-        if self
-            .lines
-            .validate(self.editor().buffer().version(), &style)
-        {
+        self.reparse(cx);
+        if self.lines.validate(
+            self.editor().buffer().version(),
+            self.syntax.generation(),
+            &style,
+        ) {
             self.max_line_width = 0.0;
         }
         self.style = Some(style.clone());
@@ -281,6 +283,15 @@ impl EditorView {
         self.set_scroll(self.scroll_top, self.scroll_left);
 
         let rows = visible_rows(self.scroll_top, layout.height(), line_height, line_count);
+        self.frame_highlights = None;
+        if !rows.is_empty() {
+            let buffer = self.editor().buffer();
+            let rope = buffer.rope();
+            let start = rope.line_to_byte(rows.start);
+            let end = rope.line_to_byte(rows.end.min(rope.len_lines()));
+            let spans = self.syntax.highlights(buffer, start..end);
+            self.frame_highlights = Some((start..end, spans));
+        }
         let mut shaped = Vec::with_capacity(rows.len());
         for row in rows.clone() {
             if let Some(shaped_row) = self.shaped_row(row, window) {

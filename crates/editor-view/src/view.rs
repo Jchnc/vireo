@@ -8,6 +8,7 @@ use std::time::Duration;
 use vireo_editor_core::{
     Buffer, ClipboardText, Editor, LoadError, Motion, Point as BufferPoint, SaveError, Selections,
 };
+use vireo_language::HighlightSpan;
 use vireo_ui::gpui::{
     App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, HitboxId,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -30,6 +31,7 @@ use crate::geometry::{
     max_scroll_top, scroll_for_thumb, thumb,
 };
 use crate::lines::{LineCache, ShapedRow, TextStyle};
+use crate::syntax::SyntaxState;
 
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const DRAG_TICK: Duration = Duration::from_millis(16);
@@ -39,7 +41,6 @@ pub(crate) const BAR_THICKNESS: f32 = 10.0;
 pub(crate) const BAR_INSET: f32 = 2.0;
 /// Marks clipboard text that was copied as whole lines.
 const LINE_MODE: &str = "vireo-line-mode";
-const COMMENT_PREFIX: &str = "// ";
 
 /// Changes of an [`EditorView`] that the surrounding UI may want to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +114,10 @@ pub struct EditorView {
     pub(crate) cursor_visible: bool,
     pub(crate) hover_bar: Option<Axis>,
     pub(crate) dragging_bar: Option<Axis>,
+    pub(crate) syntax: SyntaxState,
+    /// Highlights of the rows painted this frame, as `(byte range, spans)`,
+    /// so shaping them does not query the tree once per row.
+    pub(crate) frame_highlights: Option<(Range<usize>, Vec<HighlightSpan>)>,
     drag: Option<Drag>,
     blink: Task<()>,
     drag_ticks: Task<()>,
@@ -159,6 +164,8 @@ impl EditorView {
             cursor_visible: true,
             hover_bar: None,
             dragging_bar: None,
+            syntax: SyntaxState::default(),
+            frame_highlights: None,
             drag: None,
             blink: Task::ready(()),
             drag_ticks: Task::ready(()),
@@ -184,9 +191,17 @@ impl EditorView {
         self.path.as_deref()
     }
 
-    /// Sets the file this document is saved to.
-    pub fn set_path(&mut self, path: Option<PathBuf>) {
+    /// Sets the file this document is saved to, and picks the language
+    /// for it when the file type changes.
+    pub fn set_path(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        let extension = |path: Option<&Path>| path.and_then(Path::extension).map(ToOwned::to_owned);
+        let file_type_changed = self.language().is_none()
+            || extension(self.path.as_deref()) != extension(path.as_deref());
         self.path = path;
+        if file_type_changed {
+            let path = self.path.clone();
+            self.detect_language(path.as_deref(), cx);
+        }
     }
 
     /// Writes the document to its path and emits [`EditorEvent::Saved`].
@@ -435,7 +450,13 @@ impl EditorView {
         let style = self.style.as_ref()?;
         let buffer = self.editor.buffer();
         let marked = marked_columns(buffer, self.marked.as_ref(), row);
-        Some(self.lines.row(buffer, row, style, marked, window))
+        let syntax = &self.syntax;
+        let frame = self.frame_highlights.as_ref();
+        let highlights = || row_highlights(buffer, syntax, frame, row);
+        Some(
+            self.lines
+                .row(buffer, row, style, marked, highlights, window),
+        )
     }
 
     pub(crate) fn offset_for_position(
@@ -815,15 +836,23 @@ impl Render for EditorView {
             MoveLinesDown => |e| e.move_lines_down(),
             DuplicateLines => |e| e.duplicate_lines(),
             DeleteLines => |e| e.delete_lines(),
-            ToggleComment => |e| e.toggle_line_comment(COMMENT_PREFIX),
             CollapseSelections => |e| {
                 let head = e.selections().newest().head;
                 e.set_cursor(head, false);
             },
         });
-        root.on_action(
-            cx.listener(|this, _: &PageUp, window, cx| this.page(false, false, window, cx)),
-        )
+        root.on_action(cx.listener(|this, _: &ToggleComment, window, cx| {
+            // Plain text and block-comment-only languages have no line
+            // comment to toggle.
+            let prefix = this
+                .language()
+                .and_then(|language| language.line_comment())
+                .map(str::to_owned);
+            if let Some(prefix) = prefix {
+                this.apply(window, cx, |e| e.toggle_line_comment(&prefix));
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PageUp, window, cx| this.page(false, false, window, cx)))
         .on_action(cx.listener(|this, _: &PageDown, window, cx| this.page(true, false, window, cx)))
         .on_action(
             cx.listener(|this, _: &SelectPageUp, window, cx| this.page(false, true, window, cx)),
@@ -836,4 +865,35 @@ impl Render for EditorView {
         .on_action(cx.listener(Self::paste))
         .child(EditorElement::new(cx.entity()))
     }
+}
+
+/// Highlights of `row` in byte columns of that row, taken from the frame's
+/// batch when it covers the row and from the tree otherwise.
+fn row_highlights(
+    buffer: &Buffer,
+    syntax: &SyntaxState,
+    frame: Option<&(Range<usize>, Vec<HighlightSpan>)>,
+    row: usize,
+) -> Vec<HighlightSpan> {
+    let start = buffer.rope().line_to_byte(row);
+    let end = start + buffer.line_len(row);
+    let spans = match frame {
+        Some((range, spans)) if range.start <= start && end <= range.end => {
+            // Spans are sorted, so the row's ones form one contiguous run.
+            let first = spans.partition_point(|span| span.range.end <= start);
+            spans[first..]
+                .iter()
+                .take_while(|span| span.range.start < end)
+                .cloned()
+                .collect()
+        }
+        _ => syntax.highlights(buffer, start..end),
+    };
+    spans
+        .into_iter()
+        .filter_map(|span| {
+            let range = span.range.start.max(start) - start..span.range.end.min(end) - start;
+            (!range.is_empty()).then_some(HighlightSpan { range, ..span })
+        })
+        .collect()
 }

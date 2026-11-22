@@ -6,7 +6,11 @@ use vireo_ui::gpui::{
 
 pub(crate) const HEIGHT: f32 = 24.0;
 
-pub(crate) fn render(editor: &Editor, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn render(
+    editor: &Editor,
+    language: Option<&str>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let cursor = editor.cursor_point();
     let settings = editor.settings();
     let indentation = if settings.insert_spaces {
@@ -23,7 +27,7 @@ pub(crate) fn render(editor: &Editor, cx: &App) -> impl IntoElement + use<> {
         indentation.into(),
         "UTF-8".into(),
         line_ending.into(),
-        "Plain Text".into(),
+        SharedString::from(language.unwrap_or("Plain Text").to_owned()),
     ];
 
     bar(cx).children(

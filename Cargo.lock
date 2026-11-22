@@ -7333,9 +7333,11 @@ dependencies = [
 name = "vireo-editor-view"
 version = "0.0.0"
 dependencies = [
+ "ropey 1.6.1",
  "tracing",
  "unicode-width",
  "vireo-editor-core",
+ "vireo-language",
  "vireo-ui",
 ]
 

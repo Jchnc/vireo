@@ -1,0 +1,315 @@
+//! Keeps a document's syntax tree current and answers highlight queries.
+//!
+//! Parsing runs in the background so neither opening a file nor typing in a
+//! large one waits for it. Small documents reparse on the spot after an
+//! edit, which costs a fraction of a millisecond and keeps colors exact.
+//! While a background parse is pending, highlights come from the previous
+//! tree and are shifted through the edits made since, so the text never
+//! flashes uncolored.
+
+use std::ops::Range;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ropey::Rope;
+use vireo_editor_core::{Buffer, TextChange};
+use vireo_language::{HighlightSpan, Language, LanguageRegistry, Syntax};
+use vireo_ui::gpui::{App, AppContext as _, Context, Global, Task};
+
+use crate::view::EditorView;
+
+// Up to this size an edit is reparsed synchronously, within a frame.
+const SYNC_REPARSE_BYTES: usize = 128 * 1024;
+
+/// Languages known to every editor in the application.
+pub(crate) struct Languages(pub Arc<LanguageRegistry>);
+
+impl Global for Languages {}
+
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(Languages(Arc::new(LanguageRegistry::new())));
+}
+
+struct Parsed {
+    syntax: Syntax,
+    /// The text `syntax` was parsed from; node text and query predicates
+    /// read it, so it must match the tree rather than the current buffer.
+    rope: Rope,
+    version: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct SyntaxState {
+    language: Option<Arc<Language>>,
+    parsed: Option<Parsed>,
+    /// Bumped whenever the parse result changes, so shaped lines are redone.
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+    task: Option<Task<()>>,
+}
+
+impl SyntaxState {
+    pub(crate) fn language(&self) -> Option<&Arc<Language>> {
+        self.language.as_ref()
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Highlights for `range` of the current text. A tree that lags behind
+    /// the buffer is used through the edits since; when those are unknown
+    /// there are no highlights rather than misplaced ones.
+    pub(crate) fn highlights(&self, buffer: &Buffer, range: Range<usize>) -> Vec<HighlightSpan> {
+        let Some(parsed) = &self.parsed else {
+            return Vec::new();
+        };
+        if parsed.version == buffer.version() {
+            return parsed.syntax.highlights(buffer.rope(), range);
+        }
+        let Some(changes) = buffer.changes_since(parsed.version) else {
+            return Vec::new();
+        };
+        let old_range = map_back(range.start, &changes)..map_back(range.end, &changes);
+        parsed
+            .syntax
+            .highlights(&parsed.rope, old_range)
+            .into_iter()
+            .filter_map(|span| {
+                let start = map_forward(span.range.start, &changes).max(range.start);
+                let end = map_forward(span.range.end, &changes).min(range.end);
+                (start < end).then_some(HighlightSpan {
+                    range: start..end,
+                    ..span
+                })
+            })
+            .collect()
+    }
+
+    fn cancel_pending(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.task = None;
+    }
+}
+
+/// Where an offset of the old text ends up in the new one. Offsets inside
+/// replaced text collapse to the start of the replacement.
+fn map_forward(mut offset: usize, changes: &[TextChange]) -> usize {
+    for change in changes {
+        if offset >= change.old_end {
+            offset = offset - change.old_end + change.new_end;
+        } else if offset > change.start {
+            offset = change.start;
+        }
+    }
+    offset
+}
+
+/// Inverse of [`map_forward`], for turning a range of the new text into the
+/// range of the old text to query.
+fn map_back(mut offset: usize, changes: &[TextChange]) -> usize {
+    for change in changes.iter().rev() {
+        if offset >= change.new_end {
+            offset = offset - change.new_end + change.old_end;
+        } else if offset > change.start {
+            offset = change.start;
+        }
+    }
+    offset
+}
+
+impl EditorView {
+    /// Picks the language from the file name, or from the first line for
+    /// scripts without an extension, and parses the document with it.
+    pub(crate) fn detect_language(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
+        let language = path.and_then(|path| {
+            let buffer = self.editor().buffer();
+            let first_line = (buffer.line_count() > 0)
+                .then(|| buffer.line(0).to_string())
+                .filter(|line| line.starts_with("#!"));
+            let registry = &cx.global::<Languages>().0;
+            registry.for_path(path, first_line.as_deref())
+        });
+        self.set_language(language, cx);
+    }
+
+    /// Sets the language and parses the whole document anew.
+    pub fn set_language(&mut self, language: Option<Arc<Language>>, cx: &mut Context<Self>) {
+        let state = &mut self.syntax;
+        state.cancel_pending();
+        state.language = language;
+        state.parsed = None;
+        state.generation += 1;
+        self.parse_in_background(None, cx);
+        cx.notify();
+    }
+
+    /// The document's language, if it has one.
+    pub fn language(&self) -> Option<&Arc<Language>> {
+        self.syntax.language()
+    }
+
+    /// Brings the tree up to date with the buffer. Cheap when it already is.
+    pub(crate) fn reparse(&mut self, cx: &mut Context<Self>) {
+        let Some(language) = self.syntax.language.clone() else {
+            return;
+        };
+        // A parse in flight picks up newer edits when it lands; restarting
+        // it on every keystroke could starve a large file of colors.
+        if self.syntax.task.is_some() {
+            return;
+        }
+        let buffer = self.editor().buffer();
+        let Some(parsed) = &self.syntax.parsed else {
+            return;
+        };
+        if parsed.version == buffer.version() {
+            return;
+        }
+        let previous = buffer
+            .changes_since(parsed.version)
+            .map(|changes| (parsed.syntax.clone(), changes));
+        if let Some((syntax, changes)) = &previous
+            && buffer.len() <= SYNC_REPARSE_BYTES
+        {
+            let rope = buffer.rope().clone();
+            let version = buffer.version();
+            if let Some(syntax) = Syntax::parse(
+                language,
+                &rope,
+                Some((syntax, changes)),
+                &AtomicBool::new(false),
+            ) {
+                self.install(syntax, rope, version);
+            }
+            return;
+        }
+        self.parse_in_background(previous, cx);
+    }
+
+    fn install(&mut self, syntax: Syntax, rope: Rope, version: u64) {
+        let state = &mut self.syntax;
+        state.parsed = Some(Parsed {
+            syntax,
+            rope,
+            version,
+        });
+        state.generation += 1;
+    }
+
+    fn parse_in_background(
+        &mut self,
+        previous: Option<(Syntax, Vec<TextChange>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(language) = self.syntax.language.clone() else {
+            return;
+        };
+        let buffer = self.editor().buffer();
+        let rope = buffer.rope().clone();
+        let version = buffer.version();
+        let cancel = Arc::clone(&self.syntax.cancel);
+        let parse = cx.background_spawn(async move {
+            // Compiling the queries here keeps that cost off the first frame.
+            if let Err(err) = language.warm_up() {
+                tracing::warn!("{err}");
+            }
+            let previous = previous
+                .as_ref()
+                .map(|(syntax, changes)| (syntax, changes.as_slice()));
+            let syntax = Syntax::parse(language, &rope, previous, &cancel);
+            syntax.map(|syntax| (syntax, rope))
+        });
+        self.syntax.task = Some(cx.spawn(async move |this, cx| {
+            let parsed = parse.await;
+            let _ = this.update(cx, |this, cx| {
+                this.syntax.task = None;
+                if let Some((syntax, rope)) = parsed {
+                    this.install(syntax, rope, version);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_editor_core::{Edit, Point};
+
+    use super::*;
+
+    fn change(start: usize, old_end: usize, new_end: usize) -> TextChange {
+        TextChange {
+            start,
+            old_end,
+            new_end,
+            start_point: Point::default(),
+            old_end_point: Point::default(),
+            new_end_point: Point::default(),
+        }
+    }
+
+    #[test]
+    fn offsets_shift_past_edits_and_collapse_inside_them() {
+        // "abcdef": "cd" replaced by "XYZ" gives "abXYZef".
+        let changes = [change(2, 4, 5)];
+        assert_eq!(map_forward(1, &changes), 1);
+        assert_eq!(map_forward(3, &changes), 2);
+        assert_eq!(map_forward(4, &changes), 5);
+        assert_eq!(map_forward(6, &changes), 7);
+        assert_eq!(map_back(7, &changes), 6);
+        assert_eq!(map_back(3, &changes), 2);
+        assert_eq!(map_back(1, &changes), 1);
+    }
+
+    #[test]
+    fn stale_tree_highlights_follow_the_text() {
+        let registry = LanguageRegistry::new();
+        let rust = registry.by_name("Rust").expect("bundled");
+        let mut buffer = Buffer::default();
+        buffer
+            .edit([Edit {
+                range: 0..0,
+                text: "fn main() {}\n".to_owned(),
+            }])
+            .expect("valid");
+        let rope = buffer.rope().clone();
+        let syntax = Syntax::parse(rust, &rope, None, &AtomicBool::new(false)).expect("parsed");
+        let state = SyntaxState {
+            parsed: Some(Parsed {
+                syntax,
+                rope,
+                version: buffer.version(),
+            }),
+            ..SyntaxState::default()
+        };
+        let keyword = |state: &SyntaxState, buffer: &Buffer| {
+            state
+                .highlights(buffer, 0..buffer.len())
+                .into_iter()
+                .find(|span| span.highlight == vireo_language::Highlight::Keyword)
+                .map(|span| span.range)
+        };
+        assert_eq!(keyword(&state, &buffer), Some(0..2));
+
+        buffer
+            .edit([Edit {
+                range: 0..0,
+                text: "pub ".to_owned(),
+            }])
+            .expect("valid");
+        // The old tree has not seen `pub`, but `fn` keeps its color where
+        // it moved to.
+        let spans = state.highlights(&buffer, 0..buffer.len());
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.range == (4..6)
+                    && span.highlight == vireo_language::Highlight::Keyword),
+            "{spans:?}"
+        );
+    }
+}
