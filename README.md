@@ -4,7 +4,7 @@ Vireo is a fast, light desktop IDE written in Rust on top of GPUI. It targets Wi
 
 ## Status
 
-Early development, Phase 3: a working single-file editor. The window shows one file with GPU-rendered text, multiple cursors, mouse selection, IME input, undo and redo, and opens and saves files with native dialogs. Tabs, the file tree, syntax highlighting, remote files, language servers and extensions are planned.
+Early development, Phase 4: a folder-based editor. Open a folder to browse it in a file tree, jump to any file with quick open, search the whole folder, and edit files in tabs with multiple cursors and IME input. Files changed by other programs reload automatically when they have no unsaved edits. Syntax highlighting, language servers, remote files and extensions are planned.
 
 ## Requirements
 
@@ -17,8 +17,26 @@ Early development, Phase 3: a working single-file editor. The window shows one f
 cargo build --workspace
 cargo run -p vireo-app
 cargo run --release -p vireo-app -- path/to/file.txt
+cargo run --release -p vireo-app -- path/to/folder
 cargo test --workspace
 ```
+
+## Keyboard shortcuts
+
+On macOS, Cmd replaces Ctrl.
+
+| Action | Shortcut |
+| --- | --- |
+| New file / open file / open folder | Ctrl+N / Ctrl+O / Ctrl+K Ctrl+O |
+| Save / save as | Ctrl+S / Ctrl+Shift+S |
+| Go to file | Ctrl+P |
+| Search in folder | Ctrl+Shift+F (Alt+C case, Alt+W word, Alt+R regex) |
+| Explorer / toggle sidebar | Ctrl+Shift+E / Ctrl+B |
+| Close tab / next / previous | Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab |
+| Add cursor above / below | Ctrl+Alt+Up / Ctrl+Alt+Down |
+| Select next occurrence | Ctrl+D |
+| Move line up / down | Alt+Up / Alt+Down |
+| Toggle comment | Ctrl+/ |
 
 ## Themes
 
