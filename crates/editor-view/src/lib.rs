@@ -8,12 +8,14 @@
 
 mod actions;
 mod element;
+mod features;
 mod geometry;
 mod input;
 mod lines;
 mod syntax;
 mod view;
 
+pub use features::{Completion, CompletionKind, Diagnostic, Severity};
 pub use view::{EditorEvent, EditorView};
 pub use vireo_language::Language;
 

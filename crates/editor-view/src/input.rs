@@ -78,7 +78,11 @@ impl EntityInputHandler for EditorView {
         cx: &mut Context<Self>,
     ) {
         let range = range_utf16.map(|range| self.bytes_from_utf16(&range));
+        let typing = range.is_none() && self.marked.is_none();
         self.replace_selection_or_marked(range, text, window, cx);
+        if typing {
+            self.typed(text, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(

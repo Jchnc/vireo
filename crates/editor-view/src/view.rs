@@ -10,22 +10,23 @@ use vireo_editor_core::{
 };
 use vireo_language::HighlightSpan;
 use vireo_ui::gpui::{
-    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, HitboxId,
+    App, Bounds, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable, HitboxId,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _, Subscription,
-    Task, Window, div, point, px, size,
+    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, point, px, size,
 };
 
 use crate::actions::{
     AddCursorAbove, AddCursorBelow, Backspace, CollapseSelections, Copy, Cut, Delete, DeleteLines,
-    DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Home, KEY_CONTEXT, MoveDown, MoveLeft,
-    MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
-    MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, Redo, SelectAll, SelectDown,
-    SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown, SelectPageUp,
-    SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft, SelectWordRight, Tab,
-    ToggleComment, Undo,
+    DeleteWordLeft, DeleteWordRight, DuplicateLines, End, GoToDefinition, Home, KEY_CONTEXT,
+    MoveDown, MoveLeft, MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp,
+    MoveWordLeft, MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, Redo, SelectAll,
+    SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
+    SelectPageUp, SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft,
+    SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
 };
 use crate::element::EditorElement;
+use crate::features::Features;
 use crate::geometry::{
     Granularity, clamp_scroll, count_f32, drag_scroll_speed, floor_index, max_scroll_left,
     max_scroll_top, scroll_for_thumb, thumb,
@@ -39,6 +40,9 @@ const DRAG_TICK: Duration = Duration::from_millis(16);
 pub(crate) const BAR_THICKNESS: f32 = 10.0;
 /// Gap between the scrollbar thumb and the edge of its hit area.
 pub(crate) const BAR_INSET: f32 = 2.0;
+/// Rows the completion selection jumps on Page Up and Page Down.
+const MENU_PAGE: isize = 8;
+
 /// Marks clipboard text that was copied as whole lines.
 const LINE_MODE: &str = "vireo-line-mode";
 
@@ -51,6 +55,25 @@ pub enum EditorEvent {
     SelectionsChanged,
     /// The text was written to its file.
     Saved,
+    /// Completions are wanted at `offset`, after `trigger` was typed or on
+    /// request; answer with [`EditorView::show_completions`].
+    CompletionRequested {
+        /// Byte offset of the cursor.
+        offset: usize,
+        /// The character just typed, when that prompted the request.
+        trigger: Option<char>,
+    },
+    /// Information about the symbol at `offset` is wanted; answer with
+    /// [`EditorView::show_hover`].
+    HoverRequested {
+        /// Byte offset of the start of the hovered word.
+        offset: usize,
+    },
+    /// The user asked to go to the definition of the symbol at `offset`.
+    DefinitionRequested {
+        /// Byte offset in the text.
+        offset: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +138,7 @@ pub struct EditorView {
     pub(crate) hover_bar: Option<Axis>,
     pub(crate) dragging_bar: Option<Axis>,
     pub(crate) syntax: SyntaxState,
+    pub(crate) features: Features,
     /// Highlights of the rows painted this frame, as `(byte range, spans)`,
     /// so shaping them does not query the tree once per row.
     pub(crate) frame_highlights: Option<(Range<usize>, Vec<HighlightSpan>)>,
@@ -165,6 +189,7 @@ impl EditorView {
             hover_bar: None,
             dragging_bar: None,
             syntax: SyntaxState::default(),
+            features: Features::default(),
             frame_highlights: None,
             drag: None,
             blink: Task::ready(()),
@@ -238,6 +263,19 @@ impl EditorView {
         });
     }
 
+    // Edits close the hover popup and narrow, or close, the completion
+    // menu; plain cursor moves out of the word close it too.
+    fn features_after_edit(&mut self, changed: bool) {
+        self.clear_hover();
+        if self.features.menu_open() {
+            if changed {
+                self.refilter();
+            } else {
+                self.close_menu_if_left();
+            }
+        }
+    }
+
     // ---- change tracking ----
 
     pub(crate) fn apply<R>(
@@ -264,6 +302,7 @@ impl EditorView {
         let changed = self.editor.buffer().version() != version;
         let moved = *self.editor.selections() != before;
         if changed || moved {
+            self.features_after_edit(changed);
             self.marked = None;
             self.reveal_pending |= reveal;
             self.restart_blink(window, cx);
@@ -536,6 +575,18 @@ impl EditorView {
             return;
         };
         let row = self.editor.buffer().offset_to_point(offset).row;
+        self.dismiss_popups(cx);
+
+        let secondary = if cfg!(target_os = "macos") {
+            event.modifiers.platform
+        } else {
+            event.modifiers.control
+        };
+        if granularity == Granularity::Character && secondary {
+            self.apply(window, cx, |editor| editor.set_cursor(offset, false));
+            cx.emit(EditorEvent::DefinitionRequested { offset });
+            return;
+        }
 
         match granularity {
             Granularity::Character if event.modifiers.alt => {
@@ -592,6 +643,9 @@ impl EditorView {
                 if hover != self.hover_bar {
                     self.hover_bar = hover;
                     cx.notify();
+                }
+                if hover.is_none() && event.pressed_button.is_none() {
+                    self.hover_moved(event.position, window, cx);
                 }
             }
         }
@@ -793,11 +847,25 @@ macro_rules! edit_actions {
 }
 
 impl Render for EditorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let popups = self.render_popups(window, cx);
+        let root = completion_keys(div().id("editor"), cx)
             .size_full()
             .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus_handle);
+            .track_focus(&self.focus_handle)
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.hover_left(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
+                this.request_completions(None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoToDefinition, _, cx| {
+                let offset = this.editor().selections().newest().head;
+                this.dismiss_popups(cx);
+                cx.emit(EditorEvent::DefinitionRequested { offset });
+            }));
         let root = edit_actions!(root, cx, {
             MoveLeft => |e| e.move_cursors(Motion::Left, false),
             MoveRight => |e| e.move_cursors(Motion::Right, false),
@@ -864,6 +932,7 @@ impl Render for EditorView {
         .on_action(cx.listener(Self::cut))
         .on_action(cx.listener(Self::paste))
         .child(EditorElement::new(cx.entity()))
+        .children(popups)
     }
 }
 
@@ -896,4 +965,51 @@ fn row_highlights(
             (!range.is_empty()).then_some(HighlightSpan { range, ..span })
         })
         .collect()
+}
+
+/// While the completion menu is open, navigation and confirmation keys
+/// drive it instead of the text; captured so they never reach the editor.
+fn completion_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
+    root.capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+        if this.features.menu_open() {
+            this.move_completion(-1, cx);
+            cx.stop_propagation();
+        }
+    }))
+    .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+        if this.features.menu_open() {
+            this.move_completion(1, cx);
+            cx.stop_propagation();
+        }
+    }))
+    .capture_action(cx.listener(|this, _: &PageUp, _, cx| {
+        if this.features.menu_open() {
+            this.move_completion(-MENU_PAGE, cx);
+            cx.stop_propagation();
+        }
+    }))
+    .capture_action(cx.listener(|this, _: &PageDown, _, cx| {
+        if this.features.menu_open() {
+            this.move_completion(MENU_PAGE, cx);
+            cx.stop_propagation();
+        }
+    }))
+    .capture_action(cx.listener(|this, _: &Newline, window, cx| {
+        if this.features.menu_open() {
+            this.accept_completion(window, cx);
+            cx.stop_propagation();
+        }
+    }))
+    .capture_action(cx.listener(|this, _: &Tab, window, cx| {
+        if this.features.menu_open() {
+            this.accept_completion(window, cx);
+            cx.stop_propagation();
+        }
+    }))
+    .capture_action(cx.listener(|this, _: &CollapseSelections, _, cx| {
+        if this.features.menu_open() {
+            this.dismiss_popups(cx);
+            cx.stop_propagation();
+        }
+    }))
 }

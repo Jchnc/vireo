@@ -9,11 +9,12 @@ use vireo_ui::gpui::{
     App, Bounds, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextAlign, Window, fill, point,
-    px, relative, size,
+    Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextAlign, UnderlineStyle, Window,
+    fill, point, px, relative, size,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use crate::features::severity_color;
 use crate::geometry::{GUTTER_PADDING_RIGHT, count_f32, gutter_width, reveal, visible_rows};
 use crate::lines::{ShapedRow, TextStyle};
 use crate::view::{Axis, EditorView, Layout};
@@ -21,6 +22,8 @@ use crate::view::{Axis, EditorView, Layout};
 const CURSOR_WIDTH: f32 = 2.0;
 const SELECTION_RADIUS: f32 = 2.0;
 const BAR_RADIUS: f32 = 3.0;
+/// Distance of diagnostic squiggles above the bottom of their row.
+const UNDERLINE_INSET: f32 = 3.0;
 /// Lines kept between the cursor and the viewport edge after autoscroll.
 const REVEAL_MARGIN_LINES: f32 = 3.0;
 /// Columns kept between the cursor and the side edges after autoscroll.
@@ -62,6 +65,8 @@ pub(crate) struct Frame {
     selections: Vec<Bounds<Pixels>>,
     cursors: Vec<Bounds<Pixels>>,
     lines: Vec<(Point<Pixels>, Rc<ShapedRow>)>,
+    /// Diagnostic squiggles as origin, width and color.
+    underlines: Vec<(Point<Pixels>, Pixels, Hsla)>,
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
     bars: Vec<(Bounds<Pixels>, Hsla)>,
 }
@@ -141,6 +146,17 @@ impl Element for EditorElement {
                 }
                 for (origin, row) in &frame.lines {
                     paint_line(&row.line, *origin, line_height, window, cx);
+                }
+                for (origin, width, color) in &frame.underlines {
+                    window.paint_underline(
+                        *origin,
+                        *width,
+                        &UnderlineStyle {
+                            color: Some(*color),
+                            thickness: px(1.0),
+                            wavy: true,
+                        },
+                    );
                 }
                 for cursor in &frame.cursors {
                     window.paint_quad(fill(*cursor, frame.cursor));
@@ -283,15 +299,7 @@ impl EditorView {
         self.set_scroll(self.scroll_top, self.scroll_left);
 
         let rows = visible_rows(self.scroll_top, layout.height(), line_height, line_count);
-        self.frame_highlights = None;
-        if !rows.is_empty() {
-            let buffer = self.editor().buffer();
-            let rope = buffer.rope();
-            let start = rope.line_to_byte(rows.start);
-            let end = rope.line_to_byte(rows.end.min(rope.len_lines()));
-            let spans = self.syntax.highlights(buffer, start..end);
-            self.frame_highlights = Some((start..end, spans));
-        }
+        self.batch_highlights(&rows);
         let mut shaped = Vec::with_capacity(rows.len());
         for row in rows.clone() {
             if let Some(shaped_row) = self.shaped_row(row, window) {
@@ -317,6 +325,7 @@ impl EditorView {
             newline_width: px(style.digit_width / 2.0),
         };
         let decorations = self.decorations(&rows, &shaped, &grid, focused && self.cursor_visible);
+        let underlines = self.squiggles(&rows, &shaped, &grid, style.digit_width, cx);
 
         let selection_color = to_hsla(colors.selection);
         let numbers = line_numbers(
@@ -359,9 +368,51 @@ impl EditorView {
                 .zip(shaped)
                 .map(|(row, shaped_row)| (point(grid.origin_x, grid.row_top(row)), shaped_row))
                 .collect(),
+            underlines,
             numbers,
             bars,
         }
+    }
+
+    /// Queries the highlights of all visible rows at once, for shaping.
+    fn batch_highlights(&mut self, rows: &Range<usize>) {
+        self.frame_highlights = None;
+        if rows.is_empty() {
+            return;
+        }
+        let buffer = self.editor().buffer();
+        let rope = buffer.rope();
+        let start = rope.line_to_byte(rows.start);
+        let end = rope.line_to_byte(rows.end.min(rope.len_lines()));
+        let spans = self.syntax.highlights(buffer, start..end);
+        self.frame_highlights = Some((start..end, spans));
+    }
+
+    /// Diagnostic underlines of the visible rows as origin, width, color.
+    fn squiggles(
+        &self,
+        rows: &Range<usize>,
+        shaped: &[Rc<ShapedRow>],
+        grid: &Grid,
+        min_width: f32,
+        cx: &Context<Self>,
+    ) -> Vec<(Point<Pixels>, Pixels, Hsla)> {
+        self.diagnostic_underlines(rows)
+            .into_iter()
+            .filter_map(|(row, columns, severity)| {
+                let shaped_row = shaped.get(row.checked_sub(rows.start)?)?;
+                let left = shaped_row.x_for_column(columns.start);
+                let right = shaped_row
+                    .x_for_column(columns.end)
+                    .max(left + px(min_width));
+                let baseline = grid.row_top(row) + px(grid.line_height) - px(UNDERLINE_INSET);
+                Some((
+                    point(grid.origin_x + left, baseline),
+                    right - left,
+                    severity_color(severity, cx),
+                ))
+            })
+            .collect()
     }
 
     fn thumbs(&self, color: Hsla) -> Vec<(Bounds<Pixels>, Hsla)> {

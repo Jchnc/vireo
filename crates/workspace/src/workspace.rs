@@ -131,6 +131,10 @@ impl Workspace {
                 cx.notify();
             }
             EditorEvent::SelectionsChanged => cx.notify(),
+            // Answered once a language server is attached.
+            EditorEvent::CompletionRequested { .. }
+            | EditorEvent::HoverRequested { .. }
+            | EditorEvent::DefinitionRequested { .. } => {}
         });
         let item = Item {
             editor: view,

@@ -66,6 +66,8 @@ vireo_ui::gpui::actions!(
         DeleteLines,
         ToggleComment,
         CollapseSelections,
+        ShowCompletions,
+        GoToDefinition,
     ]
 );
 
@@ -120,6 +122,8 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary!("shift-d"), DuplicateLines, context),
         KeyBinding::new(secondary!("shift-k"), DeleteLines, context),
         KeyBinding::new(secondary!("/"), ToggleComment, context),
+        KeyBinding::new("ctrl-space", ShowCompletions, context),
+        KeyBinding::new("f12", GoToDefinition, context),
         KeyBinding::new("escape", CollapseSelections, context),
     ];
     bindings.extend(word_bindings(context));

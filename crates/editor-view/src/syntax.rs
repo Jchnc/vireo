@@ -96,7 +96,7 @@ impl SyntaxState {
 
 /// Where an offset of the old text ends up in the new one. Offsets inside
 /// replaced text collapse to the start of the replacement.
-fn map_forward(mut offset: usize, changes: &[TextChange]) -> usize {
+pub(crate) fn map_forward(mut offset: usize, changes: &[TextChange]) -> usize {
     for change in changes {
         if offset >= change.old_end {
             offset = offset - change.old_end + change.new_end;

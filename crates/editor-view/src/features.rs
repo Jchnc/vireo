@@ -1,0 +1,893 @@
+//! Language features shown in the editor: diagnostics, completion and hover.
+//!
+//! The view knows nothing about where these come from. It asks through
+//! [`EditorEvent`]s and is answered through plain methods, so a language
+//! server, a linter or a test can drive it alike.
+
+use std::ops::Range;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use vireo_editor_core::Buffer;
+use vireo_language::Syntax;
+use vireo_ui::gpui::component::ActiveTheme as _;
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    AnyElement, Context, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Point, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Task, UniformListScrollHandle,
+    Window, anchored, deferred, div, font, point, px, uniform_list,
+};
+use vireo_ui::{ActiveVireoTheme as _, color};
+
+use crate::syntax::{Languages, map_forward};
+use crate::view::{EditorEvent, EditorView};
+
+const HOVER_DELAY: Duration = Duration::from_millis(350);
+const MENU_ROWS: usize = 10;
+const MENU_ROW_HEIGHT: f32 = 24.0;
+const MENU_WIDTH: f32 = 420.0;
+const POPUP_MAX_WIDTH: f32 = 560.0;
+const POPUP_MAX_HEIGHT: f32 = 340.0;
+
+/// How serious a [`Diagnostic`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    /// Something that is wrong.
+    Error,
+    /// Something that is likely wrong.
+    Warning,
+    /// A remark.
+    Information,
+    /// A suggestion.
+    Hint,
+}
+
+/// A problem reported for a range of the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    /// Byte range in the text of the version the diagnostics were set for.
+    pub range: Range<usize>,
+    /// Seriousness, which picks the underline color.
+    pub severity: Severity,
+    /// Message shown on hover.
+    pub message: String,
+    /// Tool that reported it, such as `rustc` or `clippy`.
+    pub source: Option<String>,
+}
+
+/// What a [`Completion`] inserts, which picks its color in the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionKind {
+    /// A function or method.
+    Function,
+    /// A type, class, struct, enum or interface.
+    Type,
+    /// A variable, parameter or field.
+    Variable,
+    /// A constant or enum member.
+    Constant,
+    /// A language keyword.
+    Keyword,
+    /// A module or namespace.
+    Module,
+    /// A property or field.
+    Property,
+    /// Anything else.
+    Other,
+}
+
+/// One entry of the completion menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Completion {
+    /// Text shown in the menu.
+    pub label: String,
+    /// Extra information shown beside the label, such as a signature.
+    pub detail: Option<String>,
+    /// What the entry is.
+    pub kind: CompletionKind,
+    /// Text matched against what was typed.
+    pub filter_text: String,
+    /// Text that replaces `replace`.
+    pub insert_text: String,
+    /// Byte range of the text the entry replaces when accepted, from its
+    /// start up to the cursor at the time of the request.
+    pub replace: Range<usize>,
+}
+
+struct CompletionMenu {
+    items: Vec<Completion>,
+    /// Indices into `items` that match the typed prefix, best first.
+    visible: Vec<usize>,
+    selected: usize,
+    /// Start of the word being completed.
+    start: usize,
+    scroll: UniformListScrollHandle,
+}
+
+struct Hover {
+    /// Text range the popup describes; moving off it closes the popup.
+    range: Range<usize>,
+    diagnostics: Vec<Diagnostic>,
+    info: Option<SharedString>,
+}
+
+#[derive(Default)]
+pub(crate) struct Features {
+    diagnostics: Option<(u64, Vec<Diagnostic>)>,
+    menu: Option<CompletionMenu>,
+    hover: Option<Hover>,
+    /// Offset the pending hover request was made for.
+    hover_pending: Option<usize>,
+    hover_over_popup: bool,
+    hover_timer: Option<Task<()>>,
+}
+
+impl Features {
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// Diagnostics moved through the edits made since they were reported.
+    fn current(&self, buffer: &Buffer) -> Vec<Diagnostic> {
+        let Some((version, diagnostics)) = &self.diagnostics else {
+            return Vec::new();
+        };
+        if *version == buffer.version() {
+            return diagnostics.clone();
+        }
+        let Some(changes) = buffer.changes_since(*version) else {
+            return Vec::new();
+        };
+        diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let start = map_forward(diagnostic.range.start, &changes);
+                let end = map_forward(diagnostic.range.end, &changes).max(start);
+                Diagnostic {
+                    range: start..end,
+                    ..diagnostic.clone()
+                }
+            })
+            .collect()
+    }
+}
+
+/// Underline color of each severity.
+pub(crate) fn severity_color(severity: Severity, cx: &Context<EditorView>) -> Hsla {
+    let colors = &cx.vireo_theme().colors;
+    color(match severity {
+        Severity::Error => colors.error,
+        Severity::Warning => colors.warning,
+        Severity::Information | Severity::Hint => colors.info,
+    })
+    .into()
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Byte range of the word around `offset`, empty when there is none.
+pub(crate) fn word_at(buffer: &Buffer, offset: usize) -> Range<usize> {
+    let rope = buffer.rope();
+    let offset = offset.min(rope.len_bytes());
+    let char_index = rope.byte_to_char(offset);
+    let mut start = char_index;
+    while start > 0 && is_word_char(rope.char(start - 1)) {
+        start -= 1;
+    }
+    let mut end = char_index;
+    while end < rope.len_chars() && is_word_char(rope.char(end)) {
+        end += 1;
+    }
+    rope.char_to_byte(start)..rope.char_to_byte(end)
+}
+
+/// Indices of `items` matching `typed`: prefix matches first, then
+/// subsequence matches, each keeping the provider's order.
+fn filter(items: &[Completion], typed: &str) -> Vec<usize> {
+    if typed.is_empty() {
+        return (0..items.len()).collect();
+    }
+    let typed = typed.to_lowercase();
+    let mut prefix = Vec::new();
+    let mut fuzzy = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let text = item.filter_text.to_lowercase();
+        if text.starts_with(&typed) {
+            prefix.push(index);
+        } else {
+            let mut chars = text.chars();
+            if typed.chars().all(|c| chars.any(|t| t == c)) {
+                fuzzy.push(index);
+            }
+        }
+    }
+    prefix.extend(fuzzy);
+    prefix
+}
+
+impl EditorView {
+    // ---- diagnostics ----
+
+    /// Replaces the diagnostics. Ranges refer to the text at buffer
+    /// `version`; later edits move them along.
+    pub fn set_diagnostics(
+        &mut self,
+        version: u64,
+        mut diagnostics: Vec<Diagnostic>,
+        cx: &mut Context<Self>,
+    ) {
+        diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.severity));
+        self.features.diagnostics = Some((version, diagnostics));
+        cx.notify();
+    }
+
+    /// Underline segments of the visible diagnostics as `(row, column
+    /// range, severity)`, most serious painted last.
+    pub(crate) fn diagnostic_underlines(
+        &self,
+        rows: &Range<usize>,
+    ) -> Vec<(usize, Range<usize>, Severity)> {
+        let buffer = self.editor().buffer();
+        let mut out = Vec::new();
+        let mut diagnostics = self.features.current(buffer);
+        diagnostics.sort_by_key(|diagnostic| std::cmp::Reverse(diagnostic.severity));
+        for diagnostic in diagnostics {
+            let from = buffer.offset_to_point(diagnostic.range.start);
+            let to = buffer.offset_to_point(diagnostic.range.end);
+            for row in from.row.max(rows.start)..=to.row.min(rows.end.saturating_sub(1)) {
+                let start = if row == from.row { from.column } else { 0 };
+                let mut end = if row == to.row {
+                    to.column
+                } else {
+                    buffer.line_len(row)
+                };
+                // An empty range still deserves a mark: widen it to the
+                // character it sits on.
+                if start == end {
+                    end = (start + 1).min(buffer.line_len(row).max(start + 1));
+                }
+                out.push((row, start..end, diagnostic.severity));
+            }
+        }
+        out
+    }
+
+    // ---- completion ----
+
+    /// Asks for completions at the newest cursor.
+    pub(crate) fn request_completions(&mut self, trigger: Option<char>, cx: &mut Context<Self>) {
+        let offset = self.editor().selections().newest().head;
+        cx.emit(EditorEvent::CompletionRequested { offset, trigger });
+    }
+
+    /// Shows completions for the word at the newest cursor; an empty list
+    /// closes the menu.
+    pub fn show_completions(&mut self, items: Vec<Completion>, cx: &mut Context<Self>) {
+        let head = self.editor().selections().newest().head;
+        let start = items
+            .iter()
+            .map(|item| item.replace.start)
+            .min()
+            .unwrap_or(head)
+            .min(head);
+        if items.is_empty() {
+            self.features.menu = None;
+        } else {
+            self.features.menu = Some(CompletionMenu {
+                items,
+                visible: Vec::new(),
+                selected: 0,
+                start,
+                scroll: UniformListScrollHandle::new(),
+            });
+            self.refilter();
+        }
+        cx.notify();
+    }
+
+    /// Closes the completion menu and the hover popup.
+    pub fn dismiss_popups(&mut self, cx: &mut Context<Self>) {
+        let had = self.features.menu.take().is_some() | self.features.hover.take().is_some();
+        self.features.hover_pending = None;
+        self.features.hover_timer = None;
+        if had {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn refilter(&mut self) {
+        let head = self.editor().selections().newest().head;
+        let Some(start) = self.features.menu.as_ref().map(|menu| menu.start) else {
+            return;
+        };
+        if head < start {
+            self.features.menu = None;
+            return;
+        }
+        let typed = self.editor().buffer().slice(start..head).to_string();
+        if let Some(menu) = self.features.menu.as_mut() {
+            menu.visible = filter(&menu.items, &typed);
+            menu.selected = 0;
+            menu.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            if menu.visible.is_empty() {
+                self.features.menu = None;
+            }
+        }
+    }
+
+    /// Closes the menu when the cursor left the word being completed.
+    pub(crate) fn close_menu_if_left(&mut self) {
+        let head = self.editor().selections().newest().head;
+        let word = word_at(self.editor().buffer(), head);
+        if let Some(menu) = &self.features.menu
+            && (head < menu.start || word.start > menu.start)
+        {
+            self.features.menu = None;
+        }
+    }
+
+    pub(crate) fn clear_hover(&mut self) {
+        self.features.hover = None;
+        self.features.hover_pending = None;
+        self.features.hover_timer = None;
+    }
+
+    /// Reacts to text typed at a single cursor: narrows an open menu or
+    /// asks for completions at the start of a word or after punctuation.
+    pub(crate) fn typed(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.features.hover = None;
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            self.features.menu = None;
+            return;
+        };
+        if self.editor().selections().len() != 1 || self.marked.is_some() {
+            return;
+        }
+        if is_word_char(c) {
+            if self.features.menu.is_some() {
+                self.refilter();
+                return;
+            }
+            let head = self.editor().selections().newest().head;
+            let word = word_at(self.editor().buffer(), head);
+            if word.end - word.start == c.len_utf8() {
+                self.request_completions(None, cx);
+            }
+        } else {
+            self.features.menu = None;
+            if !c.is_whitespace() {
+                self.request_completions(Some(c), cx);
+            }
+        }
+    }
+
+    /// Moves the menu selection by `delta` rows, wrapping around.
+    pub(crate) fn move_completion(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(menu) = self.features.menu.as_mut() else {
+            return;
+        };
+        let len = menu.visible.len().cast_signed();
+        menu.selected = (menu.selected.cast_signed() + delta)
+            .rem_euclid(len)
+            .cast_unsigned();
+        menu.scroll
+            .scroll_to_item(menu.selected, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// Inserts the selected completion in place of the word typed so far.
+    pub(crate) fn accept_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.features.menu.take() else {
+            return;
+        };
+        let Some(item) = menu
+            .visible
+            .get(menu.selected)
+            .map(|&index| menu.items[index].clone())
+        else {
+            return;
+        };
+        let head = self.editor().selections().newest().head;
+        let start = item.replace.start.min(head);
+        // The word may have grown past the requested range while typing.
+        let end = word_at(self.editor().buffer(), head).end.max(head);
+        self.apply(window, cx, |editor| {
+            editor.set_cursor(start, false);
+            editor.set_cursor(end, true);
+            editor.insert(&item.insert_text);
+        });
+    }
+
+    // ---- hover ----
+
+    /// Starts or cancels the hover delay for the pointer at `position`.
+    pub(crate) fn hover_moved(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.hover_target(position, window);
+        if let Some(hover) = &self.features.hover {
+            let inside = target.as_ref().is_some_and(|range| {
+                range.start < hover.range.end && hover.range.start < range.end
+            });
+            if inside || self.features.hover_over_popup {
+                return;
+            }
+            self.features.hover = None;
+            cx.notify();
+        }
+        let Some(range) = target else {
+            self.features.hover_timer = None;
+            self.features.hover_pending = None;
+            return;
+        };
+        if self.features.hover_pending == Some(range.start) {
+            return;
+        }
+        self.features.hover_pending = Some(range.start);
+        self.features.hover_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(HOVER_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.open_hover(range, cx));
+        }));
+    }
+
+    /// The word or diagnostic under the pointer, if the pointer is over text.
+    fn hover_target(&mut self, position: Point<Pixels>, window: &Window) -> Option<Range<usize>> {
+        let offset = self.offset_for_position(position, window)?;
+        let buffer = self.editor().buffer();
+        let diagnostic = self
+            .features
+            .current(buffer)
+            .into_iter()
+            .find(|diagnostic| diagnostic.range.start <= offset && offset < diagnostic.range.end)
+            .map(|diagnostic| diagnostic.range);
+        let word = word_at(buffer, offset);
+        let range = diagnostic.or((!word.is_empty()).then_some(word))?;
+        // The offset under the pointer is the nearest one, even past the
+        // end of a line; only a pointer actually over the range counts.
+        let left = self.position_of(range.start, window)?;
+        let right = self.position_of(range.end, window)?;
+        let on_row = (left.y..=left.y + px(self.layout?.line_height)).contains(&position.y)
+            || left.y != right.y;
+        (on_row && position.x >= left.x && (position.x <= right.x || left.y != right.y))
+            .then_some(range)
+    }
+
+    fn open_hover(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let buffer = self.editor().buffer();
+        let diagnostics: Vec<Diagnostic> = self
+            .features
+            .current(buffer)
+            .into_iter()
+            .filter(|diagnostic| {
+                diagnostic.range.start < range.end.max(range.start + 1)
+                    && range.start < diagnostic.range.end.max(diagnostic.range.start + 1)
+            })
+            .collect();
+        self.features.hover = Some(Hover {
+            range: range.clone(),
+            diagnostics,
+            info: None,
+        });
+        cx.emit(EditorEvent::HoverRequested {
+            offset: range.start,
+        });
+        cx.notify();
+    }
+
+    /// Shows `text` (Markdown) for the hover requested at `offset`. Late
+    /// answers for a word the pointer already left are dropped.
+    pub fn show_hover(&mut self, offset: usize, text: String, cx: &mut Context<Self>) {
+        if let Some(hover) = self.features.hover.as_mut()
+            && hover.range.start <= offset
+            && offset <= hover.range.end
+            && !text.trim().is_empty()
+        {
+            hover.info = Some(SharedString::from(text));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn hover_left(&mut self, cx: &mut Context<Self>) {
+        if !self.features.hover_over_popup && self.features.hover.take().is_some() {
+            cx.notify();
+        }
+        self.features.hover_pending = None;
+        self.features.hover_timer = None;
+    }
+
+    // ---- rendering ----
+
+    /// The completion menu and the hover popup, drawn above everything.
+    pub(crate) fn render_popups(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut popups = Vec::new();
+        if let Some(start) = self.features.menu.as_ref().map(|menu| menu.start)
+            && let Some(origin) = self.position_of(start, window)
+            && let Some(layout) = self.layout
+        {
+            let below = point(
+                origin.x - px(8.0),
+                origin.y + px(layout.line_height) + px(2.0),
+            );
+            popups.push(self.render_menu(below, cx));
+        }
+        if let Some(start) = self.features.hover.as_ref().map(|hover| hover.range.start)
+            && self
+                .features
+                .hover
+                .as_ref()
+                .is_some_and(|hover| hover.info.is_some() || !hover.diagnostics.is_empty())
+            && let Some(origin) = self.position_of(start, window)
+        {
+            popups.push(self.render_hover(origin, cx));
+        }
+        popups
+    }
+
+    fn render_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mono = cx.theme().mono_font_family.clone();
+        let Some(menu) = self.features.menu.as_ref() else {
+            return div().into_any_element();
+        };
+        let rows = menu.visible.len().min(MENU_ROWS);
+        #[expect(clippy::cast_precision_loss, reason = "a handful of rows")]
+        let height = rows as f32 * MENU_ROW_HEIGHT + 8.0;
+        let scroll = menu.scroll.clone();
+        let count = menu.visible.len();
+        let colors = kind_colors(cx);
+
+        let list = uniform_list(
+            "completions",
+            count,
+            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                let theme = cx.theme().clone();
+                let Some(menu) = this.features.menu.as_ref() else {
+                    return Vec::new();
+                };
+                range
+                    .filter_map(|row| {
+                        let item = &menu.items[*menu.visible.get(row)?];
+                        let selected = row == menu.selected;
+                        let label_color = colors(item.kind).unwrap_or(theme.foreground);
+                        Some(
+                            div()
+                                .id(("completion", row))
+                                .h(px(MENU_ROW_HEIGHT))
+                                .mx_1()
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .rounded(px(3.0))
+                                .when(selected, |el| el.bg(theme.list_active))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .whitespace_nowrap()
+                                        .text_color(label_color)
+                                        .child(item.label.clone()),
+                                )
+                                .when_some(item.detail.clone(), |el, detail| {
+                                    el.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_right()
+                                            .text_size(px(12.0))
+                                            .text_color(theme.muted_foreground)
+                                            .child(detail),
+                                    )
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some(menu) = this.features.menu.as_mut() {
+                                        menu.selected = row;
+                                    }
+                                    this.accept_completion(window, cx);
+                                })),
+                        )
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&scroll)
+        .h(px(height - 8.0));
+
+        deferred(
+            anchored()
+                .position(position)
+                .snap_to_window_with_margin(px(8.0))
+                .child(
+                    div()
+                        .id("completion-menu")
+                        .occlude()
+                        .w(px(MENU_WIDTH))
+                        .h(px(height))
+                        .py_1()
+                        .bg(theme.popover)
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded(px(6.0))
+                        .shadow_lg()
+                        .font_family(mono)
+                        .text_size(px(13.0))
+                        .child(list),
+                ),
+        )
+        .with_priority(1)
+        .into_any_element()
+    }
+
+    fn render_hover(&mut self, origin: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(hover) = self.features.hover.as_ref() else {
+            return div().into_any_element();
+        };
+        let mut sections: Vec<AnyElement> = Vec::new();
+        for diagnostic in &hover.diagnostics {
+            let tone = severity_color(diagnostic.severity, cx);
+            let source = diagnostic.source.clone();
+            sections.push(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().flex_none().w(px(3.0)).rounded(px(1.5)).bg(tone))
+                    .child(div().flex_1().child(diagnostic.message.clone()).when_some(
+                        source,
+                        |el, source| {
+                            el.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.muted_foreground)
+                                    .child(source),
+                            )
+                        },
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(info) = hover.info.clone() {
+            if !sections.is_empty() {
+                sections.push(div().h(px(1.0)).bg(theme.border).into_any_element());
+            }
+            sections.extend(render_markdown(&info, cx));
+        }
+
+        let line_height = self.layout.map_or(20.0, |layout| layout.line_height);
+        deferred(
+            anchored()
+                .position(origin)
+                .offset(point(px(-8.0), px(line_height + 2.0)))
+                .snap_to_window_with_margin(px(8.0))
+                .child(
+                    div()
+                        .id("hover-popup")
+                        .occlude()
+                        .max_w(px(POPUP_MAX_WIDTH))
+                        .max_h(px(POPUP_MAX_HEIGHT))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .bg(theme.popover)
+                        .text_color(theme.popover_foreground)
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded(px(6.0))
+                        .shadow_lg()
+                        .text_size(px(13.0))
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            this.features.hover_over_popup = *hovered;
+                            if !*hovered {
+                                this.hover_left(cx);
+                            }
+                        }))
+                        .children(sections),
+                ),
+        )
+        .with_priority(1)
+        .into_any_element()
+    }
+}
+
+/// Menu label color per completion kind, from the syntax theme.
+fn kind_colors(cx: &Context<EditorView>) -> impl Fn(CompletionKind) -> Option<Hsla> + 'static {
+    let theme = cx.vireo_theme().clone();
+    move |kind| {
+        let key = match kind {
+            CompletionKind::Function => "function",
+            CompletionKind::Type | CompletionKind::Module => "type",
+            CompletionKind::Constant => "constant",
+            CompletionKind::Keyword => "keyword",
+            CompletionKind::Property => "property",
+            CompletionKind::Variable | CompletionKind::Other => return None,
+        };
+        theme
+            .syntax
+            .get(key)
+            .and_then(|style| style.color)
+            .map(|value| color(value).into())
+    }
+}
+
+/// A small Markdown renderer for hover text: paragraphs, and fenced code
+/// blocks highlighted with the editor's languages. Inline markers are
+/// dropped rather than styled.
+fn render_markdown(text: &str, cx: &Context<EditorView>) -> Vec<AnyElement> {
+    let theme = cx.theme().clone();
+    let mut out = Vec::new();
+    let mut paragraph = String::new();
+    let mut code: Option<(String, String)> = None;
+
+    let flush = |paragraph: &mut String, out: &mut Vec<AnyElement>| {
+        let text = paragraph.trim();
+        if !text.is_empty() {
+            out.push(div().child(strip_inline_markers(text)).into_any_element());
+        }
+        paragraph.clear();
+    };
+
+    for line in text.lines() {
+        if let Some((language, body)) = code.as_mut() {
+            if line.trim_start().starts_with("```") {
+                out.push(render_code(language, body.trim_end_matches('\n'), cx));
+                code = None;
+            } else {
+                body.push_str(line);
+                body.push('\n');
+            }
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if let Some(info) = trimmed.strip_prefix("```") {
+            flush(&mut paragraph, &mut out);
+            code = Some((info.trim().to_owned(), String::new()));
+        } else if trimmed.is_empty() {
+            flush(&mut paragraph, &mut out);
+        } else if trimmed.chars().all(|c| c == '-' || c == '_' || c == '*') && trimmed.len() >= 3 {
+            flush(&mut paragraph, &mut out);
+            out.push(div().h(px(1.0)).bg(theme.border).into_any_element());
+        } else {
+            if !paragraph.is_empty() {
+                paragraph.push(' ');
+            }
+            paragraph.push_str(trimmed);
+        }
+    }
+    if let Some((language, body)) = code {
+        out.push(render_code(&language, body.trim_end_matches('\n'), cx));
+    }
+    flush(&mut paragraph, &mut out);
+    out
+}
+
+fn strip_inline_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            '`' | '*' => {}
+            '_' if out.ends_with(' ')
+                || out.is_empty()
+                || chars.peek().is_some_and(|c| *c == ' ') => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn render_code(language: &str, code: &str, cx: &Context<EditorView>) -> AnyElement {
+    let theme = cx.vireo_theme().clone();
+    let registry = &cx.global::<Languages>().0;
+    let name = match language {
+        "rs" => "rust",
+        "ts" => "typescript",
+        "js" => "javascript",
+        "py" => "python",
+        "sh" | "shell" => "bash",
+        other => other,
+    };
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = registry
+        .by_name(name)
+        .and_then(|language| {
+            let rope = ropey::Rope::from_str(code);
+            let syntax = Syntax::parse(language, &rope, None, &AtomicBool::new(false))?;
+            Some(
+                syntax
+                    .highlights(&rope, 0..code.len())
+                    .into_iter()
+                    .filter_map(|span| {
+                        let style = theme.syntax.get(span.highlight.theme_key())?;
+                        Some((
+                            span.range,
+                            HighlightStyle {
+                                color: style.color.map(|value| color(value).into()),
+                                font_style: style.italic.then_some(FontStyle::Italic),
+                                font_weight: style.bold.then_some(FontWeight::BOLD),
+                                ..HighlightStyle::default()
+                            },
+                        ))
+                    })
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    let mono = cx.theme().mono_font_family.clone();
+    div()
+        .font(font(mono))
+        .text_size(px(12.5))
+        .text_color(color(theme.colors.editor_foreground))
+        .child(StyledText::new(SharedString::from(code.to_owned())).with_highlights(highlights))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(label: &str) -> Completion {
+        Completion {
+            label: label.to_owned(),
+            detail: None,
+            kind: CompletionKind::Other,
+            filter_text: label.to_owned(),
+            insert_text: label.to_owned(),
+            replace: 0..0,
+        }
+    }
+
+    #[test]
+    fn prefix_matches_come_before_fuzzy_ones() {
+        let items = [
+            item("unwrap_or"),
+            item("map"),
+            item("as_mut"),
+            item("Unwrap"),
+        ];
+        assert_eq!(filter(&items, "un"), [0, 3]);
+        assert_eq!(filter(&items, "mu"), [2]);
+        assert_eq!(filter(&items, ""), [0, 1, 2, 3]);
+        assert_eq!(filter(&items, "zz"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn words_stop_at_punctuation() {
+        let mut buffer = Buffer::default();
+        buffer
+            .edit([vireo_editor_core::Edit {
+                range: 0..0,
+                text: "self.value_1 + é".to_owned(),
+            }])
+            .expect("valid");
+        assert_eq!(word_at(&buffer, 7), 5..12);
+        assert_eq!(word_at(&buffer, 12), 5..12);
+        assert_eq!(word_at(&buffer, 13), 13..13);
+        assert_eq!(word_at(&buffer, buffer.len()), 15..17);
+    }
+
+    #[test]
+    fn inline_markers_are_dropped() {
+        assert_eq!(strip_inline_markers("**bold** and `code`"), "bold and code");
+        assert_eq!(strip_inline_markers(r"a \* b"), "a * b");
+        assert_eq!(strip_inline_markers("snake_case_name"), "snake_case_name");
+    }
+}
