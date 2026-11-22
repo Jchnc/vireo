@@ -138,7 +138,18 @@ fn unknown_field_reports_name_and_line() {
 
 #[test]
 fn invalid_opacity_is_rejected() {
-    let text = DARK_SOURCE.replace("opacity = 1.0", "opacity = 1.5");
+    let text = DARK_SOURCE
+        .lines()
+        .map(|line| {
+            if line.starts_with("opacity =") {
+                "opacity = 1.5"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(text, DARK_SOURCE.replace("\r\n", "\n").trim_end());
     assert!(matches!(
         Theme::from_toml(&text),
         Err(ThemeError::InvalidOpacity(_))
