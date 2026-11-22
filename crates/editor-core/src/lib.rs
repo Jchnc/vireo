@@ -10,7 +10,15 @@ mod buffer;
 mod history;
 mod io;
 mod line_ending;
+mod movement;
+mod selection;
 
 pub use buffer::{Buffer, Edit, EditError, Point};
 pub use io::{LoadError, LoadedText, SaveError, load, load_preview, save};
 pub use line_ending::LineEnding;
+pub use movement::{
+    display_column, document_end, document_start, line_end, line_start, move_down, move_up,
+    next_grapheme, next_word_end, offset_at_display_column, prev_grapheme, prev_word_start,
+    smart_home,
+};
+pub use selection::{Motion, Selection, Selections};
