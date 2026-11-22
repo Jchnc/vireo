@@ -47,9 +47,13 @@ mod tests {
             fs::write(SCHEMA_PATH, &expected).expect("schema file is writable");
             return;
         }
-        let actual = fs::read_to_string(SCHEMA_PATH)
-            .expect("theme.schema.json exists")
-            .replace("\r\n", "\n");
+        // Compared as values: in a full workspace build, feature unification
+        // switches serde_json to insertion order, which reorders the keys.
+        let actual: Value = serde_json::from_str(
+            &fs::read_to_string(SCHEMA_PATH).expect("theme.schema.json exists"),
+        )
+        .expect("theme.schema.json is valid JSON");
+        let expected: Value = serde_json::from_str(&expected).expect("generated schema is JSON");
         assert!(
             actual == expected,
             "crates/theme/theme.schema.json is stale; regenerate it with \
