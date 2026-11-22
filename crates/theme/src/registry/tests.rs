@@ -198,3 +198,20 @@ fn missing_dir_is_reported() {
     let errors = ThemeRegistry::with_builtins().load_dir(&dir.path().join("nope"));
     assert_eq!(errors.len(), 1);
 }
+
+#[test]
+fn finds_theme_by_source_file() {
+    let dir = TempDir::new().expect("temp dir");
+    write(
+        &dir,
+        "mine.toml",
+        "name = \"Mine\"\nextends = \"Vireo Light\"\n",
+    );
+    let mut registry = ThemeRegistry::with_builtins();
+    assert!(registry.load_dir(dir.path()).is_empty());
+    assert_eq!(
+        registry.name_of(&dir.path().join("mine.toml")),
+        Some("Mine")
+    );
+    assert_eq!(registry.name_of(&dir.path().join("other.toml")), None);
+}

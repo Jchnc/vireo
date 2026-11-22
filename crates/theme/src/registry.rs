@@ -15,7 +15,7 @@ const VIREO_LIGHT: &str = include_str!("../themes/vireo-light.toml");
 struct Entry {
     table: Table,
     theme: Arc<Theme>,
-    /// Directory the theme was loaded from; `None` for built-ins.
+    /// File the theme was loaded from; `None` for built-ins.
     origin: Option<PathBuf>,
 }
 
@@ -46,7 +46,7 @@ impl ThemeRegistry {
     /// A broken file is reported and skipped; the others still load.
     pub fn load_dir(&mut self, dir: &Path) -> Vec<LoadError> {
         self.entries
-            .retain(|_, entry| entry.origin.as_deref() != Some(dir));
+            .retain(|_, entry| entry.origin.as_deref().and_then(Path::parent) != Some(dir));
 
         let mut errors = Vec::new();
         let paths = match toml_files(dir) {
@@ -88,7 +88,7 @@ impl ThemeRegistry {
                         Entry {
                             table: tables[&name].clone(),
                             theme: Arc::new(theme),
-                            origin: Some(dir.to_owned()),
+                            origin: Some(path),
                         },
                     );
                 }
@@ -101,6 +101,14 @@ impl ThemeRegistry {
     /// Theme with the given name.
     pub fn get(&self, name: &str) -> Option<&Arc<Theme>> {
         self.entries.get(name).map(|entry| &entry.theme)
+    }
+
+    /// Name of the theme loaded from `path`.
+    pub fn name_of(&self, path: &Path) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|(_, entry)| entry.origin.as_deref() == Some(path))
+            .map(|(name, _)| name.as_str())
     }
 
     /// Names of all registered themes in alphabetical order.
