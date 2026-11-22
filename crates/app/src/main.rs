@@ -1,5 +1,7 @@
 mod themes;
 
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Result, bail};
@@ -16,23 +18,19 @@ fn main() -> Result<()> {
 
     init_tracing();
 
-    let mut args = std::env::args().skip(1);
-    let print_startup_only = match args.next().as_deref() {
-        None => false,
-        Some(STARTUP_TIME_FLAG) => true,
-        Some(other) => bail!("unknown argument: {other}"),
-    };
-    if let Some(extra) = args.next() {
-        bail!("unexpected argument: {extra}");
-    }
+    let Args {
+        print_startup_only,
+        path,
+    } = parse_args(std::env::args_os().skip(1))?;
 
     let themes = Themes::load(vireo_platform::config_dir().map(|dir| dir.join("themes")));
 
     vireo_ui::application().run(move |cx| {
         vireo_ui::init(cx);
+        vireo_workspace::init(cx);
         let themes = themes.activate(system_appearance(cx), cx);
 
-        let window = match vireo_workspace::open_main_window(cx) {
+        let window = match vireo_workspace::open_main_window(path, cx) {
             Ok(window) => window,
             Err(err) => {
                 error!("failed to open the main window: {err:#}");
@@ -55,6 +53,30 @@ fn main() -> Result<()> {
         });
     });
     Ok(())
+}
+
+struct Args {
+    print_startup_only: bool,
+    path: Option<PathBuf>,
+}
+
+fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args> {
+    let mut parsed = Args {
+        print_startup_only: false,
+        path: None,
+    };
+    for arg in args {
+        if arg == STARTUP_TIME_FLAG {
+            parsed.print_startup_only = true;
+        } else if arg.to_string_lossy().starts_with("--") {
+            bail!("unknown option: {}", arg.to_string_lossy());
+        } else if parsed.path.is_some() {
+            bail!("only one file can be opened: {}", arg.to_string_lossy());
+        } else {
+            parsed.path = Some(PathBuf::from(arg));
+        }
+    }
+    Ok(parsed)
 }
 
 fn system_appearance(cx: &App) -> Appearance {

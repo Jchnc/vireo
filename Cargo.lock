@@ -7148,6 +7148,8 @@ name = "vireo-workspace"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "vireo-editor-core",
+ "vireo-editor-view",
  "vireo-ui",
 ]
 

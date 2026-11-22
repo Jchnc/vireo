@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+vireo-editor-core.workspace = true
+vireo-editor-view.workspace = true
 vireo-ui.workspace = true
 
 [lints]
