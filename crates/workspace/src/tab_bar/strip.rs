@@ -102,11 +102,24 @@ impl TabStrip {
         let pending = self.pending.get();
         if pending > 0 {
             self.pending.set(pending - 1);
-            if let Some(child) = self.child_of(index) {
+            if let Some(child) = self.child_of(index)
+                && !self.shows(child)
+            {
                 self.scroll.scroll_to_item(child);
             }
         }
         self.pending.get() > 0
+    }
+
+    /// Whether strip child `child` is entirely in view. Scrolling to a tab
+    /// that already shows would leave the strip past its end when the tabs
+    /// fit, as the scroll it asks for is not kept within range.
+    fn shows(&self, child: usize) -> bool {
+        let Some(item) = self.scroll.bounds_for_item(child) else {
+            return false;
+        };
+        let view = self.scroll.bounds();
+        item.left() >= view.left() && item.right() <= view.right()
     }
 
     /// What the strip draws, with each item's place along the window.
