@@ -77,6 +77,11 @@ pub struct EditorSettings {
     pub indent_guides: bool,
     /// Let blocks of code fold away from a chevron beside the line numbers.
     pub folding: bool,
+    /// Keep the headers of the blocks around the top line pinned above the
+    /// text while scrolling.
+    pub sticky_scroll: bool,
+    /// How many of those headers show at most, from 1 to 10.
+    pub sticky_scroll_max_lines: usize,
 }
 
 /// How the cursor is drawn.
@@ -282,6 +287,8 @@ impl Default for EditorSettings {
             highlight_active_line: true,
             indent_guides: true,
             folding: true,
+            sticky_scroll: true,
+            sticky_scroll_max_lines: 5,
         }
     }
 }
@@ -310,6 +317,8 @@ impl EditorSettings {
             highlight_active_line: self.highlight_active_line,
             indent_guides: self.indent_guides,
             folding: self.folding,
+            sticky_scroll: self.sticky_scroll,
+            sticky_max_lines: self.sticky_scroll_max_lines.clamp(1, 10),
         }
     }
 }
@@ -480,7 +489,9 @@ mod tests {
                 "render_whitespace": "boundary",
                 "highlight_active_line": false,
                 "indent_guides": false,
-                "folding": false
+                "folding": false,
+                "sticky_scroll": false,
+                "sticky_scroll_max_lines": 99
             } }"#,
         )
         .expect("valid")
@@ -496,6 +507,9 @@ mod tests {
                 highlight_active_line: false,
                 indent_guides: false,
                 folding: false,
+                sticky_scroll: false,
+                // Out of range values are kept within it.
+                sticky_max_lines: 10,
             }
         );
         for bad in [

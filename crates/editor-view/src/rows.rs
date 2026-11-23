@@ -6,6 +6,7 @@ use std::ops::{Range, RangeInclusive};
 use vireo_editor_core::{Buffer, TextChange};
 
 use crate::inlays::Inlays;
+use crate::sticky::LineRows;
 use crate::wrap::row_count;
 
 /// Lines folded away: sorted, disjoint stretches of line numbers.
@@ -306,6 +307,16 @@ impl RowMap {
             line = self.hidden.next_visible(line + 1);
         }
         Visible(lines)
+    }
+}
+
+impl LineRows for RowMap {
+    fn start_of(&self, line: usize) -> usize {
+        Self::start_of(self, line)
+    }
+
+    fn line_at(&self, row: usize) -> usize {
+        self.locate(row).0
     }
 }
 

@@ -26,7 +26,7 @@ const PILL_INSET: f32 = 3.0;
 const PILL_RADIUS: f32 = 4.0;
 const PILL_OPACITY: f32 = 0.2;
 /// What a pill shows in place of the folded lines.
-const PILL_TEXT: &str = "\u{22EF}";
+pub(super) const PILL_TEXT: &str = "\u{22EF}";
 
 /// What the folds add to a frame.
 pub(super) struct FoldMarks {
@@ -58,13 +58,30 @@ impl FoldMarks {
     }
 
     pub(super) fn paint_pills(&self, line_height: Pixels, window: &mut Window, cx: &mut App) {
-        for (bounds, origin) in &self.pills {
-            window.paint_quad(fill(*bounds, self.background).corner_radii(px(PILL_RADIUS)));
+        for pill in &self.pills {
             if let Some(glyph) = &self.glyph {
-                paint_line(glyph, *origin, line_height, window, cx);
+                paint_pill(*pill, glyph, self.background, line_height, window, cx);
             }
         }
     }
+}
+
+/// The background of the pills for text `muted`.
+pub(super) fn pill_background(muted: Hsla) -> Hsla {
+    muted.opacity(PILL_OPACITY)
+}
+
+/// Draws a pill from its box and the origin of its `glyph`.
+pub(super) fn paint_pill(
+    (bounds, origin): (Bounds<Pixels>, Point<Pixels>),
+    glyph: &ShapedLine,
+    background: Hsla,
+    line_height: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.paint_quad(fill(bounds, background).corner_radii(px(PILL_RADIUS)));
+    paint_line(glyph, origin, line_height, window, cx);
 }
 
 impl EditorView {
@@ -86,7 +103,7 @@ impl EditorView {
             chevrons: Vec::new(),
             pills: Vec::new(),
             glyph: None,
-            background: muted.opacity(PILL_OPACITY),
+            background: pill_background(muted),
             hits: Vec::new(),
         };
         if !self.appearance.folding {
@@ -137,14 +154,28 @@ fn add_pill(
     let glyph = marks
         .glyph
         .get_or_insert_with(|| shape_text(PILL_TEXT.to_owned(), color, style, window));
-    let text_end = grid.origin_x + shaped.pieces()[last].line.width();
-    let row_top = grid.row_top(line) + px(count_f32(last) * grid.line_height);
+    let origin = point(grid.origin_x, grid.row_top(line));
+    let pill = pill_after(shaped, last, origin, grid.line_height, glyph);
+    marks.pills.push(pill);
+    marks.hits.push((pill.0, line));
+}
+
+/// The box of a pill drawn after row `row` of a line whose first row is at
+/// `origin`, and where the text `glyph` of the pill starts.
+pub(super) fn pill_after(
+    shaped: &ShapedRow,
+    row: usize,
+    origin: Point<Pixels>,
+    line_height: f32,
+    glyph: &ShapedLine,
+) -> (Bounds<Pixels>, Point<Pixels>) {
+    let text_end = origin.x + shaped.pieces()[row].line.width();
+    let row_top = origin.y + px(count_f32(row) * line_height);
     let x = text_end + px(PILL_GAP);
     let width = glyph.width() + px(2.0 * PILL_PAD);
     let bounds = Bounds::new(
         point(x, row_top + px(PILL_INSET)),
-        size(width, px(grid.line_height - 2.0 * PILL_INSET)),
+        size(width, px(line_height - 2.0 * PILL_INSET)),
     );
-    marks.pills.push((bounds, point(x + px(PILL_PAD), row_top)));
-    marks.hits.push((bounds, line));
+    (bounds, point(x + px(PILL_PAD), row_top))
 }

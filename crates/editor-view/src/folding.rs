@@ -79,6 +79,12 @@ impl EditorView {
         self.appearance.folding
     }
 
+    /// Whether the ranges that can fold are wanted, for folding itself or
+    /// for the scopes sticky scroll pins.
+    pub(crate) fn wants_fold_ranges(&self) -> bool {
+        self.appearance.folding || self.appearance.sticky_scroll
+    }
+
     /// Takes `ranges` that a language server gave for the text at buffer
     /// `version` as the ranges that can fold, in place of the ones worked
     /// out from the text. Edits since `version` move them along.
@@ -88,7 +94,7 @@ impl EditorView {
         ranges: Vec<FoldRange>,
         cx: &mut Context<Self>,
     ) {
-        if !self.appearance.folding {
+        if !self.wants_fold_ranges() {
             return;
         }
         self.folds
@@ -146,13 +152,18 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Reacts to folding being turned on or off.
+    /// Reacts to folding or sticky scroll being turned on or off: the
+    /// ranges are worked out while either needs them, and nothing stays
+    /// folded without folding.
     pub(crate) fn folding_changed(&mut self, cx: &mut Context<Self>) {
-        if self.appearance.folding {
+        if !self.appearance.folding {
+            self.folds.unfold_all();
+            self.fold_ui.hits.clear();
+        }
+        if self.wants_fold_ranges() {
             self.schedule_fold_ranges(cx);
         } else {
             self.folds = Folds::default();
-            self.fold_ui.hits.clear();
             self.fold_ui.task = Task::ready(());
         }
     }
@@ -165,7 +176,7 @@ impl EditorView {
     /// Works out the ranges that can fold once edits have settled, unless a
     /// language server provides them.
     pub(crate) fn schedule_fold_ranges(&mut self, cx: &mut Context<Self>) {
-        if !self.appearance.folding || self.folds.has_server_ranges() {
+        if !self.wants_fold_ranges() || self.folds.has_server_ranges() {
             self.fold_ui.task = Task::ready(());
             return;
         }
@@ -179,7 +190,7 @@ impl EditorView {
                 .spawn(async move { job.run(&rope) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.appearance.folding && !this.folds.has_server_ranges() {
+                if this.wants_fold_ranges() && !this.folds.has_server_ranges() {
                     this.folds
                         .install(ranges, version, this.editor.buffer(), false);
                     cx.notify();

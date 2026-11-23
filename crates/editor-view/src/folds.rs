@@ -5,6 +5,7 @@ use vireo_editor_core::{Buffer, TextChange};
 use vireo_language::{FoldRange, normalize};
 
 use crate::rows::HiddenLines;
+use crate::sticky::{Scopes, parents};
 
 /// A folded stretch: the lines after `start` up to and including `end` are
 /// hidden. Anchored to lines, so it follows edits above it.
@@ -19,6 +20,8 @@ pub(crate) struct Folded {
 pub(crate) struct Folds {
     /// Sorted by start line, one range per line, properly nested.
     ranges: Vec<FoldRange>,
+    /// The range each of `ranges` is directly inside.
+    parents: Vec<Option<usize>>,
     /// Sorted by start line. A fold inside another is kept while the outer
     /// one hides it, so unfolding the outer one shows it folded.
     folded: Vec<Folded>,
@@ -130,6 +133,11 @@ impl Folds {
         self.from_server
     }
 
+    /// The ranges as the scopes around a line.
+    pub(crate) fn scopes(&self) -> Scopes<'_> {
+        Scopes::new(&self.ranges, &self.parents)
+    }
+
     /// The range that starts on `line`.
     pub(crate) fn range_at(&self, line: usize) -> Option<&FoldRange> {
         let at = self
@@ -168,6 +176,7 @@ impl Folds {
             self.folded.clear();
         }
         self.version = version;
+        self.refresh_nesting();
         self.refresh_hidden();
     }
 
@@ -196,12 +205,14 @@ impl Folds {
         }
         self.ranges = ranges;
         self.from_server = from_server;
+        self.refresh_nesting();
         self.refresh_hidden();
     }
 
     /// Forgets the ranges that can fold, keeping what is folded.
     pub(crate) fn clear_ranges(&mut self) {
         self.ranges.clear();
+        self.parents.clear();
         self.from_server = false;
     }
 
@@ -281,6 +292,11 @@ impl Folds {
             self.refresh_hidden();
         }
         opened
+    }
+
+    /// Recomputes which range each one is inside after they changed.
+    fn refresh_nesting(&mut self) {
+        self.parents = parents(&self.ranges);
     }
 
     /// Recomputes the hidden lines: the stretches the outermost folds cover.
@@ -424,6 +440,51 @@ mod tests {
         assert!(!folds.reveal(3, |_| false));
         assert!(folds.reveal(5, |_| false));
         assert!(folds.hidden().is_empty());
+    }
+
+    /// Rows that are the lines.
+    struct Plain;
+
+    impl crate::sticky::LineRows for Plain {
+        fn start_of(&self, line: usize) -> usize {
+            line
+        }
+
+        fn line_at(&self, row: usize) -> usize {
+            row
+        }
+    }
+
+    fn pinned(folds: &Folds, scroll: f32) -> Vec<usize> {
+        let pins = crate::sticky::pins_by_kind;
+        folds.scopes().stack(&Plain, scroll, 5, pins).lines
+    }
+
+    #[test]
+    fn the_scopes_around_a_line_follow_the_ranges_through_edits() {
+        let mut buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(2, 9), (4, 6), (12, 14)]);
+        assert_eq!(pinned(&folds, 5.0), [2, 4]);
+        assert_eq!(pinned(&folds, 8.0), [2]);
+        edit(
+            &mut buffer,
+            0,
+            0,
+            "new
+",
+        );
+        folds.sync(&buffer);
+        assert_eq!(pinned(&folds, 6.0), [3, 5]);
+        // A new range the server or the tree found nests as it sits.
+        folds.install(
+            vec![range(0, 15), range(3, 10), range(5, 7)],
+            buffer.version(),
+            &buffer,
+            false,
+        );
+        assert_eq!(pinned(&folds, 5.0), [0, 3, 5]);
+        folds.clear_ranges();
+        assert_eq!(pinned(&folds, 5.0), Vec::<usize>::new());
     }
 
     #[test]

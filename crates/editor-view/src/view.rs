@@ -27,7 +27,7 @@ use crate::actions::{
     SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
 };
 use crate::appearance::Appearance;
-use crate::element::EditorElement;
+use crate::element::{EditorElement, StickyUi};
 use crate::features::Features;
 use crate::folding::{FoldUi, fold_keys};
 use crate::folds::Folds;
@@ -194,6 +194,8 @@ pub struct EditorView {
     pub(crate) folds: Folds,
     /// What the view keeps of folding besides the folds themselves.
     pub(crate) fold_ui: FoldUi,
+    /// The headers pinned over the top of the text.
+    pub(crate) sticky: StickyUi,
     pub(crate) features: Features,
     /// Inlay hints shown inside the text.
     pub(crate) inlays: Inlays,
@@ -254,6 +256,7 @@ impl EditorView {
             rows: RowMap::default(),
             folds: Folds::default(),
             fold_ui: FoldUi::default(),
+            sticky: StickyUi::default(),
             features: Features::default(),
             inlays: Inlays::default(),
             find: None,
@@ -350,7 +353,8 @@ impl EditorView {
             return;
         }
         let blink_changed = self.appearance.cursor_blinking != appearance.cursor_blinking;
-        let folding_changed = self.appearance.folding != appearance.folding;
+        let folding_changed = self.appearance.folding != appearance.folding
+            || self.appearance.sticky_scroll != appearance.sticky_scroll;
         self.appearance = appearance;
         if blink_changed {
             self.restart_blink(window, cx);
