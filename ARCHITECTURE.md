@@ -37,6 +37,34 @@ Initial targets, to be recalibrated against measurements. A change that breaks a
 | Scrolling a large file | No dropped frames at 120 Hz |
 | Idle RAM, medium project | < 150 MB |
 
+Everything that can be measured without a window is, by benchmarks and timing tests that run through `cargo xtask bench` (see `CONTRIBUTING.md`). The figures below come from a release build on a Windows 11 development machine with a warm file cache; they show orders of magnitude and where the costs are, not guarantees. Text shaping, painting, window creation and the time to the first frame need a window and are not covered; run with `VIREO_LOG=debug` to see how long each startup step took and `ready in N ms` at info.
+
+| Operation | Budget | Measured |
+| --- | --- | --- |
+| Type, delete, or undo at 1,000 cursors in 10 MB | one frame (8 ms) | 1.9, 2.2 and 1.9 ms |
+| Paste 1 MB into 10 MB | one frame | 0.8 ms |
+| Find in 10 MB, literal or regular expression | background; still on the UI thread | 12 and 5 ms |
+| Follow 25k fold ranges through an edit | one frame | 3 µs, or 15 µs with 1,000 cursors |
+| Highlights of one new row, Rust or JSON | one frame | 5 to 15 µs |
+| Highlights of a whole viewport, 50k-line Rust or 5 MB JSON | not per frame | 0.17 to 0.9 ms |
+| Parse 50k lines of Rust, in the background | background | 172 ms |
+| Reparse after one character, 50k lines of Rust or 5 MB JSON, in the background | background | 39 and 20 ms |
+| Fold ranges of 50k lines of Rust, in the background | background | 83 ms |
+| Rows of 200k wrapped lines, first time and after one edit | one frame after the first | 41 ms and 0.5 ms |
+| Break a 400-column line into rows | one frame | 2 µs |
+| Index 50k files | background | 24 ms |
+| Update that index for 50 created files | background | 3 ms |
+| Start watching 50k files | before the first frame | 0.4 ms |
+| Rank 100k paths for quick open | 1 frame, off the UI thread | 1.4 to 4.6 ms |
+| Search the text of 5k files | background | 4 to 73 ms |
+| Git status of 10k files, 4k of them changed | background | 19 ms |
+| Load built-in themes and the settings | before the first frame | 0.13 ms and 1 µs |
+| Theme schema, extensions in the examples folder | after the first frame | 0.2 and 0.6 ms |
+| Read the first 256 KB of a file | first screen | 0.23 ms |
+| Read a whole file, per 256 MB, in the background | background | 250 ms |
+
+Syntax trees of files over 128 KB, fold ranges, the file index, quick open ranking, project searches, git status and large files are computed off the UI thread, which only applies their results. Searching inside one file still runs on it.
+
 ## Extensions
 
 An extension is a folder with an `extension.toml` manifest and, when logic is needed, Luau scripts. Themes, file associations and language servers are declarative; commands and event handlers are Luau. Example extensions live in `examples/extensions` and are loaded by the test suite.
