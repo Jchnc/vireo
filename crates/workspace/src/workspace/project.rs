@@ -208,6 +208,13 @@ impl Workspace {
             _tasks: [scan, changes],
         });
         self.sidebar.visible = true;
+        let scm_root = remote_fs
+            .is_none()
+            .then(|| self.project.as_ref().map(|p| p.root.clone()))
+            .flatten();
+        self.scm
+            .0
+            .update(cx, |panel, cx| panel.set_root(scm_root, cx));
         self.refresh_git(cx);
         self.save_session(cx);
         self.sync_window_title(window, cx);

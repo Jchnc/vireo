@@ -35,7 +35,8 @@ actions!(
         ReloadExtensions,
         OpenSettings,
         ToggleProblems,
-        CloseBottomPanel
+        CloseBottomPanel,
+        ShowSourceControl
     ]
 );
 
@@ -84,6 +85,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(secondary!("b"), ToggleSidebar, context),
         KeyBinding::new(secondary!("shift-e"), ShowExplorer, context),
         KeyBinding::new(secondary!("shift-f"), ShowSearch, context),
+        KeyBinding::new(secondary!("shift-g"), ShowSourceControl, context),
         KeyBinding::new(secondary!("p"), GoToFile, context),
         KeyBinding::new(secondary!("shift-v"), TogglePreview, context),
         KeyBinding::new(secondary!("shift-p"), CommandPalette, context),

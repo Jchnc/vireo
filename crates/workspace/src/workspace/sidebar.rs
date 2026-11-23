@@ -12,8 +12,12 @@ use vireo_ui::gpui::{
 };
 
 use super::Workspace;
-use crate::actions::{OpenFolder, ShowExplorer, ShowSearch, ToggleSidebar, shortcut_label};
+use crate::actions::{
+    OpenFolder, ShowExplorer, ShowSearch, ShowSourceControl, ToggleSidebar, shortcut_label,
+};
+use crate::scm_panel::ScmPanel;
 use crate::tab_bar;
+use vireo_ui::gpui::assets::IconName as Lucide;
 
 const MIN_WIDTH: f32 = 170.0;
 const MAX_WIDTH: f32 = 640.0;
@@ -22,6 +26,7 @@ const MAX_WIDTH: f32 = 640.0;
 pub(super) enum SidebarView {
     Explorer,
     Search,
+    SourceControl,
 }
 
 pub(super) struct Sidebar {
@@ -74,6 +79,15 @@ impl Workspace {
         self.show_view(SidebarView::Search, window, cx);
     }
 
+    pub(super) fn show_source_control(
+        &mut self,
+        _: &ShowSourceControl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_view(SidebarView::SourceControl, window, cx);
+    }
+
     fn show_view(&mut self, view: SidebarView, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.visible = true;
         self.sidebar.view = view;
@@ -90,6 +104,11 @@ impl Workspace {
                 }
             }
             SidebarView::Search => self.focus_search(window, cx),
+            SidebarView::SourceControl => {
+                let handle = self.scm.0.focus_handle(cx);
+                window.focus(&handle, cx);
+                self.scm.0.update(cx, ScmPanel::refresh);
+            }
         }
     }
 
@@ -132,6 +151,10 @@ impl Workspace {
                 .into(),
             (SidebarView::Explorer, None) => "EXPLORER".into(),
             (SidebarView::Search, _) => "SEARCH".into(),
+            (SidebarView::SourceControl, _) => match &self.git.branch {
+                Some(branch) => format!("SOURCE CONTROL · {branch}").into(),
+                None => "SOURCE CONTROL".into(),
+            },
         };
 
         let header = h_flex()
@@ -154,35 +177,13 @@ impl Workspace {
                     .text_color(theme.muted_foreground)
                     .child(title),
             )
-            .child(switcher(
-                Switch {
-                    id: "show-explorer",
-                    icon: IconName::FolderClosed,
-                    target: SidebarView::Explorer,
-                    tip: "Explorer",
-                    keys: "shift-e",
-                },
-                view,
-                &theme,
-                cx,
-            ))
-            .child(switcher(
-                Switch {
-                    id: "show-search",
-                    icon: IconName::Search,
-                    target: SidebarView::Search,
-                    tip: "Search",
-                    keys: "shift-f",
-                },
-                view,
-                &theme,
-                cx,
-            ));
+            .child(switchers(view, &theme, cx));
 
         let body: AnyElement = match (view, &self.project) {
             (SidebarView::Explorer, Some(project)) => project.panel.clone().into_any_element(),
             (SidebarView::Explorer, None) => no_folder(&theme, cx).into_any_element(),
             (SidebarView::Search, _) => self.render_search(),
+            (SidebarView::SourceControl, _) => self.scm.0.clone().into_any_element(),
         };
 
         div()
@@ -219,9 +220,10 @@ impl Workspace {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Switch {
     id: &'static str,
-    icon: IconName,
+    icon: Lucide,
     target: SidebarView,
     tip: &'static str,
     keys: &'static str,
@@ -290,4 +292,50 @@ fn no_folder(theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement + u
                     this.open_folder(&OpenFolder, window, cx);
                 })),
         )
+}
+
+/// The buttons that switch the sidebar between its views.
+fn switchers(
+    view: SidebarView,
+    theme: &Theme,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement + use<> {
+    h_flex()
+        .gap_0p5()
+        .child(switcher(
+            Switch {
+                id: "show-explorer",
+                icon: IconName::FolderClosed.into(),
+                target: SidebarView::Explorer,
+                tip: "Explorer",
+                keys: "shift-e",
+            },
+            view,
+            theme,
+            cx,
+        ))
+        .child(switcher(
+            Switch {
+                id: "show-search",
+                icon: IconName::Search.into(),
+                target: SidebarView::Search,
+                tip: "Search",
+                keys: "shift-f",
+            },
+            view,
+            theme,
+            cx,
+        ))
+        .child(switcher(
+            Switch {
+                id: "show-source-control",
+                icon: Lucide::GitBranch,
+                target: SidebarView::SourceControl,
+                tip: "Source Control",
+                keys: "shift-g",
+            },
+            view,
+            theme,
+            cx,
+        ))
 }

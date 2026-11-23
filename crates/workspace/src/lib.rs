@@ -11,6 +11,7 @@ mod markdown_preview;
 mod problems_panel;
 mod project_panel;
 mod quick_input;
+mod scm_panel;
 mod search_panel;
 mod session;
 mod settings;
