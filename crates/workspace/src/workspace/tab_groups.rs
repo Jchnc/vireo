@@ -1,15 +1,16 @@
 //! Tab groups from the window's side: picking several tabs, grouping and
 //! ungrouping them, naming a group and closing it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
 
 use super::Workspace;
-use super::groups::TabKey;
-use crate::group::{Change, GroupIcon, GroupId, Kept, TabGroup, TabGroupColor, TabGroupId};
+use super::groups::{Place, TabKey};
+use crate::actions::GoToFile;
+use crate::group::{Change, GroupIcon, GroupId, Kept, Side, TabGroup, TabGroupColor, TabGroupId};
 use crate::group_actions::{
     AddTabToNewGroup, CancelTabGroupRename, RemoveTabFromGroup, ToggleTabGroup,
 };
@@ -240,6 +241,69 @@ impl Workspace {
         self.tab_groups_changed(window, cx);
     }
 
+    /// Whether a tab group can move to a group of its own: its group has
+    /// tabs besides its.
+    pub(crate) fn can_split_tab_group(&self, group: GroupId, id: TabGroupId) -> bool {
+        self.group(group)
+            .is_some_and(|group| group.tab_group_tabs(id).len() < group.tabs.len())
+    }
+
+    /// Moves the tabs of a tab group into a new group beside its own, with
+    /// the tab group intact.
+    pub(crate) fn split_tab_group(
+        &mut self,
+        group: GroupId,
+        id: TabGroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(kept) = self.tab_group(group, id).map(TabGroup::kept) else {
+            return;
+        };
+        let keys = self
+            .group(group)
+            .map(|group| group.tab_group_tabs(id).to_vec())
+            .unwrap_or_default();
+        let Some(&first) = keys.first().filter(|_| self.can_split_tab_group(group, id)) else {
+            return;
+        };
+        let Some(to) = self.area.groups.split(group, Side::Right) else {
+            return;
+        };
+        let place = Place {
+            group: to,
+            index: 0,
+            join: None,
+        };
+        self.place_tabs(&keys, first, place, window, cx);
+        self.group_again(&keys, kept);
+        self.tab_groups_changed(window, cx);
+    }
+
+    /// Asks for a file in the quick open panel and adds its tab to the tab
+    /// group.
+    pub(crate) fn new_tab_in_group(
+        &mut self,
+        group: GroupId,
+        id: TabGroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.area.joining = self.project.is_some().then_some((group, id));
+        self.go_to_file(&GoToFile, window, cx);
+    }
+
+    /// Opens a file the quick open panel gave, in the tab group a new tab was
+    /// asked for in, if one was.
+    pub(super) fn open_picked(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let joining = self.area.joining.take();
+        self.open_path(path.to_path_buf(), window, cx);
+        let editor = self.open_editor(path, cx);
+        if let (Some((_, id)), Some(editor)) = (joining, editor) {
+            self.add_to_tab_group(&[TabKey::Editor(editor.entity_id())], id, window, cx);
+        }
+    }
+
     /// Makes a tab group an ordinary run of tabs again.
     pub(crate) fn ungroup_tab_group(
         &mut self,
@@ -310,6 +374,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.restyle(group, id, |tab_group| tab_group.icon = icon) {
+            self.save_session(cx);
+            cx.notify();
+        }
+    }
+
+    /// Names a tab group; the name is trimmed.
+    pub(crate) fn set_tab_group_name(
+        &mut self,
+        group: GroupId,
+        id: TabGroupId,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let name = name.trim().to_owned();
+        if self.restyle(group, id, |tab_group| tab_group.name = name) {
             self.save_session(cx);
             cx.notify();
         }

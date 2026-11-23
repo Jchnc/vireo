@@ -100,6 +100,8 @@ pub(super) struct EditorArea {
     pub(super) rename: Option<TabGroupRename>,
     /// The last change made to a tab group, which can be taken back.
     pub(super) history: History<TabKey>,
+    /// The tab group a file asked for in the quick open panel joins.
+    pub(super) joining: Option<(GroupId, TabGroupId)>,
     pub(super) measured: Measured,
 }
 

@@ -15,7 +15,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::menu::ContextMenuExt as _;
 
-use super::menu::LabelMenu;
+use super::group_panel::GroupPanel;
 use super::seat::{Seat, frame_element};
 use super::style::{Capsule, Mark, Metrics};
 use crate::drag::{DraggedTabGroup, GroupChip};
@@ -144,7 +144,7 @@ impl Label {
         let theme = cx.theme();
         let (border, line) = (theme.border, self.color);
         let (group, id) = (self.group, self.id);
-        let menu = LabelMenu {
+        let panel = GroupPanel {
             workspace: cx.entity().downgrade(),
             group,
             id,
@@ -211,7 +211,7 @@ impl Label {
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| GroupChip::new(dragged))
             })
-            .context_menu(move |_, cx| menu.build(cx))
+            .context_menu(move |window, cx| panel.build(window, cx))
             .into_any_element()
     }
 }

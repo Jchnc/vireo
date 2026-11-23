@@ -1,6 +1,7 @@
 //! The tab strip of an editor group: its tabs, the labels of its tab groups,
 //! and the buttons for the active tab.
 
+mod group_panel;
 mod icons;
 mod insertion;
 mod label;
@@ -42,6 +43,11 @@ use crate::settings::{self, TabStyle};
 use crate::workspace::{TabKey, Workspace, file_name, is_dirty, is_markdown};
 use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::menu::ContextMenuExt as _;
+
+/// Registers the keys of the tab group panel.
+pub(crate) fn init(cx: &mut App) {
+    group_panel::init(cx);
+}
 
 /// The height of a tab bar in the style in effect, which the headers beside
 /// it line up with.

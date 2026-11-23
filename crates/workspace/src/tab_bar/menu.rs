@@ -1,4 +1,4 @@
-//! The right-click menus of a tab and of the label of a tab group.
+//! The right-click menu of a tab.
 
 use std::path::PathBuf;
 
@@ -6,11 +6,11 @@ use vireo_editor_view::EditorView;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{App, ClipboardItem, Entity, WeakEntity, Window};
-use vireo_ui::menu::{Menu, MenuItem, Swatch};
+use vireo_ui::menu::{Menu, MenuItem};
 
-use super::{icons, palette};
+use super::palette;
 use crate::actions::{CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, TogglePreview};
-use crate::group::{GroupIcon, GroupId, Side, TabGroup, TabGroupColor, TabGroupId};
+use crate::group::{Side, TabGroup};
 use crate::group_actions::{RemoveTabFromGroup, SplitDown, SplitRight};
 use crate::workspace::{TabKey, Workspace, is_markdown};
 
@@ -247,115 +247,6 @@ impl TabMenu {
                     window.dispatch_action(Box::new(TogglePreview), cx);
                 }
             })
-    }
-}
-
-/// The right-click menu of the label of a tab group.
-#[derive(Clone)]
-pub(super) struct LabelMenu {
-    pub(super) workspace: WeakEntity<Workspace>,
-    pub(super) group: GroupId,
-    pub(super) id: TabGroupId,
-}
-
-impl LabelMenu {
-    pub(super) fn build(&self, cx: &App) -> Menu {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return Menu::new();
-        };
-        let Some(tab_group) = workspace.read(cx).tab_group(self.group, self.id).cloned() else {
-            return Menu::new();
-        };
-        let (group, id) = (self.group, self.id);
-        let dark = cx.theme().is_dark();
-        let swatches = TabGroupColor::ALL.map(|color| {
-            let fill = palette::color(color, dark);
-            Swatch::new(fill)
-                .mark(palette::ink_on(fill))
-                .tooltip(color.label())
-                .checked(color == tab_group.color)
-                .on_view(&self.workspace, move |this, _, cx| {
-                    this.set_tab_group_color(group, id, color, cx);
-                })
-        });
-        let (toggle, icon) = if tab_group.collapsed {
-            ("Expand Group", Lucide::ChevronsUpDown)
-        } else {
-            ("Collapse Group", Lucide::ChevronsDownUp)
-        };
-        let (lock, lock_icon) = if tab_group.locked {
-            ("Unlock Group", Lucide::LockOpen)
-        } else {
-            ("Lock Group", Lucide::Lock)
-        };
-        let workspace_view = self.workspace.clone();
-        let icons_menu = MenuItem::submenu("Icon", move |menu| {
-            let none = MenuItem::new("None")
-                .checked(tab_group.icon.is_none())
-                .on_view(&workspace_view, move |this, _, cx| {
-                    this.set_tab_group_icon(group, id, None, cx);
-                });
-            GroupIcon::ALL
-                .into_iter()
-                .fold(menu.item(none), |menu, icon| {
-                    menu.item(
-                        MenuItem::new(icon.label())
-                            .icon(icons::lucide(icon))
-                            .on_view(&workspace_view, move |this, _, cx| {
-                                this.set_tab_group_icon(group, id, Some(icon), cx);
-                            }),
-                    )
-                })
-        })
-        .icon(Lucide::Palette);
-        let can_undo = workspace.read(cx).can_undo_group_change();
-        Menu::new()
-            .item(MenuItem::new("Rename Group").icon(Lucide::Pencil).on_view(
-                &self.workspace,
-                move |this, window, cx| {
-                    this.begin_rename_tab_group(group, id, window, cx);
-                },
-            ))
-            .header("Color")
-            .swatches(swatches)
-            .separator()
-            .item(icons_menu)
-            .item(MenuItem::new(lock).icon(lock_icon).on_view(
-                &self.workspace,
-                move |this, _, cx| {
-                    this.toggle_tab_group_lock(group, id, cx);
-                },
-            ))
-            .item(MenuItem::new(toggle).icon(icon).on_view(
-                &self.workspace,
-                move |this, window, cx| {
-                    this.toggle_tab_group(group, id, window, cx);
-                },
-            ))
-            .item(
-                MenuItem::new("Undo Last Group Change")
-                    .icon(Lucide::Undo2)
-                    .disabled(!can_undo)
-                    .on_view(&self.workspace, |this, window, cx| {
-                        this.undo_group_change(window, cx);
-                    }),
-            )
-            .item(MenuItem::new("Ungroup").icon(Lucide::Ungroup).on_view(
-                &self.workspace,
-                move |this, window, cx| {
-                    this.ungroup_tab_group(group, id, window, cx);
-                },
-            ))
-            .separator()
-            .item(
-                MenuItem::new("Close Group")
-                    .icon(Lucide::X)
-                    .danger()
-                    .disabled(tab_group.locked)
-                    .on_view(&self.workspace, move |this, window, cx| {
-                        this.close_tab_group(group, id, window, cx);
-                    }),
-            )
     }
 }
 
