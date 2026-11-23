@@ -59,11 +59,11 @@ On macOS, Cmd replaces Ctrl.
 
 - Ctrl+F finds in the file and Ctrl+H replaces, with case, whole word and regular expression options (Alt+C, Alt+W, Alt+R); regex replacements accept `$1` and `${name}`. Matches are highlighted in the text and Replace All is a single undo step.
 - With a language server: F2 renames a symbol across files (open files change in place, others on disk), Shift+F12 lists its references, Shift+Alt+F formats the document, Ctrl+. offers the server's quick fixes and refactorings, and typing `(` or `,` shows the signature of the call with the current parameter highlighted. The Problems panel (Ctrl+Shift+M, or click the counts in the status bar) lists every error and warning by file; click one to jump to it.
-- Snippet completions (a `for` loop, a function call) select their first placeholder; Tab and Shift+Tab move between placeholders and Escape leaves the snippet. If a language server fails to start, a notification says why, such as a Rust toolchain without the rust-analyzer component.
+- Snippet completions (a `for` loop, a function call) select their first placeholder; Tab and Shift+Tab move between placeholders and Escape leaves the snippet. If a language server stops, a notification says why, such as a Rust toolchain without the rust-analyzer component, and the status bar keeps a warning whose tooltip repeats the reason; click it, or run Language Servers: Restart, to start the servers again. Opening another folder restarts them for that folder.
 - Word wrap (Alt+Z) breaks long lines between words at the edge of the editor; the arrow keys move through the wrapped rows, and the line keeps its place at the top when the width changes.
 - Brackets and quotes close themselves as you type, typing a closer steps over the existing one, a selection is wrapped, and Backspace removes an empty pair. Enter between `{}` opens an indented line; the bracket pair at the cursor is outlined.
 
-- Every command is in the command palette (Ctrl+Shift+P), with its shortcut.
+- Every command is in the command palette (Ctrl+Shift+P), with its shortcut; typed words can come in any order.
 - The status bar items are clickable: the cursor position opens Go to Line, and the indentation, line ending and language can be changed from there.
 - Right-click a tab to close others, close saved tabs, copy its path or reveal it in the file manager; Markdown tabs also offer the preview, which has a button in the tab bar.
 - The Markdown preview scrolls with the editor in both directions, and the divider between them can be dragged. Select its text and copy it with Ctrl+C; links open web pages in the browser, local files in a tab and `#anchors` at their heading.

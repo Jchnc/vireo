@@ -196,6 +196,7 @@ impl Workspace {
 
         // Searching file contents runs locally for now.
         let search_root = remote_fs.is_none().then(|| root.clone());
+        let scm_root = search_root.clone();
         self.search_panel
             .update(cx, |panel, cx| panel.set_root(search_root, cx));
         self.project = Some(Project {
@@ -208,14 +209,11 @@ impl Workspace {
             _tasks: [scan, changes],
         });
         self.sidebar.visible = true;
-        let scm_root = remote_fs
-            .is_none()
-            .then(|| self.project.as_ref().map(|p| p.root.clone()))
-            .flatten();
         self.scm
             .0
             .update(cx, |panel, cx| panel.set_root(scm_root, cx));
         self.refresh_git(cx);
+        self.lsp_restart(window, cx);
         self.save_session(cx);
         self.sync_window_title(window, cx);
         cx.notify();

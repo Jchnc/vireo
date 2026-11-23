@@ -39,7 +39,8 @@ actions!(
         ShowSourceControl,
         OpenChanges,
         NewTerminal,
-        ToggleWordWrap
+        ToggleWordWrap,
+        RestartLanguageServers
     ]
 );
 
