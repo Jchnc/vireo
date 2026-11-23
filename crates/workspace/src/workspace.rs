@@ -82,6 +82,8 @@ struct Item {
 pub struct Workspace {
     items: Vec<Item>,
     active: usize,
+    /// Scroll of the tab strip, and the tab last scrolled into view.
+    pub(crate) tab_strip: tab_bar::TabStrip,
     project: Option<Project>,
     lsp: Lsp,
     /// Symbols of the open files, for the breadcrumbs.
@@ -181,6 +183,7 @@ impl Workspace {
             items: Vec::new(),
             active: 0,
             project: None,
+            tab_strip: tab_bar::TabStrip::default(),
             lsp: Lsp::default(),
             outlines: Outlines::default(),
             git: Git::default(),

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -8,7 +9,8 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, WeakEntity, Window, div,
+    px,
 };
 
 use crate::actions::{
@@ -28,6 +30,34 @@ struct Tab {
     hint: Option<SharedString>,
     is_active: bool,
     dirty: bool,
+}
+
+/// The scroll of the tab strip, kept so the active tab can be brought into
+/// view when it changes.
+#[derive(Default)]
+pub(crate) struct TabStrip {
+    scroll: ScrollHandle,
+    revealed: Cell<Option<usize>>,
+    /// Frames left to scroll the revealed tab into view: a tab opened just
+    /// now has no place in the strip until it has been laid out once.
+    pending: Cell<u8>,
+}
+
+impl TabStrip {
+    /// Scrolls tab `index` into view when it becomes the active one, so the
+    /// strip otherwise stays where the user scrolled it. Returns whether
+    /// another frame is needed to finish.
+    fn reveal(&self, index: usize) -> bool {
+        if self.revealed.replace(Some(index)) != Some(index) {
+            self.pending.set(2);
+        }
+        let pending = self.pending.get();
+        if pending > 0 {
+            self.pending.set(pending - 1);
+            self.scroll.scroll_to_item(index);
+        }
+        self.pending.get() > 0
+    }
 }
 
 pub(crate) fn render(
@@ -60,6 +90,11 @@ pub(crate) fn render(
         .settings_open()
         .then(|| render_settings_tab(workspace.settings_active(), cx));
 
+    // The settings tab sits after the file tabs.
+    let shown = active.unwrap_or(paths.len());
+    if workspace.tab_strip.reveal(shown) {
+        cx.notify();
+    }
     let toolbar = toolbar(workspace, &theme, cx);
     h_flex()
         .h(px(HEIGHT))
@@ -74,6 +109,7 @@ pub(crate) fn render(
                 .min_w_0()
                 .h_full()
                 .overflow_x_scroll()
+                .track_scroll(&workspace.tab_strip.scroll)
                 .children(tabs)
                 .children(settings)
                 .child(
