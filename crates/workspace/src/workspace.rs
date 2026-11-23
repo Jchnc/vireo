@@ -3,6 +3,7 @@ mod branches;
 mod commands;
 mod diff;
 mod extension_requests;
+mod folds;
 mod git;
 mod history;
 mod inlays;
@@ -90,6 +91,8 @@ pub struct Workspace {
     auto_saves: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
     /// Pending inlay hint requests, by editor; a newer one replaces them.
     inlay_tasks: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
+    /// Pending folding range requests, by editor; a newer one replaces them.
+    fold_tasks: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
     /// Set while a session is reopened, so it is not saved half done.
     restoring: bool,
     /// Status bar texts set by extensions, by extension and key.
@@ -181,6 +184,7 @@ impl Workspace {
             recent_commands: Vec::new(),
             auto_saves: std::collections::HashMap::new(),
             inlay_tasks: std::collections::HashMap::new(),
+            fold_tasks: std::collections::HashMap::new(),
             restoring: false,
             extension_status: std::collections::BTreeMap::new(),
             terminal: None,
@@ -252,6 +256,7 @@ impl Workspace {
                 this.lsp_changed(editor, cx);
                 this.schedule_outline(editor, window, cx);
                 this.schedule_inlay_hints(editor, inlays::SETTLE_DELAY, window, cx);
+                this.schedule_fold_ranges(editor, inlays::SETTLE_DELAY, window, cx);
                 this.schedule_diff(editor, cx);
                 this.sync_window_title(window, cx);
                 cx.notify();

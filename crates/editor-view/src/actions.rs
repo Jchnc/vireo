@@ -15,6 +15,17 @@ macro_rules! secondary {
     };
 }
 
+/// `ctrl-k` then `ctrl-` and the key, or the same with `cmd-` on macOS.
+macro_rules! chord {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-k cmd-", $key)
+        } else {
+            concat!("ctrl-k ctrl-", $key)
+        }
+    };
+}
+
 pub(crate) const KEY_CONTEXT: &str = "Editor";
 
 vireo_ui::gpui::actions!(
@@ -84,6 +95,11 @@ vireo_ui::gpui::actions!(
         FindReferences,
         FormatDocument,
         CodeActions,
+        Fold,
+        Unfold,
+        ToggleFold,
+        FoldAll,
+        UnfoldAll,
     ]
 );
 
@@ -177,6 +193,11 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("f3", FindNext, context),
         KeyBinding::new("shift-f3", FindPrevious, context),
         KeyBinding::new(secondary!("shift-\\"), JumpToBracket, context),
+        KeyBinding::new(secondary!("shift-["), Fold, context),
+        KeyBinding::new(secondary!("shift-]"), Unfold, context),
+        KeyBinding::new(chord!("l"), ToggleFold, context),
+        KeyBinding::new(chord!("0"), FoldAll, context),
+        KeyBinding::new(chord!("j"), UnfoldAll, context),
         KeyBinding::new("escape", CollapseSelections, context),
     ];
     bindings.extend(word_bindings(context));

@@ -270,6 +270,7 @@ impl Workspace {
                 let version = view.editor().buffer().version();
                 view.set_diagnostics(version, Vec::new(), cx);
                 view.set_inlay_hints(version, Vec::new(), cx);
+                view.clear_fold_ranges(cx);
             });
             self.lsp_open(editor, window, cx);
             self.schedule_outline(editor, window, cx);
@@ -373,6 +374,7 @@ impl Workspace {
             },
         );
         self.schedule_inlay_hints(editor, Duration::ZERO, window, cx);
+        self.schedule_fold_ranges(editor, Duration::ZERO, window, cx);
     }
 
     /// The language of the document of `editor`, when a server has it open.
@@ -390,6 +392,7 @@ impl Workspace {
 
     pub(super) fn lsp_close(&mut self, editor: &Entity<EditorView>) {
         self.inlay_tasks.remove(&editor.entity_id());
+        self.fold_tasks.remove(&editor.entity_id());
         let Some(document) = self.lsp.documents.remove(&editor.entity_id()) else {
             return;
         };
@@ -741,6 +744,7 @@ impl Workspace {
             server.tasks.clear();
         }
         self.clear_inlay_hints_of(language, cx);
+        self.clear_fold_ranges_of(language, cx);
         cx.notify();
     }
 
@@ -904,6 +908,7 @@ impl Workspace {
         if idle || (starting && self.has_status(language, ServerStatus::Ready)) {
             self.refresh_outlines(window, cx);
             self.refresh_inlay_hints(language, window, cx);
+            self.refresh_fold_ranges(language, window, cx);
         }
         cx.notify();
     }

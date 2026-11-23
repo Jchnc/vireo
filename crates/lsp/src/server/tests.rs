@@ -945,6 +945,42 @@ fn inlay_hints_ask_for_a_range_and_normalize_the_answer() {
 }
 
 #[test]
+fn folding_ranges_ask_for_the_document_and_normalize_the_answer() {
+    let harness = start(
+        json!({"foldingRangeProvider": true}),
+        canned(vec![(
+            "textDocument/foldingRange",
+            vec![
+                json!([
+                    {"startLine": 0, "endLine": 4},
+                    {"startLine": 2, "endLine": 3, "kind": "comment"},
+                    {"startLine": 6, "endLine": 6},
+                ]),
+                Value::Null,
+            ],
+        )]),
+    );
+    let path = file("a.rs");
+    let ranges = block_on(harness.server.folding_ranges(&path)).expect("ranges");
+    assert!(harness.server.supports_folding_ranges());
+    assert_eq!(ranges.len(), 2);
+    assert_eq!((ranges[0].start_line, ranges[0].end_line), (0, 4));
+    assert_eq!(ranges[1].kind, crate::FoldingKind::Comment);
+    assert_eq!(
+        block_on(harness.server.folding_ranges(&path)),
+        Ok(Vec::new())
+    );
+
+    let messages = harness.finish();
+    let request = messages
+        .iter()
+        .find(|m| m["method"] == "textDocument/foldingRange")
+        .expect("request");
+    let uri = uri_from_path(&path).expect("uri");
+    assert_eq!(request["params"]["textDocument"]["uri"], uri.as_str());
+}
+
+#[test]
 fn inlay_hints_are_unsupported_without_the_capability() {
     let harness = start(
         json!({}),

@@ -2,8 +2,8 @@
 //!
 //! [`LanguageServer`] starts one server process, keeps its documents in sync and answers
 //! the editor's questions (hover, definition, completion, signature help, symbols, inlay
-//! hints). Results are plain futures that any executor can drive; nothing here needs an async
-//! runtime.
+//! hints, folding ranges). Results are plain futures that any executor can drive; nothing here
+//! needs an async runtime.
 //! [`ServerRegistry`] knows which servers exist for each language and which are installed.
 //!
 //! Positions in the API are Vireo [`Point`](vireo_editor_core::Point)s with byte columns.
@@ -12,6 +12,7 @@
 #![warn(missing_docs)]
 
 mod error;
+mod folding;
 mod inlays;
 mod position;
 mod registry;
@@ -25,6 +26,7 @@ mod uri;
 mod testing;
 
 pub use error::LspError;
+pub use folding::{FoldingKind, FoldingRange};
 pub use inlays::{InlayHint, InlayKind};
 pub use lsp_types;
 pub use position::{

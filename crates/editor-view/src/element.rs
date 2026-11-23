@@ -22,12 +22,17 @@ use crate::appearance::{
 use crate::features::{LineChangeKind, severity_color};
 use crate::find::FindBar;
 use crate::geometry::{
-    GUTTER_PADDING_RIGHT, MAX_SHAPED_BYTES, count_f32, gutter_width, indent_columns, reveal,
-    visible_rows, wrap_columns,
+    GUTTER_PADDING_RIGHT, MAX_SHAPED_BYTES, count_f32, fold_width, gutter_width, indent_columns,
+    reveal, visible_rows, wrap_columns,
 };
 use crate::lines::{ShapedRow, TextStyle};
 use crate::occurrences;
+use crate::rows::Visible;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
+
+mod marks;
+
+use marks::FoldMarks;
 
 const SELECTION_RADIUS: f32 = 2.0;
 const BAR_RADIUS: f32 = 3.0;
@@ -95,6 +100,10 @@ pub(crate) struct Frame {
     annotations: Annotations,
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
     bars: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Fold chevrons and the pills of folded lines.
+    folds: FoldMarks,
+    /// Where a click folds or unfolds, for the pointer.
+    fold_hitboxes: Vec<Hitbox>,
 }
 
 impl Element for EditorElement {
@@ -153,6 +162,9 @@ impl Element for EditorElement {
         );
         self.register_mouse_handlers(frame, window);
         window.set_cursor_style(frame.text_cursor, &frame.text_hitbox);
+        for hitbox in &frame.fold_hitboxes {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        }
 
         window.paint_quad(fill(frame.bounds, frame.background));
         for row in &frame.active_rows {
@@ -172,6 +184,7 @@ impl Element for EditorElement {
         for (origin, number) in &frame.numbers {
             paint_line(number, *origin, line_height, window, cx);
         }
+        frame.folds.paint_chevrons(window, cx);
         for (thumb, color) in &frame.bars {
             window.paint_quad(fill(*thumb, *color).corner_radii(px(BAR_RADIUS)));
         }
@@ -242,6 +255,7 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
             },
         );
     }
+    frame.folds.paint_pills(line_height, window, cx);
     for cursor in &frame.cursors {
         window.paint_quad(if frame.hollow_cursors {
             fill(*cursor, Hsla::transparent_black())
@@ -314,16 +328,20 @@ struct Grid {
     line_height: f32,
     scroll_top: f32,
     newline_width: Pixels,
-    /// First visible line.
-    first: usize,
-    /// The row each visible line starts on, and the one after the last.
+    /// Width of the gutter and of the fold column in it.
+    gutter: f32,
+    folds: f32,
+    /// The lines with rows in the frame.
+    lines: Visible,
+    /// The row each of those lines starts on, and the one after the last.
     starts: Vec<usize>,
 }
 
 impl Grid {
-    /// Top of the first row of line `line`.
+    /// Top of the first row of line `line`. A line that does not show has
+    /// no height and sits where the next one that does begins.
     fn row_top(&self, line: usize) -> Pixels {
-        let index = line.saturating_sub(self.first).min(self.starts.len() - 1);
+        let index = self.lines.lower_bound(line).min(self.starts.len() - 1);
         self.bounds.top() + px(count_f32(self.starts[index]) * self.line_height - self.scroll_top)
     }
 
@@ -401,20 +419,12 @@ impl EditorView {
         let text_left = bounds.left() + px(gutter);
         let text_bounds =
             Bounds::from_corners(point(text_left, bounds.top()), bounds.bottom_right());
-        let grid = Grid {
-            bounds,
-            origin_x: text_left - px(self.scroll_left),
-            line_height,
-            scroll_top: self.scroll_top,
-            newline_width: px(style.digit_width / 2.0),
-            first: rows.start,
-            starts: (rows.start..=rows.end)
-                .map(|line| self.wrap.start_of(line))
-                .collect(),
-        };
+        let grid = self.grid(layout, &style, &rows);
         let cursor_mode = self.cursor_mode(focused, style.digit_width);
         let decorations = self.decorations(&rows, &shaped, &grid, cursor_mode);
-        let annotations = self.annotations(&rows, &shaped, &grid, gutter, style.digit_width, cx);
+        let annotations = self.annotations(&rows, &shaped, &grid, layout, style.digit_width, cx);
+        let marks = self.fold_marks(&rows, &shaped, &grid, &style, window, cx);
+        self.fold_ui.hits.clone_from(&marks.hits);
 
         let background = to_hsla(colors.editor_background);
         let cursor_glyphs = if focused {
@@ -430,7 +440,7 @@ impl EditorView {
                 to_hsla(colors.editor_line_number),
                 to_hsla(colors.editor_active_line_number),
             ],
-            gutter,
+            gutter: gutter - layout.folds,
         };
         let numbers = line_numbers(
             &rows,
@@ -467,12 +477,19 @@ impl EditorView {
             hollow_cursors: !focused,
             cursor_glyphs,
             lines: rows
+                .iter()
                 .zip(shaped)
                 .map(|(row, shaped_row)| (point(grid.origin_x, grid.row_top(row)), shaped_row))
                 .collect(),
             annotations,
             numbers,
             bars,
+            fold_hitboxes: marks
+                .hits
+                .iter()
+                .map(|(bounds, _)| window.insert_hitbox(*bounds, HitboxBehavior::Normal))
+                .collect(),
+            folds: marks,
         }
     }
 
@@ -486,6 +503,7 @@ impl EditorView {
     ) -> (TextStyle, Layout) {
         let mut style = TextStyle::resolve(self.editor().settings().tab_width, window, cx);
         let line_count = self.editor().buffer().line_count();
+        let folds = fold_width(self.appearance.folding);
         let layout = Layout {
             bounds,
             line_height: style.line_height.as_f32(),
@@ -493,7 +511,9 @@ impl EditorView {
                 line_count,
                 style.digit_width,
                 self.appearance.line_numbers.shown(),
+                folds,
             ),
+            folds,
         };
         style.wrap_columns = self
             .soft_wrap
@@ -501,6 +521,10 @@ impl EditorView {
         self.reparse(cx);
         self.sync_snippet();
         self.sync_inlays();
+        self.sync_folds();
+        if self.reveal_pending {
+            self.reveal_cursors();
+        }
         if self.lines.validate(
             self.editor().buffer().version(),
             self.syntax.generation(),
@@ -510,9 +534,13 @@ impl EditorView {
             self.max_line_width = 0.0;
         }
         self.style = Some(style.clone());
-        // Rewrapping moves every row; the line at the top stays there.
-        let anchor = (style.wrap_columns != self.wrap.columns()).then(|| self.top_line());
-        self.update_wrap(style.wrap_columns, style.tab_width);
+        // Rewrapping and folding move rows; the line at the top stays there.
+        let anchor = self
+            .fold_ui
+            .anchor
+            .take()
+            .or_else(|| (style.wrap_columns != self.rows.columns()).then(|| self.top_line()));
+        self.update_rows(style.wrap_columns, style.tab_width);
         self.layout = Some(layout);
         if let Some(line) = anchor {
             self.scroll_top = self.scroll_for_line(line);
@@ -524,12 +552,12 @@ impl EditorView {
     /// them and announcing a vertical scroll.
     fn shape_rows(
         &mut self,
-        rows: &Range<usize>,
+        rows: &Visible,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Rc<ShapedRow>> {
-        let mut shaped = Vec::with_capacity(rows.len());
-        for row in rows.clone() {
+        let mut shaped = Vec::new();
+        for row in rows.iter() {
             if let Some(shaped_row) = self.shaped_row(row, window) {
                 self.max_line_width = self.max_line_width.max(shaped_row.width().as_f32());
                 shaped.push(shaped_row);
@@ -543,6 +571,28 @@ impl EditorView {
             cx.emit(EditorEvent::Scrolled);
         }
         shaped
+    }
+
+    /// Where the lines of `rows` sit in the frame.
+    fn grid(&self, layout: Layout, style: &TextStyle, rows: &Visible) -> Grid {
+        let end = rows
+            .bounds()
+            .map_or(0, |(_, last)| self.rows.start_of(last + 1));
+        Grid {
+            bounds: layout.bounds,
+            origin_x: layout.bounds.left() + px(layout.gutter - self.scroll_left),
+            line_height: layout.line_height,
+            scroll_top: self.scroll_top,
+            newline_width: px(style.digit_width / 2.0),
+            gutter: layout.gutter,
+            folds: layout.folds,
+            lines: rows.clone(),
+            starts: rows
+                .iter()
+                .map(|line| self.rows.start_of(line))
+                .chain(std::iter::once(end))
+                .collect(),
+        }
     }
 
     /// How the cursors are drawn while the view has `focused` focus.
@@ -569,56 +619,55 @@ impl EditorView {
     /// Lines with a row in the viewport as of the last frame, or none
     /// before the first.
     pub fn viewport_lines(&self) -> Range<usize> {
-        self.layout
-            .map_or(0..0, |layout| self.visible_lines(layout))
+        self.layout.map_or(0..0, |layout| {
+            self.visible_lines(layout)
+                .bounds()
+                .map_or(0..0, |(first, last)| first..last + 1)
+        })
     }
 
     /// Lines with a row in the viewport.
-    fn visible_lines(&self, layout: Layout) -> Range<usize> {
-        let line_count = self.editor().buffer().line_count();
+    fn visible_lines(&self, layout: Layout) -> Visible {
         let display = visible_rows(
             self.scroll_top,
             layout.height(),
             layout.line_height,
-            self.wrap.total(),
+            self.rows.total(),
         );
-        let first = self.wrap.locate(display.start).0.min(line_count);
-        if display.is_empty() {
-            first..first
-        } else {
-            first..self.wrap.locate(display.end - 1).0 + 1
-        }
+        self.rows.lines_in(display)
     }
 
-    /// Queries the highlights of all visible rows at once, for shaping.
-    fn batch_highlights(&mut self, rows: &Range<usize>) {
-        self.frame_highlights = None;
-        if rows.is_empty() {
-            return;
-        }
+    /// Queries the highlights of the visible rows, one batch for each stretch
+    /// of lines they form, for shaping.
+    fn batch_highlights(&mut self, rows: &Visible) {
         let buffer = self.editor().buffer();
         let rope = buffer.rope();
-        let start = rope.line_to_byte(rows.start);
-        let end = rope.line_to_byte(rows.end.min(rope.len_lines()));
-        let spans = self.syntax.highlights(buffer, start..end);
-        self.frame_highlights = Some((start..end, spans));
+        self.frame_highlights = rows
+            .stretches()
+            .into_iter()
+            .map(|lines| {
+                let start = rope.line_to_byte(lines.start);
+                let end = rope.line_to_byte(lines.end.min(rope.len_lines()));
+                (start..end, self.syntax.highlights(buffer, start..end))
+            })
+            .collect();
     }
 
     /// Everything drawn over or beside the text besides the cursor and the
     /// selections.
     fn annotations(
         &self,
-        rows: &Range<usize>,
+        rows: &Visible,
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
-        gutter: f32,
+        layout: Layout,
         digit_width: f32,
         cx: &Context<Self>,
     ) -> Annotations {
         let colors = &cx.vireo_theme().colors;
         Annotations {
             underlines: self.squiggles(rows, shaped, grid, digit_width, cx),
-            markers: self.change_markers(rows, grid, gutter, cx),
+            markers: self.change_markers(rows, grid, layout.gutter, cx),
             occurrences: self.occurrence_boxes(rows, shaped, grid),
             matches: self.match_boxes(rows, shaped, grid),
             brackets: self.bracket_boxes(rows, shaped, grid),
@@ -646,12 +695,7 @@ impl EditorView {
 
     /// One line per indentation level of each visible line, left of its
     /// text. Blank lines continue the guides of the lines around them.
-    fn indent_guides(
-        &self,
-        rows: &Range<usize>,
-        grid: &Grid,
-        digit_width: f32,
-    ) -> Vec<Bounds<Pixels>> {
+    fn indent_guides(&self, rows: &Visible, grid: &Grid, digit_width: f32) -> Vec<Bounds<Pixels>> {
         let buffer = self.editor().buffer();
         let tab_width = self.editor().settings().tab_width.max(1);
         let indent = |row: usize| indent_columns(buffer.line(row).chars(), tab_width);
@@ -664,7 +708,7 @@ impl EditorView {
         };
         let line_count = buffer.line_count();
         let mut out = Vec::new();
-        for row in rows.clone() {
+        for row in rows.iter() {
             let columns = indent(row).unwrap_or_else(|| {
                 nearest(Box::new((0..row).rev())).min(nearest(Box::new(row + 1..line_count)))
             });
@@ -685,7 +729,7 @@ impl EditorView {
     fn range_boxes(
         &self,
         range: Range<usize>,
-        rows: &Range<usize>,
+        rows: &Visible,
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
     ) -> Vec<Bounds<Pixels>> {
@@ -693,8 +737,8 @@ impl EditorView {
         let from = buffer.offset_to_point(range.start);
         let to = buffer.offset_to_point(range.end);
         let mut out = Vec::new();
-        for row in from.row.max(rows.start)..=to.row.min(rows.end.saturating_sub(1)) {
-            let Some(shaped_row) = shaped.get(row - rows.start) else {
+        for (index, row) in rows.within(from.row..=to.row) {
+            let Some(shaped_row) = shaped.get(index) else {
                 continue;
             };
             let start = if row == from.row { from.column } else { 0 };
@@ -719,7 +763,7 @@ impl EditorView {
     /// searching.
     fn occurrence_boxes(
         &self,
-        rows: &Range<usize>,
+        rows: &Visible,
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
     ) -> Vec<Bounds<Pixels>> {
@@ -743,7 +787,7 @@ impl EditorView {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for (row, shaped_row) in rows.clone().zip(shaped) {
+        for (row, shaped_row) in rows.iter().zip(shaped) {
             if buffer.line_len(row) > MAX_SHAPED_BYTES {
                 continue;
             }
@@ -761,20 +805,20 @@ impl EditorView {
     /// the current match.
     fn match_boxes(
         &self,
-        rows: &Range<usize>,
+        rows: &Visible,
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
     ) -> Vec<(Bounds<Pixels>, bool)> {
         let Some((matches, current)) = self.find.as_ref().map(FindBar::highlights) else {
             return Vec::new();
         };
-        if rows.is_empty() {
+        let Some((first_line, last_line)) = rows.bounds() else {
             return Vec::new();
-        }
+        };
         let buffer = self.editor().buffer();
-        let first = buffer.rope().line_to_byte(rows.start);
+        let first = buffer.rope().line_to_byte(first_line);
         let last = buffer.point_to_offset(BufferPoint {
-            row: rows.end - 1,
+            row: last_line,
             column: usize::MAX,
         });
         let start = matches.partition_point(|m| m.end < first);
@@ -785,7 +829,7 @@ impl EditorView {
             }
             let from = buffer.offset_to_point(found.start);
             let to = buffer.offset_to_point(found.end);
-            for row in from.row.max(rows.start)..=to.row.min(rows.end - 1) {
+            for (at, row) in rows.within(from.row..=to.row) {
                 let start = if row == from.row { from.column } else { 0 };
                 let end = if row == to.row {
                     to.column
@@ -794,7 +838,7 @@ impl EditorView {
                 };
                 let is_current = Some(index) == current;
                 out.extend(
-                    grid.span_boxes(row, &shaped[row - rows.start], start..end)
+                    grid.span_boxes(row, &shaped[at], start..end)
                         .map(|bounds| (bounds, is_current)),
                 );
             }
@@ -805,7 +849,7 @@ impl EditorView {
     /// Outlines of the bracket next to the cursor and its partner.
     fn bracket_boxes(
         &self,
-        rows: &Range<usize>,
+        rows: &Visible,
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
     ) -> Vec<Bounds<Pixels>> {
@@ -822,7 +866,7 @@ impl EditorView {
             .into_iter()
             .filter_map(|offset| {
                 let at = buffer.offset_to_point(offset);
-                let shaped_row = shaped.get(at.row.checked_sub(rows.start)?)?;
+                let shaped_row = shaped.get(rows.index_of(at.row)?)?;
                 // Brackets are one byte wide.
                 grid.span_boxes(at.row, shaped_row, at.column..at.column + 1)
                     .next()
@@ -834,7 +878,7 @@ impl EditorView {
     /// a removal is a small wedge on the line below it.
     fn change_markers(
         &self,
-        rows: &Range<usize>,
+        rows: &Visible,
         grid: &Grid,
         gutter: f32,
         cx: &Context<Self>,
@@ -850,7 +894,7 @@ impl EditorView {
                 LineChangeKind::Deleted => colors.error,
             }));
             if *kind == LineChangeKind::Deleted {
-                if rows.contains(&start) {
+                if rows.contains(start) {
                     let top = grid.row_top(start) - px(MARKER_WIDTH);
                     out.push((
                         Bounds::new(
@@ -862,13 +906,19 @@ impl EditorView {
                 }
                 continue;
             }
-            let first = start.max(rows.start);
-            let last = end.min(rows.end);
+            let Some((shown_first, shown_last)) = rows.bounds() else {
+                continue;
+            };
+            let first = start.max(shown_first);
+            let last = end.min(shown_last + 1);
             if first >= last {
                 continue;
             }
             let top = grid.row_top(first);
             let height = grid.row_top(last) - top;
+            if height <= px(0.0) {
+                continue;
+            }
             out.push((
                 Bounds::new(point(x, top), size(px(MARKER_WIDTH), height)),
                 color,
@@ -880,7 +930,7 @@ impl EditorView {
     /// Diagnostic underlines of the visible rows as origin, width, color.
     fn squiggles(
         &self,
-        rows: &Range<usize>,
+        rows: &Visible,
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
         min_width: f32,
@@ -889,7 +939,7 @@ impl EditorView {
         self.diagnostic_underlines(rows)
             .into_iter()
             .filter_map(|(row, columns, severity)| {
-                let shaped_row = shaped.get(row.checked_sub(rows.start)?)?;
+                let shaped_row = shaped.get(rows.index_of(row)?)?;
                 let color = severity_color(severity, cx);
                 Some(
                     grid.span_boxes(row, shaped_row, columns)
@@ -919,14 +969,15 @@ impl EditorView {
 
     /// The selections that touch the visible lines `rows`, which must not
     /// be empty.
-    fn visible_selections(&self, rows: &Range<usize>) -> &[Selection] {
+    fn visible_selections(&self, rows: &Visible) -> &[Selection] {
         let buffer = self.editor().buffer();
+        let (first_line, last_line) = rows.bounds().unwrap_or_default();
         let first = buffer.point_to_offset(BufferPoint {
-            row: rows.start,
+            row: first_line,
             column: 0,
         });
         let last = buffer.point_to_offset(BufferPoint {
-            row: rows.end - 1,
+            row: last_line,
             column: usize::MAX,
         });
         // Selections are sorted and disjoint, so the visible ones form a
@@ -940,7 +991,7 @@ impl EditorView {
     /// Active line bands, selection rectangles and cursors of the visible rows.
     fn decorations(
         &self,
-        rows: &Range<usize>,
+        rows: &Visible,
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
         cursor: CursorMode,
@@ -950,14 +1001,13 @@ impl EditorView {
             return out;
         }
         let buffer = self.editor().buffer();
-        let (first, last) = (rows.start, rows.end - 1);
         for selection in self.visible_selections(rows) {
             let range = selection.range();
             let from = buffer.offset_to_point(range.start);
             let to = buffer.offset_to_point(range.end);
             let head = buffer.offset_to_point(selection.head);
 
-            if (first..=last).contains(&head.row) {
+            if let Some(at) = rows.index_of(head.row) {
                 if out.cursor_rows.last() != Some(&head.row) {
                     out.cursor_rows.push(head.row);
                     if selection.is_empty() && self.appearance.highlight_active_line {
@@ -965,18 +1015,18 @@ impl EditorView {
                     }
                 }
                 if cursor.show {
-                    self.place_cursor(&mut out, head, &shaped[head.row - first], grid, cursor);
+                    self.place_cursor(&mut out, head, &shaped[at], grid, cursor);
                 }
             }
 
             if selection.is_empty() {
                 continue;
             }
-            for row in from.row.max(first)..=to.row.min(last) {
+            for (at, row) in rows.within(from.row..=to.row) {
                 let start = out.selections.len();
                 out.selections.extend(grid.span_boxes(
                     row,
-                    &shaped[row - first],
+                    &shaped[at],
                     columns_on(buffer.line_len(row), from, to, row),
                 ));
                 if row < to.row
@@ -1038,7 +1088,7 @@ impl EditorView {
     /// marks on the visible rows. Hints are never marked.
     fn whitespace_boxes(
         &self,
-        rows: &Range<usize>,
+        rows: &Visible,
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
     ) -> Vec<Bounds<Pixels>> {
@@ -1053,7 +1103,7 @@ impl EditorView {
         } else {
             Vec::new()
         };
-        for (row, shaped_row) in rows.clone().zip(shaped) {
+        for (row, shaped_row) in rows.iter().zip(shaped) {
             let own = &selected[selected.partition_point(|(line, _)| *line < row)..];
             let own = &own[..own.partition_point(|(line, _)| *line == row)];
             if mode == Whitespace::Selection && own.is_empty() {
@@ -1086,7 +1136,7 @@ impl EditorView {
 
     /// The byte columns of each visible line that are selected, as
     /// `(line, columns)` in order.
-    fn selected_columns(&self, rows: &Range<usize>) -> Vec<(usize, Range<usize>)> {
+    fn selected_columns(&self, rows: &Visible) -> Vec<(usize, Range<usize>)> {
         let buffer = self.editor().buffer();
         let mut out = Vec::new();
         for selection in self.visible_selections(rows) {
@@ -1096,7 +1146,7 @@ impl EditorView {
             if selection.is_empty() {
                 continue;
             }
-            for row in from.row.max(rows.start)..=to.row.min(rows.end - 1) {
+            for (_, row) in rows.within(from.row..=to.row) {
                 out.push((row, columns_on(buffer.line_len(row), from, to, row)));
             }
         }
@@ -1118,7 +1168,7 @@ impl EditorView {
         let (row, x) = shaped.place(at.column);
         let x = x.as_f32();
 
-        let top = count_f32(self.wrap.start_of(at.row) + row) * layout.line_height;
+        let top = count_f32(self.rows.start_of(at.row) + row) * layout.line_height;
         let new_top = reveal(
             self.scroll_top,
             layout.height(),
@@ -1138,8 +1188,8 @@ impl EditorView {
 }
 
 /// Backgrounds of the inlay hints of the visible rows.
-fn hint_boxes(rows: &Range<usize>, shaped: &[Rc<ShapedRow>], grid: &Grid) -> Vec<Bounds<Pixels>> {
-    rows.clone()
+fn hint_boxes(rows: &Visible, shaped: &[Rc<ShapedRow>], grid: &Grid) -> Vec<Bounds<Pixels>> {
+    rows.iter()
         .zip(shaped)
         .flat_map(|(line, shaped_row)| {
             shaped_row.pills().iter().map(move |&(row, from, to)| {
@@ -1182,7 +1232,7 @@ struct Numbers {
 
 /// Right-aligned numbers of `rows`; rows in `cursor_rows` use the second color.
 fn line_numbers(
-    rows: &Range<usize>,
+    rows: &Visible,
     cursor_rows: &[usize],
     numbers: &Numbers,
     style: &TextStyle,
@@ -1194,7 +1244,7 @@ fn line_numbers(
     }
     let [inactive, active] = numbers.colors;
     let right = grid.bounds.left() + px(numbers.gutter - GUTTER_PADDING_RIGHT);
-    rows.clone()
+    rows.iter()
         .map(|row| {
             let color = if cursor_rows.binary_search(&row).is_ok() {
                 active

@@ -38,6 +38,9 @@ On macOS, Cmd replaces Ctrl.
 | Toggle word wrap | Alt+Z |
 | Find / replace in the file | Ctrl+F / Ctrl+H (F3, Shift+F3 for next and previous) |
 | Go to matching bracket | Ctrl+Shift+\\ |
+| Fold / unfold | Ctrl+Shift+[ / Ctrl+Shift+] |
+| Toggle fold | Ctrl+K Ctrl+L |
+| Fold all / unfold all | Ctrl+K Ctrl+0 / Ctrl+K Ctrl+J |
 | Settings | Ctrl+, |
 | Keyboard shortcuts | Ctrl+K Ctrl+S |
 | Close all tabs | Ctrl+K Ctrl+W |
@@ -89,6 +92,7 @@ Keys are written `ctrl-shift-d` or `Ctrl+Shift+D`; a chord is several keys separ
 - Word wrap (Alt+Z) breaks long lines between words at the edge of the editor; the arrow keys move through the wrapped rows, and the line keeps its place at the top when the width changes.
 - Breadcrumbs under the tabs show the folders of the file below the open folder, the file, and, with a language server, the symbols around the cursor, innermost last; they follow the cursor as you move and refresh a moment after edits pause. Click a folder to list its entries (folders first; choosing a folder lists its own, choosing a file opens it), the file to list the files next to it, and a symbol to list the symbols of the file starting on it. Long trails drop segments from the left behind an ellipsis, and hovering a symbol shows its full name. Folder listings work in remote folders too; symbols need a local file with a language server. View: Toggle Breadcrumbs switches them for the session.
 - Faint guides mark each indentation level, continuing through blank lines.
+- Blocks of code fold: hover the gutter to show a chevron beside the line numbers on every line that starts a block, and click it, or press Ctrl+Shift+[ with the cursor in the block (Ctrl+Shift+] opens it, Ctrl+K Ctrl+L toggles). A folded block shows a muted pill after its first line; click the pill to open it again. The first line stays and the rest, up to and including the closing brace, hides; Up and Down step over it, the cursor never stays inside it (moving or typing into it, or going to a line in it, unfolds it), Ctrl+A selects the hidden text too and copying a selection across it copies that text. Folds stay as you edit above or below them and follow the line they start on. Fold All and Unfold All (Ctrl+K Ctrl+0, Ctrl+K Ctrl+J) are in the command palette as well. Ranges come from the language server when it offers them, else from the syntax tree (blocks, functions, objects, runs of comments or imports, Markdown sections), else from the indentation.
 - With the cursor on a word, its other occurrences in view get a soft background; selecting a short piece of text on one line highlights its other occurrences instead. Find matches take over while a search is open.
 - Brackets and quotes close themselves as you type, typing a closer steps over the existing one, a selection is wrapped, and Backspace removes an empty pair. Enter between `{}` opens an indented line; the bracket pair at the cursor is outlined.
 
@@ -152,7 +156,8 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
     "line_numbers": "on",
     "render_whitespace": "none",
     "highlight_active_line": true,
-    "indent_guides": true
+    "indent_guides": true,
+    "folding": true
   },
   "files": {
     "auto_save": "off",
@@ -177,7 +182,7 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
 }
 ```
 
-An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `word_wrap` set to `on` wraps long lines at the edge of the editor; Alt+Z switches it for the session. `breadcrumbs` set to `false` hides the bar of path and symbols above the editor. `inlay_hints` set to `off` hides the labels that language servers add to the code; the command palette switches them for the session. `cursor_style` is `line`, `block` (a box over the character, drawn as an outline while the window is inactive) or `underline`; `cursor_blinking` set to `false` keeps the cursor steady. `line_numbers` is `on`, `relative` (each line shows its distance from the cursor's line, which shows its own number) or `off`, which leaves only the marks of changed lines in the gutter. `render_whitespace` draws a dot for each space and an arrow for each tab: `none`, `boundary` (tabs, spaces at the ends of lines and runs of several), `selection` (inside the selection) or `all`. `highlight_active_line` and `indent_guides` set to `false` turn off the band behind the cursor's line and the vertical guides at the indentation levels. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files.
+An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `word_wrap` set to `on` wraps long lines at the edge of the editor; Alt+Z switches it for the session. `breadcrumbs` set to `false` hides the bar of path and symbols above the editor. `inlay_hints` set to `off` hides the labels that language servers add to the code; the command palette switches them for the session. `cursor_style` is `line`, `block` (a box over the character, drawn as an outline while the window is inactive) or `underline`; `cursor_blinking` set to `false` keeps the cursor steady. `line_numbers` is `on`, `relative` (each line shows its distance from the cursor's line, which shows its own number) or `off`, which leaves only the marks of changed lines in the gutter. `render_whitespace` draws a dot for each space and an arrow for each tab: `none`, `boundary` (tabs, spaces at the ends of lines and runs of several), `selection` (inside the selection) or `all`. `highlight_active_line` and `indent_guides` set to `false` turn off the band behind the cursor's line and the vertical guides at the indentation levels. `folding` set to `false` removes the fold chevrons and unfolds everything. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files.
 
 In `terminal`, a `font_size` of 0 uses the editor's. An empty `shell` starts PowerShell 7 or else Windows PowerShell on Windows and `$SHELL` elsewhere; set it to a program name or path, such as `bash` or `C:\Program Files\Git\bin\bash.exe`, with its arguments in `shell_args` (empty keeps the default shell's own). `scrollback` is the number of lines kept above the screen, at most 100000. `copy_on_select` copies text to the clipboard as soon as it is selected. `cursor_style` is `block`, `bar` or `underline`; programs that ask for another shape get it. Saving the file applies the font size and cursor style to open terminals; the shell, its arguments and the scrollback apply to terminals started afterwards.
 

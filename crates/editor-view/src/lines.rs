@@ -519,7 +519,7 @@ mod tests {
     use vireo_ui::gpui::{black, red};
 
     use crate::inlays::{InlayHint, InlayKind, Inlays};
-    use crate::wrap::WrapMap;
+    use crate::rows::{HiddenLines, RowMap};
 
     use super::*;
 
@@ -604,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn shaped_rows_match_the_wrap_map_with_hints() {
+    fn shaped_rows_match_the_row_map_with_hints() {
         let text = "fn main() {\n\tlet answer = compute(first_value, second_value);\n\tprintln!(\"{}\", answer);\n}\n";
         let buffer = Buffer::new(text);
         let at = |needle: &str, after: usize| text.find(needle).expect("needle") + after;
@@ -619,8 +619,14 @@ mod tests {
         );
         for columns in [8, 14, 22, 40, 120] {
             let style = style(Some(columns));
-            let mut map = WrapMap::default();
-            map.update(&buffer, Some(columns), style.tab_width, &inlays);
+            let mut map = RowMap::default();
+            map.update(
+                &buffer,
+                Some(columns),
+                style.tab_width,
+                &inlays,
+                &HiddenLines::default(),
+            );
             for row in 0..buffer.line_count() {
                 let source = buffer.line(row).to_string();
                 let source = source.trim_end_matches('\n');

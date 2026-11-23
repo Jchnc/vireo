@@ -14,12 +14,15 @@ mod display;
 mod element;
 mod features;
 mod find;
+mod folding;
+mod folds;
 mod geometry;
 mod hover;
 mod inlays;
 mod input;
 mod lines;
 mod occurrences;
+mod rows;
 mod syntax;
 mod view;
 mod wrap;
@@ -31,7 +34,7 @@ pub use features::{
 pub use inlays::{InlayHint, InlayKind};
 pub use syntax::languages;
 pub use view::{EditorEvent, EditorView};
-pub use vireo_language::{Language, LanguageRegistry};
+pub use vireo_language::{FoldKind, FoldRange, Language, LanguageRegistry};
 
 /// Registers the key bindings and the bundled languages. Call once at
 /// startup.

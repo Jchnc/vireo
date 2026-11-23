@@ -92,6 +92,17 @@ impl SyntaxState {
             .collect()
     }
 
+    /// The current tree with the text and buffer version it was parsed from.
+    pub(crate) fn snapshot(&self) -> Option<(Syntax, Rope, u64)> {
+        let parsed = self.parsed.as_ref()?;
+        Some((parsed.syntax.clone(), parsed.rope.clone(), parsed.version))
+    }
+
+    /// Whether the document has a language whose tree is yet to arrive.
+    pub(crate) fn parsing(&self) -> bool {
+        self.language.is_some() && self.parsed.is_none() && self.task.is_some()
+    }
+
     fn cancel_pending(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
@@ -148,6 +159,7 @@ impl EditorView {
         state.parsed = None;
         state.generation += 1;
         self.parse_in_background(None, cx);
+        self.schedule_fold_ranges(cx);
         cx.notify();
     }
 
@@ -187,14 +199,14 @@ impl EditorView {
                 Some((syntax, changes)),
                 &AtomicBool::new(false),
             ) {
-                self.install(syntax, rope, version);
+                self.install(syntax, rope, version, cx);
             }
             return;
         }
         self.parse_in_background(previous, cx);
     }
 
-    fn install(&mut self, syntax: Syntax, rope: Rope, version: u64) {
+    fn install(&mut self, syntax: Syntax, rope: Rope, version: u64, cx: &mut Context<Self>) {
         let state = &mut self.syntax;
         state.parsed = Some(Parsed {
             syntax,
@@ -202,6 +214,7 @@ impl EditorView {
             version,
         });
         state.generation += 1;
+        self.schedule_fold_ranges(cx);
     }
 
     fn parse_in_background(
@@ -232,7 +245,7 @@ impl EditorView {
             let _ = this.update(cx, |this, cx| {
                 this.syntax.task = None;
                 if let Some((syntax, rope)) = parsed {
-                    this.install(syntax, rope, version);
+                    this.install(syntax, rope, version, cx);
                     cx.notify();
                 }
             });

@@ -75,6 +75,8 @@ pub struct EditorSettings {
     pub highlight_active_line: bool,
     /// Draw vertical guides at the indentation levels.
     pub indent_guides: bool,
+    /// Let blocks of code fold away from a chevron beside the line numbers.
+    pub folding: bool,
 }
 
 /// How the cursor is drawn.
@@ -279,6 +281,7 @@ impl Default for EditorSettings {
             render_whitespace: RenderWhitespace::None,
             highlight_active_line: true,
             indent_guides: true,
+            folding: true,
         }
     }
 }
@@ -306,6 +309,7 @@ impl EditorSettings {
             },
             highlight_active_line: self.highlight_active_line,
             indent_guides: self.indent_guides,
+            folding: self.folding,
         }
     }
 }
@@ -475,7 +479,8 @@ mod tests {
                 "line_numbers": "relative",
                 "render_whitespace": "boundary",
                 "highlight_active_line": false,
-                "indent_guides": false
+                "indent_guides": false,
+                "folding": false
             } }"#,
         )
         .expect("valid")
@@ -490,6 +495,7 @@ mod tests {
                 render_whitespace: Whitespace::Boundary,
                 highlight_active_line: false,
                 indent_guides: false,
+                folding: false,
             }
         );
         for bad in [

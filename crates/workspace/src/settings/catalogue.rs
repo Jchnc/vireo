@@ -231,6 +231,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "editor.folding",
+        section: Section::Editor,
+        group: "Display",
+        title: "Folding",
+        description: "Fold blocks of code away from a chevron beside the line numbers.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "editor.breadcrumbs",
         section: Section::Editor,
         group: "Display",

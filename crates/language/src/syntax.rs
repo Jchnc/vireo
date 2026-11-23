@@ -14,6 +14,7 @@ use tree_sitter::{self as ts, StreamingIterator};
 use vireo_editor_core::TextChange;
 
 use crate::{
+    folds::{self, FoldRange},
     highlight::{HighlightSpan, RawSpan, flatten},
     language::{InjectionQuery, Language},
 };
@@ -132,6 +133,13 @@ impl Syntax {
             }
         });
         flatten(&mut raw)
+    }
+
+    /// The lines that can fold, from the nodes of the tree that span lines and
+    /// from runs of comments and imports. `rope` must be the text this syntax
+    /// was parsed from.
+    pub fn fold_ranges(&self, rope: &Rope) -> Vec<FoldRange> {
+        folds::from_tree(&self.tree, rope)
     }
 
     #[cfg(test)]

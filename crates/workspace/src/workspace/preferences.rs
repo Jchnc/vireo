@@ -100,7 +100,7 @@ impl Workspace {
     }
 
     /// Wraps every open editor and gives it the look the settings say.
-    pub(super) fn apply_view_settings(&self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_view_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let config = settings::settings(cx).editor;
         for editor in self.tabs() {
             editor.update(cx, |view, cx| {
@@ -108,6 +108,7 @@ impl Workspace {
                 view.set_appearance(config.appearance(), window, cx);
             });
         }
+        self.apply_folding(window, cx);
     }
 
     pub(super) fn toggle_inlay_hints(
