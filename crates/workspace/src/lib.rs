@@ -24,6 +24,7 @@ mod settings_view;
 mod status_bar;
 mod tab_bar;
 mod terminal_panel;
+mod view_state;
 mod workspace;
 
 use std::path::PathBuf;

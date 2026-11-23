@@ -355,6 +355,7 @@ impl Workspace {
         self.restoring = false;
         if !session.files.is_empty() {
             self.activate(session.active.min(session.files.len() - 1), window, cx);
+            self.reopen_preview(window, cx);
         }
     }
 }
