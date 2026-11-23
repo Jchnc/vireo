@@ -3,14 +3,13 @@
 use std::ops::Range;
 
 use vireo_editor_core::FindQuery;
+use vireo_ui::form::{FieldSize, IconButton, SearchField, TextField};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
+use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use crate::actions::{
@@ -21,9 +20,12 @@ use crate::view::EditorView;
 
 pub(crate) const FIND_CONTEXT: &str = "FindBar";
 const WIDTH: f32 = 440.0;
-/// Buttons (22) and gaps (4) after the find field, less the two replace
-/// buttons and their gaps: 6 * 22 + 74 + 7 * 4 - (2 * 22 + 3 * 4).
-const REPLACE_SPACER: f32 = 178.0;
+/// Side of the buttons beside the fields.
+const BUTTON: f32 = 24.0;
+/// What follows the find field (the summary and three buttons, with four
+/// gaps of 4) less what follows the replace field (two buttons and three
+/// gaps), so both fields end at the same place.
+const REPLACE_SPACER: f32 = 74.0 + 3.0 * BUTTON + 4.0 * 4.0 - (2.0 * BUTTON + 3.0 * 4.0);
 
 pub(crate) struct FindBar {
     query: Entity<InputState>,
@@ -311,25 +313,28 @@ impl EditorView {
         let replace_row = show_replace.then(|| {
             h_flex()
                 .gap_1()
-                .pl(px(26.0))
-                .child(find_field(&replacement, cx))
+                // Lines the field up with the find field, past the chevron.
+                .pl(px(BUTTON + 4.0))
                 .child(
-                    icon_button("replace-next", IconName::Replace, "Replace (Enter)", false, cx)
+                    TextField::new("replace-field", &replacement)
+                        .size(FieldSize::Small)
+                        .flex_1(),
+                )
+                .child(
+                    bar_button("replace-next", IconName::Replace)
+                        .tooltip("Replace")
+                        .shortcut("Enter")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.replace_next(&ReplaceNext, window, cx);
                         })),
                 )
                 .child(
-                    icon_button(
-                        "replace-all",
-                        IconName::ReplaceAll,
-                        "Replace All (Ctrl+Alt+Enter)",
-                        false,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.replace_all(&ReplaceAll, window, cx);
-                    })),
+                    bar_button("replace-all", IconName::ReplaceAll)
+                        .tooltip("Replace All")
+                        .shortcut("Ctrl+Alt+Enter")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.replace_all(&ReplaceAll, window, cx);
+                        })),
                 )
                 // Keeps both fields the same width.
                 .child(div().flex_none().w(px(REPLACE_SPACER)))
@@ -366,52 +371,36 @@ impl EditorView {
         )
     }
 
-    /// Match case, whole word and regular expression switches.
-    fn render_toggles(options: &FindQuery, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        h_flex()
-            .gap_1()
-            .child(
-                icon_button(
-                    "find-case",
-                    IconName::CaseSensitive,
-                    "Match Case (Alt+C)",
-                    options.case_sensitive,
-                    cx,
-                )
+    /// The match case, whole word and regular expression switches.
+    fn toggles(options: &FindQuery, cx: &mut Context<Self>) -> [IconButton; 3] {
+        [
+            IconButton::new("find-case", IconName::CaseSensitive)
+                .tooltip("Match Case")
+                .shortcut("Alt+C")
+                .toggled(options.case_sensitive)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_case(&ToggleFindCase, window, cx);
                 })),
-            )
-            .child(
-                icon_button(
-                    "find-word",
-                    IconName::WholeWord,
-                    "Match Whole Word (Alt+W)",
-                    options.whole_word,
-                    cx,
-                )
+            IconButton::new("find-word", IconName::WholeWord)
+                .tooltip("Match Whole Word")
+                .shortcut("Alt+W")
+                .toggled(options.whole_word)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_word(&ToggleFindWord, window, cx);
                 })),
-            )
-            .child(
-                icon_button(
-                    "find-regex",
-                    IconName::Regex,
-                    "Use Regular Expression (Alt+R)",
-                    options.regex,
-                    cx,
-                )
+            IconButton::new("find-regex", IconName::Regex)
+                .tooltip("Use Regular Expression")
+                .shortcut("Alt+R")
+                .toggled(options.regex)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_regex(&ToggleFindRegex, window, cx);
                 })),
-            )
+        ]
     }
 
     fn render_find_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let bar = self.find.as_ref()?;
         let theme = cx.theme().clone();
-        let options = bar.options.clone();
         let summary = summary(bar);
         let failed = bar.error.is_some();
         let chevron = if bar.show_replace {
@@ -419,27 +408,30 @@ impl EditorView {
         } else {
             IconName::ChevronRight
         };
-        let query = bar.query.clone();
+        let mut field = SearchField::new("find-field", &bar.query)
+            .size(FieldSize::Small)
+            .icon(false)
+            .clearable(false)
+            .invalid(failed)
+            .flex_1();
+        for toggle in Self::toggles(&bar.options, cx) {
+            field = field.toggle(toggle);
+        }
         Some(
             h_flex()
                 .gap_1()
                 .child(
-                    icon_button(
-                        "find-toggle-replace",
-                        chevron,
-                        "Toggle Replace (Ctrl+H)",
-                        false,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(bar) = this.find.as_mut() {
-                            bar.show_replace = !bar.show_replace;
-                            cx.notify();
-                        }
-                    })),
+                    bar_button("find-toggle-replace", chevron)
+                        .tooltip("Toggle Replace")
+                        .shortcut("Ctrl+H")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(bar) = this.find.as_mut() {
+                                bar.show_replace = !bar.show_replace;
+                                cx.notify();
+                            }
+                        })),
                 )
-                .child(find_field(&query, cx))
-                .child(Self::render_toggles(&options, cx))
+                .child(field)
                 .child(
                     div()
                         .flex_none()
@@ -457,80 +449,34 @@ impl EditorView {
                         .child(summary),
                 )
                 .child(
-                    icon_button(
-                        "find-previous",
-                        IconName::ArrowUp,
-                        "Previous Match (Shift+Enter)",
-                        false,
-                        cx,
-                    )
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.step_match(false, window, cx)),
-                    ),
+                    bar_button("find-previous", IconName::ArrowUp)
+                        .tooltip("Previous Match")
+                        .shortcut("Shift+Enter")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.step_match(false, window, cx)),
+                        ),
                 )
                 .child(
-                    icon_button(
-                        "find-next",
-                        IconName::ArrowDown,
-                        "Next Match (Enter)",
-                        false,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.step_match(true, window, cx))),
+                    bar_button("find-next", IconName::ArrowDown)
+                        .tooltip("Next Match")
+                        .shortcut("Enter")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.step_match(true, window, cx)),
+                        ),
                 )
                 .child(
-                    icon_button("find-close", IconName::X, "Close (Escape)", false, cx).on_click(
-                        cx.listener(|this, _, window, cx| this.close_find(&CloseFind, window, cx)),
-                    ),
+                    bar_button("find-close", IconName::X)
+                        .tooltip("Close")
+                        .shortcut("Escape")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_find(&CloseFind, window, cx);
+                        })),
                 ),
         )
     }
 }
 
-fn icon_button(
-    id: &'static str,
-    icon: IconName,
-    tip: &'static str,
-    active: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (hover, active_bg) = (theme.list_hover, theme.list_active);
-    div()
-        .id(id)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(22.0))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .text_color(if active {
-            theme.foreground
-        } else {
-            theme.muted_foreground
-        })
-        .when(active, |el| el.bg(active_bg))
-        .hover(move |style| style.bg(hover))
-        .child(Icon::new(icon).with_size(px(14.0)))
-        .tooltip(vireo_ui::tooltip(tip))
-}
-
-fn find_field(input: &Entity<InputState>, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    div()
-        .flex_1()
-        .min_w_0()
-        .h(px(26.0))
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .child(
-            Input::new(input)
-                .appearance(false)
-                .bordered(false)
-                .focus_bordered(false)
-                .small(),
-        )
+/// A button of the bar, as tall as its fields.
+fn bar_button(id: &'static str, icon: IconName) -> IconButton {
+    IconButton::new(id, icon).size(FieldSize::Small)
 }
