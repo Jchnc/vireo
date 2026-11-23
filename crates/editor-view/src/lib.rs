@@ -15,6 +15,7 @@ mod find;
 mod geometry;
 mod input;
 mod lines;
+mod occurrences;
 mod syntax;
 mod view;
 mod wrap;
