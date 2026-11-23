@@ -14,7 +14,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
-use crate::features::severity_color;
+use crate::features::{LineChangeKind, severity_color};
 use crate::geometry::{GUTTER_PADDING_RIGHT, count_f32, gutter_width, reveal, visible_rows};
 use crate::lines::{ShapedRow, TextStyle};
 use crate::view::{Axis, EditorView, Layout};
@@ -22,6 +22,9 @@ use crate::view::{Axis, EditorView, Layout};
 const CURSOR_WIDTH: f32 = 2.0;
 const SELECTION_RADIUS: f32 = 2.0;
 const BAR_RADIUS: f32 = 3.0;
+/// Width of the version control bars and their gap after the numbers.
+const MARKER_WIDTH: f32 = 3.0;
+const MARKER_GAP: f32 = 6.0;
 /// Distance of diagnostic squiggles above the bottom of their row.
 const UNDERLINE_INSET: f32 = 3.0;
 /// Lines kept between the cursor and the viewport edge after autoscroll.
@@ -67,6 +70,8 @@ pub(crate) struct Frame {
     lines: Vec<(Point<Pixels>, Rc<ShapedRow>)>,
     /// Diagnostic squiggles as origin, width and color.
     underlines: Vec<(Point<Pixels>, Pixels, Hsla)>,
+    /// Version control markers in the gutter.
+    markers: Vec<(Bounds<Pixels>, Hsla)>,
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
     bars: Vec<(Bounds<Pixels>, Hsla)>,
 }
@@ -163,6 +168,9 @@ impl Element for EditorElement {
                 }
             },
         );
+        for (bounds, color) in &frame.markers {
+            window.paint_quad(fill(*bounds, *color).corner_radii(px(1.0)));
+        }
         for (origin, number) in &frame.numbers {
             paint_line(number, *origin, line_height, window, cx);
         }
@@ -325,6 +333,7 @@ impl EditorView {
             newline_width: px(style.digit_width / 2.0),
         };
         let decorations = self.decorations(&rows, &shaped, &grid, focused && self.cursor_visible);
+        let markers = self.change_markers(&rows, &grid, gutter, cx);
         let underlines = self.squiggles(&rows, &shaped, &grid, style.digit_width, cx);
 
         let selection_color = to_hsla(colors.selection);
@@ -369,6 +378,7 @@ impl EditorView {
                 .map(|(row, shaped_row)| (point(grid.origin_x, grid.row_top(row)), shaped_row))
                 .collect(),
             underlines,
+            markers,
             numbers,
             bars,
         }
@@ -386,6 +396,53 @@ impl EditorView {
         let end = rope.line_to_byte(rows.end.min(rope.len_lines()));
         let spans = self.syntax.highlights(buffer, start..end);
         self.frame_highlights = Some((start..end, spans));
+    }
+
+    /// Bars beside the line numbers for rows changed since the last commit;
+    /// a removal is a small wedge on the line below it.
+    fn change_markers(
+        &self,
+        rows: &Range<usize>,
+        grid: &Grid,
+        gutter: f32,
+        cx: &Context<Self>,
+    ) -> Vec<(Bounds<Pixels>, Hsla)> {
+        let colors = &cx.vireo_theme().colors;
+        let x = grid.bounds.left() + px(gutter - GUTTER_PADDING_RIGHT + MARKER_GAP);
+        let mut out = Vec::new();
+        for (changed, kind) in &self.features.line_changes {
+            let (start, end) = (changed.start as usize, changed.end as usize);
+            let color = Hsla::from(color(match kind {
+                LineChangeKind::Added => colors.success,
+                LineChangeKind::Modified => colors.accent,
+                LineChangeKind::Deleted => colors.error,
+            }));
+            if *kind == LineChangeKind::Deleted {
+                if rows.contains(&start) {
+                    let top = grid.row_top(start) - px(MARKER_WIDTH);
+                    out.push((
+                        Bounds::new(
+                            point(x, top),
+                            size(px(MARKER_WIDTH * 2.0), px(MARKER_WIDTH * 2.0)),
+                        ),
+                        color,
+                    ));
+                }
+                continue;
+            }
+            let first = start.max(rows.start);
+            let last = end.min(rows.end);
+            if first >= last {
+                continue;
+            }
+            let top = grid.row_top(first);
+            let height = grid.row_top(last) - top;
+            out.push((
+                Bounds::new(point(x, top), size(px(MARKER_WIDTH), height)),
+                color,
+            ));
+        }
+        out
     }
 
     /// Diagnostic underlines of the visible rows as origin, width, color.

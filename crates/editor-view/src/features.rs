@@ -77,6 +77,17 @@ pub enum CompletionKind {
     Other,
 }
 
+/// How a range of lines differs from the last committed version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineChangeKind {
+    /// New lines.
+    Added,
+    /// Changed lines.
+    Modified,
+    /// Lines were removed just above this row.
+    Deleted,
+}
+
 /// One entry of the completion menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
@@ -115,6 +126,8 @@ struct Hover {
 #[derive(Default)]
 pub(crate) struct Features {
     diagnostics: Option<(u64, Vec<Diagnostic>)>,
+    /// Changed rows against version control, drawn in the gutter.
+    pub(crate) line_changes: Vec<(Range<u32>, LineChangeKind)>,
     menu: Option<CompletionMenu>,
     hover: Option<Hover>,
     /// Offset the pending hover request was made for.
@@ -222,6 +235,19 @@ impl EditorView {
         diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.severity));
         self.features.diagnostics = Some((version, diagnostics));
         cx.notify();
+    }
+
+    /// Replaces the version control markers drawn in the gutter. Rows are
+    /// rows of the current text.
+    pub fn set_line_changes(
+        &mut self,
+        changes: Vec<(Range<u32>, LineChangeKind)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.features.line_changes != changes {
+            self.features.line_changes = changes;
+            cx.notify();
+        }
     }
 
     /// Underline segments of the visible diagnostics as `(row, column

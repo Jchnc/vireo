@@ -17,7 +17,9 @@ mod lines;
 mod syntax;
 mod view;
 
-pub use features::{Completion, CompletionKind, Diagnostic, Severity, code_highlights};
+pub use features::{
+    Completion, CompletionKind, Diagnostic, LineChangeKind, Severity, code_highlights,
+};
 pub use syntax::languages;
 pub use view::{EditorEvent, EditorView};
 pub use vireo_language::{Language, LanguageRegistry};
