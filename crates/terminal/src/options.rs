@@ -30,6 +30,10 @@ pub struct TerminalOptions {
     pub scrollback: usize,
     /// The shape of the cursor, until a program asks for another.
     pub cursor: CursorShape,
+    /// A command line for the shell to run, which ends with it. `args` do
+    /// not apply then: the shell is told to run the line, as
+    /// [`ShellKind::command_args`] says.
+    pub command: Option<String>,
 }
 
 impl Default for TerminalOptions {
@@ -43,12 +47,81 @@ impl Default for TerminalOptions {
             rows: 24,
             scrollback: 10_000,
             cursor: CursorShape::Block,
+            command: None,
         }
+    }
+}
+
+/// How a shell takes a command line and quotes what it is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellKind {
+    /// `sh`, `bash`, `zsh`, `fish` and alike.
+    Posix,
+    /// `pwsh` and Windows PowerShell.
+    PowerShell,
+    /// `cmd.exe`.
+    Cmd,
+}
+
+impl ShellKind {
+    /// The kind of the shell at `path`; unknown programs read as POSIX.
+    pub fn of(path: &Path) -> Self {
+        let name = path
+            .file_stem()
+            .map(|name| name.to_string_lossy().to_lowercase());
+        match name.as_deref() {
+            Some("pwsh" | "powershell") => Self::PowerShell,
+            Some("cmd") => Self::Cmd,
+            _ => Self::Posix,
+        }
+    }
+
+    /// `argument` as one word of a command line for this shell.
+    pub fn quote(self, argument: &str) -> String {
+        let plain = |c: char| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '+' | '-' | '.' | '/' | ':' | '=')
+                || (c == '\\' && self != Self::Posix)
+        };
+        if !argument.is_empty() && argument.chars().all(plain) {
+            return argument.to_owned();
+        }
+        match self {
+            Self::Posix => format!("'{}'", argument.replace('\'', r"'\''")),
+            Self::PowerShell => format!("'{}'", argument.replace('\'', "''")),
+            Self::Cmd => format!("\"{}\"", argument.replace('"', "\"\"")),
+        }
+    }
+
+    /// The arguments that make the shell run `command` and exit.
+    fn command_args(self, command: &str) -> Vec<String> {
+        let line = command.to_owned();
+        match self {
+            Self::Posix if cfg!(target_os = "macos") => {
+                vec!["-l".to_owned(), "-c".to_owned(), line]
+            }
+            Self::Posix => vec!["-c".to_owned(), line],
+            Self::PowerShell => vec!["-NoLogo".to_owned(), "-Command".to_owned(), line],
+            Self::Cmd => vec!["/d".to_owned(), "/c".to_owned(), line],
+        }
+    }
+}
+
+/// The kind of shell `options` starts.
+pub fn shell_kind(options: &TerminalOptions) -> ShellKind {
+    match &options.shell {
+        Some(path) => ShellKind::of(path),
+        None => ShellKind::of(&default_shell().0),
     }
 }
 
 /// Program and arguments to hand to the pseudo-terminal backend.
 pub(crate) fn shell_command(options: &TerminalOptions) -> (String, Vec<String>) {
+    if let Some(command) = &options.command {
+        let kind = shell_kind(options);
+        let path = options.shell.clone().unwrap_or_else(|| default_shell().0);
+        return (program_string(&path), kind.command_args(command));
+    }
     if let Some(path) = &options.shell {
         return (program_string(path), options.args.clone());
     }
@@ -185,6 +258,79 @@ mod tests {
 
         assert_eq!(program, r#""C:\Program Files\PowerShell\7\pwsh.exe""#);
         assert_eq!(args, ["-NoLogo"]);
+    }
+
+    #[test]
+    fn shells_are_told_apart_by_their_program() {
+        assert_eq!(ShellKind::of(Path::new("pwsh.exe")), ShellKind::PowerShell);
+        assert_eq!(
+            ShellKind::of(Path::new(
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE"
+            )),
+            ShellKind::PowerShell
+        );
+        assert_eq!(ShellKind::of(Path::new("CMD.EXE")), ShellKind::Cmd);
+        assert_eq!(ShellKind::of(Path::new("/usr/bin/zsh")), ShellKind::Posix);
+        assert_eq!(ShellKind::of(Path::new("nu")), ShellKind::Posix);
+    }
+
+    #[test]
+    fn plain_words_stay_as_they_are() {
+        for kind in [ShellKind::Posix, ShellKind::PowerShell, ShellKind::Cmd] {
+            assert_eq!(kind.quote("--release"), "--release");
+            assert_eq!(kind.quote("src/main.rs"), "src/main.rs");
+            assert_eq!(kind.quote("RUST_LOG=debug"), "RUST_LOG=debug");
+        }
+        assert_eq!(ShellKind::Cmd.quote(r"C:\bin\tool.exe"), r"C:\bin\tool.exe");
+        assert_eq!(ShellKind::Posix.quote(r"a\b"), r"'a\b'");
+    }
+
+    #[test]
+    fn words_with_spaces_or_specials_are_quoted_for_their_shell() {
+        assert_eq!(ShellKind::Posix.quote("two words"), "'two words'");
+        assert_eq!(ShellKind::Posix.quote("it's"), r"'it'\''s'");
+        assert_eq!(ShellKind::Posix.quote("$HOME;ls"), "'$HOME;ls'");
+        assert_eq!(ShellKind::Posix.quote(""), "''");
+        assert_eq!(ShellKind::PowerShell.quote("two words"), "'two words'");
+        assert_eq!(ShellKind::PowerShell.quote("it's"), "'it''s'");
+        assert_eq!(ShellKind::PowerShell.quote("a,b"), "'a,b'");
+        assert_eq!(ShellKind::PowerShell.quote("@list"), "'@list'");
+        assert_eq!(ShellKind::Cmd.quote("two words"), r#""two words""#);
+        assert_eq!(ShellKind::Cmd.quote(r#"say "hi""#), r#""say ""hi""""#);
+        assert_eq!(ShellKind::Cmd.quote(""), r#""""#);
+    }
+
+    #[test]
+    fn a_command_line_is_handed_to_the_shell_in_its_own_way() {
+        let options = |shell: &str| TerminalOptions {
+            shell: Some(PathBuf::from(shell)),
+            args: vec!["-i".to_owned()],
+            command: Some("cargo build".to_owned()),
+            ..TerminalOptions::default()
+        };
+
+        let (program, args) = shell_command(&options("pwsh"));
+        assert_eq!(program, "pwsh");
+        assert_eq!(args, ["-NoLogo", "-Command", "cargo build"]);
+
+        let (_, args) = shell_command(&options("cmd.exe"));
+        assert_eq!(args, ["/d", "/c", "cargo build"]);
+
+        let (_, args) = shell_command(&options("/bin/bash"));
+        assert_eq!(args.last().map(String::as_str), Some("cargo build"));
+        assert!(args.contains(&"-c".to_owned()));
+        assert!(!args.contains(&"-i".to_owned()));
+    }
+
+    #[test]
+    fn the_kind_follows_the_shell_that_would_start() {
+        let options = TerminalOptions {
+            shell: Some(PathBuf::from("pwsh")),
+            ..TerminalOptions::default()
+        };
+        assert_eq!(shell_kind(&options), ShellKind::PowerShell);
+        // Whichever shell is the default, it is one of the three.
+        let _ = shell_kind(&TerminalOptions::default());
     }
 
     #[test]

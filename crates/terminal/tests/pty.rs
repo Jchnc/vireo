@@ -287,3 +287,92 @@ fn dropping_a_finished_terminal_does_not_hang() {
 
     done_rx.recv_timeout(TIMEOUT).expect("drop finished");
 }
+
+#[test]
+fn a_command_line_runs_and_its_exit_code_is_reported() {
+    let mut options = if cfg!(windows) {
+        shell("cmd.exe", &[])
+    } else {
+        shell("/bin/sh", &[])
+    };
+    options.command = Some(
+        if cfg!(windows) {
+            "echo vireo_command & exit 5"
+        } else {
+            "echo vireo_command; exit 5"
+        }
+        .to_owned(),
+    );
+    let session = start(&options);
+
+    assert_eq!(session.wait_for_exit(), Some(5));
+    let snapshot = session.terminal.snapshot();
+    assert!(
+        has_line(&snapshot, "vireo_command"),
+        "screen:\n{}",
+        snapshot.text()
+    );
+}
+
+#[test]
+fn respawning_runs_again_in_the_same_terminal_and_can_keep_the_screen() {
+    let options = run_script("echo first_run", "echo first_run");
+    let mut session = start(&options);
+    session.wait_for_exit();
+
+    let again = run_script("echo second_run", "echo second_run");
+    session.terminal.respawn(&again, false).expect("respawn");
+    let mut reader = session.terminal.output_reader();
+
+    assert_eq!(session.wait_for_exit(), Some(0));
+    // The reader only sees what the new shell printed.
+    let output = session.terminal.read_output(&mut reader, 1000, true);
+    assert!(output.lines.iter().any(|line| line == "second_run"));
+    assert!(!output.lines.iter().any(|line| line == "first_run"));
+    // A new pseudo-console may clear the screen, which moves what was there
+    // into the history: it is kept either way.
+    let everything: Vec<String> = session
+        .terminal
+        .cell_lines()
+        .iter()
+        .map(|line| line.text().to_owned())
+        .collect();
+    assert!(everything.iter().any(|line| line == "first_run"));
+    assert!(everything.iter().any(|line| line == "second_run"));
+    assert_eq!(session.terminal.process_exited(), Some(0));
+}
+
+#[test]
+fn respawning_with_clear_starts_from_an_empty_screen() {
+    let options = run_script("echo first_run", "echo first_run");
+    let mut session = start(&options);
+    session.wait_for_exit();
+
+    let again = run_script("echo second_run", "echo second_run");
+    session.terminal.respawn(&again, true).expect("respawn");
+
+    session.wait_for_exit();
+    let snapshot = session.terminal.snapshot();
+    assert!(
+        !has_line(&snapshot, "first_run"),
+        "screen:\n{}",
+        snapshot.text()
+    );
+    assert!(
+        has_line(&snapshot, "second_run"),
+        "screen:\n{}",
+        snapshot.text()
+    );
+}
+
+#[test]
+fn respawning_over_a_running_shell_replaces_it() {
+    let mut session = start(&interactive());
+    session.wait_for("a prompt", |snapshot| !snapshot.text().trim().is_empty());
+
+    let again = run_script("echo replaced", "echo replaced");
+    session.terminal.respawn(&again, true).expect("respawn");
+
+    assert_eq!(session.wait_for_exit(), Some(0));
+    assert!(has_line(&session.terminal.snapshot(), "replaced"));
+}

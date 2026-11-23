@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoopSender, Msg};
@@ -60,7 +60,7 @@ pub(crate) struct Shared {
     exit: Mutex<ExitState>,
     window_size: Mutex<WindowSize>,
     default_colors: Mutex<(Rgb, Rgb)>,
-    sender: OnceLock<EventLoopSender>,
+    sender: Mutex<Option<EventLoopSender>>,
     captured: Mutex<Vec<u8>>,
 }
 
@@ -79,7 +79,7 @@ impl Shared {
             exit: Mutex::new(ExitState::Running),
             window_size: Mutex::new(window_size),
             default_colors: Mutex::new((FALLBACK_FOREGROUND, FALLBACK_BACKGROUND)),
-            sender: OnceLock::new(),
+            sender: Mutex::new(None),
             captured: Mutex::new(Vec::new()),
         }
     }
@@ -93,9 +93,17 @@ impl Shared {
         self.wakeup_pending.store(false, Ordering::Release);
     }
 
+    /// Where input goes: the loop of the shell that runs now.
     pub(crate) fn set_sender(&self, sender: EventLoopSender) {
-        // Set once, before the loop thread starts; a second call cannot happen.
-        let _ = self.sender.set(sender);
+        *lock(&self.sender) = Some(sender);
+    }
+
+    /// Forgets the ended shell, before another one takes its place.
+    pub(crate) fn reset_for_new_shell(&self) {
+        *lock(&self.exit) = ExitState::Running;
+        *lock(&self.child_status) = None;
+        *lock(&self.title) = None;
+        self.acknowledge_wakeup();
     }
 
     /// Sends bytes to the shell, or keeps them when there is no shell
@@ -104,7 +112,7 @@ impl Shared {
         if bytes.is_empty() {
             return;
         }
-        match self.sender.get() {
+        match &*lock(&self.sender) {
             Some(sender) => {
                 // The loop only goes away on shutdown, when input is moot.
                 let _ = sender.send(Msg::Input(Cow::Owned(bytes)));
