@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use vireo_editor_core::{Point, TextChange};
 
 use crate::LspError;
+use crate::folding::{self, FoldingRange};
 use crate::inlays::{self, InlayHint};
 use crate::position::{PositionEncoding, lsp_position, lsp_range};
 use crate::symbols::{self, Symbol};
@@ -629,6 +630,25 @@ impl LanguageServer {
         async move { Ok(inlays::inlay_hints(answer.await?.unwrap_or_default())) }
     }
 
+    /// Whether the server announced folding ranges. False until the handshake
+    /// has finished.
+    pub fn supports_folding_ranges(&self) -> bool {
+        self.capabilities().is_some_and(folding::supported)
+    }
+
+    /// The ranges of lines the server says can be folded, in its order.
+    pub fn folding_ranges(
+        &self,
+        path: &Path,
+    ) -> impl Future<Output = Result<Vec<FoldingRange>, LspError>> + Send + use<> {
+        let params = uri_from_path(path).map(|uri| json!({"textDocument": {"uri": uri.as_str()}}));
+        let answer = self
+            .request::<Option<Vec<folding::RawRange>>, _>("textDocument/foldingRange", move |_| {
+                params
+            });
+        async move { Ok(folding::folding_ranges(answer.await?.unwrap_or_default())) }
+    }
+
     /// Edits that format the whole document with the given indentation.
     pub fn formatting(
         &self,
@@ -846,6 +866,7 @@ fn client_capabilities() -> Value {
             "rename": {"dynamicRegistration": false, "prepareSupport": false},
             "formatting": {"dynamicRegistration": false},
             "inlayHint": {"dynamicRegistration": false},
+            "foldingRange": {"dynamicRegistration": false, "lineFoldingOnly": true},
             "documentSymbol": {
                 "dynamicRegistration": false,
                 "hierarchicalDocumentSymbolSupport": true,
