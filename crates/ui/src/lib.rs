@@ -1,5 +1,5 @@
-//! Interface layer over GPUI: application bootstrap, theming, menus and the
-//! form controls every panel shares.
+//! Interface layer over GPUI: application bootstrap, theming, menus, the
+//! form controls and the list rows and tabs every panel shares.
 //!
 //! The rest of Vireo reaches GPUI through [`gpui`], so a GPUI upgrade is
 //! absorbed here.
@@ -9,6 +9,7 @@
 mod assets;
 pub mod form;
 mod keys;
+pub mod list;
 pub mod menu;
 mod selectable_text;
 mod theme;
