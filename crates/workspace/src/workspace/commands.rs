@@ -12,10 +12,10 @@ use vireo_ui::gpui::{Action, Context, Entity, Window};
 use super::Workspace;
 use crate::actions::{
     CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
-    GoToFile, GoToLine, NewFile, NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder,
-    OpenSettings, PreviousTab, ReloadExtensions, Save, SaveAs, SelectIndentation, SelectLanguage,
-    SelectLineEnding, SelectTheme, ShowExplorer, ShowSearch, ShowSourceControl, TogglePreview,
-    ToggleSidebar, ToggleTerminal, shortcut_label,
+    GoToFile, GoToLine, NewFile, NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder,
+    OpenFolder, OpenSettings, PreviousTab, ReloadExtensions, Save, SaveAs, SelectIndentation,
+    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowSearch, ShowSourceControl,
+    TogglePreview, ToggleSidebar, ToggleTerminal, shortcut_label,
 };
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -87,6 +87,7 @@ fn commands() -> Vec<Command> {
         command!("View: Source Control", ShowSourceControl, keys "shift-g"),
         command!("Git: Open Changes", OpenChanges),
         command!("View: Toggle Terminal", ToggleTerminal, literal "Ctrl+`"),
+        command!("Terminal: New Terminal", NewTerminal, literal "Ctrl+Shift+`"),
         command!("Preferences: Color Theme…", SelectTheme, keys "k t"),
         command!("Preferences: Open Settings", OpenSettings, keys ","),
         command!("Extensions: Open Extensions Folder", OpenExtensionsFolder),

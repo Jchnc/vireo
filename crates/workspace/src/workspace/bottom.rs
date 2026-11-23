@@ -7,7 +7,7 @@ use vireo_ui::gpui::{
 };
 
 use super::Workspace;
-use crate::actions::{CloseBottomPanel, ToggleProblems, ToggleTerminal};
+use crate::actions::{CloseBottomPanel, NewTerminal, ToggleProblems, ToggleTerminal};
 use crate::bottom_tabs::Tab;
 use crate::problems_panel::{Problem, ProblemsEvent, ProblemsPanel};
 use crate::terminal_panel::{TerminalPanel, TerminalPanelEvent};
@@ -45,7 +45,31 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.terminal.is_none() {
+        self.ensure_terminal(window, cx);
+        self.show_terminal(window, cx);
+    }
+
+    /// Starts another shell beside the open ones and shows it.
+    pub(super) fn new_terminal(
+        &mut self,
+        _: &NewTerminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ensure_terminal(window, cx)
+            && let Some((terminal, _)) = &self.terminal
+        {
+            terminal.update(cx, TerminalPanel::add_session);
+        }
+        self.show_terminal(window, cx);
+    }
+
+    /// Creates the terminal panel with one shell; whether it was created.
+    fn ensure_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.terminal.is_some() {
+            return false;
+        }
+        {
             // Remote folders open the shell at home, on this machine.
             let working_dir = self
                 .project
@@ -71,6 +95,10 @@ impl Workspace {
             self.terminal = Some((terminal, events));
             self.sync_problem_count(cx);
         }
+        true
+    }
+
+    fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.bottom = Some(Tab::Terminal);
         if let Some((terminal, _)) = &self.terminal {
             let handle = terminal.focus_handle(cx);

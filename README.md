@@ -31,7 +31,7 @@ On macOS, Cmd replaces Ctrl.
 | Connect to host | Ctrl+K Ctrl+R |
 | Markdown preview | Ctrl+K V or Ctrl+Shift+V |
 | Command palette | Ctrl+Shift+P or F1 |
-| Terminal | Ctrl+` |
+| Terminal / new terminal | Ctrl+` / Ctrl+Shift+` |
 | Color theme | Ctrl+K Ctrl+T |
 | Go to line | Ctrl+G |
 | Find / replace in the file | Ctrl+F / Ctrl+H (F3, Shift+F3 for next and previous) |
@@ -70,7 +70,7 @@ On macOS, Cmd replaces Ctrl.
 
 ## Terminal and git
 
-Ctrl+` opens a terminal below the editor, in the open folder. On Windows it starts PowerShell 7 when installed, then Windows PowerShell, through the system pseudo console. Shell line-editing keys such as Ctrl+W, Ctrl+P or Ctrl+K go to the shell while it has focus; Ctrl+Shift+C and Ctrl+V copy and paste, and Ctrl+C copies when text is selected.
+Ctrl+` opens a terminal below the editor, in the open folder. On Windows it starts PowerShell 7 when installed, then Windows PowerShell, through the system pseudo console. Shell line-editing keys such as Ctrl+W, Ctrl+P or Ctrl+K go to the shell while it has focus; Ctrl+Shift+C and Ctrl+V copy and paste, and Ctrl+C copies when text is selected. Ctrl+Shift+` or the + button starts another shell; each shell has a tab in the panel header (middle-click closes it), and the last one closed hides the panel.
 
 In a git repository the file tree colors files by state (modified, added, untracked, deleted, conflicted) with the usual letters, the status bar shows the branch, and the editor gutter marks lines added, changed or removed since the last commit.
 

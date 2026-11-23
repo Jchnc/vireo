@@ -51,13 +51,35 @@ pub(crate) enum TerminalPanelEvent {
     Close,
 }
 
-pub(crate) struct TerminalPanel {
+/// One shell of the panel.
+struct Session {
+    id: u64,
     terminal: Option<Terminal>,
-    options: TerminalOptions,
     title: Option<String>,
     /// Set once the shell ended, with its exit code when known.
     exited: bool,
     exit_code: Option<i32>,
+    /// Grid size the shell was last told.
+    size: (u16, u16),
+    _events: Task<()>,
+}
+
+impl Session {
+    fn title(&self) -> SharedString {
+        match (&self.title, self.exited, self.exit_code) {
+            (_, true, Some(code)) => format!("Exited ({code})").into(),
+            (_, true, None) => "Exited".into(),
+            (Some(title), false, _) => short_title(title).into(),
+            (None, false, _) => "Terminal".into(),
+        }
+    }
+}
+
+pub(crate) struct TerminalPanel {
+    sessions: Vec<Session>,
+    active: usize,
+    next_id: u64,
+    options: TerminalOptions,
     focus_handle: FocusHandle,
     /// Where the cell grid was drawn last frame, for mouse input and sizing.
     grid_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -65,7 +87,6 @@ pub(crate) struct TerminalPanel {
     size: (u16, u16),
     selecting: bool,
     problem_count: usize,
-    events: Task<()>,
 }
 
 impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
@@ -83,33 +104,90 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
-            terminal: None,
+            sessions: Vec::new(),
+            active: 0,
+            next_id: 0,
             options: TerminalOptions {
                 working_dir,
                 ..TerminalOptions::default()
             },
-            title: None,
-            exited: false,
-            exit_code: None,
             focus_handle: cx.focus_handle(),
             grid_bounds: Rc::new(Cell::new(None)),
             cell_width: FONT_SIZE * 0.6,
             size: (0, 0),
             selecting: false,
             problem_count: 0,
-            events: Task::ready(()),
         };
         this.cell_width = cell_width(window, cx);
-        this.start(cx);
+        this.add_session(cx);
         this
     }
 
-    /// Starts the shell, replacing one that exited.
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn session(&self) -> Option<&Session> {
+        self.sessions.get(self.active)
+    }
+
+    fn active_terminal(&self) -> Option<&Terminal> {
+        self.session().and_then(|session| session.terminal.as_ref())
+    }
+
+    fn exited(&self) -> bool {
+        self.session().is_some_and(|session| session.exited)
+    }
+
+    /// Starts another shell and shows it.
+    pub(crate) fn add_session(&mut self, cx: &mut Context<Self>) {
+        let session = self.spawn(cx);
+        self.sessions.push(session);
+        self.active = self.sessions.len() - 1;
+        cx.notify();
+    }
+
+    fn select_session(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.sessions.len() {
+            self.active = index;
+            self.selecting = false;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    /// Ends a shell; the last one closes the panel.
+    fn close_session(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.sessions.len() {
+            return;
+        }
+        let mut session = self.sessions.remove(index);
+        if let Some(terminal) = session.terminal.as_mut() {
+            terminal.kill();
+        }
+        if self.sessions.is_empty() {
+            cx.emit(TerminalPanelEvent::Close);
+            return;
+        }
+        if self.active >= index && self.active > 0 {
+            self.active -= 1;
+        }
+        cx.notify();
+    }
+
+    /// Starts a shell in the panel's folder.
+    fn spawn(&mut self, cx: &mut Context<Self>) -> Session {
+        let id = self.next_id;
+        self.next_id += 1;
         let (sender, mut receiver) = mpsc::unbounded();
         let spawned = Terminal::spawn(&self.options, move |event| {
             let _ = sender.unbounded_send(event);
         });
+        let mut session = Session {
+            id,
+            terminal: None,
+            title: None,
+            exited: false,
+            exit_code: None,
+            size: (0, 0),
+            _events: Task::ready(()),
+        };
         match spawned {
             Ok(terminal) => {
                 let colors = &cx.vireo_theme().colors;
@@ -125,30 +203,31 @@ impl TerminalPanel {
                         cell_pixels(self.cell_width),
                         cell_pixels(LINE_HEIGHT),
                     );
+                    session.size = self.size;
                 }
-                self.terminal = Some(terminal);
-                self.exited = false;
-                self.exit_code = None;
-                self.title = None;
+                session.terminal = Some(terminal);
             }
             Err(err) => {
                 tracing::warn!("cannot start the terminal: {err}");
-                self.exited = true;
+                session.exited = true;
             }
         }
-        self.events = cx.spawn(async move |this, cx| {
+        let events = cx.spawn(async move |this, cx| {
             while let Some(event) = receiver.next().await {
                 let alive = this.update(cx, |this, cx| {
+                    let Some(session) = this.sessions.iter_mut().find(|s| s.id == id) else {
+                        return;
+                    };
                     match event {
                         TerminalEvent::Wakeup | TerminalEvent::Bell => {}
-                        TerminalEvent::Title(title) => this.title = Some(title),
-                        TerminalEvent::ResetTitle => this.title = None,
+                        TerminalEvent::Title(title) => session.title = Some(title),
+                        TerminalEvent::ResetTitle => session.title = None,
                         TerminalEvent::ClipboardStore(text) => {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
                         }
                         TerminalEvent::Exited(code) => {
-                            this.exited = true;
-                            this.exit_code = code;
+                            session.exited = true;
+                            session.exit_code = code;
                         }
                     }
                     cx.notify();
@@ -158,14 +237,25 @@ impl TerminalPanel {
                 }
             }
         });
-        cx.notify();
+        Session {
+            _events: events,
+            ..session
+        }
     }
 
+    /// Replaces the shown shell with a fresh one.
     fn restart(&mut self, cx: &mut Context<Self>) {
-        if let Some(mut terminal) = self.terminal.take() {
-            terminal.kill();
+        let fresh = self.spawn(cx);
+        if let Some(session) = self.sessions.get_mut(self.active) {
+            if let Some(terminal) = session.terminal.as_mut() {
+                terminal.kill();
+            }
+            *session = fresh;
+        } else {
+            self.sessions.push(fresh);
+            self.active = self.sessions.len() - 1;
         }
-        self.start(cx);
+        cx.notify();
     }
 
     /// Fits the shell to the space the panel was given.
@@ -183,9 +273,13 @@ impl TerminalPanel {
             reason = "small positive"
         )]
         let size = (columns as u16, rows as u16);
-        if size != self.size {
-            self.size = size;
-            if let Some(terminal) = &self.terminal {
+        self.size = size;
+        // Only the shown shell is fitted; another catches up when shown.
+        if let Some(session) = self.sessions.get_mut(self.active)
+            && session.size != size
+        {
+            session.size = size;
+            if let Some(terminal) = &session.terminal {
                 terminal.resize(
                     size.0,
                     size.1,
@@ -211,14 +305,14 @@ impl TerminalPanel {
         let keystroke = &event.keystroke;
         let mods = &keystroke.modifiers;
         // A finished shell restarts on Enter, as other terminals offer.
-        if self.exited {
+        if self.exited() {
             if keystroke.key == "enter" {
                 self.restart(cx);
             }
             cx.stop_propagation();
             return;
         }
-        let Some(terminal) = &self.terminal else {
+        let Some(terminal) = self.active_terminal() else {
             return;
         };
         let primary = if cfg!(target_os = "macos") {
@@ -276,7 +370,8 @@ impl TerminalPanel {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
-        let (Some(terminal), Some(point)) = (&self.terminal, self.cell_at(event.position)) else {
+        let (Some(terminal), Some(point)) = (self.active_terminal(), self.cell_at(event.position))
+        else {
             return;
         };
         let kind = match event.click_count {
@@ -297,14 +392,16 @@ impl TerminalPanel {
             self.selecting = false;
             return;
         }
-        if let (Some(terminal), Some(point)) = (&self.terminal, self.cell_at(event.position)) {
+        if let (Some(terminal), Some(point)) =
+            (self.active_terminal(), self.cell_at(event.position))
+        {
             terminal.update_selection(point);
             cx.notify();
         }
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(terminal) = &self.terminal else {
+        let Some(terminal) = self.active_terminal() else {
             return;
         };
         let lines = match event.delta {
@@ -319,13 +416,66 @@ impl TerminalPanel {
         }
     }
 
-    fn title(&self) -> SharedString {
-        match (&self.title, self.exited, self.exit_code) {
-            (_, true, Some(code)) => format!("Process exited with code {code}").into(),
-            (_, true, None) => "Process exited".into(),
-            (Some(title), false, _) => short_title(title).into(),
-            (None, false, _) => "Terminal".into(),
-        }
+    /// One shell in the header: its title, a close button on hover.
+    fn session_chip(
+        index: usize,
+        label: SharedString,
+        selected: bool,
+        theme: &vireo_ui::gpui::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (hover, list_active) = (theme.list_hover, theme.list_active);
+        h_flex()
+            .id(("terminal-session", index))
+            .group("terminal-chip")
+            .h(px(22.0))
+            .max_w(px(180.0))
+            .pl_2()
+            .pr_1()
+            .gap_1()
+            .rounded(px(4.0))
+            .text_size(px(12.0))
+            .when(selected, |el| {
+                el.bg(list_active).text_color(theme.foreground)
+            })
+            .when(!selected, |el| {
+                el.text_color(theme.muted_foreground)
+                    .hover(move |style| style.bg(hover))
+            })
+            .child(Icon::new(Lucide::SquareTerminal).with_size(px(13.0)))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(("terminal-session-close", index))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .rounded(px(3.0))
+                    .invisible()
+                    .group_hover("terminal-chip", vireo_ui::gpui::Styled::visible)
+                    .when(selected, vireo_ui::gpui::Styled::visible)
+                    .hover(move |style| style.bg(hover))
+                    .child(Icon::new(Lucide::X).with_size(px(11.0)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_session(index, cx);
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_session(index, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, _, cx| this.close_session(index, cx)),
+            )
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -344,18 +494,23 @@ impl TerminalPanel {
                 .child(Icon::new(icon).with_size(px(14.0)))
                 .tooltip(vireo_ui::tooltip(tip))
         };
+        let active = self.active;
+        let chips: Vec<_> = session_labels(&self.sessions)
+            .into_iter()
+            .enumerate()
+            .map(|(index, label)| Self::session_chip(index, label, index == active, &theme, cx))
+            .collect();
         let extra = h_flex()
             .gap_1()
+            .children(chips)
+            .child(div().w(px(6.0)))
             .child(
-                div()
-                    .max_w(px(320.0))
-                    .pr_2()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(px(12.0))
-                    .text_color(theme.muted_foreground)
-                    .child(self.title()),
+                button("terminal-new", Lucide::Plus, "New Terminal (Ctrl+Shift+`)").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.add_session(cx);
+                        window.focus(&this.focus_handle, cx);
+                    }),
+                ),
             )
             .child(
                 button("terminal-restart", Lucide::RotateCcw, "Restart")
@@ -363,7 +518,7 @@ impl TerminalPanel {
             )
             .child(
                 button("terminal-kill", Lucide::Trash, "Kill Terminal")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalPanelEvent::Close))),
+                    .on_click(cx.listener(|this, _, _, cx| this.close_session(this.active, cx))),
             )
             .into_any_element();
         bottom_tabs::header(
@@ -385,10 +540,37 @@ impl TerminalPanel {
 
 impl Drop for TerminalPanel {
     fn drop(&mut self) {
-        if let Some(mut terminal) = self.terminal.take() {
-            terminal.kill();
+        for session in &mut self.sessions {
+            if let Some(terminal) = session.terminal.as_mut() {
+                terminal.kill();
+            }
         }
     }
+}
+
+/// The shells' titles, numbered where several share one.
+fn session_labels(sessions: &[Session]) -> Vec<SharedString> {
+    let titles: Vec<SharedString> = sessions.iter().map(Session::title).collect();
+    number_duplicates(&titles)
+}
+
+/// `a, a, b` as `a 1, a 2, b`.
+fn number_duplicates(titles: &[SharedString]) -> Vec<SharedString> {
+    titles
+        .iter()
+        .enumerate()
+        .map(|(index, title)| {
+            let same = titles.iter().filter(|other| *other == title).count();
+            if same < 2 {
+                return title.clone();
+            }
+            let nth = titles[..=index]
+                .iter()
+                .filter(|other| *other == title)
+                .count();
+            format!("{title} {nth}").into()
+        })
+        .collect()
 }
 
 /// The console sets the title to the full path of the running program;
@@ -572,7 +754,7 @@ fn line_text(
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fit();
-        let snapshot: Option<Snapshot> = self.terminal.as_ref().map(Terminal::snapshot);
+        let snapshot: Option<Snapshot> = self.active_terminal().map(Terminal::snapshot);
         let palette = Palette::new(cx);
         let theme = cx.theme().clone();
         let mono = font(theme.mono_font_family.clone());
@@ -666,7 +848,7 @@ impl Render for TerminalPanel {
             .on_scroll(cx.listener(Self::scroll))
             .child(self.render_header(cx))
             .child(grid)
-            .when(self.exited, |el| {
+            .when(self.exited(), |el| {
                 el.child(
                     div()
                         .px_3()
@@ -681,6 +863,19 @@ impl Render for TerminalPanel {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn shared_titles_are_numbered() {
+        let titles: Vec<SharedString> = ["pwsh", "pwsh", "cargo"]
+            .into_iter()
+            .map(SharedString::from)
+            .collect();
+        let labels: Vec<String> = number_duplicates(&titles)
+            .into_iter()
+            .map(|label| label.to_string())
+            .collect();
+        assert_eq!(labels, ["pwsh 1", "pwsh 2", "cargo"]);
+    }
 
     #[test]
     fn program_paths_shorten_to_their_name() {
