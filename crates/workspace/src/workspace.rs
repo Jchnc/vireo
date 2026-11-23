@@ -33,11 +33,13 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, AppContext as _, Context, CursorStyle, Entity, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
-    ParentElement as _, PathPromptOptions, Pixels, PromptLevel, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
+    ParentElement as _, PathPromptOptions, Pixels, PromptLevel, Render, SharedString, Styled as _,
+    Subscription, Window, div, px, relative,
 };
 
 use vireo_ui::ActiveVireoTheme as _;
+use vireo_ui::form::FieldSize;
+use vireo_ui::list::LinkRow;
 
 use self::git::Git;
 use self::lsp::Lsp;
@@ -1080,41 +1082,22 @@ impl Workspace {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let hover = theme.list_hover;
-        let row = |id: SharedString, label: SharedString, detail: AnyElement| {
-            h_flex()
-                .id(id)
-                .h(px(28.0))
-                .px_2()
-                .mx(px(-8.0))
-                .gap_4()
-                .rounded(px(4.0))
-                .justify_between()
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .child(
-                    div()
-                        .text_color(theme.link)
-                        .whitespace_nowrap()
-                        .child(label),
-                )
-                .child(detail)
+        // The rows sit flush with the heading text, their tint reaching past it.
+        let link = |id: SharedString, label: SharedString| {
+            LinkRow::new(id, label).mx(px(-FieldSize::Medium.inset()))
         };
-        let muted = theme.muted_foreground;
 
         let start_rows = start
             .into_iter()
             .enumerate()
             .map(|(index, (label, keys, action))| {
-                row(
-                    format!("start-{index}").into(),
-                    label.into(),
-                    vireo_ui::Shortcut::new(&keys).into_any_element(),
-                )
-                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+                link(format!("start-{index}").into(), label.into())
+                    .keys(keys)
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    })
             });
-        let recent = commands::recent_folders();
-        let recent_rows = recent
+        let recent_rows: Vec<_> = commands::recent_folders()
             .into_iter()
             .take(6)
             .enumerate()
@@ -1127,21 +1110,13 @@ impl Workspace {
                     .parent()
                     .map(|parent| parent.display().to_string())
                     .unwrap_or_default();
-                let parent = div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_color(muted)
-                    .child(parent)
-                    .into_any_element();
-                row(format!("recent-{index}").into(), name.into(), parent).on_click(cx.listener(
-                    move |this, _, window, cx| {
+                link(format!("recent-{index}").into(), name.into())
+                    .detail(parent)
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_project(folder.clone(), window, cx);
-                    },
-                ))
-            });
-        let recent_rows: Vec<_> = recent_rows.collect();
+                    }))
+            })
+            .collect();
 
         div()
             .size_full()

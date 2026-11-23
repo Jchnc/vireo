@@ -26,6 +26,8 @@ const HEIGHT: f32 = 22.0;
 /// Space left and right of the segments.
 const MARGIN: f32 = 12.0;
 const SEGMENT_HEIGHT: f32 = 18.0;
+/// Corner radius of a segment, the small one of the buttons.
+const SEGMENT_RADIUS: f32 = 4.0;
 
 /// What a segment opens when clicked.
 #[derive(Clone)]
@@ -204,7 +206,7 @@ fn frame(id: impl Into<ElementId>) -> vireo_ui::gpui::Stateful<vireo_ui::gpui::D
         .h(px(SEGMENT_HEIGHT))
         .px_1()
         .gap_1()
-        .rounded(px(3.0))
+        .rounded(px(SEGMENT_RADIUS))
 }
 
 fn separator(theme: &Theme) -> impl IntoElement + use<> {
