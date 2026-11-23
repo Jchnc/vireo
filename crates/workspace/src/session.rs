@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::group::Shape;
+use crate::persist;
 
 const SESSION_FILE: &str = "session.json";
 
@@ -77,23 +78,16 @@ impl Session {
         (folder.is_some() || groups.is_some()).then(|| Self::new(folder, groups))
     }
 
-    /// Writes the session; remote files are left out since their host may
-    /// not be reachable at the next start.
+    /// Writes the session in the background; remote files are left out
+    /// since their host may not be reachable at the next start.
     pub(crate) fn save(&self) {
         let Some(path) = session_path() else {
             return;
         };
         let session = self.local();
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let text = serde_json::to_string_pretty(&session).map_err(std::io::Error::other)?;
-            std::fs::write(&path, text)
-        };
-        if let Err(err) = write() {
-            tracing::debug!("cannot save the session: {err}");
-        }
+        persist::write(path, move || {
+            serde_json::to_vec_pretty(&session).map_err(std::io::Error::other)
+        });
     }
 
     /// The session without what lives on a remote host.

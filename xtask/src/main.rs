@@ -36,6 +36,11 @@ const SUITES: &[Suite] = &[
         timing: true,
     },
     Suite {
+        package: "vireo-workspace",
+        benches: &[],
+        timing: true,
+    },
+    Suite {
         package: "vireo-project",
         benches: &["scan"],
         timing: false,

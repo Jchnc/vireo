@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use vireo_editor_view::EditorView;
-use vireo_ui::gpui::{AppContext as _, Context, Entity, Task, Window, px};
+use vireo_ui::gpui::{Context, Entity, Task, Window, px};
 
 use super::sidebar::SidebarView;
 use super::{Workspace, is_markdown};
@@ -46,7 +46,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.remembered.timer = None;
                 this.remember_all(cx);
-                this.write_remembered(cx);
+                this.write_remembered();
             });
         }));
     }
@@ -184,8 +184,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Writes what changed, on a background thread.
-    fn write_remembered(&mut self, cx: &mut Context<Self>) {
+    /// Queues what changed to be written in the background.
+    fn write_remembered(&mut self) {
         if !self.remembered.unsaved {
             return;
         }
@@ -193,22 +193,17 @@ impl Workspace {
             return;
         };
         self.remembered.unsaved = false;
-        cx.background_spawn(async move { state.save() }).detach();
+        state.save();
     }
 
-    /// Takes and writes everything now, as the window closes and nothing
-    /// is left to write it later.
+    /// Takes everything and has it on disk, as the window closes and
+    /// nothing is left to write it later.
     pub(super) fn remember_before_close(&mut self, cx: &mut Context<Self>) {
-        if self.restoring {
-            return;
+        if !self.restoring {
+            self.remember_all(cx);
+            self.write_remembered();
         }
-        self.remember_all(cx);
-        if self.remembered.unsaved
-            && let Some(state) = &self.remembered.state
-        {
-            state.save();
-            self.remembered.unsaved = false;
-        }
+        crate::persist::flush();
     }
 
     /// Puts back how `editor`'s file was left, once it is open. The

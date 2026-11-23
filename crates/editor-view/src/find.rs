@@ -1,25 +1,38 @@
 //! Find and replace within one editor: a bar over its top right corner.
 
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, TryRecvError};
+use std::time::Duration;
 
-use vireo_editor_core::FindQuery;
+use ropey::Rope;
+use vireo_editor_core::{FindQuery, Finder};
 use vireo_ui::form::{FieldSize, IconButton, SearchField, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
+    IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Task, Window, div,
+    px,
 };
 
 use crate::actions::{
     CloseFind, FindNext, FindPrevious, ReplaceAll, ReplaceNext, ToggleFindCase, ToggleFindRegex,
     ToggleFindWord,
 };
+use crate::found::Found;
 use crate::view::EditorView;
 
 pub(crate) const FIND_CONTEXT: &str = "FindBar";
 const WIDTH: f32 = 440.0;
+/// Texts up to this size are searched on the spot, within a frame: their
+/// matches are in place for the next one. Larger ones are searched in the
+/// background and their matches stream in.
+const SYNC_SEARCH_BYTES: usize = 256 * 1024;
+/// How often the view looks for matches from the background.
+const POLL: Duration = Duration::from_millis(8);
 /// Side of the buttons beside the fields.
 const BUTTON: f32 = 24.0;
 /// What follows the find field (the summary and three buttons, with four
@@ -32,16 +45,35 @@ pub(crate) struct FindBar {
     replacement: Entity<InputState>,
     options: FindQuery,
     show_replace: bool,
-    matches: Vec<Range<usize>>,
-    current: Option<usize>,
+    found: Found,
     error: Option<String>,
+    /// The search in the background, while there is one.
+    run: Option<Run>,
     _subscriptions: [Subscription; 2],
+}
+
+/// A search that is delivering its matches from another thread.
+struct Run {
+    cancel: Arc<AtomicBool>,
+    _poll: Task<()>,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// What the thread of a search tells the view.
+enum Message {
+    Matches(Vec<Range<usize>>),
+    Done,
 }
 
 impl FindBar {
     /// The matches to draw and which one is current.
     pub(crate) fn highlights(&self) -> (&[Range<usize>], Option<usize>) {
-        (&self.matches, self.current)
+        (self.found.matches(), self.found.current())
     }
 
     /// Whether a search is in progress.
@@ -58,7 +90,14 @@ fn summary(bar: &FindBar) -> SharedString {
     if bar.options.text.is_empty() {
         return "".into();
     }
-    match (bar.current, bar.matches.len()) {
+    let total = bar.found.matches().len();
+    if bar.found.is_searching() {
+        return match total {
+            0 => "Searching…".into(),
+            _ => format!("{total} found").into(),
+        };
+    }
+    match (bar.found.current(), total) {
         (_, 0) => "No results".into(),
         (Some(current), total) => format!("{} of {total}", current + 1).into(),
         (None, total) => format!("{total} found").into(),
@@ -81,7 +120,7 @@ impl EditorView {
             let query_events =
                 cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| {
                     match event {
-                        InputEvent::Change => this.refresh_find(true, cx),
+                        InputEvent::Change => this.refresh_find(true, false, window, cx),
                         InputEvent::PressEnter { shift, .. } => {
                             this.step_match(!*shift, window, cx);
                         }
@@ -102,9 +141,9 @@ impl EditorView {
                 replacement,
                 options: FindQuery::default(),
                 show_replace: replace,
-                matches: Vec::new(),
-                current: None,
+                found: Found::default(),
                 error: None,
+                run: None,
                 _subscriptions: [query_events, replace_events],
             });
         }
@@ -127,7 +166,7 @@ impl EditorView {
         };
         let handle = target.focus_handle(cx);
         window.focus(&handle, cx);
-        self.refresh_find(true, cx);
+        self.refresh_find(true, false, window, cx);
     }
 
     pub(crate) fn close_find(
@@ -145,8 +184,15 @@ impl EditorView {
 
     /// Searches again after the query, an option or the text changed. With
     /// `follow`, the current match becomes the first one at or after the
-    /// cursor.
-    pub(crate) fn refresh_find(&mut self, follow: bool, cx: &mut Context<Self>) {
+    /// cursor; with `select`, the current match is selected as soon as it
+    /// is known.
+    pub(crate) fn refresh_find(
+        &mut self,
+        follow: bool,
+        select: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let head = self.editor().selections().newest().range().start;
         let Some(options) = self.find.as_ref().map(|bar| FindQuery {
             text: bar.query.read(cx).value().to_string(),
@@ -154,50 +200,134 @@ impl EditorView {
         }) else {
             return;
         };
-        let found = if options.text.is_empty() {
-            Ok(Vec::new())
-        } else {
-            self.editor().find_all(&options)
-        };
+        let finder = options.finder();
+        let rope = self.editor().buffer().rope().clone();
         let Some(bar) = self.find.as_mut() else {
             return;
         };
+        bar.run = None;
         bar.options = options;
-        match found {
-            Ok(matches) => {
-                bar.error = None;
-                if follow || bar.current.is_none_or(|current| current >= matches.len()) {
-                    bar.current = (!matches.is_empty())
-                        .then(|| matches.iter().position(|m| m.start >= head).unwrap_or(0));
+        bar.error = None;
+        match finder {
+            Ok(Some(finder)) => {
+                bar.found.begin(head, follow, select);
+                if rope.len_bytes() > SYNC_SEARCH_BYTES {
+                    self.search_in_background(finder, rope, window, cx);
+                } else {
+                    let mut all = Vec::new();
+                    finder.scan(&rope, &AtomicBool::new(false), |group| all.extend(group));
+                    let first = bar.found.extend(all);
+                    let range = bar.found.finish().or(first);
+                    if let Some(range) = range {
+                        self.select_found(range, window, cx);
+                    }
                 }
-                bar.matches = matches;
             }
+            Ok(None) => bar.found.clear(),
             Err(err) => {
                 bar.error = Some(err.message);
-                bar.matches.clear();
-                bar.current = None;
+                bar.found.clear();
             }
         }
         cx.notify();
     }
 
-    /// Moves to the next or previous match and selects it.
-    fn step_match(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Searches `rope` on another thread and has its matches delivered to
+    /// the view as they come.
+    fn search_in_background(
+        &mut self,
+        finder: Finder,
+        rope: Rope,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let (sender, receiver) = mpsc::channel();
+        cx.background_spawn(async move {
+            let finished = finder.scan(&rope, &worker_cancel, |group| {
+                let _ = sender.send(Message::Matches(group));
+            });
+            if finished {
+                let _ = sender.send(Message::Done);
+            }
+        })
+        .detach();
+        // The scan has no async interface, so the view polls the channel.
+        let poll = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let mut groups = Vec::new();
+                let mut done = false;
+                loop {
+                    match receiver.try_recv() {
+                        Ok(Message::Matches(group)) => groups.push(group),
+                        // A thread that died has nothing more to say.
+                        Ok(Message::Done) | Err(TryRecvError::Disconnected) => {
+                            done = true;
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => break,
+                    }
+                }
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.deliver_matches(groups, done, window, cx);
+                });
+                if done || alive.is_err() {
+                    break;
+                }
+            }
+        });
+        if let Some(bar) = self.find.as_mut() {
+            bar.run = Some(Run {
+                cancel,
+                _poll: poll,
+            });
+        }
+    }
+
+    /// Takes the matches the search found since the last time, and does
+    /// what was waiting for them: selecting the current match, taking a step.
+    fn deliver_matches(
+        &mut self,
+        groups: Vec<Vec<Range<usize>>>,
+        done: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(bar) = self.find.as_mut() else {
             return;
         };
-        let total = bar.matches.len();
-        if total == 0 {
-            return;
+        let mut selected = None;
+        for group in groups {
+            selected = bar.found.extend(group).or(selected);
         }
-        let next = match bar.current {
-            Some(current) if forward => (current + 1) % total,
-            Some(current) => (current + total - 1) % total,
-            None => 0,
-        };
-        bar.current = Some(next);
-        let range = bar.matches[next].clone();
+        if done {
+            selected = bar.found.finish().or(selected);
+            bar.run = None;
+        }
+        let stepped = bar.found.resume();
+        for range in selected.into_iter().chain(stepped) {
+            self.select_found(range, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn select_found(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) {
         self.apply(window, cx, |editor| editor.select_match(range));
+    }
+
+    /// Moves to the next or previous match and selects it. A match that the
+    /// search has not reached yet is stepped to once it has.
+    fn step_match(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
+        let Some(bar) = self.find.as_mut() else {
+            return;
+        };
+        let range = bar.found.step(forward);
+        if let Some(range) = range {
+            self.select_found(range, window, cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn find_next(&mut self, _: &FindNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,21 +349,27 @@ impl EditorView {
         self.step_match(false, window, cx);
     }
 
-    fn toggle(&mut self, change: impl FnOnce(&mut FindQuery), cx: &mut Context<Self>) {
+    fn toggle(
+        &mut self,
+        change: impl FnOnce(&mut FindQuery),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(bar) = self.find.as_mut() {
             change(&mut bar.options);
-            self.refresh_find(true, cx);
+            self.refresh_find(true, false, window, cx);
         }
     }
 
     pub(crate) fn toggle_case(
         &mut self,
         _: &ToggleFindCase,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.toggle(
             |options| options.case_sensitive = !options.case_sensitive,
+            window,
             cx,
         );
     }
@@ -241,19 +377,23 @@ impl EditorView {
     pub(crate) fn toggle_word(
         &mut self,
         _: &ToggleFindWord,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.toggle(|options| options.whole_word = !options.whole_word, cx);
+        self.toggle(
+            |options| options.whole_word = !options.whole_word,
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn toggle_regex(
         &mut self,
         _: &ToggleFindRegex,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.toggle(|options| options.regex = !options.regex, cx);
+        self.toggle(|options| options.regex = !options.regex, window, cx);
     }
 
     /// Replaces the current match and moves to the next one.
@@ -266,24 +406,22 @@ impl EditorView {
         let Some(bar) = self.find.as_ref() else {
             return;
         };
-        let (Some(current), options) = (bar.current, bar.options.clone()) else {
+        let Some(range) = bar.found.current_match() else {
             return;
         };
-        let Some(range) = bar.matches.get(current).cloned() else {
-            return;
-        };
+        let options = bar.options.clone();
         let replacement = bar.replacement.read(cx).value().to_string();
         self.apply(window, cx, |editor| {
             editor.replace(&options, range, &replacement)
         });
-        self.refresh_find(false, cx);
-        if let Some(bar) = self.find.as_mut()
-            && let Some(range) = bar
-                .current
-                .and_then(|current| bar.matches.get(current))
-                .cloned()
-        {
-            self.apply(window, cx, |editor| editor.select_match(range));
+        // The edit started a search that keeps the current match's place in
+        // the list; the match that took the replaced one's place is next.
+        let next = self
+            .find
+            .as_mut()
+            .and_then(|bar| bar.found.select_when_known());
+        if let Some(range) = next {
+            self.select_found(range, window, cx);
         }
     }
 
@@ -301,7 +439,7 @@ impl EditorView {
         self.apply(window, cx, |editor| {
             editor.replace_all(&options, &replacement)
         });
-        self.refresh_find(true, cx);
+        self.refresh_find(true, false, window, cx);
     }
 
     pub(crate) fn render_find(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {

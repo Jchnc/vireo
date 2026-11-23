@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 use futures::future::BoxFuture;
 
-pub use local::LocalFs;
+pub use local::{LocalFs, write_atomic};
 
 /// What a directory entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

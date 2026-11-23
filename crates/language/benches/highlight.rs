@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -27,6 +28,18 @@ pub fn weighted_sum(values: &[u32], weight: u64) -> u64 {
     item.repeat(lines / per_item)
 }
 
+/// About `lines` lines of Rust as ordinary code has it: items in modules of
+/// about 500 items each, instead of one flat list of thousands.
+fn rust_modules(lines: usize) -> String {
+    const MODULE_LINES: usize = 6000;
+    let body = rust_source(MODULE_LINES);
+    let mut text = String::new();
+    for index in 0..lines.div_ceil(MODULE_LINES) {
+        write!(text, "mod part_{index} {{\n{body}}}\n").expect("a string takes writes");
+    }
+    text
+}
+
 /// About `bytes` of a JSON array of small objects, one per line.
 fn json_source(bytes: usize) -> String {
     let record = r#"  {"id": 12345, "name": "example", "tags": ["a", "b", "c"], "nested": {"ok": true, "ratio": 0.25, "none": null}},"#;
@@ -43,6 +56,12 @@ fn json_source(bytes: usize) -> String {
 
 /// Benchmarks of one language over `text`: parse, reparse after an edit
 /// near the middle, highlighting a screenful and the fold ranges.
+///
+/// The reparse is incremental: the edit reaches the old tree, which is
+/// reused, and one changed range comes out. Its cost still grows with the
+/// number of siblings of the edited node, since tree-sitter shifts and
+/// reduces each of them again, so a flat list of thousands of items takes
+/// far longer than the same code in modules.
 fn bench_language(c: &mut Criterion, label: &str, language: &Arc<Language>, text: &str) {
     language.warm_up().expect("queries compile");
     let cancel = AtomicBool::new(false);
@@ -110,6 +129,7 @@ fn highlight(c: &mut Criterion) {
     let json = registry.by_name("json").expect("json is bundled");
     bench_language(c, "rust 10k lines", &rust, &rust_source(10_000));
     bench_language(c, "rust 50k lines", &rust, &rust_source(50_000));
+    bench_language(c, "rust 50k lines in modules", &rust, &rust_modules(50_000));
     bench_language(c, "json 5 MB", &json, &json_source(5 << 20));
 }
 

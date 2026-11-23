@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use ropey::Rope;
 use unicode_width::UnicodeWidthStr;
-use vireo_editor_core::{Buffer, TextChange};
+use vireo_editor_core::Buffer;
 
+use crate::edit_map::{Run, Span};
 use crate::geometry::MAX_SHAPED_BYTES;
 
 /// Longest label shown, in characters; longer ones end in an ellipsis.
@@ -138,11 +139,12 @@ impl Inlays {
         let hints = if self.hints.is_empty() {
             self.hints
         } else if let Some(changes) = buffer.changes_since(self.version) {
+            let runs = Run::split(&changes, Span::bytes);
             self.hints
                 .iter()
                 .filter_map(|hint| {
                     Some(InlayHint {
-                        offset: map_offset(hint.offset, &changes)?,
+                        offset: map_offset(hint.offset, &runs)?,
                         ..hint.clone()
                     })
                 })
@@ -197,23 +199,41 @@ fn clean_label(label: &str) -> String {
     out.trim().to_owned()
 }
 
-/// Where a hint at `offset` is after `changes`, or `None` when an edit
-/// replaced the text it sat inside.
-fn map_offset(mut offset: usize, changes: &[TextChange]) -> Option<usize> {
-    for change in changes {
-        if offset > change.start && offset < change.old_end {
+/// Where a hint at `offset` is after the changes of `runs`, or `None` when
+/// an edit replaced the text it sat inside.
+fn map_offset(offset: usize, runs: &[Run<'_>]) -> Option<usize> {
+    runs.iter()
+        .try_fold(offset, |offset, run| map_through(run, offset))
+}
+
+/// The same as following `offset` through the changes of `run` one by one,
+/// but the changes that start past it are jumped over.
+fn map_through(run: &Run<'_>, offset: usize) -> Option<usize> {
+    let mut at = 0;
+    while at < run.len() {
+        let span = run.span(at);
+        if offset >= span.old_end {
+            // Past this change, so past the rest: they only move it.
+            return Some(run.shifted(at, offset));
+        }
+        let near = run.skip_above(at, offset);
+        if near > at {
+            at = near;
+            continue;
+        }
+        if offset > span.start {
             return None;
         }
-        if offset >= change.old_end {
-            offset = offset - change.old_end + change.new_end;
-        }
+        at += 1;
     }
     Some(offset)
 }
 
 #[cfg(test)]
 mod tests {
-    use vireo_editor_core::{Edit, Point};
+    use vireo_editor_core::{Edit, Point, TextChange};
+
+    use crate::edit_map::testing::{Rng, numbered_lines, random_edits};
 
     use super::*;
 
@@ -378,11 +398,47 @@ mod tests {
             old_end_point: at,
             new_end_point: at,
         };
-        assert_eq!(map_offset(5, &[change(0, 0, 3)]), Some(8));
-        assert_eq!(map_offset(5, &[change(5, 5, 7)]), Some(7));
-        assert_eq!(map_offset(5, &[change(5, 9, 6)]), Some(5));
-        assert_eq!(map_offset(6, &[change(5, 9, 6)]), None);
-        assert_eq!(map_offset(9, &[change(5, 9, 6)]), Some(6));
-        assert_eq!(map_offset(2, &[change(5, 9, 6)]), Some(2));
+        let mapped =
+            |offset, changes: &[TextChange]| map_offset(offset, &Run::split(changes, Span::bytes));
+        assert_eq!(mapped(5, &[change(0, 0, 3)]), Some(8));
+        assert_eq!(mapped(5, &[change(5, 5, 7)]), Some(7));
+        assert_eq!(mapped(5, &[change(5, 9, 6)]), Some(5));
+        assert_eq!(mapped(6, &[change(5, 9, 6)]), None);
+        assert_eq!(mapped(9, &[change(5, 9, 6)]), Some(6));
+        assert_eq!(mapped(2, &[change(5, 9, 6)]), Some(2));
+    }
+
+    /// What `map_offset` replaced: every change in turn.
+    fn map_one_at_a_time(mut offset: usize, changes: &[TextChange]) -> Option<usize> {
+        for change in changes {
+            if offset > change.start && offset < change.old_end {
+                return None;
+            }
+            if offset >= change.old_end {
+                offset = offset - change.old_end + change.new_end;
+            }
+        }
+        Some(offset)
+    }
+
+    #[test]
+    fn offsets_follow_random_edits_as_they_did_one_change_at_a_time() {
+        let mut rng = Rng::new(0x1a1a);
+        for _ in 0..300 {
+            let mut buffer = Buffer::new(&numbered_lines(3 + rng.below(30)));
+            let version = buffer.version();
+            let len = buffer.len();
+            let versions = 1 + rng.below(4);
+            random_edits(&mut rng, &mut buffer, versions);
+            let changes = buffer.changes_since(version).expect("logged");
+            let runs = Run::split(&changes, Span::bytes);
+            for offset in (0..=len).step_by(1 + rng.below(3)) {
+                assert_eq!(
+                    map_offset(offset, &runs),
+                    map_one_at_a_time(offset, &changes),
+                    "offset {offset} through {changes:?}"
+                );
+            }
+        }
     }
 }

@@ -1,9 +1,7 @@
 //! Commands reached from the palette, the status bar and tab menus:
-//! go to line, language and indentation pickers, closing tabs in bulk and
-//! the list of recent folders.
+//! go to line, language and indentation pickers and closing tabs in bulk.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 
 use vireo_editor_core::{LineEnding, Point};
 use vireo_editor_view::actions as editor;
@@ -34,10 +32,6 @@ use crate::quick_input::{QuickInputOptions, QuickItem};
 
 /// Commands remembered as recently used in the palette.
 const RECENT_COMMANDS: usize = 5;
-
-/// Folders kept in the recent list.
-const RECENT_LIMIT: usize = 10;
-const RECENT_FILE: &str = "recent-folders.json";
 
 struct Command {
     label: &'static str,
@@ -613,56 +607,6 @@ impl Workspace {
             }),
         );
     }
-
-    // --- Recent folders -------------------------------------------------
-
-    /// Puts `root` first in the recent folders list on disk.
-    pub(super) fn remember_folder(root: &Path) {
-        let Some(file) = recent_file() else {
-            return;
-        };
-        let mut recent = recent_folders();
-        recent.retain(|folder| folder != root);
-        recent.insert(0, root.to_path_buf());
-        recent.truncate(RECENT_LIMIT);
-        let list: Vec<String> = recent
-            .iter()
-            .map(|folder| folder.to_string_lossy().into_owned())
-            .collect();
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = file.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let text = serde_json::to_string_pretty(&list).map_err(std::io::Error::other)?;
-            std::fs::write(&file, text)
-        };
-        if let Err(err) = write() {
-            tracing::debug!("cannot save recent folders: {err}");
-        }
-    }
-}
-
-fn recent_file() -> Option<PathBuf> {
-    vireo_platform::config_dir().map(|dir| dir.join(RECENT_FILE))
-}
-
-/// Recently opened local folders that still exist, newest first.
-pub(super) fn recent_folders() -> Vec<PathBuf> {
-    let Some(text) = recent_file().and_then(|file| std::fs::read_to_string(file).ok()) else {
-        return Vec::new();
-    };
-    let mut folders: Vec<PathBuf> = Vec::new();
-    // Older versions saved some folders with a `\\?\` prefix.
-    let saved = serde_json::from_str::<Vec<String>>(&text).unwrap_or_default();
-    for folder in saved
-        .into_iter()
-        .map(|f| super::project::strip_verbatim(PathBuf::from(f)))
-    {
-        if folder.is_dir() && !folders.contains(&folder) {
-            folders.push(folder);
-        }
-    }
-    folders
 }
 
 /// Every command that can be bound to keys, with its current keys, and

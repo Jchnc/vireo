@@ -16,6 +16,7 @@ mod group_actions;
 mod keybindings;
 mod keymap;
 mod markdown_preview;
+mod persist;
 mod problems_panel;
 mod project_panel;
 mod quick_input;

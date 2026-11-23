@@ -43,14 +43,19 @@ Everything that can be measured without a window is, by benchmarks and timing te
 | --- | --- | --- |
 | Type, delete, or undo at 1,000 cursors in 10 MB | one frame (8 ms) | 1.9, 2.2 and 1.9 ms |
 | Paste 1 MB into 10 MB | one frame | 0.8 ms |
-| Find in 10 MB, literal or regular expression | background; still on the UI thread | 12 and 5 ms |
+| Find in 10 MB, literal or regular expression | background | 12 and 5 ms, and 5 and 32 µs to start it on the UI thread |
 | Follow 25k fold ranges through an edit | one frame | 3 µs, or 15 µs with 1,000 cursors |
+| Follow 25k fold ranges through 1,000 line breaks | one frame | 0.31 ms |
+| Follow 10k inlay hints through 1,000 edits | one frame | 0.35 ms |
 | Highlights of one new row, Rust or JSON | one frame | 5 to 15 µs |
 | Highlights of a whole viewport, 50k-line Rust or 5 MB JSON | not per frame | 0.17 to 0.9 ms |
 | Parse 50k lines of Rust, in the background | background | 172 ms |
 | Reparse after one character, 50k lines of Rust or 5 MB JSON, in the background | background | 39 and 20 ms |
+| The same in 50k lines of Rust that sit in modules, in the background | background | 1.5 ms, where one flat list took 22 ms in the same run |
 | Fold ranges of 50k lines of Rust, in the background | background | 83 ms |
-| Rows of 200k wrapped lines, first time and after one edit | one frame after the first | 41 ms and 0.5 ms |
+| Rows of 200k wrapped lines, first time and after one edit | one frame after the first | 36 ms and 2 µs |
+| The same after a line break | one frame | 1 ms |
+| Queue the session, recent folders or view state for writing | one frame | 0.3 µs |
 | Break a 400-column line into rows | one frame | 2 µs |
 | Index 50k files | background | 24 ms |
 | Update that index for 50 created files | background | 3 ms |
@@ -63,7 +68,9 @@ Everything that can be measured without a window is, by benchmarks and timing te
 | Read the first 256 KB of a file | first screen | 0.23 ms |
 | Read a whole file, per 256 MB, in the background | background | 250 ms |
 
-Syntax trees of files over 128 KB, fold ranges, the file index, quick open ranking, project searches, git status and large files are computed off the UI thread, which only applies their results. Searching inside one file still runs on it.
+Syntax trees of files over 128 KB, fold ranges, the file index, quick open ranking, project searches, git status, large files and searches inside files over 256 KB are computed off the UI thread, which only applies their results. The session, the recent folders and the view state are written by one background thread, in order, through a temporary file; closing a window waits for it.
+
+A reparse is incremental: the edit reaches the old tree, which is reused, and tree-sitter reports one changed range. What remains of its cost grows with the number of siblings of the edited node, since each of them is shifted and reduced again, not with the size of the file: a flat list of thousands of items costs as much as the file is long, the same code in modules a fraction of that. It happens in the background and the colors of the old tree follow the text meanwhile, so it is bounded rather than fixable here. Injected languages are only parsed again for hosts that have an injection query, which Rust has not.
 
 ## Extensions
 
