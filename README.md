@@ -49,10 +49,14 @@ On macOS, Cmd replaces Ctrl.
 | Move line up / down | Alt+Up / Alt+Down |
 | Toggle comment | Ctrl+/ |
 | Completion / go to definition | Ctrl+Space / F12 or Ctrl+click |
+| Rename symbol / find references | F2 / Shift+F12 |
+| Format document | Shift+Alt+F |
+| Problems / terminal panel | Ctrl+Shift+M / Ctrl+` |
 
 ## Everyday use
 
 - Ctrl+F finds in the file and Ctrl+H replaces, with case, whole word and regular expression options (Alt+C, Alt+W, Alt+R); regex replacements accept `$1` and `${name}`. Matches are highlighted in the text and Replace All is a single undo step.
+- With a language server: F2 renames a symbol across files (open files change in place, others on disk), Shift+F12 lists its references, Shift+Alt+F formats the document, and typing `(` or `,` shows the signature of the call with the current parameter highlighted. The Problems panel (Ctrl+Shift+M, or click the counts in the status bar) lists every error and warning by file; click one to jump to it.
 - Brackets and quotes close themselves as you type, typing a closer steps over the existing one, a selection is wrapped, and Backspace removes an empty pair. Enter between `{}` opens an indented line; the bracket pair at the cursor is outlined.
 
 - Every command is in the command palette (Ctrl+Shift+P), with its shortcut.
@@ -91,7 +95,8 @@ Preferences: Open Settings (Ctrl+,) opens `settings.json` in the configuration d
   "files": {
     "auto_save": "off",
     "trim_trailing_whitespace": false,
-    "insert_final_newline": false
+    "insert_final_newline": false,
+    "format_on_save": false
   },
   "window": {
     "restore_session": true
@@ -99,7 +104,7 @@ Preferences: Open Settings (Ctrl+,) opens `settings.json` in the configuration d
 }
 ```
 
-An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. Started without a file or folder, Vireo reopens the last folder and files.
+An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files.
 
 ## Extensions
 
