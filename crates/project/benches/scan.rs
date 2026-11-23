@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use vireo_project::{ChangeKind, FileIndex, PathChange, list_dir};
+use vireo_project::{ChangeKind, FileIndex, PathChange, ProjectWatcher, list_dir};
 
 const DIRS: usize = 500;
 const FILES_PER_DIR: usize = 100;
@@ -97,6 +97,9 @@ fn scan(c: &mut Criterion) {
             },
             BatchSize::LargeInput,
         );
+    });
+    group.bench_function("start watching", |b| {
+        b.iter(|| black_box(ProjectWatcher::new(dir.path(), |_| {}).expect("watches")));
     });
     group.finish();
 
