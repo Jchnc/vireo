@@ -19,6 +19,7 @@ pub(crate) mod detect;
 pub(crate) mod matcher;
 pub(crate) mod pick;
 pub(crate) mod place;
+pub(crate) mod runnable;
 pub(crate) mod status;
 pub(crate) mod store;
 
@@ -43,6 +44,8 @@ pub(crate) enum Source {
     Yarn,
     Make,
     Just,
+    /// A play button in an editor's gutter.
+    Run,
 }
 
 impl Source {
@@ -56,6 +59,7 @@ impl Source {
             Self::Yarn => "yarn",
             Self::Make => "make",
             Self::Just => "just",
+            Self::Run => "run",
         }
     }
 }

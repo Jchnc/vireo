@@ -43,6 +43,29 @@ struct Target {
     name: String,
     #[serde(default)]
     kind: Vec<String>,
+    #[serde(default)]
+    src_path: String,
+}
+
+/// What a Cargo target builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetKind {
+    Lib,
+    Bin,
+    Example,
+    Test,
+    /// Benchmarks and build scripts, which nothing here runs.
+    Other,
+}
+
+/// A target of a package, with the file its crate starts in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CrateTarget {
+    pub package: String,
+    pub name: String,
+    pub kind: TargetKind,
+    /// The root file, with `/` separators.
+    pub root_file: String,
 }
 
 /// The tasks of the Cargo project at `root`; none without a `Cargo.toml`.
@@ -113,9 +136,60 @@ pub(super) fn bins_from_metadata(json: &str) -> Vec<Bin> {
         .collect()
 }
 
+/// The targets listed in the output of `cargo metadata --no-deps`.
+pub(crate) fn targets_from_metadata(json: &str) -> Vec<CrateTarget> {
+    let Ok(metadata) = serde_json::from_str::<Metadata>(json) else {
+        return Vec::new();
+    };
+    metadata
+        .packages
+        .into_iter()
+        .flat_map(|package| {
+            package.targets.into_iter().map(move |target| CrateTarget {
+                package: package.name.clone(),
+                kind: kind_of(&target.kind),
+                name: target.name,
+                root_file: target.src_path.replace('\\', "/"),
+            })
+        })
+        .collect()
+}
+
+fn kind_of(kinds: &[String]) -> TargetKind {
+    let is = |name: &str| kinds.iter().any(|kind| kind == name);
+    if is("bin") {
+        TargetKind::Bin
+    } else if is("example") {
+        TargetKind::Example
+    } else if is("test") {
+        TargetKind::Test
+    } else if ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"]
+        .iter()
+        .any(|name| is(name))
+    {
+        TargetKind::Lib
+    } else {
+        TargetKind::Other
+    }
+}
+
+/// The targets of the Cargo project at `root`; none when cargo cannot say.
+pub(crate) fn read_targets(root: &Path) -> Vec<CrateTarget> {
+    read_metadata(root)
+        .map(|json| targets_from_metadata(&json))
+        .unwrap_or_default()
+}
+
 /// Asks cargo for the binaries of the project, offline and without
 /// resolving dependencies. Cargo missing, failing or slow gives none.
 fn read_bins(root: &Path) -> Vec<Bin> {
+    read_metadata(root)
+        .map(|json| bins_from_metadata(&json))
+        .unwrap_or_default()
+}
+
+/// What `cargo metadata --no-deps` prints for the project at `root`.
+fn read_metadata(root: &Path) -> Option<String> {
     let mut command = Command::new("cargo");
     command
         .args([
@@ -134,12 +208,8 @@ fn read_bins(root: &Path) -> Vec<Bin> {
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let Ok(mut child) = command.spawn() else {
-        return Vec::new();
-    };
-    let Some(mut stdout) = child.stdout.take() else {
-        return Vec::new();
-    };
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
     // Read while waiting: a long answer would fill the pipe and stall cargo.
     let reader = std::thread::spawn(move || {
         let mut json = String::new();
@@ -159,11 +229,7 @@ fn read_bins(root: &Path) -> Vec<Bin> {
             }
         }
     };
-    let json = reader.join().ok().flatten();
-    match json {
-        Some(json) if finished => bins_from_metadata(&json),
-        _ => Vec::new(),
-    }
+    reader.join().ok().flatten().filter(|_| finished)
 }
 
 #[cfg(test)]
@@ -265,6 +331,44 @@ mod tests {
         let bins = bins_from_metadata(include_str!("../fixtures/cargo_metadata.json"));
 
         assert_eq!(bins, [bin("fx", "fx"), bin("fx", "tool")]);
+    }
+
+    #[test]
+    fn targets_come_with_their_kind_and_root_file() {
+        let targets = targets_from_metadata(include_str!("../fixtures/cargo_metadata.json"));
+
+        let described: Vec<_> = targets
+            .iter()
+            .map(|target| (target.name.as_str(), target.kind, target.root_file.as_str()))
+            .collect();
+        assert_eq!(
+            described,
+            [
+                ("fx", TargetKind::Lib, "C:/proj/fx/src/lib.rs"),
+                ("fx", TargetKind::Bin, "C:/proj/fx/src/main.rs"),
+                ("tool", TargetKind::Bin, "C:/proj/fx/src/bin/tool.rs"),
+            ]
+        );
+        assert!(targets.iter().all(|target| target.package == "fx"));
+    }
+
+    #[test]
+    fn kinds_of_targets_are_told_apart() {
+        let kinds = |names: &[&str]| {
+            kind_of(
+                &names
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        assert_eq!(kinds(&["proc-macro"]), TargetKind::Lib);
+        assert_eq!(kinds(&["cdylib", "rlib"]), TargetKind::Lib);
+        assert_eq!(kinds(&["example"]), TargetKind::Example);
+        assert_eq!(kinds(&["test"]), TargetKind::Test);
+        assert_eq!(kinds(&["bench"]), TargetKind::Other);
+        assert_eq!(kinds(&["custom-build"]), TargetKind::Other);
     }
 
     #[test]

@@ -11,6 +11,8 @@ mod package;
 
 use std::path::Path;
 
+pub(crate) use cargo::{CrateTarget, TargetKind, read_targets};
+
 use super::{Group, MatcherKind, Source, Task, config};
 
 /// The tasks of a project and what was wrong with the ones it wrote.

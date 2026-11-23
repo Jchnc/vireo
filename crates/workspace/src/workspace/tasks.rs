@@ -2,8 +2,11 @@
 //! showing the problems their output reports in the Problems panel and the
 //! editors.
 
+mod run_items;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use vireo_editor_view::{Diagnostic, EditorView, Severity};
@@ -23,10 +26,11 @@ use crate::problems_panel::{Level, Problem};
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::settings::settings;
 use crate::tasks::config;
-use crate::tasks::detect::{self, Detected};
+use crate::tasks::detect::{self, CrateTarget, Detected};
 use crate::tasks::matcher::{self, Finding, ProblemMatcher};
 use crate::tasks::pick::{self, Choice};
 use crate::tasks::place;
+use crate::tasks::runnable::results;
 use crate::tasks::status::Outcome;
 use crate::tasks::store::{Reported, Store};
 use crate::tasks::{Group, Task};
@@ -49,6 +53,8 @@ pub(super) struct TaskState {
     last: Option<String>,
     /// What the runs reported.
     store: Store,
+    /// The Cargo targets of the open folder, once a run button needed them.
+    cargo: Option<Arc<Vec<CrateTarget>>>,
 }
 
 /// The tasks of a folder, with what they were read with.
@@ -65,6 +71,20 @@ struct Run {
     matcher: ProblemMatcher,
     started: Instant,
     state: RunState,
+    /// The item of a file's gutter the run was started for, if any.
+    origin: Option<Origin>,
+    /// How the tests of a Rust run went, by their full names.
+    tests: HashMap<String, bool>,
+}
+
+/// The program or test a run button started a task for.
+#[derive(Clone)]
+struct Origin {
+    file: PathBuf,
+    /// The key of the item, as its editor knows it.
+    item: String,
+    /// The modules of the file, which libtest names tests with.
+    module: Vec<String>,
 }
 
 enum RunState {
@@ -324,6 +344,7 @@ impl Workspace {
     pub(super) fn task_files_saved(&mut self, path: &Path) {
         if detect::is_manifest(path) {
             self.tasks.found = None;
+            self.tasks.cargo = None;
         }
     }
 
@@ -331,6 +352,7 @@ impl Workspace {
     /// about it.
     pub(super) fn reset_tasks(&mut self, cx: &mut Context<Self>) {
         self.tasks.found = None;
+        self.tasks.cargo = None;
         self.tasks.store = Store::default();
         self.sync_task_problems(cx);
     }
@@ -439,6 +461,18 @@ impl Workspace {
     /// Starts `task` in its terminal session, replacing a run of it that is
     /// still going, and shows the session without taking the focus.
     fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_task_for(task, None, window, cx);
+    }
+
+    /// Starts `task` as for `start_task`, for the item `origin` of a file
+    /// when it comes from a run button.
+    fn start_task_for(
+        &mut self,
+        task: Task,
+        origin: Option<Origin>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.task_root(window, cx) else {
             return;
         };
@@ -456,6 +490,8 @@ impl Workspace {
                 matcher: ProblemMatcher::new(task.matcher),
                 started: Instant::now(),
                 state: RunState::Running { stopping: false },
+                origin,
+                tests: HashMap::new(),
             },
         );
         let clear = settings(cx).tasks.clear_terminal;
@@ -464,6 +500,7 @@ impl Workspace {
         }
         self.bottom = Some(Tab::Terminal);
         self.sync_task_problems(cx);
+        self.sync_run_states(cx);
         cx.notify();
     }
 
@@ -482,8 +519,13 @@ impl Workspace {
 
     /// The task `key` was asked to run again from its terminal.
     pub(super) fn rerun_task(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(task) = self.tasks.runs.get(key).map(|run| run.task.clone()) {
-            self.start_task(task, window, cx);
+        if let Some((task, origin)) = self
+            .tasks
+            .runs
+            .get(key)
+            .map(|run| (run.task.clone(), run.origin.clone()))
+        {
+            self.start_task_for(task, origin, window, cx);
         }
     }
 
@@ -501,7 +543,14 @@ impl Workspace {
         if restarted {
             // The lines come again from the top.
             run.matcher = ProblemMatcher::new(run.task.matcher);
+            run.tests.clear();
             self.tasks.store.clear(key);
+        }
+        let mut tested = false;
+        if run.origin.is_some() {
+            for (name, passed) in lines.iter().filter_map(|line| results::libtest(line)) {
+                tested |= run.tests.insert(name, passed) != Some(passed);
+            }
         }
         let found: Vec<Finding> = lines
             .iter()
@@ -509,6 +558,9 @@ impl Workspace {
             .collect();
         if self.tasks.store.add(key, &run.cwd, found) {
             self.sync_task_problems(cx);
+        }
+        if tested {
+            self.sync_run_states(cx);
         }
     }
 
@@ -526,6 +578,7 @@ impl Workspace {
         };
         self.tasks.store.add(key, &run.cwd, rest);
         self.sync_task_problems(cx);
+        self.sync_run_states(cx);
         cx.notify();
     }
 
@@ -556,6 +609,7 @@ impl Workspace {
                 };
             }
         }
+        self.sync_run_states(cx);
         cx.notify();
     }
 
