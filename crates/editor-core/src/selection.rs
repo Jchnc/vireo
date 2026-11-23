@@ -189,6 +189,25 @@ impl Selections {
         self.map(|s| moved(s, rope, motion, extend, tab_width));
     }
 
+    /// Moves every head with `step`, which takes a head and its goal column
+    /// and returns the new head and goal, for vertical moves the caller lays
+    /// out itself, such as through wrapped rows. With `extend` only the head
+    /// moves; otherwise each selection collapses to its new head.
+    pub fn move_heads(
+        &mut self,
+        extend: bool,
+        mut step: impl FnMut(usize, Option<usize>) -> (usize, usize),
+    ) {
+        self.map(|s| {
+            let (head, goal) = step(s.head, s.goal);
+            Selection {
+                anchor: if extend { s.anchor } else { head },
+                head,
+                goal: Some(goal),
+            }
+        });
+    }
+
     /// Replaces the set with one selection covering the whole text.
     pub fn select_all(&mut self, rope: &Rope) {
         *self = Self::single(Selection::new(0, rope.len_bytes()));

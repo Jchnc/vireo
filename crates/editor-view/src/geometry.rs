@@ -146,6 +146,15 @@ pub(crate) fn gutter_width(line_count: usize, digit_width: f32) -> f32 {
     GUTTER_PADDING_LEFT + count_f32(digits) * digit_width + GUTTER_PADDING_RIGHT
 }
 
+/// Narrowest wrap, so a thin view still shows words rather than letters.
+const MIN_WRAP_COLUMNS: usize = 20;
+
+/// Columns that fit in `text_width` beside the scrollbar, for wrapping.
+pub(crate) fn wrap_columns(text_width: f32, digit_width: f32) -> usize {
+    let room = text_width - crate::view::BAR_THICKNESS - digit_width;
+    floor_index(room / digit_width.max(1.0)).max(MIN_WRAP_COLUMNS)
+}
+
 /// Rows that intersect the viewport, including partially visible ones.
 pub(crate) fn visible_rows(
     scroll_top: f32,

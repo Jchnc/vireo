@@ -15,6 +15,7 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::geometry::{MAX_SHAPED_BYTES, TabMap, expand_tabs};
+use crate::wrap::breaks;
 
 /// Bound on cached rows; far above any viewport, it only guards against
 /// unbounded growth while scrolling a very large file between edits.
@@ -29,6 +30,8 @@ pub(crate) struct TextStyle {
     pub color: Hsla,
     pub digit_width: f32,
     pub tab_width: usize,
+    /// Columns rows wrap at, when wrapping.
+    pub wrap_columns: Option<usize>,
     /// Color and font of each highlight; `None` keeps the plain style.
     pub syntax: Arc<[Option<SyntaxRun>; Highlight::ALL.len()]>,
 }
@@ -74,6 +77,7 @@ impl TextStyle {
             color: color(theme.colors.editor_foreground).into(),
             digit_width,
             tab_width,
+            wrap_columns: None,
             syntax: Arc::new(syntax),
         }
     }
@@ -102,31 +106,91 @@ impl TextStyle {
     }
 }
 
-/// A shaped, tab-expanded line with the mapping back to buffer columns.
-pub(crate) struct ShapedRow {
+/// One row of a line: all of it, or a part when the line wraps.
+pub(crate) struct Piece {
+    /// Byte index in the tab-expanded line where the row starts.
+    start: usize,
     pub line: ShapedLine,
+}
+
+/// A shaped, tab-expanded line, in one piece per row, with the mapping back
+/// to buffer columns.
+pub(crate) struct ShapedRow {
+    /// Never empty.
+    pieces: Vec<Piece>,
     tabs: TabMap,
 }
 
 impl ShapedRow {
-    /// Horizontal position of a byte column of the source line.
-    pub(crate) fn x_for_column(&self, column: usize) -> Pixels {
-        self.line.x_for_index(self.tabs.to_display(column))
+    /// The rows of the line, top to bottom.
+    pub(crate) fn pieces(&self) -> &[Piece] {
+        &self.pieces
     }
 
-    /// Byte column of the source line closest to horizontal position `x`.
-    pub(crate) fn column_for_x(&self, x: Pixels) -> usize {
-        let mut display = self.line.closest_index_for_x(x);
+    /// Width of the widest row.
+    pub(crate) fn width(&self) -> Pixels {
+        self.pieces
+            .iter()
+            .map(|piece| piece.line.width())
+            .fold(px(0.0), Pixels::max)
+    }
+
+    /// The row holding byte column `column` of the source line, and the
+    /// horizontal position of the column in it. A column where a row starts
+    /// belongs to that row.
+    pub(crate) fn place(&self, column: usize) -> (usize, Pixels) {
+        let display = self.tabs.to_display(column);
+        let row = self
+            .pieces
+            .partition_point(|piece| piece.start <= display)
+            .max(1)
+            - 1;
+        let piece = &self.pieces[row];
+        (row, piece.line.x_for_index(display - piece.start))
+    }
+
+    /// Byte column of the source line closest to horizontal position `x` on
+    /// row `row`. Past the end of a row that continues below, the cursor
+    /// stays before the row's last character so it is drawn on that row.
+    pub(crate) fn column_at(&self, row: usize, x: Pixels) -> usize {
+        let row = row.min(self.pieces.len() - 1);
+        let piece = &self.pieces[row];
+        let line = &piece.line;
+        let mut index = line.closest_index_for_x(x);
+        let last = line.text.char_indices().next_back().map(|(last, _)| last);
         // GPUI reports the end of the line for any x past the last glyph's
         // start, which would make the right half of the last character
         // unreachable for placing the cursor before it.
-        if display == self.line.len()
-            && let Some((last, _)) = self.line.text.char_indices().next_back()
-            && x < (self.line.x_for_index(last) + self.line.width()) / 2.0
+        if index == line.len()
+            && let Some(last) = last
+            && (row + 1 < self.pieces.len() || x < (line.x_for_index(last) + line.width()) / 2.0)
         {
-            display = last;
+            index = last;
         }
-        self.tabs.to_source(display)
+        self.tabs.to_source(piece.start + index)
+    }
+
+    /// The parts of the byte columns `columns` on each row, as the row and
+    /// the horizontal span. An empty range gives its position on its row.
+    pub(crate) fn spans(&self, columns: Range<usize>) -> Vec<(usize, Pixels, Pixels)> {
+        let from = self.tabs.to_display(columns.start);
+        let to = self.tabs.to_display(columns.end).max(from);
+        let (first, _) = self.place(columns.start);
+        let mut out = Vec::new();
+        for (row, piece) in self.pieces.iter().enumerate().skip(first) {
+            let end = self
+                .pieces
+                .get(row + 1)
+                .map_or(usize::MAX, |next| next.start);
+            let low = from.max(piece.start);
+            let high = to.min(end);
+            if low > high || (low == high && row != first) {
+                break;
+            }
+            let x = |index: usize| piece.line.x_for_index(index.min(end) - piece.start);
+            out.push((row, x(low), x(high)));
+        }
+        out
     }
 }
 
@@ -212,7 +276,10 @@ fn shape(
 
     if text.is_empty() {
         return ShapedRow {
-            line: ShapedLine::default(),
+            pieces: vec![Piece {
+                start: 0,
+                line: ShapedLine::default(),
+            }],
             tabs,
         };
     }
@@ -229,10 +296,52 @@ fn shape(
         start..to_display(columns.end).max(start)
     });
     let runs = runs(style, text.len(), segments, marked.as_ref());
-    let line = window
-        .text_system()
-        .shape_line(SharedString::from(text), style.size, &runs, None);
-    ShapedRow { line, tabs }
+    let starts: Vec<usize> = style.wrap_columns.map_or_else(Vec::new, |columns| {
+        breaks(source.slice(..limit).chars(), style.tab_width, columns)
+            .iter()
+            .map(|at| at.display.min(text.len()))
+            .collect()
+    });
+    let text_system = window.text_system();
+    if starts.is_empty() {
+        let line = text_system.shape_line(SharedString::from(text), style.size, &runs, None);
+        return ShapedRow {
+            pieces: vec![Piece { start: 0, line }],
+            tabs,
+        };
+    }
+    let bounds: Vec<usize> = std::iter::once(0)
+        .chain(starts)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let pieces = bounds
+        .windows(2)
+        .map(|pair| {
+            let range = pair[0]..pair[1];
+            let piece_runs = slice_runs(&runs, range.clone());
+            let piece = SharedString::from(text[range.clone()].to_owned());
+            Piece {
+                start: range.start,
+                line: text_system.shape_line(piece, style.size, &piece_runs, None),
+            }
+        })
+        .collect();
+    ShapedRow { pieces, tabs }
+}
+
+/// The runs covering bytes `range` of the text `runs` cover.
+fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for run in runs {
+        let (start, end) = (at, at + run.len);
+        at = end;
+        let len = end.min(range.end).saturating_sub(start.max(range.start));
+        if len > 0 {
+            out.push(TextRun { len, ..run.clone() });
+        }
+    }
+    out
 }
 
 /// Text runs covering `len` bytes: highlighted segments in their style, the

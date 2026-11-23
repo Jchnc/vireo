@@ -225,6 +225,7 @@ impl Workspace {
                 EditorEvent::Saved => {
                     if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
                         Self::settings_saved(&path, window, cx);
+                        this.apply_word_wrap(cx);
                     }
                     Self::emit_extension_event(editor, true, cx);
                     this.lsp_saved(editor, window, cx);
@@ -1173,6 +1174,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_word_wrap))
             .on_action(cx.listener(Self::show_explorer))
             .on_action(cx.listener(Self::show_search))
             .on_action(cx.listener(Self::show_source_control))

@@ -503,6 +503,19 @@ impl Editor {
             .move_cursors(self.buffer.rope(), motion, extend, self.settings.tab_width);
     }
 
+    /// Moves every cursor with `step`, given the text, a head and its goal
+    /// column; see [`Selections::move_heads`].
+    pub fn move_cursors_with(
+        &mut self,
+        extend: bool,
+        mut step: impl FnMut(&Rope, usize, Option<usize>) -> (usize, usize),
+    ) {
+        self.buffer.break_undo_group();
+        let rope = self.buffer.rope();
+        self.selections
+            .move_heads(extend, |head, goal| step(rope, head, goal));
+    }
+
     /// Collapses to a single cursor at `offset`; with `extend` the newest anchor stays.
     pub fn set_cursor(&mut self, offset: usize, extend: bool) {
         self.buffer.break_undo_group();

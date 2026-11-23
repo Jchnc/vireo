@@ -15,7 +15,9 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::features::{LineChangeKind, severity_color};
-use crate::geometry::{GUTTER_PADDING_RIGHT, count_f32, gutter_width, reveal, visible_rows};
+use crate::geometry::{
+    GUTTER_PADDING_RIGHT, count_f32, gutter_width, reveal, visible_rows, wrap_columns,
+};
 use crate::lines::{ShapedRow, TextStyle};
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
@@ -164,7 +166,11 @@ impl Element for EditorElement {
                     );
                 }
                 for (origin, row) in &frame.lines {
-                    paint_line(&row.line, *origin, line_height, window, cx);
+                    let mut origin = *origin;
+                    for piece in row.pieces() {
+                        paint_line(&piece.line, origin, line_height, window, cx);
+                        origin.y += line_height;
+                    }
                 }
                 for (origin, width, color) in &frame.annotations.underlines {
                     window.paint_underline(
@@ -243,34 +249,57 @@ impl EditorElement {
     }
 }
 
-/// Frame-relative positions of rows.
+/// Frame-relative positions of lines and of their wrapped rows.
 struct Grid {
     bounds: Bounds<Pixels>,
     origin_x: Pixels,
     line_height: f32,
     scroll_top: f32,
     newline_width: Pixels,
+    /// First visible line.
+    first: usize,
+    /// The row each visible line starts on, and the one after the last.
+    starts: Vec<usize>,
 }
 
 impl Grid {
-    fn row_top(&self, row: usize) -> Pixels {
-        self.bounds.top() + px(count_f32(row) * self.line_height - self.scroll_top)
+    /// Top of the first row of line `line`.
+    fn row_top(&self, line: usize) -> Pixels {
+        let index = line.saturating_sub(self.first).min(self.starts.len() - 1);
+        self.bounds.top() + px(count_f32(self.starts[index]) * self.line_height - self.scroll_top)
     }
 
-    /// Full-width band behind a row.
-    fn band(&self, row: usize) -> Bounds<Pixels> {
+    /// Full-width band behind every row of a line.
+    fn band(&self, line: usize) -> Bounds<Pixels> {
+        let top = self.row_top(line);
         Bounds::new(
-            point(self.bounds.left(), self.row_top(row)),
-            size(self.bounds.size.width, px(self.line_height)),
+            point(self.bounds.left(), top),
+            size(self.bounds.size.width, self.row_top(line + 1) - top),
         )
     }
 
-    /// Box of one row between two horizontal text positions.
-    fn line_box(&self, row: usize, from: Pixels, to: Pixels) -> Bounds<Pixels> {
+    /// Box on row `row` of line `line` between two horizontal positions.
+    fn line_box(&self, line: usize, row: usize, from: Pixels, to: Pixels) -> Bounds<Pixels> {
         Bounds::new(
-            point(self.origin_x + from, self.row_top(row)),
+            point(
+                self.origin_x + from,
+                self.row_top(line) + px(count_f32(row) * self.line_height),
+            ),
             size(to - from, px(self.line_height)),
         )
+    }
+
+    /// Boxes of byte columns `columns` of a line, one per row they cover.
+    fn span_boxes(
+        &self,
+        line: usize,
+        shaped: &ShapedRow,
+        columns: Range<usize>,
+    ) -> impl Iterator<Item = Bounds<Pixels>> {
+        shaped
+            .spans(columns)
+            .into_iter()
+            .map(move |(row, from, to)| self.line_box(line, row, from, to))
     }
 }
 
@@ -293,26 +322,8 @@ impl EditorView {
     ) -> Frame {
         let theme = Arc::clone(cx.vireo_theme());
         let colors = &theme.colors;
-        let style = TextStyle::resolve(self.editor().settings().tab_width, window, cx);
-        self.reparse(cx);
-        if self.lines.validate(
-            self.editor().buffer().version(),
-            self.syntax.generation(),
-            &style,
-        ) {
-            self.max_line_width = 0.0;
-        }
-        self.style = Some(style.clone());
-
-        let line_count = self.editor().buffer().line_count();
-        let line_height = style.line_height.as_f32();
-        let gutter = gutter_width(line_count, style.digit_width);
-        let layout = Layout {
-            bounds,
-            line_height,
-            gutter,
-        };
-        self.layout = Some(layout);
+        let (style, layout) = self.lay_out(bounds, window, cx);
+        let (line_height, gutter) = (layout.line_height, layout.gutter);
 
         if self.reveal_pending {
             self.reveal_pending = false;
@@ -320,12 +331,12 @@ impl EditorView {
         }
         self.set_scroll(self.scroll_top, self.scroll_left);
 
-        let rows = visible_rows(self.scroll_top, layout.height(), line_height, line_count);
+        let rows = self.visible_lines(layout);
         self.batch_highlights(&rows);
         let mut shaped = Vec::with_capacity(rows.len());
         for row in rows.clone() {
             if let Some(shaped_row) = self.shaped_row(row, window) {
-                self.max_line_width = self.max_line_width.max(shaped_row.line.width().as_f32());
+                self.max_line_width = self.max_line_width.max(shaped_row.width().as_f32());
                 shaped.push(shaped_row);
             }
         }
@@ -349,6 +360,10 @@ impl EditorView {
             line_height,
             scroll_top: self.scroll_top,
             newline_width: px(style.digit_width / 2.0),
+            first: rows.start,
+            starts: (rows.start..=rows.end)
+                .map(|line| self.wrap.start_of(line))
+                .collect(),
         };
         let decorations = self.decorations(&rows, &shaped, &grid, focused && self.cursor_visible);
         let annotations = self.annotations(&rows, &shaped, &grid, gutter, style.digit_width, cx);
@@ -397,6 +412,60 @@ impl EditorView {
             annotations,
             numbers,
             bars,
+        }
+    }
+
+    /// Resolves the text style and the frame's geometry, and rewraps the
+    /// text when the width changed.
+    fn lay_out(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (TextStyle, Layout) {
+        let mut style = TextStyle::resolve(self.editor().settings().tab_width, window, cx);
+        let line_count = self.editor().buffer().line_count();
+        let layout = Layout {
+            bounds,
+            line_height: style.line_height.as_f32(),
+            gutter: gutter_width(line_count, style.digit_width),
+        };
+        style.wrap_columns = self
+            .soft_wrap
+            .then(|| wrap_columns(layout.text_width(), style.digit_width));
+        self.reparse(cx);
+        if self.lines.validate(
+            self.editor().buffer().version(),
+            self.syntax.generation(),
+            &style,
+        ) {
+            self.max_line_width = 0.0;
+        }
+        self.style = Some(style.clone());
+        // Rewrapping moves every row; the line at the top stays there.
+        let anchor = (style.wrap_columns != self.wrap.columns()).then(|| self.top_line());
+        self.update_wrap(style.wrap_columns, style.tab_width);
+        self.layout = Some(layout);
+        if let Some(line) = anchor {
+            self.scroll_top = self.scroll_for_line(line);
+        }
+        (style, layout)
+    }
+
+    /// Lines with a row in the viewport.
+    fn visible_lines(&self, layout: Layout) -> Range<usize> {
+        let line_count = self.editor().buffer().line_count();
+        let display = visible_rows(
+            self.scroll_top,
+            layout.height(),
+            layout.line_height,
+            self.wrap.total(),
+        );
+        let first = self.wrap.locate(display.start).0.min(line_count);
+        if display.is_empty() {
+            first..first
+        } else {
+            first..self.wrap.locate(display.end - 1).0 + 1
         }
     }
 
@@ -466,14 +535,17 @@ impl EditorView {
             let from = buffer.offset_to_point(found.start);
             let to = buffer.offset_to_point(found.end);
             for row in from.row.max(rows.start)..=to.row.min(rows.end - 1) {
-                let shaped_row = &shaped[row - rows.start];
-                let left = shaped_row.x_for_column(if row == from.row { from.column } else { 0 });
-                let right = shaped_row.x_for_column(if row == to.row {
+                let start = if row == from.row { from.column } else { 0 };
+                let end = if row == to.row {
                     to.column
                 } else {
                     buffer.line_len(row)
-                });
-                out.push((grid.line_box(row, left, right), Some(index) == current));
+                };
+                let is_current = Some(index) == current;
+                out.extend(
+                    grid.span_boxes(row, &shaped[row - rows.start], start..end)
+                        .map(|bounds| (bounds, is_current)),
+                );
             }
         }
         out
@@ -501,9 +573,8 @@ impl EditorView {
                 let at = buffer.offset_to_point(offset);
                 let shaped_row = shaped.get(at.row.checked_sub(rows.start)?)?;
                 // Brackets are one byte wide.
-                let left = shaped_row.x_for_column(at.column);
-                let right = shaped_row.x_for_column(at.column + 1);
-                Some(grid.line_box(at.row, left, right))
+                grid.span_boxes(at.row, shaped_row, at.column..at.column + 1)
+                    .next()
             })
             .collect()
     }
@@ -568,17 +639,18 @@ impl EditorView {
             .into_iter()
             .filter_map(|(row, columns, severity)| {
                 let shaped_row = shaped.get(row.checked_sub(rows.start)?)?;
-                let left = shaped_row.x_for_column(columns.start);
-                let right = shaped_row
-                    .x_for_column(columns.end)
-                    .max(left + px(min_width));
-                let baseline = grid.row_top(row) + px(grid.line_height) - px(UNDERLINE_INSET);
-                Some((
-                    point(grid.origin_x + left, baseline),
-                    right - left,
-                    severity_color(severity, cx),
-                ))
+                let color = severity_color(severity, cx);
+                Some(
+                    grid.span_boxes(row, shaped_row, columns)
+                        .map(move |bounds| {
+                            let width = bounds.size.width.max(px(min_width));
+                            let baseline = bounds.bottom() - px(UNDERLINE_INSET);
+                            (point(bounds.left(), baseline), width, color)
+                        })
+                        .collect::<Vec<_>>(),
+                )
             })
+            .flatten()
             .collect()
     }
 
@@ -637,9 +709,9 @@ impl EditorView {
                     }
                 }
                 if show_cursors {
-                    let x = shaped[head.row - first].x_for_column(head.column);
+                    let (row, x) = shaped[head.row - first].place(head.column);
                     out.cursors
-                        .push(grid.line_box(head.row, x, x + px(CURSOR_WIDTH)));
+                        .push(grid.line_box(head.row, row, x, x + px(CURSOR_WIDTH)));
                 }
             }
 
@@ -653,13 +725,17 @@ impl EditorView {
                 } else {
                     buffer.line_len(row)
                 };
-                let shaped_row = &shaped[row - first];
-                let left = shaped_row.x_for_column(from_column);
-                let mut right = shaped_row.x_for_column(to_column);
-                if row < to.row {
-                    right += grid.newline_width;
+                let start = out.selections.len();
+                out.selections.extend(grid.span_boxes(
+                    row,
+                    &shaped[row - first],
+                    from_column..to_column,
+                ));
+                if row < to.row
+                    && let Some(last) = out.selections[start..].last_mut()
+                {
+                    last.size.width += grid.newline_width;
                 }
-                out.selections.push(grid.line_box(row, left, right));
             }
         }
         out
@@ -673,8 +749,14 @@ impl EditorView {
         };
         let head = self.editor().selections().newest().head;
         let at = self.editor().buffer().offset_to_point(head);
+        let Some(shaped) = self.shaped_row(at.row, window) else {
+            return;
+        };
+        self.max_line_width = self.max_line_width.max(shaped.width().as_f32());
+        let (row, x) = shaped.place(at.column);
+        let x = x.as_f32();
 
-        let top = count_f32(at.row) * layout.line_height;
+        let top = count_f32(self.wrap.start_of(at.row) + row) * layout.line_height;
         let new_top = reveal(
             self.scroll_top,
             layout.height(),
@@ -682,11 +764,6 @@ impl EditorView {
             top + layout.line_height,
             REVEAL_MARGIN_LINES * layout.line_height,
         );
-        let Some(shaped) = self.shaped_row(at.row, window) else {
-            return;
-        };
-        self.max_line_width = self.max_line_width.max(shaped.line.width().as_f32());
-        let x = shaped.x_for_column(at.column).as_f32();
         let new_left = reveal(
             self.scroll_left,
             layout.text_width(),

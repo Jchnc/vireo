@@ -9,9 +9,9 @@ use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
-use crate::actions::OpenSettings;
+use crate::actions::{OpenSettings, ToggleWordWrap};
 use crate::session::Session;
-use crate::settings::{self, AutoSave, Settings, detect_indentation, settings_path};
+use crate::settings::{self, AutoSave, Settings, WordWrap, detect_indentation, settings_path};
 
 /// Pause after typing before a file saves itself with `after_delay`.
 const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -37,7 +37,32 @@ impl Workspace {
             settings.insert_spaces = spaces;
             settings.tab_width = width.clamp(1, 16);
             settings.auto_close = config.auto_close_brackets;
+            view.set_soft_wrap(config.word_wrap.is_on(), cx);
         });
+    }
+
+    pub(super) fn toggle_word_wrap(
+        &mut self,
+        _: &ToggleWordWrap,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = settings::settings(cx);
+        settings.editor.word_wrap = if settings.editor.word_wrap.is_on() {
+            WordWrap::Off
+        } else {
+            WordWrap::On
+        };
+        cx.set_global(settings);
+        self.apply_word_wrap(cx);
+    }
+
+    /// Wraps every open editor as the settings say.
+    pub(super) fn apply_word_wrap(&self, cx: &mut Context<Self>) {
+        let wrap = settings::settings(cx).editor.word_wrap.is_on();
+        for editor in self.tabs() {
+            editor.update(cx, |view, cx| view.set_soft_wrap(wrap, cx));
+        }
     }
 
     pub(super) fn open_settings(
