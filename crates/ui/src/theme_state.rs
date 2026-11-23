@@ -90,6 +90,15 @@ pub fn update_themes(cx: &mut App, update: impl FnOnce(&mut ThemeRegistry)) -> O
     theme
 }
 
+/// Replaces the font overrides from the user's settings and shows the
+/// active theme with them.
+pub fn set_font_overrides(overrides: crate::theme::FontOverrides, cx: &mut App) {
+    cx.set_global(overrides);
+    if let Some(name) = active_theme_name(cx) {
+        select_theme(&name, cx);
+    }
+}
+
 /// The theme chosen last time, saved in `config_dir`.
 pub fn saved_theme(config_dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(config_dir.join(SETTINGS_FILE)).ok()?;

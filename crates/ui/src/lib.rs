@@ -9,10 +9,10 @@ mod theme;
 mod theme_state;
 
 pub use gpui_kit as gpui;
-pub use theme::{ActiveVireoTheme, apply_theme, color, window_background};
+pub use theme::{ActiveVireoTheme, FontOverrides, apply_theme, color, window_background};
 pub use theme_state::{
-    active_theme_name, install_themes, save_theme, saved_theme, select_theme, theme_names,
-    update_themes,
+    active_theme_name, install_themes, save_theme, saved_theme, select_theme, set_font_overrides,
+    theme_names, update_themes,
 };
 
 use gpui_kit::{App, Application};

@@ -42,6 +42,11 @@ impl ActiveVireoTheme for App {
 
 /// Makes `theme` the active theme and restyles every open window.
 pub fn apply_theme(theme: Arc<Theme>, cx: &mut App) {
+    // User settings for fonts apply on top of whichever theme is chosen.
+    let theme = match cx.try_global::<FontOverrides>() {
+        Some(overrides) if !overrides.is_empty() => Arc::new(overrides.apply((*theme).clone())),
+        _ => theme,
+    };
     let config = Rc::new(component_config(&theme));
     ComponentTheme::update(cx, |component| component.apply_config(&config));
 
@@ -53,6 +58,43 @@ pub fn apply_theme(theme: Arc<Theme>, cx: &mut App) {
     }
     cx.set_global(ActiveThemeGlobal(theme));
     cx.refresh_windows();
+}
+
+/// Font choices from the user's settings, overriding the theme's.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FontOverrides {
+    /// Editor font family.
+    pub editor_family: Option<String>,
+    /// Editor font size in logical pixels.
+    pub editor_size: Option<f32>,
+    /// Editor line height as a multiple of the font size.
+    pub editor_line_height: Option<f32>,
+    /// Interface font size in logical pixels.
+    pub ui_size: Option<f32>,
+}
+
+impl Global for FontOverrides {}
+
+impl FontOverrides {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn apply(&self, mut theme: Theme) -> Theme {
+        if let Some(family) = &self.editor_family {
+            theme.fonts.editor_family.clone_from(family);
+        }
+        if let Some(size) = self.editor_size {
+            theme.fonts.editor_size = size.clamp(6.0, 72.0);
+        }
+        if let Some(height) = self.editor_line_height {
+            theme.fonts.editor_line_height = height.clamp(1.0, 3.0);
+        }
+        if let Some(size) = self.ui_size {
+            theme.fonts.ui_size = size.clamp(8.0, 32.0);
+        }
+        theme
+    }
 }
 
 /// Converts a theme color to a GPUI color.
