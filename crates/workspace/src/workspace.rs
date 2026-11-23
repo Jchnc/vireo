@@ -545,6 +545,12 @@ impl Workspace {
             }
             panel.focus_query(true, window, cx);
         });
+        // A query field that has never been drawn does not take focus, so
+        // it is focused again once the panel is on screen.
+        let panel = self.search_panel.clone();
+        window.on_next_frame(move |window, cx| {
+            panel.update(cx, |panel, cx| panel.focus_query(false, window, cx));
+        });
     }
 
     fn render_search(&self) -> AnyElement {
