@@ -44,10 +44,52 @@ pub(crate) struct QuickItem {
     /// Main text, matched against what is typed. A `Category: ` prefix is
     /// drawn muted.
     pub label: SharedString,
-    /// Secondary text after the label, such as `user@host`.
+    /// Secondary text after the label, such as `user@host`. It stays whole
+    /// and a long label is cut off with an ellipsis instead.
     pub detail: SharedString,
     /// Shortcut drawn as key caps on the right, such as `Ctrl+K Ctrl+O`.
     pub keys: Option<SharedString>,
+    /// Fixed-width cells at the end of the row, in place of the shortcut.
+    /// The same cell of every row lines up, so they suit tabular details.
+    pub columns: Vec<QuickColumn>,
+    /// Shown on hover, for a label that may be cut off.
+    pub tooltip: Option<SharedString>,
+}
+
+/// One cell of the end of a row, see [`QuickItem::columns`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct QuickColumn {
+    pub text: SharedString,
+    /// Width in pixels; longer text is cut off with an ellipsis.
+    pub width: f32,
+    /// Drawn in the monospace font, as an identifier is.
+    pub mono: bool,
+    /// Aligned to the end of the cell, as a date is.
+    pub end: bool,
+}
+
+impl QuickColumn {
+    /// A cell of `width` pixels with `text` at its start.
+    pub(crate) fn new(text: impl Into<SharedString>, width: f32) -> Self {
+        Self {
+            text: text.into(),
+            width,
+            mono: false,
+            end: false,
+        }
+    }
+
+    /// Draws the text in the monospace font.
+    pub(crate) fn mono(mut self) -> Self {
+        self.mono = true;
+        self
+    }
+
+    /// Aligns the text to the end of the cell.
+    pub(crate) fn end(mut self) -> Self {
+        self.end = true;
+        self
+    }
 }
 
 /// What the panel shows and accepts.
@@ -420,33 +462,41 @@ impl QuickInput {
         let text = self.text(cx);
         range
             .filter_map(|index| {
-                let (label, ranges, detail, keys) = match self.rows.get(index)? {
+                let (label, ranges, item) = match self.rows.get(index)? {
                     Row::Free(hint) => (
                         SharedString::from(text.trim().to_owned()),
                         Vec::new(),
-                        hint.clone(),
-                        None,
+                        QuickItem {
+                            detail: hint.clone(),
+                            ..QuickItem::default()
+                        },
                     ),
                     Row::Item(item, ranges) => {
                         let item = &self.options.items[*item];
-                        (
-                            item.label.clone(),
-                            ranges.clone(),
-                            item.detail.clone(),
-                            item.keys.clone(),
-                        )
+                        (item.label.clone(), ranges.clone(), item.clone())
                     }
                 };
+                let QuickItem {
+                    detail,
+                    keys,
+                    columns,
+                    tooltip,
+                    ..
+                } = item;
                 Some(
                     ListRow::new(("quick-row", index))
                         .size(FieldSize::Medium)
                         .w_full()
                         .selected(index == self.selected)
                         .label(label_text(&label, &ranges, cx))
-                        .detail(detail)
+                        .when(!detail.is_empty(), |row| row.detail(detail).keep_detail())
                         .when_some(keys, |row, keys| {
                             row.trailing(vireo_ui::Shortcut::new(&keys).small())
                         })
+                        .when(!columns.is_empty(), |row| {
+                            row.trailing(render_columns(&columns, cx))
+                        })
+                        .when_some(tooltip, |row, tip| row.tooltip(vireo_ui::tooltip(tip)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.confirm_row(Some(index), cx);
                         })),
@@ -454,6 +504,26 @@ impl QuickInput {
             })
             .collect()
     }
+}
+
+/// The cells at the end of a row, each as wide as it asks.
+fn render_columns(columns: &[QuickColumn], cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    h_flex().gap_2p5().children(columns.iter().map(|column| {
+        div()
+            .flex_none()
+            .w(px(column.width))
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .text_size(px(11.5))
+            .text_color(theme.muted_foreground)
+            .when(column.mono, |cell| {
+                cell.font_family(theme.mono_font_family.clone())
+            })
+            .when(column.end, Styled::text_right)
+            .child(column.text.clone())
+    }))
 }
 
 /// The label with a muted `Category: ` prefix and the matched characters
@@ -647,7 +717,7 @@ mod tests {
         QuickItem {
             label: label.to_owned().into(),
             detail: detail.to_owned().into(),
-            keys: None,
+            ..QuickItem::default()
         }
     }
 

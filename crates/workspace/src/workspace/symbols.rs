@@ -144,7 +144,7 @@ impl Workspace {
             .map(|symbol| QuickItem {
                 label: symbol.name.clone().into(),
                 detail: describe(symbol.kind, symbol.container.as_deref()).into(),
-                keys: None,
+                ..QuickItem::default()
             })
             .collect();
         let options = QuickInputOptions {
@@ -330,7 +330,7 @@ impl Workspace {
                 let item = QuickItem {
                     label: symbol.name.into(),
                     detail: describe(symbol.kind, Some(&place)).into(),
-                    keys: None,
+                    ..QuickItem::default()
                 };
                 let found = Found {
                     path,

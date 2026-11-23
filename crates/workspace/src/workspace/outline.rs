@@ -285,7 +285,7 @@ fn entry_item(entry: &DirEntry) -> QuickItem {
         }
         .into(),
         detail: if entry.ignored { "ignored" } else { "" }.into(),
-        keys: None,
+        ..QuickItem::default()
     }
 }
 

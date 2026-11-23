@@ -194,7 +194,7 @@ impl Workspace {
                 QuickItem {
                     label: format!("{name}:{}", range.start.line + 1).into(),
                     detail: self.line_text(path, range.start.line, cx).into(),
-                    keys: None,
+                    ..QuickItem::default()
                 }
             })
             .collect();
@@ -355,7 +355,7 @@ impl Workspace {
                     .map(|kind| kind_label(kind.as_str()))
                     .unwrap_or_default()
                     .into(),
-                keys: None,
+                ..QuickItem::default()
             })
             .collect();
         let options = QuickInputOptions {

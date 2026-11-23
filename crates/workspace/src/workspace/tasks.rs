@@ -370,7 +370,7 @@ impl Workspace {
             .map(|task| QuickItem {
                 label: task.label().into(),
                 detail: task.command_line(kind).into(),
-                keys: None,
+                ..QuickItem::default()
             })
             .collect();
         let options = QuickInputOptions {
@@ -416,7 +416,7 @@ impl Workspace {
                     .map(|task| QuickItem {
                         label: task.label().into(),
                         detail: task.command_line(kind).into(),
-                        keys: None,
+                        ..QuickItem::default()
                     })
                     .collect();
                 let options = QuickInputOptions {
