@@ -182,6 +182,17 @@ pub(crate) mod tests_env {
     }
 
     pub fn apply(cmd: &mut Command) {
+        // `git commit` hands its own author to hooks; a test must not inherit that identity.
+        for var in [
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_AUTHOR_DATE",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+            "GIT_COMMITTER_DATE",
+        ] {
+            cmd.env_remove(var);
+        }
         VARS.with(|v| {
             for (key, value) in v.borrow().iter() {
                 cmd.env(key, value);
