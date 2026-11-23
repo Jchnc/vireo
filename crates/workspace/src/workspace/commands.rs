@@ -76,6 +76,7 @@ fn commands() -> Vec<Command> {
         command!("Rename Symbol", editor::RenameSymbol, literal "F2"),
         command!("Find All References", editor::FindReferences, literal "Shift+F12"),
         command!("Format Document", editor::FormatDocument, literal "Shift+Alt+F"),
+        command!("Quick Fix…", editor::CodeActions, keys "."),
         command!("Find…", editor::Find, keys "f"),
         command!("Replace…", editor::FindReplace, keys "h"),
         command!("Remote: Connect to Host…", ConnectToHost, keys "k r"),

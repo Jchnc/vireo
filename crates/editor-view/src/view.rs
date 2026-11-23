@@ -17,10 +17,10 @@ use vireo_ui::gpui::{
 };
 
 use crate::actions::{
-    AddCursorAbove, AddCursorBelow, Backspace, CollapseSelections, Copy, Cut, Delete, DeleteLines,
-    DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReferences, FindReplace,
-    FormatDocument, GoToDefinition, Home, JumpToBracket, KEY_CONTEXT, MoveDown, MoveLeft,
-    MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
+    AddCursorAbove, AddCursorBelow, Backspace, CodeActions, CollapseSelections, Copy, Cut, Delete,
+    DeleteLines, DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReferences,
+    FindReplace, FormatDocument, GoToDefinition, Home, JumpToBracket, KEY_CONTEXT, MoveDown,
+    MoveLeft, MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
     MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, Redo, RenameSymbol, SelectAll,
     SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
     SelectPageUp, SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft,
@@ -87,6 +87,13 @@ pub enum EditorEvent {
     },
     /// The user asked to format the document.
     FormatRequested,
+    /// Fixes and refactorings for the selection are wanted.
+    CodeActionsRequested {
+        /// Byte offset where the selection starts.
+        start: usize,
+        /// Byte offset where it ends.
+        end: usize,
+    },
     /// The parameters of the call around `offset` are wanted; answer with
     /// [`EditorView::show_signature`].
     SignatureHelpRequested {
@@ -1107,6 +1114,14 @@ fn find_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div>
     }))
     .on_action(cx.listener(|_, _: &FormatDocument, _, cx| {
         cx.emit(EditorEvent::FormatRequested);
+    }))
+    .on_action(cx.listener(|this, _: &CodeActions, _, cx| {
+        let range = this.editor().selections().newest().range();
+        this.dismiss_popups(cx);
+        cx.emit(EditorEvent::CodeActionsRequested {
+            start: range.start,
+            end: range.end,
+        });
     }))
     .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(false, window, cx)))
     .on_action(cx.listener(|this, _: &FindReplace, window, cx| this.open_find(true, window, cx)))

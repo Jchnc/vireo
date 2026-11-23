@@ -82,6 +82,7 @@ vireo_ui::gpui::actions!(
         RenameSymbol,
         FindReferences,
         FormatDocument,
+        CodeActions,
     ]
 );
 
@@ -152,6 +153,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("f2", RenameSymbol, context),
         KeyBinding::new("shift-f12", FindReferences, context),
         KeyBinding::new("shift-alt-f", FormatDocument, context),
+        KeyBinding::new(secondary!("."), CodeActions, context),
         KeyBinding::new(secondary!("f"), Find, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {

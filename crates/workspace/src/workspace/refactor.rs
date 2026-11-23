@@ -275,6 +275,124 @@ impl Workspace {
         .detach();
     }
 
+    pub(super) fn lsp_code_actions(
+        &mut self,
+        editor: &Entity<EditorView>,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lsp_changed(editor, cx);
+        let Some((path, server)) = self.document_server(editor) else {
+            window.push_notification(
+                Notification::warning("No language server offers actions for this file."),
+                cx,
+            );
+            return;
+        };
+        let buffer = editor.read(cx).editor().buffer();
+        let (from, to) = (
+            buffer.offset_to_point(range.start),
+            buffer.offset_to_point(range.end),
+        );
+        // The diagnostics on the selected lines tell the server what to fix.
+        let rows = from.row..=to.row;
+        let diagnostics: Vec<lsp_types::Diagnostic> = self
+            .lsp
+            .raw_diagnostics
+            .get(&path)
+            .map(|all| {
+                all.iter()
+                    .filter(|d| {
+                        let (start, end) = (d.range.start.line as usize, d.range.end.line as usize);
+                        start <= *rows.end() && *rows.start() <= end
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let request = server.code_actions(&path, buffer.rope(), from..to, diagnostics);
+        cx.spawn_in(window, async move |this, cx| {
+            let actions = request.await.unwrap_or_default();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.choose_code_action(actions, server, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn choose_code_action(
+        &mut self,
+        mut actions: Vec<lsp_types::CodeAction>,
+        server: std::sync::Arc<vireo_lsp::LanguageServer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        actions.retain(|action| action.disabled.is_none());
+        if actions.is_empty() {
+            window.push_notification(Notification::info("No code actions available here."), cx);
+            return;
+        }
+        // Preferred fixes first, then quick fixes, then the rest.
+        actions.sort_by_key(|action| {
+            let quick_fix = action
+                .kind
+                .as_ref()
+                .is_some_and(|kind| kind.as_str().starts_with("quickfix"));
+            (!action.is_preferred.unwrap_or(false), !quick_fix)
+        });
+        let items = actions
+            .iter()
+            .map(|action| QuickItem {
+                label: action.title.clone().into(),
+                detail: action
+                    .kind
+                    .as_ref()
+                    .map(|kind| kind_label(kind.as_str()))
+                    .unwrap_or_default()
+                    .into(),
+                keys: None,
+            })
+            .collect();
+        let options = QuickInputOptions {
+            placeholder: "Choose an action".into(),
+            items,
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |_, _, item, _, window, cx| {
+            let Some(action) = item.and_then(|index| actions.get(index)).cloned() else {
+                return;
+            };
+            let encoding = server.position_encoding();
+            let resolve = (action.edit.is_none() && action.data.is_some())
+                .then(|| server.resolve_code_action(action.clone()));
+            let server = std::sync::Arc::clone(&server);
+            cx.spawn_in(window, async move |this, cx| {
+                let action = match resolve {
+                    Some(request) => request.await.unwrap_or(action),
+                    None => action,
+                };
+                let command = action.command.clone();
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if let Some(edit) = action.edit
+                        && let Err(err) = this.apply_workspace_edit(
+                            vireo_lsp::file_edits(edit),
+                            encoding,
+                            window,
+                            cx,
+                        )
+                    {
+                        window.push_notification(Notification::error(err), cx);
+                    }
+                });
+                if let Some(command) = command {
+                    let _ = server.execute_command(command).await;
+                }
+            })
+            .detach();
+        });
+    }
+
     pub(super) fn lsp_signature_help(
         &mut self,
         editor: &Entity<EditorView>,
@@ -299,6 +417,16 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+/// A short name for a code action kind, shown beside its title.
+fn kind_label(kind: &str) -> &'static str {
+    match kind.split('.').next().unwrap_or_default() {
+        "quickfix" => "quick fix",
+        "refactor" => "refactor",
+        "source" => "source",
+        _ => "",
     }
 }
 

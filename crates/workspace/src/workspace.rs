@@ -221,6 +221,9 @@ impl Workspace {
                     this.lsp_references(editor, offset, window, cx);
                 }
                 EditorEvent::FormatRequested => this.lsp_format(editor, window, cx, None),
+                EditorEvent::CodeActionsRequested { start, end } => {
+                    this.lsp_code_actions(editor, start..end, window, cx);
+                }
                 EditorEvent::SignatureHelpRequested { offset } => {
                     this.lsp_signature_help(editor, offset, window, cx);
                 }

@@ -65,6 +65,8 @@ pub(super) struct Lsp {
     documents: HashMap<EntityId, Document>,
     /// Problems reported per file, for the panel and the counts.
     problems: HashMap<PathBuf, Vec<crate::problems_panel::Problem>>,
+    /// The diagnostics as the server sent them, for code action requests.
+    pub(super) raw_diagnostics: HashMap<PathBuf, Vec<lsp_types::Diagnostic>>,
     events: Option<Task<()>>,
     sender: Option<mpsc::UnboundedSender<(String, ServerEvent)>>,
     extensions_applied: bool,
@@ -449,6 +451,15 @@ impl Workspace {
                             word_start..offset,
                         ),
                     };
+                    // Snippets insert their default text with the first
+                    // placeholder selected.
+                    let (insert_text, select) =
+                        if item.insert_text_format == Some(lsp_types::InsertTextFormat::SNIPPET) {
+                            let (text, select) = vireo_lsp::expand_snippet(&insert_text);
+                            (text, select)
+                        } else {
+                            (insert_text, None)
+                        };
                     let detail = item
                         .label_details
                         .as_ref()
@@ -464,6 +475,7 @@ impl Workspace {
                             kind: completion_kind(item.kind),
                             insert_text,
                             replace,
+                            select,
                         },
                     )
                 })
@@ -592,6 +604,9 @@ impl Workspace {
                     })
                     .collect();
                 self.lsp.problems.insert(path.clone(), problems);
+                self.lsp
+                    .raw_diagnostics
+                    .insert(path.clone(), diagnostics.clone());
                 let all = self
                     .lsp
                     .problems
