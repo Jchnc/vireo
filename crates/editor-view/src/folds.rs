@@ -62,6 +62,13 @@ pub(crate) fn map_lines(start: usize, end: usize, change: &TextChange) -> Option
     (end > start).then_some((start, end))
 }
 
+/// Whether `change` adds, removes or replaces line breaks. An edit inside
+/// one line leaves every line number where it was.
+fn moves_lines(change: &TextChange) -> bool {
+    let first = change.start_point.row;
+    first != change.old_end_point.row || first != change.new_end_point.row
+}
+
 /// Maps `lines`, which are sorted by start, through `changes`; those that
 /// do not survive are dropped.
 fn map_all<T>(
@@ -70,7 +77,9 @@ fn map_all<T>(
     lines: impl Fn(&T) -> (usize, usize),
     with: impl Fn(&mut T, usize, usize),
 ) {
-    for change in changes {
+    // Typing at a thousand cursors would otherwise walk every item a
+    // thousand times to change nothing.
+    for change in changes.iter().filter(|change| moves_lines(change)) {
         items.retain_mut(|item| {
             let (start, end) = lines(item);
             map_lines(start, end, change).is_some_and(|(start, end)| {
@@ -164,6 +173,10 @@ impl Folds {
             return;
         }
         if let Some(changes) = buffer.changes_since(self.version) {
+            if !changes.iter().any(moves_lines) {
+                self.version = version;
+                return;
+            }
             map_ranges(&mut self.ranges, &changes);
             map_all(
                 &mut self.folded,
@@ -638,6 +651,38 @@ mod tests {
         assert_eq!(map_lines(0, 4, &change), Some((0, 5)));
         // Nothing left to hide.
         assert_eq!(map_lines(2, 2, &change), None);
+    }
+
+    #[test]
+    fn edits_inside_a_line_leave_the_folds_alone() {
+        let mut buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(2, 9), (4, 6)]);
+        folds.fold_lines(&[5]);
+        // A character at the start of three lines, then a line break in
+        // front of line 7, which the earlier edits do not disturb.
+        let starts = [at(&buffer, 1), at(&buffer, 5), at(&buffer, 8)];
+        buffer
+            .edit(starts.map(|offset| Edit {
+                range: offset..offset,
+                text: "x".to_owned(),
+            }))
+            .expect("valid edit");
+        folds.sync(&buffer);
+        assert_eq!(hidden(&folds), [5, 6]);
+        assert_eq!(folds.range_at(2).map(|range| range.end), Some(9));
+
+        let offset = at(&buffer, 7);
+        edit(
+            &mut buffer,
+            offset,
+            offset,
+            "
+",
+        );
+        folds.sync(&buffer);
+        assert_eq!(hidden(&folds), [5, 6]);
+        assert_eq!(folds.range_at(2).map(|range| range.end), Some(10));
+        assert_eq!(folds.range_at(4).map(|range| range.end), Some(6));
     }
 
     #[test]
