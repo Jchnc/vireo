@@ -15,6 +15,7 @@ vireo-editor-view = { path = "crates/editor-view" }
 vireo-fs = { path = "crates/fs" }
 vireo-language = { path = "crates/language" }
 vireo-lsp = { path = "crates/lsp" }
+vireo-markdown = { path = "crates/markdown" }
 vireo-platform = { path = "crates/platform" }
 vireo-project = { path = "crates/project" }
 vireo-remote = { path = "crates/remote" }
@@ -46,6 +47,7 @@ grep-matcher = "0.1.9"
 grep-regex = "0.1.14"
 grep-searcher = "0.1.17"
 lsp-types = "0.97.0"
+comrak = { version = "1.1.0", default-features = false }
 keyring = "4.2.0"
 russh = { version = "0.65.4", default-features = false, features = ["flate2", "ring", "rsa"] }
 russh-sftp = "4.0.0"
