@@ -122,7 +122,7 @@ impl Workspace {
                 Tab::Problems => BottomPane::Problems,
                 Tab::Terminal => BottomPane::Terminal,
             }),
-            bottom_height: self.terminal_height.as_f32(),
+            bottom_height: self.panel.height,
             preview_share: self.preview_share,
             settings: if self.settings_active() {
                 SettingsTab::Showing
@@ -161,7 +161,7 @@ impl Workspace {
             SidebarPane::SourceControl => SidebarView::SourceControl,
         };
         self.preview_share = layout.preview_share;
-        self.terminal_height = px(layout.bottom_height);
+        self.panel.height = layout.bottom_height;
         // Only the panel comes back: the shell in it starts afresh.
         match layout.bottom {
             Some(BottomPane::Terminal) => {

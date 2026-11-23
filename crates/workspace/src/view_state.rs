@@ -246,8 +246,15 @@ impl Files {
 /// The widths the sidebar can have, in pixels.
 pub(crate) const SIDEBAR_WIDTH: RangeInclusive<f32> = 170.0..=640.0;
 
-/// The heights the bottom panel can have, in pixels.
-pub(crate) const BOTTOM_HEIGHT: RangeInclusive<f32> = 100.0..=900.0;
+/// The width the sidebar starts with and returns to when reset.
+pub(crate) const SIDEBAR_WIDTH_DEFAULT: f32 = 260.0;
+
+/// The heights the bottom panel can have, in pixels. The upper bound only
+/// guards against a damaged file: the window limits the panel sooner.
+pub(crate) const BOTTOM_HEIGHT: RangeInclusive<f32> = 100.0..=4096.0;
+
+/// The height the bottom panel starts with and returns to when reset.
+pub(crate) const BOTTOM_HEIGHT_DEFAULT: f32 = 260.0;
 
 /// The share of the editor area the Markdown preview can take.
 pub(crate) const PREVIEW_SHARE: RangeInclusive<f32> = 0.2..=0.8;
@@ -298,10 +305,10 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             sidebar_visible: false,
-            sidebar_width: 260.0,
+            sidebar_width: SIDEBAR_WIDTH_DEFAULT,
             sidebar_pane: SidebarPane::default(),
             bottom: None,
-            bottom_height: 260.0,
+            bottom_height: BOTTOM_HEIGHT_DEFAULT,
             preview_share: 0.5,
             settings: SettingsTab::default(),
         }

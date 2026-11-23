@@ -1,0 +1,211 @@
+//! The size of the bottom panel: dragging its edge, the default size and
+//! what is left for the editor.
+
+use vireo_ui::gpui::{
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Styled as _, Window, div, px,
+};
+use vireo_ui::{Edge, Press, ResizeHandle};
+
+use super::{TITLE_BAR_HEIGHT, Workspace};
+use crate::status_bar;
+use crate::view_state::{BOTTOM_HEIGHT, BOTTOM_HEIGHT_DEFAULT};
+
+/// The height the editor area keeps while the panel is dragged taller.
+const MIN_EDITOR_HEIGHT: f32 = 120.0;
+
+/// How tall the bottom panel is and whether its edge is being dragged.
+pub(super) struct Panel {
+    /// The height the user chose, kept when the window is too short for it.
+    pub(super) height: f32,
+    pub(super) resizing: bool,
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        Self {
+            height: BOTTOM_HEIGHT_DEFAULT,
+            resizing: false,
+        }
+    }
+}
+
+impl Panel {
+    /// The tallest the panel gets in a body of `body` pixels, between the
+    /// bars; the editor area keeps [`MIN_EDITOR_HEIGHT`].
+    fn max_height(body: f32) -> f32 {
+        (body - MIN_EDITOR_HEIGHT).max(*BOTTOM_HEIGHT.start())
+    }
+
+    /// The height to draw: the chosen one, within what the window allows.
+    pub(super) fn shown(&self, body: f32) -> f32 {
+        self.height
+            .clamp(*BOTTOM_HEIGHT.start(), Self::max_height(body))
+    }
+
+    /// Follows the pointer at `pointer_y` while the panel's top edge is
+    /// dragged. `bottom` is where the panel ends and `body` the height
+    /// between the bars, both in window coordinates.
+    pub(super) fn drag_to(&mut self, pointer_y: f32, bottom: f32, body: f32) {
+        self.height = (bottom - pointer_y).clamp(*BOTTOM_HEIGHT.start(), Self::max_height(body));
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.height = BOTTOM_HEIGHT_DEFAULT;
+    }
+}
+
+/// The height between the title bar and the status bar in a window of
+/// `window_height`, and where that body ends.
+pub(super) fn body_of(window_height: f32) -> (f32, f32) {
+    let bottom = window_height - status_bar::HEIGHT;
+    (bottom - TITLE_BAR_HEIGHT, bottom)
+}
+
+impl Workspace {
+    /// Registers the commands and pointer listeners of the sidebar and the
+    /// bottom panel on the workspace's root element.
+    pub(super) fn layout_actions(root: Div, cx: &mut Context<Self>) -> Div {
+        root.on_action(cx.listener(Self::new_terminal))
+            .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::toggle_problems))
+            .on_action(cx.listener(Self::close_bottom_panel))
+            .on_mouse_move(cx.listener(Self::resize_sidebar))
+            .on_mouse_move(cx.listener(Self::resize_panel))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_resize))
+    }
+
+    /// The bottom panel around `view`, with the handle on its top edge.
+    /// `body` is the height between the bars.
+    pub(super) fn render_panel(
+        &self,
+        view: AnyElement,
+        body: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .relative()
+            .flex_none()
+            .h(px(self.panel.shown(body)))
+            .child(view)
+            .child(
+                ResizeHandle::new("panel-resize", Edge::Top)
+                    .active(self.panel.resizing)
+                    .on_press(
+                        cx.listener(|this, press: &Press, _, cx| this.press_panel_edge(*press, cx)),
+                    ),
+            )
+    }
+
+    /// The edge being dragged, if any.
+    pub(super) fn dragged_edge(&self) -> Option<Edge> {
+        if self.sidebar.resizing {
+            Some(Edge::Right)
+        } else if self.panel.resizing {
+            Some(Edge::Top)
+        } else {
+            None
+        }
+    }
+
+    /// Ends a drag when the button goes up.
+    pub(super) fn end_resize(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dragged_edge().is_some() {
+            self.sidebar.resizing = false;
+            self.panel.resizing = false;
+            cx.notify();
+        }
+    }
+
+    /// Reacts to a press on the panel's top edge: a drag starts, a double
+    /// click restores the default height.
+    pub(super) fn press_panel_edge(&mut self, press: Press, cx: &mut Context<Self>) {
+        match press {
+            Press::Drag => self.panel.resizing = true,
+            Press::Reset => self.panel.reset(),
+        }
+        cx.notify();
+    }
+
+    /// Follows the pointer while the panel's edge is dragged. Registered on
+    /// the workspace root so the drag keeps working past the handle.
+    pub(super) fn resize_panel(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.panel.resizing {
+            return;
+        }
+        if event.dragging() {
+            let (body, bottom) = body_of(window.viewport_size().height.as_f32());
+            self.panel.drag_to(event.position.y.as_f32(), bottom, body);
+        } else {
+            self.panel.resizing = false;
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An 800 px window: 34 px of title bar, 24 px of status bar.
+    fn window_body() -> (f32, f32) {
+        body_of(800.0)
+    }
+
+    #[test]
+    fn body_sits_between_the_bars() {
+        let (body, bottom) = window_body();
+        assert!((bottom - 776.0).abs() < f32::EPSILON);
+        assert!((body - 742.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn dragging_up_makes_the_panel_taller() {
+        let (body, bottom) = window_body();
+        let mut panel = Panel::default();
+        panel.drag_to(bottom - 300.0, bottom, body);
+        assert!((panel.height - 300.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn dragging_keeps_the_panel_within_its_limits() {
+        let (body, bottom) = window_body();
+        let mut panel = Panel::default();
+        panel.drag_to(bottom + 50.0, bottom, body);
+        assert!((panel.height - 100.0).abs() < f32::EPSILON);
+        panel.drag_to(0.0, bottom, body);
+        assert!((panel.height - (body - MIN_EDITOR_HEIGHT)).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_short_window_shrinks_the_panel_without_forgetting_its_height() {
+        let panel = Panel {
+            height: 500.0,
+            ..Panel::default()
+        };
+        assert!((panel.shown(400.0) - 280.0).abs() < f32::EPSILON);
+        assert!((panel.shown(742.0) - 500.0).abs() < f32::EPSILON);
+        assert!((panel.height - 500.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_tiny_window_still_shows_the_least_height() {
+        let panel = Panel::default();
+        assert!((panel.shown(50.0) - 100.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn reset_restores_the_default_height() {
+        let mut panel = Panel {
+            height: 640.0,
+            ..Panel::default()
+        };
+        panel.reset();
+        assert!((panel.height - BOTTOM_HEIGHT_DEFAULT).abs() < f32::EPSILON);
+    }
+}
