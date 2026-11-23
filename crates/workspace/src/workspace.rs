@@ -1180,6 +1180,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::connect_to_host))
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::open_changes))
+            .on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::select_language))

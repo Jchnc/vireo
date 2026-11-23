@@ -1,27 +1,37 @@
-//! Turning completion snippets into plain text plus where the cursor goes.
+//! Turning completion snippets into plain text plus their tab stops.
 //!
 //! Snippets (`for ${1:item} in ${2:items} {\n\t$0\n}`) are expanded to their
-//! default text; the first tab stop is selected after insertion. Moving
-//! between later tab stops is not supported yet, so the rest stay as text.
+//! default text; the editor then selects each tab stop in turn as Tab is
+//! pressed.
 
 use std::ops::Range;
 
-/// Expands `snippet` to plain text. The range is what to select (or where
-/// to put the cursor, when empty) afterwards: the first tab stop, else the
-/// final `$0`, else nothing.
-pub fn expand_snippet(snippet: &str) -> (String, Option<Range<usize>>) {
+/// Expands `snippet` to plain text and its tab stops, as byte ranges of
+/// the text in the order Tab visits them: `$1`, `$2` and so on, then the
+/// final `$0`, or the end of the text when there is none. A stop numbered
+/// more than once is visited where it first appears. Empty when the
+/// snippet has no stops.
+pub fn expand_snippet(snippet: &str) -> (String, Vec<Range<usize>>) {
     let mut out = String::with_capacity(snippet.len());
     let mut stops: Vec<(u32, Range<usize>)> = Vec::new();
     let chars: Vec<char> = snippet.chars().collect();
     let mut i = 0;
     parse(&chars, &mut i, &mut out, &mut stops, false);
-    let first = stops
-        .iter()
-        .filter(|(number, _)| *number > 0)
-        .min_by_key(|(number, range)| (*number, range.start))
-        .or_else(|| stops.iter().find(|(number, _)| *number == 0))
-        .map(|(_, range)| range.clone());
-    (out, first)
+    let mut numbered: Vec<&(u32, Range<usize>)> =
+        stops.iter().filter(|(number, _)| *number > 0).collect();
+    // Stable, so a repeated number keeps its first place.
+    numbered.sort_by_key(|(number, range)| (*number, range.start));
+    numbered.dedup_by_key(|(number, _)| *number);
+    let mut order: Vec<Range<usize>> = numbered
+        .into_iter()
+        .map(|(_, range)| range.clone())
+        .collect();
+    match stops.iter().find(|(number, _)| *number == 0) {
+        Some((_, last)) => order.push(last.clone()),
+        None if !order.is_empty() => order.push(out.len()..out.len()),
+        None => {}
+    }
+    (out, order)
 }
 
 /// Parses until the end, or until an unescaped `}` when `nested`.
@@ -144,8 +154,8 @@ mod tests {
     use super::*;
 
     fn expand(snippet: &str) -> (String, Option<String>) {
-        let (text, range) = expand_snippet(snippet);
-        let selected = range.map(|range| text[range].to_owned());
+        let (text, stops) = expand_snippet(snippet);
+        let selected = stops.first().map(|range| text[range.clone()].to_owned());
         (text, selected)
     }
 
@@ -157,13 +167,26 @@ mod tests {
     }
 
     #[test]
-    fn cursor_goes_to_the_first_stop_or_the_end_stop() {
-        let (text, range) = expand_snippet("foo($1)$0");
+    fn stops_come_in_tab_order_and_end_at_zero() {
+        let (text, stops) = expand_snippet("for ${1:item} in ${2:items} {\n\t$0\n}");
+        let visited: Vec<&str> = stops.iter().map(|range| &text[range.clone()]).collect();
+        assert_eq!(visited, ["item", "items", ""]);
+        assert_eq!(stops[2], 21..21);
+
+        let (text, stops) = expand_snippet("foo($2, $1)$0");
+        assert_eq!(text, "foo(, )");
+        assert_eq!(stops, vec![6..6, 4..4, 7..7]);
+    }
+
+    #[test]
+    fn without_a_final_stop_the_end_is_last() {
+        let (text, stops) = expand_snippet("foo($1)");
         assert_eq!(text, "foo()");
-        assert_eq!(range, Some(4..4));
-        let (text, range) = expand_snippet("bar()$0");
-        assert_eq!((text.as_str(), range), ("bar()", Some(5..5)));
-        assert_eq!(expand_snippet("plain"), ("plain".to_owned(), None));
+        assert_eq!(stops, vec![4..4, 5..5]);
+        assert_eq!(expand_snippet("bar()$0").1, vec![5..5]);
+        assert_eq!(expand_snippet("plain"), ("plain".to_owned(), Vec::new()));
+        // A repeated stop is visited once.
+        assert_eq!(expand_snippet("$1 $1").1, vec![0..0, 1..1]);
     }
 
     #[test]

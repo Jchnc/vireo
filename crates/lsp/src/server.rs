@@ -95,6 +95,9 @@ pub enum ServerEvent {
     Exited {
         /// Exit code, when the process was ours and reported one.
         status: Option<i32>,
+        /// The last lines the process wrote to its error output, which
+        /// usually say why it stopped.
+        stderr: Option<String>,
     },
 }
 
@@ -274,13 +277,13 @@ impl LanguageServer {
             kill_child(&mut child);
             return Err(LspError::Spawn("missing standard streams".to_owned()));
         };
-        drain_stderr(&config.name, stderr);
+        let tail = drain_stderr(&config.name, stderr);
         let child = Arc::new(Mutex::new(child));
         Self::connect(
             &config.name,
             stdout,
             stdin,
-            Some(Arc::clone(&child)),
+            Some((Arc::clone(&child), tail)),
             &root_uri,
             root,
             on_event,
@@ -292,7 +295,7 @@ impl LanguageServer {
         name: &str,
         reader: R,
         writer: W,
-        child: Option<Arc<Mutex<Child>>>,
+        process: Option<(Arc<Mutex<Child>>, Arc<StderrTail>)>,
         root_uri: &Uri,
         root: &Path,
         on_event: impl Fn(ServerEvent) + Send + 'static,
@@ -301,9 +304,11 @@ impl LanguageServer {
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
+        let (child, stderr) = process.unzip();
         let handler = EventHandler {
             on_event: Box::new(on_event),
             child: child.clone(),
+            stderr,
         };
         let transport = Transport::spawn(name, reader, writer, Box::new(handler))?;
         let core = Arc::new(Core {
@@ -983,6 +988,7 @@ fn inserted_range(change: &TextChange, later: &[TextChange]) -> Option<Range<usi
 struct EventHandler {
     on_event: Box<dyn Fn(ServerEvent) + Send>,
     child: Option<Arc<Mutex<Child>>>,
+    stderr: Option<Arc<StderrTail>>,
 }
 
 impl Handler for EventHandler {
@@ -1022,7 +1028,8 @@ impl Handler for EventHandler {
             .child
             .as_ref()
             .and_then(|child| wait_for_exit(child, SHUTDOWN_GRACE));
-        (self.on_event)(ServerEvent::Exited { status });
+        let stderr = self.stderr.as_ref().and_then(|tail| tail.text());
+        (self.on_event)(ServerEvent::Exited { status, stderr });
     }
 }
 
@@ -1093,8 +1100,46 @@ fn kill_child(child: &mut Child) {
     let _ = child.kill();
 }
 
+/// The last lines a server wrote to its error output.
+pub(crate) struct StderrTail {
+    lines: Mutex<std::collections::VecDeque<String>>,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl StderrTail {
+    const LINES: usize = 6;
+
+    fn push(&self, line: &str) {
+        let line = line.trim();
+        if line.is_empty() {
+            return;
+        }
+        let mut lines = lock(&self.lines);
+        if lines.len() == Self::LINES {
+            lines.pop_front();
+        }
+        lines.push_back(line.to_owned());
+    }
+
+    /// The lines, once the stream has ended or after a short wait: a server
+    /// that fails at once writes its reason just before it exits.
+    fn text(&self) -> Option<String> {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while !self.done.load(std::sync::atomic::Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let lines = lock(&self.lines);
+        (!lines.is_empty()).then(|| lines.iter().cloned().collect::<Vec<_>>().join("\n"))
+    }
+}
+
 // A server that logs to stderr would block once the pipe fills if nobody read it.
-fn drain_stderr(name: &str, stderr: ChildStderr) {
+fn drain_stderr(name: &str, stderr: ChildStderr) -> Arc<StderrTail> {
+    let tail = Arc::new(StderrTail {
+        lines: Mutex::new(std::collections::VecDeque::new()),
+        done: std::sync::atomic::AtomicBool::new(false),
+    });
+    let reader_tail = Arc::clone(&tail);
     let name = name.to_owned();
     let spawned = std::thread::Builder::new()
         .name(format!("lsp-{name}-stderr"))
@@ -1108,13 +1153,19 @@ fn drain_stderr(name: &str, stderr: ChildStderr) {
                     Ok(_) => {
                         let text = String::from_utf8_lossy(&line);
                         tracing::debug!(server = %name, "{}", text.trim_end());
+                        reader_tail.push(&text);
                     }
                 }
             }
+            reader_tail
+                .done
+                .store(true, std::sync::atomic::Ordering::Release);
         });
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not start stderr reader");
+        tail.done.store(true, std::sync::atomic::Ordering::Release);
     }
+    tail
 }
 
 #[cfg(test)]

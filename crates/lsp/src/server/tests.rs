@@ -969,7 +969,7 @@ fn losing_the_server_fails_pending_requests_and_reports_exit() {
         .events
         .recv_timeout(Duration::from_secs(10))
         .expect("event");
-    assert!(matches!(event, ServerEvent::Exited { status: None }));
+    assert!(matches!(event, ServerEvent::Exited { status: None, .. }));
     let later = block_on(harness.server.definition(&path, &Rope::new(), point(0, 0)));
     assert_eq!(later, Err(LspError::ServerExited));
 }
@@ -1052,7 +1052,13 @@ fn a_process_that_exits_is_reported_with_its_status() {
         .recv_timeout(Duration::from_secs(10))
         .expect("exit event");
     assert!(
-        matches!(event, ServerEvent::Exited { status: Some(3) }),
+        matches!(
+            event,
+            ServerEvent::Exited {
+                status: Some(3),
+                ..
+            }
+        ),
         "{event:?}"
     );
 }

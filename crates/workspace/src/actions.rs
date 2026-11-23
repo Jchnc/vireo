@@ -37,7 +37,8 @@ actions!(
         ToggleProblems,
         CloseBottomPanel,
         ShowSourceControl,
-        OpenChanges
+        OpenChanges,
+        NewTerminal
     ]
 );
 
@@ -94,6 +95,10 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-g", GoToLine, context),
         KeyBinding::new(secondary!(","), OpenSettings, context),
         KeyBinding::new("ctrl-`", ToggleTerminal, context),
+        KeyBinding::new("ctrl-shift-`", NewTerminal, context),
+        // Shift turns the backtick into a tilde on most layouts.
+        KeyBinding::new("ctrl-~", NewTerminal, context),
+        KeyBinding::new("ctrl-shift-~", NewTerminal, context),
         KeyBinding::new(secondary!("shift-m"), ToggleProblems, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {

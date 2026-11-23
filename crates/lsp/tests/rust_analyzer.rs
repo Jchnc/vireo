@@ -50,7 +50,9 @@ fn diagnostics_hover_completion_and_definition() {
             {
                 break diagnostics;
             }
-            ServerEvent::Exited { status } => panic!("server exited: {status:?}"),
+            ServerEvent::Exited { status, stderr } => {
+                panic!("server exited: {status:?} {stderr:?}")
+            }
             _ => {}
         }
     };
