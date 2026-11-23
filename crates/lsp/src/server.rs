@@ -91,6 +91,14 @@ pub enum ServerEvent {
         /// Text of the message.
         message: String,
     },
+    /// The server asks for edits to be made (`workspace/applyEdit`), as
+    /// part of running one of its commands. It is told they were applied.
+    ApplyEdit {
+        /// What the edit does, to show the user.
+        label: Option<String>,
+        /// The edits.
+        edit: WorkspaceEdit,
+    },
     /// The server stopped; every pending request has failed.
     Exited {
         /// Exit code, when the process was ours and reported one.
@@ -777,6 +785,7 @@ fn client_capabilities() -> Value {
         },
         "window": {"workDoneProgress": true},
         "workspace": {
+            "applyEdit": true,
             "configuration": true,
             "workspaceFolders": true,
             "workspaceEdit": {"documentChanges": true},
@@ -1021,6 +1030,20 @@ impl Handler for EventHandler {
         if let Some(event) = event {
             (self.on_event)(event);
         }
+    }
+
+    fn request(&mut self, method: &str, params: &Value) -> Option<Value> {
+        if method != "workspace/applyEdit" {
+            return None;
+        }
+        let params = parse::<lsp_types::ApplyWorkspaceEditParams>(method, params.clone())?;
+        (self.on_event)(ServerEvent::ApplyEdit {
+            label: params.label,
+            edit: params.edit,
+        });
+        // The edit is made on the UI thread after this answer; servers only
+        // use the answer to report a failure, which the editor shows itself.
+        Some(json!({"applied": true}))
     }
 
     fn closed(self: Box<Self>) {

@@ -23,6 +23,11 @@ pub(crate) type Callback = Box<dyn FnOnce(Result<Value, LspError>) + Send>;
 /// calls arrive in the order the server wrote them and must not block.
 pub(crate) trait Handler: Send + 'static {
     fn notification(&mut self, method: &str, params: Value);
+    /// The answer to a request from the server, when the handler takes
+    /// it; others get a default answer.
+    fn request(&mut self, _method: &str, _params: &Value) -> Option<Value> {
+        None
+    }
     /// The stream ended; pending requests have been failed already.
     fn closed(self: Box<Self>);
 }
@@ -181,7 +186,7 @@ impl Transport {
             .map(str::to_owned);
         let params = message.get_mut("params").map_or(Value::Null, Value::take);
         match (method, id) {
-            (Some(method), Some(id)) => self.answer_request(&method, &params, &id),
+            (Some(method), Some(id)) => self.answer_request(&method, &params, &id, handler),
             (Some(method), None) => handler.notification(&method, params),
             (None, Some(id)) => self.resolve(&id, &mut message),
             (None, None) => tracing::warn!("lsp message without method or id"),
@@ -210,8 +215,11 @@ impl Transport {
         callback(result);
     }
 
-    fn answer_request(&self, method: &str, params: &Value, id: &Value) {
-        let reply = match client_reply(method, params) {
+    fn answer_request(&self, method: &str, params: &Value, id: &Value, handler: &mut dyn Handler) {
+        let answer = handler
+            .request(method, params)
+            .or_else(|| client_reply(method, params));
+        let reply = match answer {
             Some(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             None => json!({
                 "jsonrpc": "2.0",
@@ -226,7 +234,7 @@ impl Transport {
     }
 }
 
-// Requests a server may send; none of them needs the editor to take part yet.
+// Default answers to requests a server may send, for those the handler leaves.
 fn client_reply(method: &str, params: &Value) -> Option<Value> {
     match method {
         "workspace/configuration" => {

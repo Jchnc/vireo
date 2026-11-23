@@ -654,6 +654,35 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Makes the edits a server asked for while running one of its
+    /// commands.
+    fn server_edit(
+        &mut self,
+        language: &str,
+        label: Option<String>,
+        edit: lsp_types::WorkspaceEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(encoding) = self
+            .lsp
+            .servers
+            .get(language)
+            .map(|server| server.handle.position_encoding())
+        else {
+            return;
+        };
+        if let Err(err) =
+            self.apply_workspace_edit(vireo_lsp::file_edits(edit), encoding, window, cx)
+        {
+            let title = label.map_or_else(
+                || "The language server's edit failed".to_owned(),
+                |label| format!("{label} failed"),
+            );
+            window.push_notification(Notification::error(err).title(title), cx);
+        }
+    }
+
     fn server_event(
         &mut self,
         language: &str,
@@ -737,6 +766,9 @@ impl Workspace {
                             Some(progress_text(title, message.as_deref(), percentage));
                     }
                 }
+            }
+            ServerEvent::ApplyEdit { label, edit } => {
+                self.server_edit(language, label, edit, window, cx);
             }
             ServerEvent::Exited { status, stderr } => {
                 self.server_exited(language, status, stderr.as_deref(), window, cx);
