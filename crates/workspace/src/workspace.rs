@@ -412,12 +412,13 @@ impl Workspace {
             let loaded = reading.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // Opened twice while the first read was in flight.
-                if let Some(index) = this
+                if let Some(editor) = this
                     .items
                     .iter()
-                    .position(|item| item.editor.read(cx).path() == Some(path.as_path()))
+                    .find(|item| item.editor.read(cx).path() == Some(path.as_path()))
+                    .map(|item| item.editor.clone())
                 {
-                    this.activate(index, window, cx);
+                    this.activate_editor(&editor, window, cx);
                     return;
                 }
                 match loaded {
