@@ -9746,6 +9746,7 @@ dependencies = [
  "unicode-width",
  "vireo-editor-core",
  "vireo-language",
+ "vireo-markdown",
  "vireo-ui",
 ]
 

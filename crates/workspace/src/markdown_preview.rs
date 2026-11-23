@@ -5,8 +5,6 @@
 //! and its links open: web pages in the browser, files in a tab, and
 //! headings of the same document in place.
 
-mod text;
-
 use std::cell::Cell;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -28,9 +26,7 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, Subscription, Task, TextRun,
     UnderlineStyle, Window, actions, div, font, img, point, px, relative,
 };
-use vireo_ui::{ActiveVireoTheme as _, color};
-
-use self::text::{OnLink, PreviewText};
+use vireo_ui::{ActiveVireoTheme as _, OnLink, SelectableText, color};
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -321,7 +317,7 @@ fn slug(text: &str) -> String {
 }
 
 /// `%20` and other escapes in a link target turned back into characters.
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -537,7 +533,7 @@ fn plain_text(text: &str, ctx: &Ctx, id: &str, family: SharedString, fill: Hsla)
         underline: None,
         strikethrough: None,
     };
-    PreviewText::new(
+    SelectableText::new(
         SharedString::from(id.to_owned()),
         ctx.next_order(),
         SharedString::from(text.to_owned()),
@@ -599,7 +595,7 @@ fn render_code(language: Option<&str>, code: &str, ctx: &Ctx, id: &str, cx: &App
         .border_color(ctx.theme.border)
         .text_size(px(12.5))
         .line_height(px(19.0))
-        .child(div().whitespace_nowrap().child(PreviewText::new(
+        .child(div().whitespace_nowrap().child(SelectableText::new(
             SharedString::from(format!("{id}-text")),
             ctx.next_order(),
             SharedString::from(code.to_owned()),
@@ -874,7 +870,7 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
     if content.text.is_empty() {
         return div().into_any_element();
     }
-    PreviewText::new(
+    SelectableText::new(
         SharedString::from(id.to_owned()),
         ctx.next_order(),
         SharedString::from(content.text.clone()),
