@@ -1,0 +1,215 @@
+//! The problems tasks reported, kept by task: a task's new run replaces
+//! what its last one found and leaves the others alone.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use super::matcher::Finding;
+
+/// A problem with the file it names resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reported {
+    pub path: PathBuf,
+    pub finding: Finding,
+}
+
+#[derive(Default)]
+pub(crate) struct Store {
+    by_task: BTreeMap<String, Vec<Reported>>,
+}
+
+impl Store {
+    /// Forgets what `task` reported; whether there was anything.
+    pub fn clear(&mut self, task: &str) -> bool {
+        self.by_task
+            .remove(task)
+            .is_some_and(|found| !found.is_empty())
+    }
+
+    /// Takes the problems `task` found, printed relative to `cwd` when not
+    /// absolute. A problem already kept for the task, the same message at the
+    /// same place, is kept once. Whether anything was added.
+    pub fn add(
+        &mut self,
+        task: &str,
+        cwd: &Path,
+        findings: impl IntoIterator<Item = Finding>,
+    ) -> bool {
+        let mut added = false;
+        for finding in findings {
+            let path = resolve(cwd, &finding.path);
+            let kept = self.by_task.entry(task.to_owned()).or_default();
+            let known = kept.iter().any(|known| {
+                known.path == path
+                    && known.finding.line == finding.line
+                    && known.finding.column == finding.column
+                    && known.finding.severity == finding.severity
+                    && known.finding.message == finding.message
+            });
+            if !known {
+                kept.push(Reported { path, finding });
+                added = true;
+            }
+        }
+        added
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_task.values().all(Vec::is_empty)
+    }
+
+    /// Every problem, with the task that reported it.
+    pub fn all(&self) -> impl Iterator<Item = (&str, &Reported)> {
+        self.by_task
+            .iter()
+            .flat_map(|(task, found)| found.iter().map(move |reported| (task.as_str(), reported)))
+    }
+
+    /// The problems in `path`.
+    pub fn in_file<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a Reported> {
+        self.all()
+            .map(|(_, reported)| reported)
+            .filter(move |reported| reported.path == path)
+    }
+}
+
+/// The file a problem names: `printed` as is when absolute, otherwise
+/// under `cwd`, with `.` and `..` folded away.
+fn resolve(cwd: &Path, printed: &str) -> PathBuf {
+    let path = Path::new(printed);
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    let mut out = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::matcher::Severity;
+    use super::*;
+
+    fn finding(path: &str, line: u32, message: &str) -> Finding {
+        Finding {
+            path: path.to_owned(),
+            line,
+            column: 1,
+            end_column: None,
+            severity: Severity::Error,
+            message: message.to_owned(),
+            code: None,
+            source: "cargo",
+        }
+    }
+
+    fn root() -> PathBuf {
+        std::env::temp_dir().join("vireo-store-test")
+    }
+
+    #[test]
+    fn relative_paths_are_resolved_against_where_the_task_ran() {
+        let root = root();
+        let mut store = Store::default();
+
+        store.add(
+            "cargo:build",
+            &root,
+            [
+                finding("src/main.rs", 1, "a"),
+                finding("./crates/../src/lib.rs", 2, "b"),
+            ],
+        );
+
+        let paths: Vec<_> = store
+            .all()
+            .map(|(_, reported)| reported.path.clone())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                root.join("src").join("main.rs"),
+                root.join("src").join("lib.rs")
+            ]
+        );
+    }
+
+    #[test]
+    fn absolute_paths_are_kept() {
+        let absolute = root().join("elsewhere").join("a.rs");
+        let mut store = Store::default();
+
+        store.add(
+            "t",
+            Path::new("ignored"),
+            [finding(&absolute.to_string_lossy(), 1, "a")],
+        );
+
+        assert_eq!(store.in_file(&absolute).count(), 1);
+    }
+
+    #[test]
+    fn the_same_problem_is_kept_once() {
+        let root = root();
+        let mut store = Store::default();
+
+        assert!(store.add("t", &root, [finding("a.rs", 1, "x")]));
+        assert!(!store.add("t", &root, [finding("a.rs", 1, "x")]));
+        assert!(store.add(
+            "t",
+            &root,
+            [finding("a.rs", 1, "y"), finding("a.rs", 2, "x")]
+        ));
+
+        assert_eq!(store.all().count(), 3);
+    }
+
+    #[test]
+    fn clearing_a_task_leaves_the_others() {
+        let root = root();
+        let mut store = Store::default();
+        store.add("cargo:build", &root, [finding("a.rs", 1, "x")]);
+        store.add("npm:lint", &root, [finding("b.js", 1, "y")]);
+
+        assert!(store.clear("cargo:build"));
+        assert!(!store.clear("cargo:build"));
+
+        let tasks: Vec<_> = store.all().map(|(task, _)| task).collect();
+        assert_eq!(tasks, ["npm:lint"]);
+        assert!(!store.is_empty());
+        store.clear("npm:lint");
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn a_file_lists_the_problems_of_every_task() {
+        let root = root();
+        let mut store = Store::default();
+        store.add("a", &root, [finding("x.rs", 1, "one")]);
+        store.add(
+            "b",
+            &root,
+            [finding("x.rs", 2, "two"), finding("y.rs", 3, "three")],
+        );
+
+        let path = root.join("x.rs");
+        let messages: Vec<_> = store
+            .in_file(&path)
+            .map(|reported| reported.finding.message.as_str())
+            .collect();
+
+        assert_eq!(messages, ["one", "two"]);
+    }
+}

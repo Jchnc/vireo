@@ -1,0 +1,25 @@
+   Compiling fx v0.1.0 (C:\proj\fx)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.38s
+     Running unittests src\main.rs (target\debug\deps\fx-10f22b0abe99c04f.exe)
+
+running 2 tests
+test tests::doubles ... FAILED
+test tests::describes ... ok
+
+failures:
+
+---- tests::doubles stdout ----
+
+thread 'tests::doubles' (33008) panicked at src\main.rs:23:9:
+assertion `left == right` failed
+  left: 4
+ right: 5
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::doubles
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--bin fx`

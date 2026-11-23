@@ -1,0 +1,4 @@
+  File "C:\proj\broken.py", line 4
+    print "hello"
+    ^^^^^^^^^^^^^
+SyntaxError: Missing parentheses in call to 'print'. Did you mean print(...)?

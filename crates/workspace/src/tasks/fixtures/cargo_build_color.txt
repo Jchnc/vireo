@@ -1,0 +1,28 @@
+[1m[92m   Compiling[0m fx v0.1.0 (C:\proj\fx)
+[1m[93mwarning[0m[1m[97m: unused import: `std::collections::HashMap`[0m
+ [1m[96m--> [0msrc\main.rs:1:5
+  [1m[96m|[0m
+[1m[96m1[0m [1m[96m|[0m use std::collections::HashMap;
+  [1m[96m|[0m     [1m[93m^^^^^^^^^^^^^^^^^^^^^^^^^[0m
+  [1m[96m|[0m
+  [1m[96m= [0m[1m[97mnote[0m: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+[1m[91merror[E0308][0m[1m[97m: mismatched types[0m
+ [1m[96m--> [0msrc\main.rs:9:18
+  [1m[96m|[0m
+[1m[96m9[0m [1m[96m|[0m     let n: u32 = "four";
+  [1m[96m|[0m            [1m[96m---[0m   [1m[91m^^^^^^[0m [1m[91mexpected `u32`, found `&str`[0m
+  [1m[96m|[0m            [1m[96m|[0m
+  [1m[96m|[0m            [1m[96mexpected due to this[0m
+
+[1m[91merror[E0425][0m[1m[97m: cannot find function `missing_function` in this scope[0m
+  [1m[96m--> [0msrc\main.rs:11:17
+   [1m[96m|[0m
+[1m[96m11[0m [1m[96m|[0m     let total = missing_function(3);
+   [1m[96m|[0m                 [1m[91m^^^^^^^^^^^^^^^^[0m [1m[91mnot found in this scope[0m
+
+[1m[97mSome errors have detailed explanations: E0308, E0425.[0m
+[1m[97mFor more information about an error, try `rustc --explain E0308`.[0m
+[1m[93mwarning[0m: `fx` (bin "fx") generated 1 warning
+[1m[91merror[0m: could not compile `fx` (bin "fx") due to 2 previous errors; 1 warning emitted
+[1m[93mwarning[0m: build failed, waiting for other jobs to finish...

@@ -1,0 +1,10 @@
+Traceback (most recent call last):
+  File "C:\proj\app.py", line 8, in <module>
+    main()
+    ~~~~^^
+  File "C:\proj\app.py", line 5, in main
+    helper.fail("bad input")
+    ~~~~~~~~~~~^^^^^^^^^^^^^
+  File "C:\proj\helper.py", line 2, in fail
+    raise ValueError(message)
+ValueError: bad input

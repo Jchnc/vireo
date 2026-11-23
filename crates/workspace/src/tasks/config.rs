@@ -1,0 +1,355 @@
+//! The project's own tasks, read from `.vireo/tasks.json`.
+//!
+//! The file is JSON that may hold comments and trailing commas:
+//!
+//! ```json
+//! {
+//!     "tasks": [
+//!         {
+//!             "name": "Serve docs",
+//!             "command": "mdbook",
+//!             "args": ["serve", "--port", "3001"],
+//!             "cwd": "docs",
+//!             "env": { "RUST_LOG": "debug" },
+//!             "group": "build",
+//!             "default": true,
+//!             "problem_matcher": "auto"
+//!         }
+//!     ]
+//! }
+//! ```
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+use serde::Deserialize;
+
+use super::{Group, MatcherKind, Source, Task};
+use crate::keymap;
+
+/// The folder in the project that holds Vireo's own files.
+pub(crate) const DIR: &str = ".vireo";
+/// Name of the file in it.
+pub(crate) const FILE: &str = "tasks.json";
+
+/// What a new file holds: the format, and an entry to start from.
+pub(crate) const TEMPLATE: &str = "\
+// Tasks of this project. \"Tasks: Run Task…\" lists them beside the ones found in
+// Cargo.toml, package.json, Makefile and justfile.
+//
+// Each task has:
+//   name             what the list shows; required, and different for each task
+//   command          the program, or a whole command line for the shell; required
+//   args             words added after the command, quoted for the shell
+//   cwd              the folder to run in, from the project's; the project's by default
+//   env              environment variables, as { \"NAME\": \"value\" }
+//   group            \"build\" or \"test\"
+//   default          true to make it the task its group runs without asking:
+//                    Ctrl+Shift+B runs the default build task
+//   problem_matcher  how the output is read for errors and warnings: rustc, cargo,
+//                    tsc, eslint, gcc, python, generic, auto (the default) or none
+// ${workspaceFolder} stands for the project's folder in command, args, cwd and env.
+{
+    \"tasks\": [
+        // {
+        //     \"name\": \"Serve docs\",
+        //     \"command\": \"mdbook\",
+        //     \"args\": [\"serve\", \"--port\", \"3001\"],
+        //     \"cwd\": \"docs\",
+        //     \"group\": \"build\",
+        //     \"default\": true
+        // }
+    ]
+}
+";
+
+/// The tasks of a file and what was wrong with the entries left out.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Parsed {
+    pub tasks: Vec<Task>,
+    pub problems: Vec<String>,
+}
+
+/// Other keys, such as the `version` files written for other tools have,
+/// are accepted and ignored.
+#[derive(Deserialize)]
+struct File {
+    #[serde(default)]
+    tasks: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    name: String,
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    default: bool,
+    #[serde(default, alias = "problemMatcher")]
+    problem_matcher: Option<String>,
+}
+
+/// Reads the file, ignoring a byte order mark. `root` is the project's
+/// folder, which relative folders are taken from.
+pub(crate) fn parse(text: &str, root: &Path) -> Parsed {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let file: File = match serde_json::from_str(&keymap::lenient_json(text)) {
+        Ok(file) => file,
+        Err(err) => {
+            return Parsed {
+                tasks: Vec::new(),
+                problems: vec![format!("The file is not valid: {err}")],
+            };
+        }
+    };
+    let mut parsed = Parsed::default();
+    let mut names = HashSet::new();
+    for (index, value) in file.tasks.into_iter().enumerate() {
+        let number = index + 1;
+        let name = value
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let label = name.map_or_else(|| format!("Task {number}"), |name| format!("\"{name}\""));
+        match entry(value, root) {
+            Ok(task) if names.insert(task.name.clone()) => parsed.tasks.push(task),
+            Ok(task) => parsed
+                .problems
+                .push(format!("{label}: another task is named \"{}\"", task.name)),
+            Err(problem) => parsed.problems.push(format!("{label}: {problem}")),
+        }
+    }
+    parsed
+}
+
+fn entry(value: serde_json::Value, root: &Path) -> Result<Task, String> {
+    let raw: Entry = serde_json::from_value(value).map_err(|err| err.to_string())?;
+    if raw.name.trim().is_empty() {
+        return Err("the name is empty".to_owned());
+    }
+    if raw.command.trim().is_empty() {
+        return Err("the command is empty".to_owned());
+    }
+    let group = match raw.group.as_deref() {
+        None => None,
+        Some("build") => Some(Group::Build),
+        Some("test") => Some(Group::Test),
+        Some(other) => {
+            return Err(format!(
+                "the group \"{other}\" is not \"build\" or \"test\""
+            ));
+        }
+    };
+    let matcher = match raw.problem_matcher.as_deref() {
+        None => MatcherKind::Auto,
+        Some(name) => MatcherKind::from_name(name).ok_or_else(|| {
+            format!(
+                "the problem matcher \"{name}\" is not one of {}",
+                MatcherKind::NAMES
+            )
+        })?,
+    };
+    let folder = root.to_string_lossy();
+    let expand = |text: &str| text.replace("${workspaceFolder}", &folder);
+    Ok(Task {
+        source: Source::Project,
+        name: raw.name.trim().to_owned(),
+        command: expand(&raw.command),
+        args: raw.args.iter().map(|arg| expand(arg)).collect(),
+        cwd: raw
+            .cwd
+            .filter(|cwd| !cwd.trim().is_empty())
+            .map(|cwd| root.join(expand(&cwd))),
+        env: raw
+            .env
+            .into_iter()
+            .map(|(name, value)| (name, expand(&value)))
+            .collect(),
+        group,
+        default: raw.default && group.is_some(),
+        matcher,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn root() -> PathBuf {
+        std::env::temp_dir().join("vireo-config-test")
+    }
+
+    #[test]
+    fn a_full_entry_is_read() {
+        let text = r#"{
+            "tasks": [{
+                "name": "Serve docs",
+                "command": "mdbook",
+                "args": ["serve", "--port", "3001"],
+                "cwd": "docs",
+                "env": { "RUST_LOG": "debug", "A": "1" },
+                "group": "build",
+                "default": true,
+                "problem_matcher": "cargo"
+            }]
+        }"#;
+
+        let parsed = parse(text, &root());
+
+        assert_eq!(parsed.problems, Vec::<String>::new());
+        assert_eq!(
+            parsed.tasks,
+            [Task {
+                source: Source::Project,
+                name: "Serve docs".to_owned(),
+                command: "mdbook".to_owned(),
+                args: vec!["serve".to_owned(), "--port".to_owned(), "3001".to_owned()],
+                cwd: Some(root().join("docs")),
+                env: vec![
+                    ("A".to_owned(), "1".to_owned()),
+                    ("RUST_LOG".to_owned(), "debug".to_owned())
+                ],
+                group: Some(Group::Build),
+                default: true,
+                matcher: MatcherKind::Rustc,
+            }]
+        );
+    }
+
+    #[test]
+    fn only_name_and_command_are_required() {
+        let parsed = parse(
+            r#"{ "tasks": [{ "name": "a", "command": "make" }] }"#,
+            &root(),
+        );
+
+        assert_eq!(parsed.problems, Vec::<String>::new());
+        let task = &parsed.tasks[0];
+        assert!(task.args.is_empty() && task.env.is_empty());
+        assert_eq!(task.cwd, None);
+        assert_eq!(task.group, None);
+        assert!(!task.default);
+        assert_eq!(task.matcher, MatcherKind::Auto);
+    }
+
+    #[test]
+    fn comments_trailing_commas_and_a_byte_order_mark_are_allowed() {
+        let text = "\u{feff}// tasks\n{\n  /* all */ \"tasks\": [\n    { \"name\": \"a\", \"command\": \"x\", }, // one\n  ],\n}\n";
+
+        let parsed = parse(text, &root());
+
+        assert_eq!(parsed.problems, Vec::<String>::new());
+        assert_eq!(parsed.tasks.len(), 1);
+    }
+
+    #[test]
+    fn the_starter_file_is_valid_and_holds_no_tasks() {
+        let parsed = parse(TEMPLATE, &root());
+
+        assert_eq!(parsed, Parsed::default());
+    }
+
+    #[test]
+    fn the_starter_example_is_valid_once_uncommented() {
+        let example = TEMPLATE
+            .lines()
+            .map(|line| line.strip_prefix("        // ").unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let parsed = parse(&example, &root());
+
+        assert_eq!(parsed.problems, Vec::<String>::new());
+        assert_eq!(parsed.tasks.len(), 1);
+        assert_eq!(parsed.tasks[0].name, "Serve docs");
+        assert_eq!(parsed.tasks[0].group, Some(Group::Build));
+    }
+
+    #[test]
+    fn the_workspace_folder_is_filled_in() {
+        let text = r#"{ "tasks": [{
+            "name": "a", "command": "${workspaceFolder}/run.sh",
+            "args": ["--out", "${workspaceFolder}/out"],
+            "env": { "ROOT": "${workspaceFolder}" }
+        }] }"#;
+
+        let parsed = parse(text, &root());
+
+        let folder = root().to_string_lossy().into_owned();
+        let task = &parsed.tasks[0];
+        assert_eq!(task.command, format!("{folder}/run.sh"));
+        assert_eq!(task.args[1], format!("{folder}/out"));
+        assert_eq!(task.env[0].1, folder);
+    }
+
+    #[test]
+    fn a_default_needs_a_group() {
+        let text = r#"{ "tasks": [{ "name": "a", "command": "x", "default": true }] }"#;
+
+        assert!(!parse(text, &root()).tasks[0].default);
+    }
+
+    #[test]
+    fn problem_matchers_may_be_written_as_other_tools_do() {
+        let text = r#"{ "tasks": [{ "name": "a", "command": "x", "problemMatcher": "tsc" }] }"#;
+
+        assert_eq!(parse(text, &root()).tasks[0].matcher, MatcherKind::Tsc);
+    }
+
+    #[test]
+    fn a_wrong_entry_is_left_out_and_explained() {
+        let text = r#"{ "tasks": [
+            { "name": "ok", "command": "x" },
+            { "name": "no command" },
+            { "name": "bad group", "command": "x", "group": "deploy" },
+            { "name": "bad matcher", "command": "x", "problem_matcher": "javac" },
+            { "name": "typo", "command": "x", "arg": [] },
+            { "name": " ", "command": "x" },
+            { "name": "empty", "command": "" },
+            { "command": "x" },
+            { "name": "ok", "command": "y" }
+        ] }"#;
+
+        let parsed = parse(text, &root());
+
+        assert_eq!(parsed.tasks.len(), 1);
+        assert_eq!(parsed.problems.len(), 8, "{:#?}", parsed.problems);
+        assert!(parsed.problems[0].starts_with("\"no command\": missing field `command`"));
+        assert!(parsed.problems[1].contains("\"deploy\" is not \"build\" or \"test\""));
+        assert!(parsed.problems[2].contains("\"javac\" is not one of"));
+        assert!(parsed.problems[3].contains("unknown field `arg`"));
+        assert!(parsed.problems[4].contains("the name is empty"));
+        assert!(parsed.problems[5].contains("the command is empty"));
+        assert!(parsed.problems[6].starts_with("Task 8: missing field `name`"));
+        assert_eq!(parsed.problems[7], "\"ok\": another task is named \"ok\"");
+    }
+
+    #[test]
+    fn a_file_that_is_not_json_gives_one_problem_and_no_tasks() {
+        let parsed = parse("{ \"tasks\": [ ", &root());
+
+        assert_eq!(parsed.tasks, []);
+        assert_eq!(parsed.problems.len(), 1);
+        assert!(parsed.problems[0].starts_with("The file is not valid:"));
+    }
+
+    #[test]
+    fn an_empty_file_and_an_empty_object_have_no_tasks() {
+        assert_eq!(parse("{}", &root()), Parsed::default());
+        assert_eq!(
+            parse(r#"{ "version": "2.0.0" }"#, &root()),
+            Parsed::default()
+        );
+        assert_eq!(parse("", &root()).tasks.len(), 0);
+    }
+}

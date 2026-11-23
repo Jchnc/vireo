@@ -9924,6 +9924,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "futures",
+ "regex",
  "ropey 1.6.1",
  "serde",
  "serde_json",

@@ -1,0 +1,16 @@
+gcc -Wall -c main.c -o main.o
+In file included from lib.h:3,
+                 from main.c:1:
+lib.h:10:1: error: unknown type name 'foo_t'
+   10 | foo_t make(void);
+      | ^~~~~
+main.c: In function 'main':
+main.c:5:9: warning: unused variable 'x' [-Wunused-variable]
+    5 |     int x;
+      |         ^
+main.c:7:5: error: 'y' undeclared (first use in this function)
+    7 |     y = 3;
+      |     ^
+main.c:7:5: note: each undeclared identifier is reported only once for each function it appears in
+main.c:12: fatal error: stop here
+make: *** [Makefile:4: main.o] Error 1
