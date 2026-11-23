@@ -313,14 +313,44 @@ impl Workspace {
     }
 }
 
-// `canonicalize` on Windows returns `\?\C:\...` paths, which are valid but
-// read badly in the interface and do not compare equal to paths from dialogs.
-fn strip_verbatim(path: PathBuf) -> PathBuf {
-    if cfg!(windows)
-        && let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\?\"))
-        && !rest.starts_with("UNC\\")
-    {
-        return PathBuf::from(rest);
+/// `canonicalize` on Windows returns `\\?\C:\...` paths, which are valid but
+/// read badly in the interface and do not compare equal to paths from
+/// dialogs; this turns them back into ordinary paths.
+pub(super) fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{share}"));
     }
-    path
+    match text.strip_prefix(r"\\?\") {
+        // Only drive paths: other verbatim forms have no ordinary spelling.
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verbatim_prefixes_are_removed() {
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"\\?\F:\Dev\Vireo")),
+            PathBuf::from(r"F:\Dev\Vireo")
+        );
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"\\?\UNC\server\share\dir")),
+            PathBuf::from(r"\\server\share\dir")
+        );
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"\\?\Volume{1234}\dir")),
+            PathBuf::from(r"\\?\Volume{1234}\dir")
+        );
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"F:\Dev")),
+            PathBuf::from(r"F:\Dev")
+        );
+    }
 }

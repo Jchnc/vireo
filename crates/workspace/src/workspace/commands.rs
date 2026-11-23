@@ -551,12 +551,18 @@ pub(super) fn recent_folders() -> Vec<PathBuf> {
     let Some(text) = recent_file().and_then(|file| std::fs::read_to_string(file).ok()) else {
         return Vec::new();
     };
-    serde_json::from_str::<Vec<String>>(&text)
-        .unwrap_or_default()
+    let mut folders: Vec<PathBuf> = Vec::new();
+    // Older versions saved some folders with a `\\?\` prefix.
+    let saved = serde_json::from_str::<Vec<String>>(&text).unwrap_or_default();
+    for folder in saved
         .into_iter()
-        .map(PathBuf::from)
-        .filter(|folder| folder.is_dir())
-        .collect()
+        .map(|f| super::project::strip_verbatim(PathBuf::from(f)))
+    {
+        if folder.is_dir() && !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    folders
 }
 
 /// `"12"` or `"12:5"` (1-based) as a 0-based row and character column.
