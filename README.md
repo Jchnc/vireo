@@ -63,6 +63,8 @@ On macOS, Cmd replaces Ctrl.
 - Every command is in the command palette (Ctrl+Shift+P), with its shortcut.
 - The status bar items are clickable: the cursor position opens Go to Line, and the indentation, line ending and language can be changed from there.
 - Right-click a tab to close others, close saved tabs, copy its path or reveal it in the file manager; Markdown tabs also offer the preview, which has a button in the tab bar.
+- The Markdown preview scrolls with the editor in both directions, and the divider between them can be dragged. Select its text and copy it with Ctrl+C; links open web pages in the browser, local files in a tab and `#anchors` at their heading.
+- If Vireo crashes, the message and backtrace are saved to `crash.log` in the configuration directory.
 - Right-click the file tree to create, rename and delete files and folders, which are edited in place.
 - The welcome page lists recently opened folders.
 
