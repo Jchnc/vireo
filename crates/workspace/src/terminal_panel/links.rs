@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use vireo_terminal::{LinkTarget, PathLink};
 use vireo_ui::gpui::{Context, Pixels, Point};
 
-use super::{LINE_HEIGHT, TerminalPanel, TerminalPanelEvent};
+use super::{TerminalPanel, TerminalPanelEvent};
 
 /// The link the pointer is over.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,11 +90,12 @@ impl TerminalPanel {
     }
 
     /// The underline drawn below the hovered link, over the grid.
-    pub(super) fn hover_underline(&self, cell: f32) -> Option<(f32, f32, f32)> {
+    pub(super) fn hover_underline(&self) -> Option<(f32, f32, f32)> {
         let hover = self.hover.as_ref()?;
-        let left = f32::from(hover.columns.start) * cell;
-        let width = f32::from(hover.columns.end - hover.columns.start) * cell;
-        let top = f32::from(hover.line) * LINE_HEIGHT + LINE_HEIGHT - 3.0;
+        let metrics = &self.metrics;
+        let left = f32::from(hover.columns.start) * metrics.cell_width;
+        let width = f32::from(hover.columns.end - hover.columns.start) * metrics.cell_width;
+        let top = (f32::from(hover.line) + 1.0) * metrics.line_height - 3.0;
         Some((left, top, width))
     }
 }

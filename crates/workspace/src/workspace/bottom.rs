@@ -50,6 +50,13 @@ impl Workspace {
         self.show_terminal(window, cx);
     }
 
+    /// Lets the open shells follow the settings that were just applied.
+    pub(super) fn apply_terminal_settings(&self, cx: &mut Context<Self>) {
+        if let Some((terminal, _)) = &self.terminal {
+            terminal.update(cx, TerminalPanel::apply_settings);
+        }
+    }
+
     /// Starts another shell beside the open ones and shows it.
     pub(super) fn new_terminal(
         &mut self,

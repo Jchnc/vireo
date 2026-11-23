@@ -18,7 +18,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
-use super::{LINE_HEIGHT, TerminalPanel};
+use super::TerminalPanel;
 
 actions!(
     terminal_find,
@@ -303,10 +303,10 @@ impl TerminalPanel {
                 let line = u16::try_from(found.row - top).unwrap_or(u16::MAX);
                 div()
                     .absolute()
-                    .left(px(f32::from(found.cells.start) * self.cell_width))
-                    .top(px(f32::from(line) * LINE_HEIGHT))
-                    .w(px(cells * self.cell_width))
-                    .h(px(LINE_HEIGHT))
+                    .left(px(f32::from(found.cells.start) * self.metrics.cell_width))
+                    .top(px(f32::from(line) * self.metrics.line_height))
+                    .w(px(cells * self.metrics.cell_width))
+                    .h(px(self.metrics.line_height))
                     .rounded(px(2.0))
                     .bg(fill)
                     .when(bar.current == Some(index), |el| {

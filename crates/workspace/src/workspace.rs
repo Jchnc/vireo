@@ -245,6 +245,7 @@ impl Workspace {
                     if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
                         if Self::settings_saved(&path, window, cx) {
                             this.sync_outlines(window, cx);
+                            this.apply_terminal_settings(cx);
                         }
                         Self::keybindings_saved(&path, window, cx);
                         this.apply_word_wrap(cx);

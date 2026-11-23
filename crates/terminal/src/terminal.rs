@@ -10,14 +10,14 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
-use alacritty_terminal::vte::ansi::{Processor, Rgb};
+use alacritty_terminal::vte::ansi::{CursorStyle, Processor, Rgb};
 
 use crate::error::TerminalError;
 use crate::keys::{self, Key, KeyMode, Modifiers};
 use crate::listener::{Callback, Proxy, Shared, TerminalEvent, lock};
 use crate::options::{self, TerminalOptions};
 use crate::search::{self, SearchError, SearchMatch, SearchQuery};
-use crate::snapshot::{self, Snapshot};
+use crate::snapshot::{self, CursorShape, Snapshot};
 use crate::text::CellLine;
 
 /// Cell size assumed until the UI reports the real one with
@@ -30,6 +30,9 @@ const INITIAL_CELL_HEIGHT: u16 = 16;
 const MIN_COLUMNS: u16 = 2;
 const MIN_ROWS: u16 = 1;
 const MAX_CELLS_PER_AXIS: u16 = 4096;
+
+/// Most lines of history a terminal keeps, whatever it was asked for.
+const MAX_SCROLLBACK: usize = 100_000;
 
 /// A cell position relative to the top left of the viewport.
 ///
@@ -102,6 +105,8 @@ pub struct Terminal {
     term: Arc<FairMutex<Term<Proxy>>>,
     shared: Arc<Shared>,
     backend: Backend,
+    /// Lines of history, kept to rebuild the configuration when it changes.
+    scrollback: usize,
 }
 
 impl Terminal {
@@ -139,7 +144,8 @@ impl Terminal {
         };
 
         let shared = Arc::new(Shared::new(Box::new(on_event), window_size));
-        let term = new_term(options.scrollback, columns, rows, &shared);
+        let scrollback = options.scrollback;
+        let term = new_term(scrollback, options.cursor, columns, rows, &shared);
         let pty = tty::new(&pty_options, window_size, 0).map_err(TerminalError::Spawn)?;
         let event_loop = EventLoop::new(term.clone(), Proxy(shared.clone()), pty, true, false)
             .map_err(TerminalError::EventLoop)?;
@@ -154,6 +160,7 @@ impl Terminal {
                 sender,
                 thread: Some(thread),
             },
+            scrollback,
         })
     }
 
@@ -178,13 +185,15 @@ impl Terminal {
         };
         let callback: Callback = Box::new(on_event);
         let shared = Arc::new(Shared::new(callback, window_size));
-        let term = new_term(10_000, columns, rows, &shared);
+        let scrollback = TerminalOptions::default().scrollback;
+        let term = new_term(scrollback, CursorShape::Block, columns, rows, &shared);
         Self {
             term,
             shared,
             backend: Backend::Headless {
                 parser: Mutex::new(Box::default()),
             },
+            scrollback,
         }
     }
 
@@ -433,6 +442,39 @@ impl Terminal {
         self.term.lock().selection = None;
     }
 
+    /// Selects everything: the history and the screen.
+    pub fn select_all(&self) {
+        let mut term = self.term.lock();
+        let first = Point::new(term.topmost_line(), Column(0));
+        let last = Point::new(term.bottommost_line(), term.last_column());
+        let mut selection = Selection::new(SelectionType::Simple, first, Side::Left);
+        selection.update(last, Side::Right);
+        term.selection = Some(selection);
+    }
+
+    /// Empties the history and the screen above the line the cursor is on,
+    /// so the prompt stays where the shell believes it is.
+    pub fn clear(&self) {
+        let mut term = self.term.lock();
+        term.selection = None;
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let grid = term.grid_mut();
+        grid.clear_history();
+        let cursor_line = grid.cursor.point.line;
+        if cursor_line.0 > 0 {
+            grid.reset_region(..cursor_line);
+        }
+    }
+
+    /// Changes the shape the cursor has until a program asks for another.
+    pub fn set_cursor_shape(&self, cursor: CursorShape) {
+        self.term
+            .lock()
+            .set_options(config(self.scrollback, cursor));
+    }
+
     /// The selected text, or `None` when nothing is selected.
     pub fn selected_text(&self) -> Option<String> {
         self.term.lock().selection_to_string()
@@ -454,16 +496,25 @@ impl Drop for Terminal {
     }
 }
 
+fn config(scrollback: usize, cursor: CursorShape) -> Config {
+    Config {
+        scrolling_history: scrollback.min(MAX_SCROLLBACK),
+        default_cursor_style: CursorStyle {
+            shape: cursor.to_vte(),
+            blinking: false,
+        },
+        ..Config::default()
+    }
+}
+
 fn new_term(
     scrollback: usize,
+    cursor: CursorShape,
     columns: u16,
     rows: u16,
     shared: &Arc<Shared>,
 ) -> Arc<FairMutex<Term<Proxy>>> {
-    let config = Config {
-        scrolling_history: scrollback,
-        ..Config::default()
-    };
+    let config = config(scrollback, cursor);
     let size = Size {
         columns: usize::from(columns),
         lines: usize::from(rows),
@@ -1055,6 +1106,64 @@ mod tests {
         assert_eq!(offset(&terminal), history);
         terminal.reveal_row(usize::MAX / 2);
         assert_eq!(offset(&terminal), 0);
+    }
+
+    #[test]
+    fn select_all_covers_the_history_and_the_screen() {
+        let terminal = Terminal::headless(10, 2);
+        terminal.feed(b"one\r\ntwo\r\nthree");
+
+        terminal.select_all();
+
+        let text = terminal.selected_text().expect("a selection");
+        assert!(text.starts_with("one\ntwo\nthree"), "{text:?}");
+    }
+
+    #[test]
+    fn clear_drops_the_history_and_the_lines_above_the_cursor() {
+        let terminal = Terminal::headless(10, 3);
+        terminal.feed(b"a\r\nb\r\nc\r\nd\r\ne");
+        assert!(terminal.snapshot().history_size > 0);
+
+        terminal.clear();
+
+        let snapshot = terminal.snapshot();
+        assert_eq!(snapshot.history_size, 0);
+        assert_eq!(snapshot.text(), "\n\ne");
+        assert_eq!(snapshot.cursor.expect("cursor").line, 2);
+    }
+
+    #[test]
+    fn clear_leaves_full_screen_programs_alone() {
+        let terminal = Terminal::headless(10, 3);
+        terminal.feed(b"\x1b[?1049hmenu");
+
+        terminal.clear();
+
+        assert_eq!(terminal.snapshot().text().lines().next(), Some("menu"));
+    }
+
+    #[test]
+    fn the_cursor_shape_is_a_default_that_programs_override() {
+        let terminal = Terminal::headless(10, 3);
+        let shape = |terminal: &Terminal| terminal.snapshot().cursor.expect("cursor").shape;
+        assert_eq!(shape(&terminal), CursorShape::Block);
+
+        terminal.set_cursor_shape(CursorShape::Beam);
+        assert_eq!(shape(&terminal), CursorShape::Beam);
+
+        terminal.feed(b"\x1b[4 q");
+        terminal.set_cursor_shape(CursorShape::Block);
+        assert_eq!(shape(&terminal), CursorShape::Underline);
+    }
+
+    #[test]
+    fn history_is_capped() {
+        assert_eq!(config(7, CursorShape::Block).scrolling_history, 7);
+        assert_eq!(
+            config(usize::MAX, CursorShape::Block).scrolling_history,
+            MAX_SCROLLBACK
+        );
     }
 
     #[test]
