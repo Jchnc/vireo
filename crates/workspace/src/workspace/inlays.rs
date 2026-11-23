@@ -174,7 +174,7 @@ impl Workspace {
         }
     }
 
-    fn editors_of(&self, language: &str) -> Vec<Entity<EditorView>> {
+    pub(super) fn editors_of(&self, language: &str) -> Vec<Entity<EditorView>> {
         self.tabs()
             .filter(|editor| self.document_language(editor) == Some(language))
             .cloned()
