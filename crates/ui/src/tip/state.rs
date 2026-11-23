@@ -5,7 +5,8 @@ use gpui_kit::base::TextSelection;
 use gpui_kit::{
     AnyElement, App, Bounds, ClipboardItem, Context, DispatchPhase, Entity, Global, Hitbox,
     HitboxBehavior, IntoElement as _, Keystroke, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
-    Pixels, Point, ScrollEvent, Styled as _, Subscription, WeakEntity, Window, canvas,
+    Pixels, Point, ScrollEvent, ScrollHandle, Styled as _, Subscription, WeakEntity, Window,
+    canvas,
 };
 
 use crate::popup::{Delay, Pointer, Step, Sticky, Target, types_text};
@@ -73,6 +74,8 @@ pub(super) struct TipState {
     copied: bool,
     /// Watches the keyboard while the tip is up.
     keys: Option<Subscription>,
+    /// How far a tip that is taller than it may be is scrolled.
+    scroll: ScrollHandle,
 }
 
 impl TipState {
@@ -86,6 +89,10 @@ impl TipState {
 
     pub(super) fn copied(&self) -> bool {
         self.copied
+    }
+
+    pub(super) fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
     }
 
     /// Remembers where the tip was drawn.

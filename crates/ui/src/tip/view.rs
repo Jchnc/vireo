@@ -5,19 +5,22 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, Styled as _, Window, anchored, canvas, deferred,
-    div, font, point, px,
+    IntoElement as _, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
+    Window, anchored, canvas, deferred, div, font, point, px,
 };
 
 use super::Tip;
 use super::state::TipState;
 use crate::form::IconButton;
 use crate::keys::Shortcut;
+use crate::scrollbar::popup_scrollbar;
 use crate::selectable_text::SelectableText;
 use crate::theme::{ActiveVireoTheme as _, color};
 
 /// The widest a tip grows before its text wraps.
 const MAX_WIDTH: f32 = 360.0;
+/// The tallest a tip grows before it scrolls.
+const MAX_HEIGHT: f32 = 260.0;
 /// Above the menus and popups a trigger may be in.
 const PRIORITY: usize = 200;
 /// Space between the trigger and its tip, which the pointer crosses.
@@ -55,6 +58,7 @@ pub(super) fn popup(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let scroll = state.read(cx).scroll();
     let selection = Hsla::from(color(cx.vireo_theme().colors.selection));
     let probe = {
         let state = state.clone();
@@ -123,7 +127,15 @@ pub(super) fn popup(
                     .text_size(px(12.0))
                     .line_height(px(17.0))
                     .child(probe)
-                    .child(body),
+                    .child(popup_scrollbar("tip-bar", scroll))
+                    .child(
+                        div()
+                            .id("tip-scroll")
+                            .max_h(px(MAX_HEIGHT))
+                            .overflow_y_scroll()
+                            .track_scroll(scroll)
+                            .child(body),
+                    ),
             ),
     )
     .with_priority(PRIORITY)
