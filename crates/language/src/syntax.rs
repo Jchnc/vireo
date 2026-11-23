@@ -18,6 +18,7 @@ use crate::{
     folds::{self, FoldRange},
     highlight::{HighlightSpan, RawSpan, flatten},
     language::{InjectionQuery, Language},
+    runnables::{self, Runnable},
 };
 
 /// Largest text that is parsed, in bytes. Beyond it [`Syntax::parse`]
@@ -141,6 +142,12 @@ impl Syntax {
     /// was parsed from.
     pub fn fold_ranges(&self, rope: &Rope) -> Vec<FoldRange> {
         folds::from_tree(&self.tree, rope)
+    }
+
+    /// The programs, tests and groups of tests the file declares, in file
+    /// order. `rope` must be the text this syntax was parsed from.
+    pub fn runnables(&self, rope: &Rope) -> Vec<Runnable> {
+        runnables::find(self.language.name(), self.tree.root_node(), rope)
     }
 
     /// The documentation of the declaration at `offset`, or of the definition
