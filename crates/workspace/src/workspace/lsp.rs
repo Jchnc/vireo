@@ -457,12 +457,11 @@ impl Workspace {
                     };
                     // Snippets insert their default text with the first
                     // placeholder selected.
-                    let (insert_text, select) =
+                    let (insert_text, tab_stops) =
                         if item.insert_text_format == Some(lsp_types::InsertTextFormat::SNIPPET) {
-                            let (text, select) = vireo_lsp::expand_snippet(&insert_text);
-                            (text, select)
+                            vireo_lsp::expand_snippet(&insert_text)
                         } else {
-                            (insert_text, None)
+                            (insert_text, Vec::new())
                         };
                     let detail = item
                         .label_details
@@ -479,7 +478,7 @@ impl Workspace {
                             kind: completion_kind(item.kind),
                             insert_text,
                             replace,
-                            select,
+                            tab_stops,
                         },
                     )
                 })

@@ -104,9 +104,19 @@ pub struct Completion {
     /// Byte range of the text the entry replaces when accepted, from its
     /// start up to the cursor at the time of the request.
     pub replace: Range<usize>,
-    /// What to select in `insert_text` afterwards, such as a snippet's
-    /// first placeholder; `None` leaves the cursor after the text.
-    pub select: Option<Range<usize>>,
+    /// A snippet's tab stops in `insert_text`, in the order Tab visits
+    /// them; the first is selected on insertion. Empty leaves the cursor
+    /// after the text.
+    pub tab_stops: Vec<Range<usize>>,
+}
+
+/// A snippet being filled in: its tab stops, kept in place as the text
+/// changes, and the one the cursor is in.
+struct Snippet {
+    stops: Vec<Range<usize>>,
+    current: usize,
+    /// Buffer version the stops refer to.
+    version: u64,
 }
 
 struct CompletionMenu {
@@ -147,6 +157,7 @@ pub(crate) struct Features {
     hover_pending: Option<usize>,
     hover_over_popup: bool,
     hover_timer: Option<Task<()>>,
+    snippet: Option<Snippet>,
 }
 
 impl Features {
@@ -212,16 +223,57 @@ pub(crate) fn word_at(buffer: &Buffer, offset: usize) -> Range<usize> {
 
 /// Indices of `items` matching `typed`: prefix matches first, then
 /// subsequence matches, each keeping the provider's order.
+/// `text` with `base` added after each line break and tabs turned into
+/// `unit`, with `stops` (byte ranges of `text`) moved to match.
+fn indent_insertion(
+    text: &str,
+    stops: &[Range<usize>],
+    base: &str,
+    unit: &str,
+) -> (String, Vec<Range<usize>>) {
+    if !text.contains(['\n', '\t']) {
+        return (text.to_owned(), stops.to_vec());
+    }
+    let mut out = String::with_capacity(text.len() + base.len() * 4);
+    // Where each byte of `text`, and its end, lands in `out`.
+    let mut moved = Vec::with_capacity(text.len() + 1);
+    for c in text.chars() {
+        for _ in 0..c.len_utf8() {
+            moved.push(out.len());
+        }
+        match c {
+            '\n' => {
+                out.push('\n');
+                out.push_str(base);
+            }
+            '\t' => out.push_str(unit),
+            c => out.push(c),
+        }
+    }
+    moved.push(out.len());
+    let at = |offset: usize| moved.get(offset).copied().unwrap_or(out.len());
+    let stops = stops
+        .iter()
+        .map(|stop| at(stop.start)..at(stop.end))
+        .collect();
+    (out, stops)
+}
+
 fn filter(items: &[Completion], typed: &str) -> Vec<usize> {
     if typed.is_empty() {
         return (0..items.len()).collect();
     }
     let typed = typed.to_lowercase();
+    // What was typed in full first, then what starts with it, then what
+    // holds its letters in order; the server's order within each.
+    let mut exact = Vec::new();
     let mut prefix = Vec::new();
     let mut fuzzy = Vec::new();
     for (index, item) in items.iter().enumerate() {
         let text = item.filter_text.to_lowercase();
-        if text.starts_with(&typed) {
+        if text == typed {
+            exact.push(index);
+        } else if text.starts_with(&typed) {
             prefix.push(index);
         } else {
             let mut chars = text.chars();
@@ -230,8 +282,9 @@ fn filter(items: &[Completion], typed: &str) -> Vec<usize> {
             }
         }
     }
-    prefix.extend(fuzzy);
-    prefix
+    exact.extend(prefix);
+    exact.extend(fuzzy);
+    exact
 }
 
 impl EditorView {
@@ -475,15 +528,102 @@ impl EditorView {
         let start = item.replace.start.min(head);
         // The word may have grown past the requested range while typing.
         let end = word_at(self.editor().buffer(), head).end.max(head);
+        // Lines after the first line up with the line the text goes into.
+        let (insert_text, tab_stops) = {
+            let editor = self.editor();
+            let rope = editor.buffer().rope();
+            let line_start = rope.line_to_byte(rope.byte_to_line(start));
+            let base: String = rope
+                .byte_slice(line_start..start)
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
+            let settings = editor.settings();
+            let unit = if settings.insert_spaces {
+                " ".repeat(settings.tab_width)
+            } else {
+                "\t".to_owned()
+            };
+            indent_insertion(&item.insert_text, &item.tab_stops, &base, &unit)
+        };
+        let stops: Vec<Range<usize>> = tab_stops
+            .iter()
+            .map(|stop| start + stop.start..start + stop.end)
+            .collect();
         self.apply(window, cx, |editor| {
             editor.set_cursor(start, false);
             editor.set_cursor(end, true);
-            editor.insert(&item.insert_text);
-            if let Some(select) = item.select.clone() {
-                editor.set_cursor(start + select.start, false);
-                editor.set_cursor(start + select.end, true);
+            editor.insert(&insert_text);
+            if let Some(first) = stops.first() {
+                editor.set_cursor(first.start, false);
+                editor.set_cursor(first.end, true);
             }
         });
+        // A plain completion inside a snippet's stop keeps the snippet; its
+        // stops follow the edit.
+        if stops.len() > 1 {
+            self.features.snippet = Some(Snippet {
+                stops,
+                current: 0,
+                version: self.editor().buffer().version(),
+            });
+        }
+    }
+
+    /// Moves to the next (or previous) tab stop of the snippet being filled
+    /// in. Returns whether it did; the snippet ends when its last stop is
+    /// reached, when the cursor has left the current stop, or when its
+    /// stops can no longer be followed.
+    pub(crate) fn step_snippet(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(mut snippet) = self.features.snippet.take() else {
+            return false;
+        };
+        let buffer = self.editor().buffer();
+        let Some(changes) = buffer.changes_since(snippet.version) else {
+            return false;
+        };
+        for stop in &mut snippet.stops {
+            let start = map_forward(stop.start, &changes);
+            stop.end = map_forward(stop.end, &changes).max(start);
+            stop.start = start;
+        }
+        snippet.version = buffer.version();
+        let head = self.editor().selections().newest().head;
+        let current = &snippet.stops[snippet.current];
+        if head < current.start || head > current.end {
+            return false;
+        }
+        let next = if forward {
+            snippet.current + 1
+        } else if let Some(previous) = snippet.current.checked_sub(1) {
+            previous
+        } else {
+            // Already at the first stop: stay there.
+            self.features.snippet = Some(snippet);
+            return true;
+        };
+        let Some(stop) = snippet.stops.get(next).cloned() else {
+            return false;
+        };
+        self.apply(window, cx, |editor| {
+            editor.set_cursor(stop.start, false);
+            editor.set_cursor(stop.end, true);
+        });
+        snippet.current = next;
+        if next + 1 < snippet.stops.len() {
+            self.features.snippet = Some(snippet);
+        }
+        true
+    }
+
+    /// Stops following the snippet being filled in.
+    pub(crate) fn end_snippet(&mut self) -> bool {
+        self.features.snippet.take().is_some()
     }
 
     // ---- hover ----
@@ -1230,7 +1370,7 @@ mod tests {
             filter_text: label.to_owned(),
             insert_text: label.to_owned(),
             replace: 0..0,
-            select: None,
+            tab_stops: Vec::new(),
         }
     }
 
@@ -1246,6 +1386,28 @@ mod tests {
         assert_eq!(filter(&items, "mu"), [2]);
         assert_eq!(filter(&items, ""), [0, 1, 2, 3]);
         assert_eq!(filter(&items, "zz"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn snippets_line_up_with_their_line() {
+        let (text, stops) =
+            indent_insertion("for x in y {\n\tbody\n}", &[4..5, 14..18], "    ", "    ");
+        assert_eq!(text, "for x in y {\n        body\n    }");
+        assert_eq!(&text[stops[0].clone()], "x");
+        assert_eq!(&text[stops[1].clone()], "body");
+        let (text, stops) = indent_insertion("plain", &[0..1, 5..5], "  ", "\t");
+        assert_eq!((text.as_str(), stops), ("plain", vec![0..1, 5..5]));
+    }
+
+    #[test]
+    fn exact_matches_come_first() {
+        let items = [
+            item("format!"),
+            item("format_args!"),
+            item("for"),
+            item("FromIterator"),
+        ];
+        assert_eq!(filter(&items, "for"), [2, 0, 1, 3]);
     }
 
     #[test]

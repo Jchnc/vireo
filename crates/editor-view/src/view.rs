@@ -1115,11 +1115,21 @@ fn completion_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Statefu
         if this.features.menu_open() {
             this.accept_completion(window, cx);
             cx.stop_propagation();
+        } else if this.step_snippet(true, window, cx) {
+            cx.stop_propagation();
+        }
+    }))
+    .capture_action(cx.listener(|this, _: &Outdent, window, cx| {
+        if this.step_snippet(false, window, cx) {
+            cx.stop_propagation();
         }
     }))
     .capture_action(cx.listener(|this, _: &CollapseSelections, _, cx| {
         if this.features.menu_open() {
             this.dismiss_popups(cx);
+            cx.stop_propagation();
+        } else if this.end_snippet() {
+            // The selection stays: Escape only leaves the snippet.
             cx.stop_propagation();
         }
     }))
