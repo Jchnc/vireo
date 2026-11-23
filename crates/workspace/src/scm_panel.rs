@@ -14,13 +14,14 @@ use vireo_ui::gpui::component::input::{InputEvent, TextareaState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    PromptLevel, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, UniformListScrollHandle, Window, div, px, uniform_list,
+    Action, AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, PromptLevel, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use vireo_ui::list::{CountBadge, ListRow, StatusItem};
 use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
+use vireo_ui::tip;
 
 use crate::actions::{CheckoutBranch, GitPublish, GitPush, GitSync};
 use crate::branch_summary::{self, BranchSummary};
@@ -523,6 +524,7 @@ impl ScmPanel {
     fn render_commit_button(
         &self,
         label: SharedString,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
@@ -563,37 +565,38 @@ impl ScmPanel {
             )
             .child(div().w(px(1.0)).h(px(14.0)).bg(foreground.opacity(0.35)))
             .child(
-                part("scm-commit-more")
-                    .w(px(26.0))
-                    .rounded_tr(px(4.0))
-                    .rounded_br(px(4.0))
-                    .child(Icon::new(IconName::ChevronDown).with_size(px(14.0)))
-                    .tooltip(vireo_ui::tooltip("More Commit Actions"))
-                    .dropdown_menu(move |_, _| {
-                        let item = |label, icon, after| {
-                            MenuItem::new(label).icon(icon).on_view(
-                                &panel,
-                                move |this, window, cx| {
-                                    this.commit(after, window, cx);
-                                },
-                            )
-                        };
-                        // Amending rewrites a commit that may be published already, which a plain
-                        // push refuses.
-                        Menu::new()
-                            .item(
-                                item("Commit", IconName::Check, AfterCommit::Nothing)
-                                    .disabled(empty),
-                            )
-                            .item(
-                                item("Commit & Push", IconName::ArrowUp, AfterCommit::Push)
-                                    .disabled(amend || empty),
-                            )
-                            .item(
-                                item("Commit & Sync", IconName::RefreshCw, AfterCommit::Sync)
-                                    .disabled(amend || empty),
-                            )
-                    }),
+                tip::attach(
+                    part("scm-commit-more")
+                        .w(px(26.0))
+                        .rounded_tr(px(4.0))
+                        .rounded_br(px(4.0))
+                        .child(Icon::new(IconName::ChevronDown).with_size(px(14.0))),
+                    &ElementId::from("scm-commit-more"),
+                    "More Commit Actions",
+                    window,
+                    cx,
+                )
+                .dropdown_menu(move |_, _| {
+                    let item = |label, icon, after| {
+                        MenuItem::new(label)
+                            .icon(icon)
+                            .on_view(&panel, move |this, window, cx| {
+                                this.commit(after, window, cx);
+                            })
+                    };
+                    // Amending rewrites a commit that may be published already, which a plain
+                    // push refuses.
+                    Menu::new()
+                        .item(item("Commit", IconName::Check, AfterCommit::Nothing).disabled(empty))
+                        .item(
+                            item("Commit & Push", IconName::ArrowUp, AfterCommit::Push)
+                                .disabled(amend || empty),
+                        )
+                        .item(
+                            item("Commit & Sync", IconName::RefreshCw, AfterCommit::Sync)
+                                .disabled(amend || empty),
+                        )
+                }),
             )
     }
 
@@ -645,7 +648,11 @@ impl ScmPanel {
     }
 
     /// The commit message, the commit button and the amend switch.
-    fn render_commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_commit_box(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let staged = self.changes.staged.len();
         let label: SharedString = match (self.amend, staged) {
@@ -659,7 +666,7 @@ impl ScmPanel {
             .p_2()
             .gap_2()
             .child(TextArea::new("scm-message", &self.message))
-            .child(self.render_commit_button(label, cx))
+            .child(self.render_commit_button(label, window, cx))
             .child(
                 CheckField::new("scm-amend", checked)
                     .label("Amend the last commit")
@@ -683,7 +690,7 @@ impl ScmPanel {
 }
 
 impl Render for ScmPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         if self.root.is_none() {
             return v_flex()
@@ -720,7 +727,7 @@ impl Render for ScmPanel {
             .size_full()
             .text_size(px(13.0))
             .children(self.render_branch_bar(cx))
-            .child(self.render_commit_box(cx))
+            .child(self.render_commit_box(window, cx))
             .child(
                 div()
                     .flex_1()

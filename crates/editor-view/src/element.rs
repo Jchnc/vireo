@@ -6,15 +6,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use vireo_editor_core::{Point as BufferPoint, Selection};
-use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::{
     AnyElement, App, Bounds, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ShapedLine, SharedString,
-    StatefulInteractiveElement as _, Style, Styled as _, TextAlign, UnderlineStyle, Window, div,
-    fill, point, px, relative, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style,
+    Styled as _, TextAlign, UnderlineStyle, Window, div, fill, point, px, relative, size,
 };
+use vireo_ui::tip::{self, Tip};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::appearance::{
@@ -1329,11 +1328,9 @@ fn hint_tip(
     cx: &mut App,
 ) -> AnyElement {
     let index = u64::try_from(index).unwrap_or_default();
-    let mut tip = div()
-        .id(ElementId::NamedInteger("inlay-hint".into(), index))
-        .size_full()
-        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-        .into_any_element();
+    let id = ElementId::NamedInteger("inlay-hint".into(), index);
+    let hint = div().id(id.clone()).size_full();
+    let mut tip = tip::attach(hint, &id, Tip::new(full).copyable(), window, cx).into_any_element();
     tip.prepaint_as_root(area.origin, area.size.into(), window, cx);
     tip
 }

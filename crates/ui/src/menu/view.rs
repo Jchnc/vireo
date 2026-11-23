@@ -5,7 +5,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -23,6 +22,7 @@ use super::{
     SelectNext, SelectPrevious, ShortcutLookup,
 };
 use crate::Shortcut;
+use crate::tip;
 
 const MIN_WIDTH: f32 = 220.0;
 const MAX_WIDTH: f32 = 380.0;
@@ -447,6 +447,7 @@ fn swatch_row(
     ix: usize,
     swatches: &[Swatch],
     theme: &Theme,
+    window: &mut Window,
     cx: &mut Context<MenuView>,
 ) -> impl IntoElement + use<> {
     let ring = theme.popover_foreground.opacity(0.55);
@@ -460,8 +461,9 @@ fn swatch_row(
         .px(px(ROW_PADDING))
         .children(swatches.iter().enumerate().map(|(at, swatch)| {
             let (color, mark) = (swatch.color, swatch.mark);
+            let id = gpui_kit::ElementId::from(("menu-swatch", ix * 64 + at));
             div()
-                .id(("menu-swatch", ix * 64 + at))
+                .id(id.clone())
                 .flex()
                 .flex_none()
                 .items_center()
@@ -481,7 +483,7 @@ fn swatch_row(
                     )
                 })
                 .when_some(swatch.name.clone(), |el, name| {
-                    el.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                    tip::attach(el, &id, name, window, cx)
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.choose(ix, at, window, cx);
@@ -520,7 +522,7 @@ fn submenu(child: &Child, row: Bounds<Pixels>) -> impl IntoElement + use<> {
 }
 
 impl Render for MenuView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let measured = Rc::clone(&self.frame);
         let rows: Vec<_> = self
@@ -539,7 +541,7 @@ impl Render for MenuView {
                 Entry::Header(text) => {
                     header(text, ix == 0, theme.muted_foreground).into_any_element()
                 }
-                Entry::Swatches(row) => swatch_row(ix, row, &theme, cx).into_any_element(),
+                Entry::Swatches(row) => swatch_row(ix, row, &theme, window, cx).into_any_element(),
             })
             .collect();
         let open = self

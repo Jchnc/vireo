@@ -10,9 +10,10 @@ use vireo_ui::gpui::component::{Icon, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled, div, px,
+    ParentElement as _, Pixels, SharedString, Styled, div, px,
 };
 use vireo_ui::list::ListRow;
+use vireo_ui::tip::Tipped;
 
 /// Width of the column the controls of a page share.
 pub(super) const CONTROL_WIDTH: f32 = 208.0;
@@ -287,13 +288,14 @@ impl SettingRow {
 
 /// The dot in the margin of a row whose value is not the default.
 fn modified_dot(id: &'static str, theme: &Theme) -> impl IntoElement {
-    div()
-        .id(SharedString::from(format!("modified-{id}")))
+    let id = ElementId::from(SharedString::from(format!("modified-{id}")));
+    let dot = div()
+        .id(id.clone())
         .absolute()
         .left(px(6.0))
         .top(px(18.0))
         .size(px(6.0))
         .rounded_full()
-        .bg(theme.primary)
-        .tooltip(vireo_ui::tooltip("Changed from the default"))
+        .bg(theme.primary);
+    Tipped::new(id, "Changed from the default", dot)
 }

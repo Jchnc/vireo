@@ -17,6 +17,7 @@ use vireo_ui::gpui::{
     uniform_list,
 };
 use vireo_ui::list::ListRow;
+use vireo_ui::tip::{Tip, Tipped};
 
 const KEY_CONTEXT: &str = "QuickInput";
 const WIDTH: f32 = 600.0;
@@ -483,24 +484,28 @@ impl QuickInput {
                     tooltip,
                     ..
                 } = item;
-                Some(
-                    ListRow::new(("quick-row", index))
-                        .size(FieldSize::Medium)
-                        .w_full()
-                        .selected(index == self.selected)
-                        .label(label_text(&label, &ranges, cx))
-                        .when(!detail.is_empty(), |row| row.detail(detail).keep_detail())
-                        .when_some(keys, |row, keys| {
-                            row.trailing(vireo_ui::Shortcut::new(&keys).small())
-                        })
-                        .when(!columns.is_empty(), |row| {
-                            row.trailing(render_columns(&columns, cx))
-                        })
-                        .when_some(tooltip, |row, tip| row.tooltip(vireo_ui::tooltip(tip)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirm_row(Some(index), cx);
-                        })),
-                )
+                let row = ListRow::new(("quick-row", index))
+                    .size(FieldSize::Medium)
+                    .w_full()
+                    .selected(index == self.selected)
+                    .label(label_text(&label, &ranges, cx))
+                    .when(!detail.is_empty(), |row| row.detail(detail).keep_detail())
+                    .when_some(keys, |row, keys| {
+                        row.trailing(vireo_ui::Shortcut::new(&keys).small())
+                    })
+                    .when(!columns.is_empty(), |row| {
+                        row.trailing(render_columns(&columns, cx))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.confirm_row(Some(index), cx);
+                    }));
+                // The text as written: a subject is never read as key caps.
+                Some(match tooltip {
+                    Some(tip) => {
+                        Tipped::new(("quick-tip", index), Tip::new(tip), row).into_any_element()
+                    }
+                    None => row.into_any_element(),
+                })
             })
             .collect()
     }

@@ -9,9 +9,8 @@ use vireo_markdown::{Align, Block, Inline, ListItem, Style};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, StrikethroughStyle,
-    Styled as _, TextRun, UnderlineStyle, div, font, px,
+    AnyElement, App, FontStyle, FontWeight, Hsla, IntoElement, ParentElement as _, SharedString,
+    StrikethroughStyle, Styled as _, TextRun, UnderlineStyle, div, font, px,
 };
 use vireo_ui::{ActiveVireoTheme as _, OnLink, SelectableText, color};
 
@@ -389,23 +388,18 @@ impl Painter {
             .map(|language| code_highlights(language, code, cx))
             .unwrap_or_default();
         let runs = self.code_runs(code, &highlights);
-        let order = self.order.get();
+        // Long lines wrap at the popup's width, where they would otherwise be
+        // cut off with no way to read the rest.
         div()
-            .id(("hover-code", order))
             .w_full()
-            .overflow_x_scroll()
             .px(px(10.0))
             .py(px(8.0))
             .rounded(px(6.0))
             .bg(self.code_background)
             .text_size(px(CODE_SIZE))
             .line_height(px(CODE_SIZE * 1.5))
-            .child(div().whitespace_nowrap().child(self.text_element(
-                code,
-                runs,
-                Vec::new(),
-                false,
-            )))
+            .whitespace_normal()
+            .child(self.text_element(code, runs, Vec::new(), false))
             .into_any_element()
     }
 

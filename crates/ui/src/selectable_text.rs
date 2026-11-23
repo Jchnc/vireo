@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::{TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
 use gpui_kit::{
-    App, BorderStyle, Bounds, Corners, CursorStyle, DispatchPhase, Edges, Element, ElementId,
+    App, BorderStyle, Bounds, Corners, CursorStyle, DispatchPhase, Edges, Element, ElementId, Font,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     SharedString, StyledText, Subscription, TextLayout, TextRun, Window, point, px, size,
@@ -71,6 +71,35 @@ impl SelectableText {
             pills: Vec::new(),
             pill_color: transparent_black(),
         }
+    }
+
+    /// Text in one `font` and `color`, with no links.
+    pub fn plain(
+        id: impl Into<ElementId>,
+        order: u64,
+        text: impl Into<SharedString>,
+        font: Font,
+        color: Hsla,
+        selection: Hsla,
+    ) -> Self {
+        let text = text.into();
+        let run = TextRun {
+            len: text.len(),
+            font,
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        Self::new(
+            id,
+            order,
+            text,
+            vec![run],
+            Vec::new(),
+            Rc::new(|_, _, _| {}),
+            selection,
+        )
     }
 
     /// Draws `ranges` of the text, such as inline code, on rounded

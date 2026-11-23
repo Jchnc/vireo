@@ -4,10 +4,9 @@
 //! separated by spaces, as in `Ctrl+Shift+F` or `Ctrl+K Ctrl+O`.
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyView, App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    Styled as _, Window, div, px, transparent_black,
+    App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    Window, div, px, transparent_black,
 };
 
 /// How large the caps are drawn.
@@ -55,7 +54,7 @@ impl Shortcut {
 }
 
 /// The keys of each stroke, with names shortened as keyboards print them.
-fn parse(text: &str) -> Vec<Vec<SharedString>> {
+pub(crate) fn parse(text: &str) -> Vec<Vec<SharedString>> {
     text.split_whitespace()
         .map(|stroke| {
             let mut keys: Vec<SharedString> = Vec::new();
@@ -167,93 +166,6 @@ impl RenderOnce for Shortcut {
     }
 }
 
-/// A tooltip builder for `text`; a shortcut at its end in parentheses, as
-/// in `Match Case (Alt+C)`, is drawn as key caps beside the label.
-pub fn tooltip(
-    text: impl Into<SharedString>,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text: SharedString = text.into();
-    let split = split_shortcut(&text).map(|(label, keys)| {
-        (
-            SharedString::from(label.to_owned()),
-            SharedString::from(keys.to_owned()),
-        )
-    });
-    move |window, cx| match &split {
-        Some((label, keys)) => shortcut_tooltip(label.clone(), keys.clone())(window, cx),
-        None => Tooltip::new(text.clone()).build(window, cx),
-    }
-}
-
-/// `Label (Keys)` split in two when `Keys` reads as a shortcut.
-fn split_shortcut(text: &str) -> Option<(&str, &str)> {
-    let open = text.rfind(" (")?;
-    let keys = text[open + 2..].strip_suffix(')')?;
-    let is_key = |key: &str| {
-        key.chars().count() == 1
-            || (key.starts_with(['F', 'f']) && key[1..].parse::<u8>().is_ok())
-            || matches!(
-                key.to_ascii_lowercase().as_str(),
-                "ctrl"
-                    | "shift"
-                    | "alt"
-                    | "cmd"
-                    | "escape"
-                    | "esc"
-                    | "enter"
-                    | "tab"
-                    | "space"
-                    | "delete"
-                    | "del"
-                    | "backspace"
-                    | "up"
-                    | "down"
-                    | "left"
-                    | "right"
-                    | "pageup"
-                    | "pagedown"
-                    | "pgup"
-                    | "pgdn"
-                    | "home"
-                    | "end"
-            )
-            || key
-                .chars()
-                .all(|c| "\u{2318}\u{21e7}\u{2325}\u{2303}".contains(c) || c.is_alphanumeric())
-                && key
-                    .chars()
-                    .any(|c| "\u{2318}\u{21e7}\u{2325}\u{2303}".contains(c))
-    };
-    let shortcut = !parse(keys).is_empty()
-        && keys
-            .split_whitespace()
-            .flat_map(|stroke| stroke.split('+'))
-            .filter(|key| !key.is_empty())
-            .all(is_key);
-    shortcut.then(|| (&text[..open], keys))
-}
-
-/// A tooltip builder showing `label` with its shortcut as key caps.
-pub fn shortcut_tooltip(
-    label: impl Into<SharedString>,
-    keys: impl Into<SharedString>,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let label = label.into();
-    let keys = keys.into();
-    move |window, cx| {
-        let (label, keys) = (label.clone(), keys.clone());
-        Tooltip::element(move |_, _| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(label.clone())
-                .child(Shortcut::new(&keys).small())
-        })
-        .build(window, cx)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,28 +187,6 @@ mod tests {
         assert_eq!(keys("Alt+Up"), vec![vec!["Alt", "\u{2191}"]]);
         assert_eq!(keys("Escape"), vec![vec!["Esc"]]);
         assert_eq!(keys("Shift+F12"), vec![vec!["Shift", "F12"]]);
-    }
-
-    #[test]
-    fn tooltips_find_their_shortcut() {
-        assert_eq!(
-            split_shortcut("Match Case (Alt+C)"),
-            Some(("Match Case", "Alt+C"))
-        );
-        assert_eq!(
-            split_shortcut("Open File (Escape)"),
-            Some(("Open File", "Escape"))
-        );
-        assert_eq!(
-            split_shortcut("Next Change (F7)"),
-            Some(("Next Change", "F7"))
-        );
-        assert_eq!(
-            split_shortcut("Preview (Ctrl+K V)"),
-            Some(("Preview", "Ctrl+K V"))
-        );
-        assert_eq!(split_shortcut("Discard (all files)"), None);
-        assert_eq!(split_shortcut("Close"), None);
     }
 
     #[test]

@@ -1,14 +1,14 @@
 use vireo_editor_core::{Editor, LineEnding};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::spinner::Spinner;
-use vireo_ui::gpui::component::tooltip::Tooltip;
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, App, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div,
     px,
 };
 use vireo_ui::list::StatusItem;
+use vireo_ui::tip::Tip;
 
 use crate::actions::{
     CheckoutBranch, GitPublish, GitSync, GoToLine, SelectIndentation, SelectLanguage,
@@ -202,26 +202,17 @@ fn sync_button(branch: &BranchSummary, cx: &App) -> impl IntoElement + use<> {
 /// A language server that stopped: why, on hover, and a restart on click.
 fn stopped_server(name: &str, reason: &str, cx: &App) -> impl IntoElement {
     let warning = cx.theme().warning;
-    let reason = SharedString::from(reason.to_owned());
+    let tip = if reason.is_empty() {
+        Tip::new(format!("{name} stopped"))
+    } else {
+        Tip::new(reason.to_owned()).copyable()
+    }
+    .detail("Click to restart the language servers");
     StatusItem::new("stopped-server")
         .icon(IconName::TriangleAlert)
         .icon_color(warning)
         .child(format!("{name} stopped"))
-        .tooltip_view(move |window, cx| {
-            let reason = reason.clone();
-            Tooltip::element(move |_, cx| {
-                v_flex()
-                    .max_w(px(380.0))
-                    .gap_1()
-                    .when(!reason.is_empty(), |el| el.child(reason.clone()))
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Click to restart the language servers"),
-                    )
-            })
-            .build(window, cx)
-        })
+        .tooltip(tip)
         .on_click(|_, window, cx| {
             window.dispatch_action(Box::new(crate::actions::RestartLanguageServers), cx);
         })

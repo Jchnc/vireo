@@ -9,9 +9,8 @@ use gpui_kit::{
 };
 
 use super::frame::DISABLED_OPACITY;
-use super::icon_button::tooltip_builder;
 use super::size::FieldSize;
-use crate::anchored::anchored;
+use crate::tip::{self, Tip};
 
 /// What a button means, which decides how it is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,7 +115,7 @@ pub struct Button {
     size: FieldSize,
     disabled: bool,
     busy: bool,
-    tooltip: Option<SharedString>,
+    tooltip: Option<Tip>,
     on_click: Option<Handler>,
     style: StyleRefinement,
 }
@@ -183,7 +182,7 @@ impl Button {
     /// What the button does when its label does not say enough, shown after
     /// a short delay under the pointer.
     #[must_use]
-    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+    pub fn tooltip(mut self, tooltip: impl Into<Tip>) -> Self {
         self.tooltip = Some(tooltip.into());
         self
     }
@@ -265,8 +264,11 @@ impl RenderOnce for Button {
                     .map(|icon| icon.with_size(px(self.size.icon() - 1.0))),
             )
             .child(self.label);
-        let tip = tooltip_builder(self.tooltip, None);
-        anchored(button, &self.id, tip, window, cx)
+        let button = match self.tooltip {
+            Some(tip) => tip::attach(button, &self.id, tip, window, cx),
+            None => button,
+        };
+        button
             .when_some(self.on_click.filter(|_| !inert), |el, handler| {
                 el.on_click(move |event, window, cx| handler(event, window, cx))
             })

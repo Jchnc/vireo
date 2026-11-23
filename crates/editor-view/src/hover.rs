@@ -12,7 +12,6 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use vireo_language::{Documentation, SYMBOL_LINK};
-use vireo_ui::OnLink;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     Anchor, AnyElement, Bounds, Context, Div, FocusHandle, Focusable as _, InteractiveElement as _,
@@ -20,6 +19,7 @@ use vireo_ui::gpui::{
     Point, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored,
     canvas, deferred, div, point, px, size,
 };
+use vireo_ui::{OnLink, popup_scrollbar};
 
 use self::content::Content;
 pub(crate) use self::render::{Painter, Tone};
@@ -28,7 +28,9 @@ use crate::actions::{
     ShowHover,
 };
 use crate::features::{Diagnostic, word_at};
-use crate::popup::{Delay, Pointer, Step, Sticky, copy_selection};
+use vireo_ui::popup::{Delay, Pointer, Step, Sticky, types_text};
+
+use crate::popup::copy_selection;
 use crate::view::{EditorEvent, EditorView};
 
 const POPUP_MAX_WIDTH: f32 = 560.0;
@@ -593,6 +595,10 @@ impl EditorView {
                             }
                         }))
                         .child(probe)
+                        .child(popup_scrollbar(
+                            ("hover-bar", serial),
+                            &self.features.hover.scroll,
+                        ))
                         .child(
                             div()
                                 .id(("hover-scroll", serial))
@@ -616,16 +622,7 @@ impl EditorView {
 /// Whether a key pressed in the popup is for the text instead: the popup
 /// gives way to the editor.
 pub(crate) fn replaces_popup(event: &KeyDownEvent) -> bool {
-    let keystroke = &event.keystroke;
-    let modifiers = keystroke.modifiers;
-    if modifiers.control || modifiers.platform || modifiers.alt {
-        return false;
-    }
-    keystroke.key_char.is_some()
-        || matches!(
-            keystroke.key.as_str(),
-            "left" | "right" | "backspace" | "delete" | "enter" | "tab"
-        )
+    types_text(&event.keystroke)
 }
 
 /// The pointer leaving the editor, which the popups and the gutter need to hear of, and Ctrl
@@ -678,8 +675,7 @@ pub(crate) fn hover_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> S
     .capture_action(cx.listener(move |this, _: &Home, window, cx| top(this, window, cx)))
     .capture_action(cx.listener(move |this, _: &End, window, cx| bottom(this, window, cx)))
     .capture_action(cx.listener(|this, _: &CopyAction, window, cx| {
-        if this.features.hover.focused(window) {
-            copy_selection(window, cx);
+        if this.features.hover.focused(window) && copy_selection(window, cx) {
             cx.stop_propagation();
         }
     }))

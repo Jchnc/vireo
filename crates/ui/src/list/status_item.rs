@@ -1,18 +1,15 @@
 //! An entry of the status bar or of a small toolbar.
 
-use std::rc::Rc;
-
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement, RenderOnce, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
+    div, px,
 };
 
-use crate::anchored::{TooltipBuilder, anchored};
 use crate::form::FieldSize;
-use crate::keys::{shortcut_tooltip, tooltip};
+use crate::tip::{self, Tip};
 
 /// Size of the icons of an entry.
 const ICON: f32 = 13.0;
@@ -37,7 +34,7 @@ pub struct StatusItem {
     icon: Option<Icon>,
     icon_color: Option<Hsla>,
     chip: bool,
-    tooltip: Option<TooltipBuilder>,
+    tooltip: Option<Tip>,
     on_click: Option<Handler>,
     style: StyleRefinement,
     children: Vec<AnyElement>,
@@ -80,31 +77,11 @@ impl StatusItem {
         self
     }
 
-    /// What the entry shows under the pointer after a short delay.
+    /// What the entry shows under the pointer after a short delay: a text
+    /// or a [`Tip`] with keys, details and a copy button.
     #[must_use]
-    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
-        self.tooltip = Some(Rc::new(tooltip(text)));
-        self
-    }
-
-    /// A tooltip with the shortcut of the action drawn as key caps.
-    #[must_use]
-    pub fn tooltip_with_keys(
-        mut self,
-        text: impl Into<SharedString>,
-        keys: impl Into<SharedString>,
-    ) -> Self {
-        self.tooltip = Some(Rc::new(shortcut_tooltip(text, keys)));
-        self
-    }
-
-    /// A tooltip of any shape, such as one with several lines.
-    #[must_use]
-    pub fn tooltip_view(
-        mut self,
-        build: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
-    ) -> Self {
-        self.tooltip = Some(Rc::new(build));
+    pub fn tooltip(mut self, tip: impl Into<Tip>) -> Self {
+        self.tooltip = Some(tip.into());
         self
     }
 
@@ -159,10 +136,13 @@ impl RenderOnce for StatusItem {
                 el.child(icon.with_size(px(ICON)).flex_none().text_color(color))
             })
             .children(self.children);
-        anchored(item, &self.id, self.tooltip, window, cx)
-            .when_some(self.on_click, |el, handler| {
-                el.on_click(move |event, window, cx| handler(event, window, cx))
-            })
-            .refine_style(&self.style)
+        let item = match self.tooltip {
+            Some(tip) => tip::attach(item, &self.id, tip, window, cx),
+            None => item,
+        };
+        item.when_some(self.on_click, |el, handler| {
+            el.on_click(move |event, window, cx| handler(event, window, cx))
+        })
+        .refine_style(&self.style)
     }
 }
