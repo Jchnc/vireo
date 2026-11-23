@@ -175,7 +175,7 @@ impl Workspace {
         };
 
         let header = h_flex()
-            .h(px(tab_bar::HEIGHT))
+            .h(px(tab_bar::height(cx)))
             .flex_none()
             .pl_3()
             .pr_1p5()

@@ -12,11 +12,16 @@ use vireo_ui::gpui::{
 };
 
 use crate::group::{GroupId, TabGroupId};
-use crate::tab_bar::HEIGHT;
+use crate::settings::{self, TabStyle};
+use crate::tab_bar::stack_depth;
 use crate::workspace::{TabKey, file_name};
+use vireo_ui::list::pill_surface;
 
 /// How much of the dragged tab's own look its preview keeps.
 const PREVIEW_OPACITY: f32 = 0.92;
+
+/// How far each tab stacked behind the dragged one peeks out.
+const STACK_STEP: f32 = 4.0;
 
 /// A tab being dragged by its label, with the tabs picked together with it.
 #[derive(Debug, Clone)]
@@ -85,7 +90,8 @@ impl Render for DragChip {
 }
 
 /// The preview that follows the pointer while a tab is dragged: a copy of
-/// the tab, lifted off the strip.
+/// the tab, lifted off the strip. Tabs dragged together stack up behind it
+/// and show how many there are.
 pub(crate) struct TabChip {
     label: SharedString,
     icon: IconName,
@@ -112,22 +118,45 @@ impl TabChip {
 impl Render for TabChip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        div()
+        let style = settings::tab_style(cx);
+        let metrics = style.metrics();
+        let pills = style == TabStyle::Pills;
+        let (surface, ring) = if pills {
+            (pill_surface(theme), theme.primary.opacity(0.6))
+        } else {
+            (theme.tab_active, theme.border)
+        };
+        let radius = px(metrics.tab_radius);
+        let depth = if pills { stack_depth(self.count) } else { 0 };
+        let behind = (1..=depth).rev().map(|level| {
+            let offset = px(STACK_STEP * f32::from(level));
+            div()
+                .absolute()
+                .top(offset)
+                .left(offset)
+                .size_full()
+                .rounded(radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(surface)
+                .opacity(1.0 - 0.25 * f32::from(level))
+        });
+        let chip = div()
             .id("tab-chip")
+            .relative()
             .flex()
             .items_center()
             .gap_1p5()
-            .h(px(HEIGHT))
+            .h(px(metrics.tab))
             .px_3()
-            .when_some(self.width, Styled::w)
-            .rounded(px(6.0))
+            .when(!pills, |el| el.when_some(self.width, Styled::w))
+            .rounded(radius)
             .border_1()
-            .border_color(theme.border)
-            .bg(theme.tab_active)
+            .border_color(ring)
+            .bg(surface)
             .text_color(theme.tab_active_foreground)
             .text_size(px(12.5))
             .shadow_lg()
-            .opacity(PREVIEW_OPACITY)
             .child(
                 Icon::new(self.icon)
                     .with_size(px(14.0))
@@ -144,15 +173,28 @@ impl Render for TabChip {
             .when(self.count > 1, |chip| {
                 chip.child(
                     div()
+                        .flex()
                         .flex_none()
-                        .px_1p5()
+                        .items_center()
+                        .justify_center()
+                        .min_w(px(18.0))
+                        .h(px(18.0))
+                        .px_1()
                         .rounded_full()
                         .bg(theme.primary)
                         .text_color(theme.primary_foreground)
                         .text_size(px(10.5))
+                        .font_weight(vireo_ui::gpui::FontWeight::SEMIBOLD)
                         .child(self.count.to_string()),
                 )
-            })
+            });
+        let room = px(STACK_STEP * f32::from(depth));
+        div()
+            .flex()
+            .pr(room)
+            .pb(room)
+            .opacity(PREVIEW_OPACITY)
+            .child(div().relative().flex().children(behind).child(chip))
     }
 }
 
@@ -170,25 +212,30 @@ impl GroupChip {
 }
 
 impl Render for GroupChip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let group = &self.group;
+        let style = settings::tab_style(cx);
+        let metrics = style.metrics();
+        let pills = style == TabStyle::Pills;
         div()
             .id("group-chip")
             .flex()
             .items_center()
-            .h(px(HEIGHT))
-            .px(px(5.0))
-            .when_some(group.width, Styled::w)
+            .when(!pills, |el| {
+                el.h(px(metrics.bar))
+                    .px(px(5.0))
+                    .when_some(group.width, Styled::w)
+            })
             .opacity(PREVIEW_OPACITY)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .h(px(22.0))
-                    .min_w(px(22.0))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
+                    .h(px(metrics.label))
+                    .min_w(px(metrics.label))
+                    .px(px(metrics.label_pad))
+                    .rounded(px(metrics.label_radius))
                     .bg(group.color)
                     .text_color(group.ink)
                     .text_size(px(11.5))

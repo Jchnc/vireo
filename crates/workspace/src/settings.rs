@@ -278,6 +278,13 @@ pub enum TabStyle {
     Classic,
 }
 
+/// The tab style in effect.
+pub fn tab_style(cx: &App) -> TabStyle {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.workbench.tab_style)
+        .unwrap_or_default()
+}
+
 /// How the terminal's cursor is drawn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
