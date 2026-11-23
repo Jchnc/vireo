@@ -198,6 +198,7 @@ impl Workspace {
             close_confirmed: false,
         };
         Self::report_key_problems(window, cx);
+        this.start_autofetch(cx);
         match path {
             Some(path) if path.is_dir() => {
                 this.set_project(path, window, cx);

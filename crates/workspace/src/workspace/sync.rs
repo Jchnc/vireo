@@ -1,11 +1,20 @@
 //! Fetching, pulling and pushing: the commands behind the status bar's sync button, the Source
 //! Control panel and the palette.
 
-use vireo_ui::gpui::{Context, Div, InteractiveElement as _, PromptLevel, Window};
+use std::time::Duration;
+
+use vireo_ui::gpui::{AppContext as _, Context, Div, InteractiveElement as _, PromptLevel, Window};
 
 use super::Workspace;
 use super::operations::Operation;
 use crate::actions::{GitFetch, GitPublish, GitPull, GitPush, GitSync};
+use crate::scm_panel;
+use crate::settings::settings;
+
+/// How long after startup the remote is first fetched in the background.
+const AUTOFETCH_FIRST: Duration = Duration::from_secs(15);
+/// How often the remote is fetched in the background after that.
+const AUTOFETCH_EVERY: Duration = Duration::from_secs(180);
 
 impl Workspace {
     /// Registers the git commands on the workspace's root element.
@@ -90,5 +99,45 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Starts fetching the remote now and then in the background, while `git.autofetch` allows
+    /// it. Call once.
+    pub(super) fn start_autofetch(&mut self, cx: &mut Context<Self>) {
+        self.git.autofetch_timer = Some(cx.spawn(async move |this, cx| {
+            let mut wait = AUTOFETCH_FIRST;
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = AUTOFETCH_EVERY;
+                if this.update(cx, Self::autofetch).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// One background fetch. Quiet: a remote that cannot be reached right now is not news.
+    fn autofetch(&mut self, cx: &mut Context<Self>) {
+        let idle = self.git.running.is_none() && self.git.autofetch.is_none();
+        if !idle || !self.git.sync.has_remote || !settings(cx).git.autofetch {
+            return;
+        }
+        let Some(root) = self.git_root() else {
+            return;
+        };
+        self.git.autofetch = Some(cx.spawn(async move |this, cx| {
+            let fetched = cx
+                .background_spawn(
+                    async move { scm_panel::open(&root).and_then(|repo| repo.fetch()) },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.git.autofetch = None;
+                match fetched {
+                    Ok(()) => this.refresh_git(cx),
+                    Err(err) => tracing::debug!("background fetch failed: {err}"),
+                }
+            });
+        }));
     }
 }

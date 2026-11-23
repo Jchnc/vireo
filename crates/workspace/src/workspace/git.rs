@@ -32,6 +32,10 @@ pub(super) struct Git {
     /// The operation running in the background, which others wait for.
     pub(super) running: Option<Operation>,
     pub(super) operation_task: Option<Task<()>>,
+    /// The timer that fetches in the background now and then.
+    pub(super) autofetch_timer: Option<Task<()>>,
+    /// The background fetch in progress.
+    pub(super) autofetch: Option<Task<()>>,
     status_task: Option<Task<()>>,
     /// Each open file's text at the last commit; `None` when it has none.
     bases: HashMap<EntityId, Option<Arc<str>>>,

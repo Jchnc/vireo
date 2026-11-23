@@ -124,7 +124,7 @@ Not yet available for remote folders: project search, watching for outside chang
 
 ## Settings
 
-Preferences: Settings (Ctrl+,) opens the settings editor in a tab: a list of sections (Editor, Files, Window, Appearance for the color theme, Keyboard for the shortcuts) beside a row for every setting, with a search box that filters all of them by name, description or key. Each row has a switch, a number field, a dropdown or a text field, and a bar at its left edge when the value differs from the default; hover a row to reset it. Changes are written to `settings.json` at once (text and number fields after a short pause) and applied without a message; only values that differ from the defaults are written, and other keys in the file are kept. The tab waits and says so when the file has a mistake or has unsaved changes in an editor tab, and it follows the file when it changes on disk.
+Preferences: Settings (Ctrl+,) opens the settings editor in a tab: a list of sections (Editor, Files, Terminal, Git, Window, Appearance for the color theme, Keyboard for the shortcuts) beside a row for every setting, with a search box that filters all of them by name, description or key. Each row has a switch, a number field, a dropdown or a text field, and a bar at its left edge when the value differs from the default; hover a row to reset it. Changes are written to `settings.json` at once (text and number fields after a short pause) and applied without a message; only values that differ from the defaults are written, and other keys in the file are kept. The tab waits and says so when the file has a mistake or has unsaved changes in an editor tab, and it follows the file when it changes on disk.
 
 Preferences: Open Settings (JSON), or the button in the settings tab's header, opens `settings.json` in the configuration directory; saving it applies it. Every key is optional:
 
@@ -164,6 +164,9 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
     "scrollback": 10000,
     "copy_on_select": false,
     "cursor_style": "block"
+  },
+  "git": {
+    "autofetch": true
   }
 }
 ```
@@ -171,6 +174,8 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
 An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `word_wrap` set to `on` wraps long lines at the edge of the editor; Alt+Z switches it for the session. `breadcrumbs` set to `false` hides the bar of path and symbols above the editor. `inlay_hints` set to `off` hides the labels that language servers add to the code; the command palette switches them for the session. `cursor_style` is `line`, `block` (a box over the character, drawn as an outline while the window is inactive) or `underline`; `cursor_blinking` set to `false` keeps the cursor steady. `line_numbers` is `on`, `relative` (each line shows its distance from the cursor's line, which shows its own number) or `off`, which leaves only the marks of changed lines in the gutter. `render_whitespace` draws a dot for each space and an arrow for each tab: `none`, `boundary` (tabs, spaces at the ends of lines and runs of several), `selection` (inside the selection) or `all`. `highlight_active_line` and `indent_guides` set to `false` turn off the band behind the cursor's line and the vertical guides at the indentation levels. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files.
 
 In `terminal`, a `font_size` of 0 uses the editor's. An empty `shell` starts PowerShell 7 or else Windows PowerShell on Windows and `$SHELL` elsewhere; set it to a program name or path, such as `bash` or `C:\Program Files\Git\bin\bash.exe`, with its arguments in `shell_args` (empty keeps the default shell's own). `scrollback` is the number of lines kept above the screen, at most 100000. `copy_on_select` copies text to the clipboard as soon as it is selected. `cursor_style` is `block`, `bar` or `underline`; programs that ask for another shape get it. Saving the file applies the font size and cursor style to open terminals; the shell, its arguments and the scrollback apply to terminals started afterwards.
+
+In `git`, `autofetch` set to `false` stops Vireo from fetching the open folder's remote every three minutes.
 
 ## Extensions
 
