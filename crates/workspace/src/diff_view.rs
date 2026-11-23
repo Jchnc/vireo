@@ -23,12 +23,14 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DispatchPhase, Div, Entity,
     EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, HitboxBehavior, Hsla,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollEvent,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
-    Subscription, Task, TextRun, UniformListScrollHandle, Window, actions, canvas, div, font, px,
-    uniform_list,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Render, ScrollEvent, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TextRun,
+    UniformListScrollHandle, Window, actions, canvas, div, font, px, relative, uniform_list,
 };
-use vireo_ui::{ActiveVireoTheme as _, color};
+use vireo_ui::{ActiveVireoTheme as _, Edge, Press, ResizeHandle, color};
+
+use crate::view_state::{DIFF_SHARE, DIFF_SHARE_DEFAULT};
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -81,6 +83,8 @@ pub(crate) enum DiffTarget {
 pub(crate) enum DiffEvent {
     /// Close the comparison and put the cursor on this 0-based line.
     OpenAt(Option<u32>),
+    /// The divider moved: the older side now takes this share of the width.
+    Resized(f32),
 }
 
 /// One side's lines, ready to draw.
@@ -127,6 +131,10 @@ pub(crate) struct DiffView {
     expanded: HashSet<usize>,
     /// How far both sides are scrolled sideways, in pixels.
     scroll_x: f32,
+    /// The share of the width the older side takes.
+    share: f32,
+    /// Whether the divider is being dragged.
+    resizing: bool,
     /// Display index of the change last moved to.
     position: Option<usize>,
     /// Whether the first change has been scrolled to.
@@ -150,9 +158,9 @@ impl DiffView {
     pub(crate) fn new(
         source: Entity<EditorView>,
         path: PathBuf,
-        base: DiffBase,
-        target: DiffTarget,
+        (base, target): (DiffBase, DiffTarget),
         revision: Option<FileCommit>,
+        share: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -173,6 +181,8 @@ impl DiffView {
             display: Vec::new(),
             expanded: HashSet::new(),
             scroll_x: 0.0,
+            share,
+            resizing: false,
             position: None,
             scrolled: false,
             scroll: UniformListScrollHandle::new(),
@@ -520,6 +530,8 @@ fn segments(
 struct Style {
     /// Sideways scroll of the text columns.
     scroll_x: f32,
+    /// The share of the width the older side takes.
+    share: f32,
     font: Font,
     size: f32,
     row_height: f32,
@@ -547,6 +559,7 @@ impl Style {
         let tint = |base: Hsla| (base.opacity(0.13), base.opacity(0.32), base);
         Self {
             scroll_x: 0.0,
+            share: DIFF_SHARE_DEFAULT,
             font: font(cx.theme().mono_font_family.clone()),
             size,
             row_height,
@@ -608,6 +621,7 @@ impl DiffView {
         let snapshot = self.snapshot.clone();
         let mut style = Style::resolve(snapshot.base.len().max(snapshot.current.len()), cx);
         style.scroll_x = self.scroll_x;
+        style.share = self.share;
         range
             .filter_map(|index| match self.display.get(index)? {
                 Display::Row(row) => Some(Self::render_row(index, &snapshot, *row, &style, cx)),
@@ -762,7 +776,6 @@ impl DiffView {
         let (left, right) = self.labels();
         let label = |text: SharedString| {
             div()
-                .flex_1()
                 .min_w_0()
                 .pl(px(style.gutter + 18.0))
                 .text_size(px(11.0))
@@ -774,8 +787,14 @@ impl DiffView {
             .flex_none()
             .border_b_1()
             .border_color(style.border)
-            .child(label(left).border_r_1().border_color(style.border))
-            .child(label(right))
+            .child(
+                label(left)
+                    .flex_none()
+                    .w(relative(style.share))
+                    .border_r_1()
+                    .border_color(style.border),
+            )
+            .child(label(right).flex_1())
     }
 }
 
@@ -793,11 +812,14 @@ fn half(
     };
     let changed = row.kind != RowKind::Same;
     let cell = h_flex()
-        .flex_1()
         .min_w_0()
         .h_full()
         .overflow_hidden()
-        .border_color(style.border);
+        .border_color(style.border)
+        .map(|cell| match side {
+            Side::Base => cell.flex_none().w(relative(style.share)),
+            Side::Current => cell.flex_1(),
+        });
     let Some(number) = number else {
         return cell.bg(style.filler);
     };
@@ -886,8 +908,8 @@ impl DiffView {
 
     fn scroll_sideways(&mut self, delta: f32, view_width: f32, cx: &mut Context<Self>) {
         let style = Style::resolve(self.snapshot.base.len(), cx);
-        // Each side shows half the view after its gutter and sign column.
-        let visible = view_width / 2.0 - style.gutter - 14.0;
+        // Both sides scroll together, so the narrower one sets the reach.
+        let visible = view_width * self.share.min(1.0 - self.share) - style.gutter - 14.0;
         #[expect(clippy::cast_precision_loss, reason = "line lengths are small")]
         let content = self.snapshot.widest as f32 * style.size * 0.62 + style.size;
         let max = (content - visible).max(0.0);
@@ -899,10 +921,95 @@ impl DiffView {
     }
 }
 
+impl DiffView {
+    /// The grab area between the two sides, full height of the columns.
+    fn divider(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(relative(self.share))
+            .w_0()
+            .child(
+                ResizeHandle::new("diff-resize", Edge::Left)
+                    .active(self.resizing)
+                    .on_press(
+                        cx.listener(|this, press: &Press, _, cx| this.press_divider(*press, cx)),
+                    ),
+            )
+    }
+
+    /// A press on the divider: a drag starts, a double click shares the
+    /// width equally.
+    fn press_divider(&mut self, press: Press, cx: &mut Context<Self>) {
+        match press {
+            Press::Drag => self.resizing = true,
+            Press::Reset => self.set_share(DIFF_SHARE_DEFAULT, cx),
+        }
+        cx.notify();
+    }
+
+    fn set_share(&mut self, share: f32, cx: &mut Context<Self>) {
+        if (share - self.share).abs() > f32::EPSILON {
+            self.share = share;
+            cx.emit(DiffEvent::Resized(share));
+            cx.notify();
+        }
+    }
+
+    /// Follows the pointer for as long as the divider is dragged, on and
+    /// past the view; fills the area the two sides share.
+    fn follow_divider(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let moves = this.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = moves.update(cx, |this, cx| {
+                        if event.dragging() {
+                            let share = share_at(
+                                event.position.x.as_f32(),
+                                bounds.left().as_f32(),
+                                bounds.size.width.as_f32(),
+                            );
+                            this.set_share(share, cx);
+                        } else {
+                            this.resizing = false;
+                            cx.notify();
+                        }
+                    });
+                });
+                let ups = this.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = ups.update(cx, |this, cx| {
+                            this.resizing = false;
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
+/// The share of a view `width` wide, starting at `left`, that a divider at
+/// `pointer` leaves the older side.
+fn share_at(pointer: f32, left: f32, width: f32) -> f32 {
+    ((pointer - left) / width.max(1.0)).clamp(*DIFF_SHARE.start(), *DIFF_SHARE.end())
+}
+
 impl Render for DiffView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot = self.snapshot.clone();
-        let style = Style::resolve(snapshot.base.len().max(snapshot.current.len()), cx);
+        let mut style = Style::resolve(snapshot.base.len().max(snapshot.current.len()), cx);
+        style.share = self.share;
         let unchanged =
             self.base_text.is_some() && snapshot.rows.iter().all(|row| row.kind == RowKind::Same);
         let body = if unchanged {
@@ -931,6 +1038,17 @@ impl Render for DiffView {
             .min_h_0()
             .child(body)
             .child(Self::sideways_wheel(cx));
+        let sides = v_flex()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(self.render_columns(&style, cx))
+            .child(body)
+            .child(self.divider(cx))
+            .when(self.resizing, |el| {
+                el.child(Self::follow_divider(cx))
+                    .child(ResizeHandle::overlay(Edge::Left))
+            });
         v_flex()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -940,8 +1058,7 @@ impl Render for DiffView {
             .size_full()
             .bg(style.background)
             .child(self.render_header(cx))
-            .child(self.render_columns(&style, cx))
-            .child(body)
+            .child(sides)
     }
 }
 
@@ -998,6 +1115,15 @@ mod tests {
             ]
         );
         assert_eq!(segments(0, &[], None), vec![]);
+    }
+
+    #[test]
+    fn the_divider_follows_the_pointer_within_limits() {
+        assert!((share_at(500.0, 100.0, 800.0) - 0.5).abs() < f32::EPSILON);
+        assert!((share_at(0.0, 100.0, 800.0) - 0.2).abs() < f32::EPSILON);
+        assert!((share_at(5000.0, 100.0, 800.0) - 0.8).abs() < f32::EPSILON);
+        // A view with no width still gives a share in range.
+        assert!((share_at(10.0, 0.0, 0.0) - 0.8).abs() < f32::EPSILON);
     }
 
     #[test]

@@ -137,6 +137,7 @@ impl Workspace {
             bottom_height: self.panel.height,
             bottom_maximized: self.bottom.is_some() && self.panel.maximized,
             preview_share: self.preview_share,
+            diff_share: self.diff_share,
             settings: if self.settings_active() {
                 SettingsTab::Showing
             } else if self.settings_open() {
@@ -174,6 +175,7 @@ impl Workspace {
             SidebarPane::SourceControl => SidebarView::SourceControl,
         };
         self.preview_share = layout.preview_share;
+        self.diff_share = layout.diff_share;
         self.panel.height = layout.bottom_height;
         // Only the panel comes back: the shell in it starts afresh.
         match layout.bottom {

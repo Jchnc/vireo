@@ -333,6 +333,12 @@ pub(crate) const PREVIEW_SHARE: RangeInclusive<f32> = 0.2..=0.8;
 /// The share the preview starts with and returns to when reset.
 pub(crate) const PREVIEW_SHARE_DEFAULT: f32 = 0.5;
 
+/// The share of the comparison's width its older side can take.
+pub(crate) const DIFF_SHARE: RangeInclusive<f32> = 0.2..=0.8;
+
+/// The share the older side starts with and returns to when reset.
+pub(crate) const DIFF_SHARE_DEFAULT: f32 = 0.5;
+
 /// The view the sidebar shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -374,6 +380,8 @@ pub(crate) struct Layout {
     /// Whether the open bottom panel hides the editor area.
     pub bottom_maximized: bool,
     pub preview_share: f32,
+    /// The share of the side-by-side comparison the older side takes.
+    pub diff_share: f32,
     pub settings: SettingsTab,
 }
 
@@ -387,6 +395,7 @@ impl Default for Layout {
             bottom_height: BOTTOM_HEIGHT_DEFAULT,
             bottom_maximized: false,
             preview_share: PREVIEW_SHARE_DEFAULT,
+            diff_share: DIFF_SHARE_DEFAULT,
             settings: SettingsTab::default(),
         }
     }
@@ -410,6 +419,7 @@ impl Layout {
             sidebar_width: clamped(self.sidebar_width, &SIDEBAR_WIDTH, fallback.sidebar_width),
             bottom_height: clamped(self.bottom_height, &BOTTOM_HEIGHT, fallback.bottom_height),
             preview_share: clamped(self.preview_share, &PREVIEW_SHARE, fallback.preview_share),
+            diff_share: clamped(self.diff_share, &DIFF_SHARE, fallback.diff_share),
             ..self
         }
     }
@@ -790,6 +800,7 @@ mod tests {
             bottom_height: 340.0,
             bottom_maximized: true,
             preview_share: 0.35,
+            diff_share: 0.6,
             settings: SettingsTab::Showing,
         };
         let remembered = State {
@@ -837,12 +848,14 @@ mod tests {
             sidebar_width: 5000.0,
             bottom_height: -3.0,
             preview_share: f32::NAN,
+            diff_share: 0.95,
             ..Layout::default()
         }
         .sanitized();
         assert!((layout.sidebar_width - 640.0).abs() < f32::EPSILON);
         assert!((layout.bottom_height - 100.0).abs() < f32::EPSILON);
         assert!((layout.preview_share - 0.5).abs() < f32::EPSILON);
+        assert!((layout.diff_share - 0.8).abs() < f32::EPSILON);
         assert_eq!(layout.clone().sanitized(), layout);
         let parsed = State::parse(r#"{"version":1,"layout":{"sidebar_width":1.0}}"#)
             .expect("a readable file");

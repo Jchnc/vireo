@@ -122,12 +122,15 @@ impl Workspace {
                     && view.revision() == revision.as_ref()
             });
         let view = reuse.unwrap_or_else(|| {
-            let (base, target) = sides;
+            let share = self.diff_share;
             let view = cx
-                .new(|cx| DiffView::new(editor.clone(), path, base, target, revision, window, cx));
-            let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
-                let DiffEvent::OpenAt(line) = event;
-                this.close_diff(*line, window, cx);
+                .new(|cx| DiffView::new(editor.clone(), path, sides, revision, share, window, cx));
+            let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                DiffEvent::OpenAt(line) => this.close_diff(*line, window, cx),
+                DiffEvent::Resized(share) => {
+                    this.diff_share = *share;
+                    cx.notify();
+                }
             });
             self.diff = Some((view.clone(), events));
             view

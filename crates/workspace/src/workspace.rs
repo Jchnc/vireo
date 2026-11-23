@@ -81,7 +81,7 @@ use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::status_bar;
 use crate::terminal_panel::TerminalPanel;
-use crate::view_state::{PREVIEW_SHARE, PREVIEW_SHARE_DEFAULT};
+use crate::view_state::{DIFF_SHARE_DEFAULT, PREVIEW_SHARE, PREVIEW_SHARE_DEFAULT};
 
 const UNTITLED: &str = "Untitled";
 // Where the quick-open panel hangs from: just below the title bar.
@@ -142,6 +142,8 @@ pub struct Workspace {
     /// being dragged.
     preview_share: f32,
     preview_resizing: bool,
+    /// The share of the side-by-side comparison its older side takes.
+    diff_share: f32,
     /// The open comparison, shown while its tab is active.
     diff: Option<(Entity<crate::diff_view::DiffView>, Subscription)>,
     /// The settings tab, after the files' tabs, while it is open.
@@ -188,22 +190,7 @@ impl Workspace {
         );
 
         let problems = Self::new_problems_panel(window, cx);
-        let scm_panel = cx.new(|cx| crate::scm_panel::ScmPanel::new(window, cx));
-        let scm_events =
-            cx.subscribe_in(
-                &scm_panel,
-                window,
-                |this, _, event, window, cx| match event {
-                    crate::scm_panel::ScmEvent::OpenFile(path) => {
-                        this.open_path(path.clone(), window, cx);
-                    }
-                    crate::scm_panel::ScmEvent::OpenChanges { path, staged } => {
-                        this.open_scm_diff(path, *staged, window, cx);
-                    }
-                    crate::scm_panel::ScmEvent::Changed => this.refresh_git(cx),
-                },
-            );
-        let scm = (scm_panel, scm_events);
+        let scm = Self::new_scm_panel(window, cx);
         let mut this = Self {
             items: Vec::new(),
             area: EditorArea::default(),
@@ -233,6 +220,7 @@ impl Workspace {
             preview: None,
             preview_share: PREVIEW_SHARE_DEFAULT,
             preview_resizing: false,
+            diff_share: DIFF_SHARE_DEFAULT,
             diff: None,
             settings: None,
             remote_status: None,
