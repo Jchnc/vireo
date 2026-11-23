@@ -316,12 +316,15 @@ impl<T: Target> Sticky<T> {
     }
 }
 
-/// Copies what is selected in a popup.
-pub(crate) fn copy_selection(window: &mut Window, cx: &mut App) {
+/// Copies what is selected in a popup; whether there was anything. With
+/// nothing selected the copy is left to the editor.
+pub(crate) fn copy_selection(window: &mut Window, cx: &mut App) -> bool {
     let text = TextSelection::selected_text(window, cx);
-    if !text.is_empty() {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    if text.is_empty() {
+        return false;
     }
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    true
 }
 
 /// The strip between a target and its popup. A pointer in it is on its way

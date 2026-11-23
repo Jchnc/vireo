@@ -428,10 +428,9 @@ impl EditorView {
                             }))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.card_pressed(window, cx);
-                                    cx.stop_propagation();
-                                }),
+                                // The press must go on to the window's text selection, which
+                                // starts one only when it reaches it.
+                                cx.listener(|this, _, window, cx| this.card_pressed(window, cx)),
                             )
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                                 if this.dismiss_blame_card() {
@@ -576,13 +575,12 @@ pub(crate) fn blame_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> S
         }
     }))
     .capture_action(cx.listener(|this, _: &CopyAction, window, cx| {
-        if this
+        let focused = this
             .blame
             .focus
             .as_ref()
-            .is_some_and(|focus| focus.is_focused(window))
-        {
-            copy_selection(window, cx);
+            .is_some_and(|focus| focus.is_focused(window));
+        if focused && copy_selection(window, cx) {
             cx.stop_propagation();
         }
     }))

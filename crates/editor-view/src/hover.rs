@@ -678,8 +678,7 @@ pub(crate) fn hover_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> S
     .capture_action(cx.listener(move |this, _: &Home, window, cx| top(this, window, cx)))
     .capture_action(cx.listener(move |this, _: &End, window, cx| bottom(this, window, cx)))
     .capture_action(cx.listener(|this, _: &CopyAction, window, cx| {
-        if this.features.hover.focused(window) {
-            copy_selection(window, cx);
+        if this.features.hover.focused(window) && copy_selection(window, cx) {
             cx.stop_propagation();
         }
     }))
