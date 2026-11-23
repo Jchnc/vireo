@@ -4,7 +4,7 @@ Vireo is a fast, light desktop IDE written in Rust on top of GPUI. It targets Wi
 
 ## Status
 
-Early development, Phase 8: a folder-based editor with syntax highlighting, language servers, remote folders over SSH and a live Markdown preview. Open a local folder or one on a remote host, browse it in a file tree, jump to any file with quick open, search local folders, and edit files in tabs with multiple cursors and IME input. Sixteen languages are highlighted with tree-sitter, and installed language servers provide errors, completion, hover and go to definition for local files. Markdown files can be previewed beside the editor, following the cursor. Extensions are planned.
+Early development, Phase 9: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal and git status. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Sixteen languages are highlighted with tree-sitter, and installed language servers provide errors, completion, hover and go to definition for local files. Extensions are planned.
 
 ## Requirements
 
@@ -31,6 +31,7 @@ On macOS, Cmd replaces Ctrl.
 | Connect to host | Ctrl+K Ctrl+R |
 | Markdown preview | Ctrl+K V or Ctrl+Shift+V |
 | Command palette | Ctrl+Shift+P or F1 |
+| Terminal | Ctrl+` |
 | Go to line | Ctrl+G |
 | Close all tabs | Ctrl+K Ctrl+W |
 | Rename / delete in the file tree | F2 / Delete |
@@ -52,6 +53,12 @@ On macOS, Cmd replaces Ctrl.
 - Right-click a tab to close others, close saved tabs, copy its path or reveal it in the file manager; Markdown tabs also offer the preview, which has a button in the tab bar.
 - Right-click the file tree to create, rename and delete files and folders, which are edited in place.
 - The welcome page lists recently opened folders.
+
+## Terminal and git
+
+Ctrl+` opens a terminal below the editor, in the open folder. On Windows it starts PowerShell 7 when installed, then Windows PowerShell, through the system pseudo console. Shell line-editing keys such as Ctrl+W, Ctrl+P or Ctrl+K go to the shell while it has focus; Ctrl+Shift+C and Ctrl+V copy and paste, and Ctrl+C copies when text is selected.
+
+In a git repository the file tree colors files by state (modified, added, untracked, deleted, conflicted) with the usual letters, the status bar shows the branch, and the editor gutter marks lines added, changed or removed since the last commit.
 
 ## Remote folders
 
