@@ -1,7 +1,5 @@
 //! A square button that shows an icon.
 
-use std::rc::Rc;
-
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -11,8 +9,7 @@ use gpui_kit::{
 };
 
 use super::size::FieldSize;
-use crate::anchored::{TooltipBuilder, anchored};
-use crate::keys::{shortcut_tooltip, tooltip};
+use crate::tip::{self, Tip};
 
 /// How much a disabled button fades.
 const DISABLED_OPACITY: f32 = 0.4;
@@ -125,7 +122,7 @@ pub struct IconButton {
     toggled: bool,
     disabled: bool,
     focusable: bool,
-    tooltip: Option<SharedString>,
+    tooltip: Option<Tip>,
     shortcut: Option<SharedString>,
     on_click: Option<Handler>,
     style: StyleRefinement,
@@ -194,7 +191,7 @@ impl IconButton {
 
     /// What the button does, shown after a short delay under the pointer.
     #[must_use]
-    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+    pub fn tooltip(mut self, tooltip: impl Into<Tip>) -> Self {
         self.tooltip = Some(tooltip.into());
         self
     }
@@ -224,16 +221,13 @@ impl Styled for IconButton {
     }
 }
 
-/// The tooltip of a button: the label with its shortcut drawn as key caps.
-pub(super) fn tooltip_builder(
-    label: Option<SharedString>,
-    keys: Option<SharedString>,
-) -> Option<TooltipBuilder> {
-    match (label, keys) {
-        (Some(label), Some(keys)) => Some(Rc::new(shortcut_tooltip(label, keys))),
-        (Some(label), None) => Some(Rc::new(tooltip(label))),
-        (None, _) => None,
-    }
+/// The tip of a button: its tooltip with the shortcut drawn as key caps.
+pub(super) fn tip_for(tooltip: Option<Tip>, keys: Option<SharedString>) -> Option<Tip> {
+    let tip = tooltip?;
+    Some(match keys {
+        Some(keys) => tip.keys(keys),
+        None => tip,
+    })
 }
 
 impl RenderOnce for IconButton {
@@ -265,7 +259,7 @@ impl RenderOnce for IconButton {
         };
         let ring = theme.ring;
         let disabled = self.disabled;
-        let tip = tooltip_builder(self.tooltip, self.shortcut);
+        let tip = tip_for(self.tooltip, self.shortcut);
         let button = div()
             .id(self.id.clone())
             .flex()
@@ -289,7 +283,11 @@ impl RenderOnce for IconButton {
                     .focus_visible(move |style| style.border_color(ring))
             })
             .child(Icon::new(self.icon).with_size(px(self.fit.icon())));
-        anchored(button, &self.id, tip, window, cx)
+        let button = match tip {
+            Some(tip) => tip::attach(button, &self.id, tip, window, cx),
+            None => button,
+        };
+        button
             .when_some(self.on_click.filter(|_| !disabled), |el, handler| {
                 el.on_click(move |event, window, cx| handler(event, window, cx))
             })
@@ -344,10 +342,11 @@ mod tests {
 
     #[test]
     fn a_tooltip_needs_a_label() {
-        assert!(tooltip_builder(None, None).is_none());
-        assert!(tooltip_builder(None, Some("Alt+C".into())).is_none());
-        assert!(tooltip_builder(Some("Match Case".into()), None).is_some());
-        assert!(tooltip_builder(Some("Match Case".into()), Some("Alt+C".into())).is_some());
+        assert!(tip_for(None, None).is_none());
+        assert!(tip_for(None, Some("Alt+C".into())).is_none());
+        assert!(tip_for(Some("Match Case".into()), None).is_some());
+        let keyed = tip_for(Some("Match Case".into()), Some("Alt+C".into()));
+        assert_eq!(keyed, Some(Tip::new("Match Case").keys("Alt+C")));
     }
 
     #[test]

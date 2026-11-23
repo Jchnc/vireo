@@ -12,7 +12,6 @@ use vireo_editor_view::EditorView;
 use vireo_lsp::lsp_types::SymbolKind;
 use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -20,6 +19,7 @@ use vireo_ui::gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     px,
 };
+use vireo_ui::tip::{Tip, Tipped};
 
 pub(crate) use self::trail::{Entry, Outline};
 use crate::actions::{BREADCRUMBS_CONTEXT, BreadcrumbNext, BreadcrumbOpen, BreadcrumbPrevious};
@@ -220,13 +220,12 @@ pub(crate) fn render(
             .on_action(cx.listener(Workspace::exit_breadcrumbs));
     }
     if hidden > 0 {
-        let tip: SharedString = hidden_names.into();
         row = row
-            .child(
-                frame("breadcrumb-hidden")
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child("…"),
-            )
+            .child(Tipped::new(
+                "breadcrumb-hidden",
+                Tip::new(hidden_names),
+                frame("breadcrumb-hidden").child("…"),
+            ))
             .child(separator(&theme));
     }
     for (at, segment) in segments.into_iter().enumerate().skip(hidden) {
@@ -289,7 +288,7 @@ fn render_segment(
     let full = label.clone();
     let clickable = !matches!(target, Target::Nothing);
     let is_symbol = matches!(target, Target::Symbol(_));
-    frame(("breadcrumb", at))
+    let segment = frame(("breadcrumb", at))
         .text_color(if look.last || look.lit {
             foreground
         } else {
@@ -319,11 +318,13 @@ fn render_segment(
                 .text_ellipsis()
                 .whitespace_nowrap()
                 .child(label),
-        )
-        // A long name may be cut off; the tooltip has all of it.
-        .when(is_symbol, |el| {
-            el.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-        })
+        );
+    // A long name may be cut off; the tip has all of it.
+    if is_symbol {
+        Tipped::new(("breadcrumb", at), Tip::new(full).copyable(), segment).into_any_element()
+    } else {
+        segment.into_any_element()
+    }
 }
 
 impl Workspace {

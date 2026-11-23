@@ -7,7 +7,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use gpui_kit::{Bounds, Context, Pixels, Point, Task, Window, point, px};
+use gpui_kit::{Bounds, Context, Keystroke, Pixels, Point, Task, Window, point, px};
 
 /// How long the pointer rests on its target before the popup opens.
 pub const SHOW_DELAY: Duration = Duration::from_millis(350);
@@ -111,13 +111,18 @@ impl<T> Default for Tracker<T> {
 }
 
 impl<T: Target> Tracker<T> {
+    /// Whether nothing is pending or open.
+    pub fn is_idle(&self) -> bool {
+        matches!(self.phase, Phase::Idle)
+    }
+
     /// Whether the popup is up.
     pub fn is_open(&self) -> bool {
         matches!(self.phase, Phase::Open { .. })
     }
 
-    #[cfg(test)]
-    fn is_pinned(&self) -> bool {
+    /// Whether a click or the keyboard pinned the popup.
+    pub fn is_pinned(&self) -> bool {
         self.pinned
     }
 
@@ -318,6 +323,21 @@ impl<T: Target> Sticky<T> {
     }
 }
 
+/// Whether `keystroke` types or edits text, which a popup gives way to
+/// instead of keeping the pointer's company.
+#[must_use]
+pub fn types_text(keystroke: &Keystroke) -> bool {
+    let modifiers = keystroke.modifiers;
+    if modifiers.control || modifiers.platform || modifiers.alt {
+        return false;
+    }
+    keystroke.key_char.is_some()
+        || matches!(
+            keystroke.key.as_str(),
+            "left" | "right" | "backspace" | "delete" | "enter" | "tab"
+        )
+}
+
 /// The strip between a target and its popup. A pointer in it is on its way
 /// from one to the other, so it does not count as leaving.
 pub fn corridor(target: Bounds<Pixels>, popup: Bounds<Pixels>) -> Bounds<Pixels> {
@@ -495,6 +515,21 @@ mod tests {
         assert!((3..8).same_as(&(7..9)));
         assert!((3..3).same_as(&(3..3)));
         assert!(!(3..8).same_as(&(8..9)));
+    }
+
+    #[test]
+    fn typing_and_editing_keys_replace_a_popup() {
+        let key = |text: &'static str| Keystroke::parse(text).expect("a keystroke");
+        assert!(types_text(&Keystroke {
+            key_char: Some("a".into()),
+            ..key("a")
+        }));
+        assert!(types_text(&key("backspace")));
+        assert!(types_text(&key("shift-left")));
+        assert!(!types_text(&key("ctrl-c")));
+        assert!(!types_text(&key("alt-left")));
+        assert!(!types_text(&key("escape")));
+        assert!(!types_text(&key("up")));
     }
 
     #[test]

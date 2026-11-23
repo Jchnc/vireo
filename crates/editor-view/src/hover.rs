@@ -28,7 +28,7 @@ use crate::actions::{
     ShowHover,
 };
 use crate::features::{Diagnostic, word_at};
-use vireo_ui::popup::{Delay, Pointer, Step, Sticky};
+use vireo_ui::popup::{Delay, Pointer, Step, Sticky, types_text};
 
 use crate::popup::copy_selection;
 use crate::view::{EditorEvent, EditorView};
@@ -618,16 +618,7 @@ impl EditorView {
 /// Whether a key pressed in the popup is for the text instead: the popup
 /// gives way to the editor.
 pub(crate) fn replaces_popup(event: &KeyDownEvent) -> bool {
-    let keystroke = &event.keystroke;
-    let modifiers = keystroke.modifiers;
-    if modifiers.control || modifiers.platform || modifiers.alt {
-        return false;
-    }
-    keystroke.key_char.is_some()
-        || matches!(
-            keystroke.key.as_str(),
-            "left" | "right" | "backspace" | "delete" | "enter" | "tab"
-        )
+    types_text(&event.keystroke)
 }
 
 /// The pointer leaving the editor, which the popups and the gutter need to hear of, and Ctrl
