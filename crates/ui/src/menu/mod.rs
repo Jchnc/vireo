@@ -1,0 +1,73 @@
+//! Menus that open at the pointer, drawn in one style everywhere.
+//!
+//! A [`Menu`] lists items, separators and headers; [`ContextMenuExt`] opens
+//! it on a right click. Items that dispatch an action show the keys the
+//! keymap currently gives it, through the lookup installed with
+//! [`set_shortcut_lookup`].
+//!
+//! ```ignore
+//! element.context_menu(|_, _| {
+//!     Menu::new()
+//!         .item(MenuItem::action("Close", CloseTab).icon(IconName::X))
+//!         .separator()
+//!         .item(MenuItem::new("Delete").icon(IconName::Trash).danger().on_click(delete))
+//! })
+//! ```
+
+use gpui_kit::{Action, App, Global, KeyBinding};
+
+mod item;
+mod trigger;
+mod view;
+
+pub use item::{Menu, MenuItem};
+pub use trigger::{ContextMenu, ContextMenuExt};
+
+const CONTEXT: &str = "VireoMenu";
+
+/// The commands an open menu answers to.
+mod commands {
+    use gpui_kit::actions;
+
+    actions!(
+        vireo_menu,
+        [
+            SelectNext,
+            SelectPrevious,
+            SelectFirst,
+            SelectLast,
+            Confirm,
+            Dismiss
+        ]
+    );
+}
+
+use commands::{Confirm, Dismiss, SelectFirst, SelectLast, SelectNext, SelectPrevious};
+
+/// Finds the keys of an action, as `Ctrl+Shift+P`.
+type Lookup = fn(&dyn Action, &App) -> Option<String>;
+
+/// How keys are found for an action.
+struct ShortcutLookup(Lookup);
+
+impl Global for ShortcutLookup {}
+
+/// Sets how an action's keys are found, as `Ctrl+Shift+P`; menus draw
+/// nothing for an action it knows no keys for.
+pub fn set_shortcut_lookup(lookup: fn(&dyn Action, &App) -> Option<String>, cx: &mut App) {
+    cx.set_global(ShortcutLookup(lookup));
+}
+
+/// Binds the keys that drive an open menu.
+pub(crate) fn init(cx: &mut App) {
+    let context = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("down", SelectNext, context),
+        KeyBinding::new("up", SelectPrevious, context),
+        KeyBinding::new("home", SelectFirst, context),
+        KeyBinding::new("end", SelectLast, context),
+        KeyBinding::new("enter", Confirm, context),
+        KeyBinding::new("space", Confirm, context),
+        KeyBinding::new("escape", Dismiss, context),
+    ]);
+}
