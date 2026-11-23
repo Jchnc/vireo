@@ -62,6 +62,7 @@ On macOS, Cmd replaces Ctrl.
 - Ctrl+F finds in the file and Ctrl+H replaces, with case, whole word and regular expression options (Alt+C, Alt+W, Alt+R); regex replacements accept `$1` and `${name}`. Matches are highlighted in the text and Replace All is a single undo step.
 - With a language server: F2 renames a symbol across files (open files change in place, others on disk), Shift+F12 lists its references, Shift+Alt+F formats the document, Ctrl+. offers the server's quick fixes and refactorings (including those that run a server command which then edits files), and Ctrl+Shift+O lists the symbols of the file (functions, types, fields, nested ones under their parent) and scrolls to each as you move through the list, with Escape going back, Ctrl+T searches the symbols of the whole workspace as you type and opens the one you pick, and typing `(` or `,` shows the signature of the call with the current parameter highlighted. The Problems panel (Ctrl+Shift+M, or click the counts in the status bar) lists every error and warning by file; click one to jump to it.
 - Snippet completions (a `for` loop, a function call) select their first placeholder and outline the others; Tab and Shift+Tab move between placeholders and Escape leaves the snippet. If a language server stops, a notification says why, such as a Rust toolchain without the rust-analyzer component, and the status bar keeps a warning whose tooltip repeats the reason; click it, or run Language Servers: Restart, to start the servers again. Opening another folder restarts them for that folder.
+- Language servers' inlay hints, such as inferred types and parameter names, appear in the code as muted labels that are not part of the file: the cursor skips them, a click on one lands where it is anchored, and they count towards word wrap. View: Toggle Inlay Hints switches them for the session.
 - Word wrap (Alt+Z) breaks long lines between words at the edge of the editor; the arrow keys move through the wrapped rows, and the line keeps its place at the top when the width changes.
 - Faint guides mark each indentation level, continuing through blank lines.
 - With the cursor on a word, its other occurrences in view get a soft background; selecting a short piece of text on one line highlights its other occurrences instead. Find matches take over while a search is open.
@@ -105,7 +106,8 @@ Preferences: Open Settings (Ctrl+,) opens `settings.json` in the configuration d
     "insert_spaces": true,
     "detect_indentation": true,
     "auto_close_brackets": true,
-    "word_wrap": "off"
+    "word_wrap": "off",
+    "inlay_hints": "on"
   },
   "files": {
     "auto_save": "off",
@@ -119,7 +121,7 @@ Preferences: Open Settings (Ctrl+,) opens `settings.json` in the configuration d
 }
 ```
 
-An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `word_wrap` set to `on` wraps long lines at the edge of the editor; Alt+Z switches it for the session. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files.
+An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `word_wrap` set to `on` wraps long lines at the edge of the editor; Alt+Z switches it for the session. `inlay_hints` set to `off` hides the labels that language servers add to the code; the command palette switches them for the session. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files.
 
 ## Extensions
 
