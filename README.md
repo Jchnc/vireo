@@ -34,6 +34,7 @@ On macOS, Cmd replaces Ctrl.
 | Terminal / new terminal | Ctrl+` / Ctrl+Shift+` |
 | Color theme | Ctrl+K Ctrl+T |
 | Go to line | Ctrl+G |
+| Toggle word wrap | Alt+Z |
 | Find / replace in the file | Ctrl+F / Ctrl+H (F3, Shift+F3 for next and previous) |
 | Go to matching bracket | Ctrl+Shift+\\ |
 | Settings | Ctrl+, |
@@ -59,6 +60,7 @@ On macOS, Cmd replaces Ctrl.
 - Ctrl+F finds in the file and Ctrl+H replaces, with case, whole word and regular expression options (Alt+C, Alt+W, Alt+R); regex replacements accept `$1` and `${name}`. Matches are highlighted in the text and Replace All is a single undo step.
 - With a language server: F2 renames a symbol across files (open files change in place, others on disk), Shift+F12 lists its references, Shift+Alt+F formats the document, Ctrl+. offers the server's quick fixes and refactorings, and typing `(` or `,` shows the signature of the call with the current parameter highlighted. The Problems panel (Ctrl+Shift+M, or click the counts in the status bar) lists every error and warning by file; click one to jump to it.
 - Snippet completions (a `for` loop, a function call) select their first placeholder; Tab and Shift+Tab move between placeholders and Escape leaves the snippet. If a language server fails to start, a notification says why, such as a Rust toolchain without the rust-analyzer component.
+- Word wrap (Alt+Z) breaks long lines between words at the edge of the editor; the arrow keys move through the wrapped rows, and the line keeps its place at the top when the width changes.
 - Brackets and quotes close themselves as you type, typing a closer steps over the existing one, a selection is wrapped, and Backspace removes an empty pair. Enter between `{}` opens an indented line; the bracket pair at the cursor is outlined.
 
 - Every command is in the command palette (Ctrl+Shift+P), with its shortcut.
@@ -98,7 +100,8 @@ Preferences: Open Settings (Ctrl+,) opens `settings.json` in the configuration d
     "tab_size": 4,
     "insert_spaces": true,
     "detect_indentation": true,
-    "auto_close_brackets": true
+    "auto_close_brackets": true,
+    "word_wrap": "off"
   },
   "files": {
     "auto_save": "off",
@@ -112,7 +115,7 @@ Preferences: Open Settings (Ctrl+,) opens `settings.json` in the configuration d
 }
 ```
 
-An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files.
+An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `word_wrap` set to `on` wraps long lines at the edge of the editor; Alt+Z switches it for the session. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files.
 
 ## Extensions
 
