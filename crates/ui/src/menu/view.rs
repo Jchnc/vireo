@@ -1,6 +1,7 @@
 //! The open menu: its look, and how the keyboard and pointer drive it.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -9,7 +10,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, hsla, point, px,
 };
 
-use super::item::{Entry, Menu, MenuItem, has_icon_column, resolve_shortcut, step};
+use super::item::{Entry, Menu, MenuItem, Swatch, has_icon_column, resolve_shortcut, step};
 use super::{
     CONTEXT, Confirm, Dismiss, Lookup, SelectFirst, SelectLast, SelectNext, SelectPrevious,
     ShortcutLookup,
@@ -24,6 +25,8 @@ const ROW_RADIUS: f32 = 6.0;
 const ROW_PADDING: f32 = 8.0;
 const ICON_SIZE: f32 = 14.0;
 const TEXT_SIZE: f32 = 13.0;
+const SWATCH_SIZE: f32 = 18.0;
+const DOT_SIZE: f32 = 10.0;
 
 /// The menu as it is shown.
 pub(super) struct MenuView {
@@ -53,7 +56,7 @@ impl MenuView {
             .iter()
             .map(|entry| match entry {
                 Entry::Item(item) => shortcut_of(item, lookup, cx),
-                Entry::Separator | Entry::Header(_) => None,
+                Entry::Separator | Entry::Header(_) | Entry::Swatches(_) => None,
             })
             .collect();
         Self {
@@ -90,6 +93,19 @@ impl MenuView {
             handler(window, cx);
         } else if let Some(action) = action {
             window.dispatch_action(action, cx);
+        }
+    }
+
+    /// Closes the menu, then does what swatch `swatch` of the row at `ix`
+    /// does.
+    fn choose(&mut self, ix: usize, swatch: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Entry::Swatches(row)) = self.entries.get(ix) else {
+            return;
+        };
+        let handler = row.get(swatch).and_then(|swatch| swatch.handler.clone());
+        self.close(window, cx);
+        if let Some(handler) = handler {
+            handler(window, cx);
         }
     }
 
@@ -171,7 +187,8 @@ impl MenuView {
                         .justify_center()
                         .size(px(ICON_SIZE))
                         .text_color(icon_tone)
-                        .children(icon.map(|icon| Icon::new(icon).with_size(px(ICON_SIZE)))),
+                        .children(icon.map(|icon| Icon::new(icon).with_size(px(ICON_SIZE))))
+                        .children(item.swatch.filter(|_| icon.is_none()).map(dot)),
                 )
             })
             .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
@@ -209,6 +226,62 @@ fn shadow(dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
+/// The dot of an item that has a color rather than an icon.
+fn dot(color: Hsla) -> impl IntoElement {
+    div()
+        .flex_none()
+        .size(px(DOT_SIZE))
+        .rounded_full()
+        .bg(color)
+}
+
+/// A row of color swatches, the current one ticked.
+fn swatch_row(
+    ix: usize,
+    swatches: &[Swatch],
+    theme: &Theme,
+    cx: &mut Context<MenuView>,
+) -> impl IntoElement + use<> {
+    let ring = theme.popover_foreground.opacity(0.55);
+    let border = theme.popover_foreground.opacity(0.12);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(ROW_HEIGHT + 4.0))
+        .px(px(ROW_PADDING))
+        .children(swatches.iter().enumerate().map(|(at, swatch)| {
+            let (color, mark) = (swatch.color, swatch.mark);
+            div()
+                .id(("menu-swatch", ix * 64 + at))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(SWATCH_SIZE))
+                .rounded_full()
+                .bg(color)
+                .border_1()
+                .border_color(border)
+                .cursor_pointer()
+                .hover(move |style| style.border_2().border_color(ring))
+                .when(swatch.checked, |el| {
+                    el.child(
+                        Icon::new(IconName::Check)
+                            .with_size(px(ICON_SIZE - 3.0))
+                            .text_color(mark),
+                    )
+                })
+                .when_some(swatch.name.clone(), |el, name| {
+                    el.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.choose(ix, at, window, cx);
+                }))
+        }))
+}
+
 /// A header's text: small, muted capitals.
 fn header(text: &SharedString, first: bool, muted: Hsla) -> impl IntoElement + use<> {
     div()
@@ -241,6 +314,7 @@ impl Render for MenuView {
                 Entry::Header(text) => {
                     header(text, ix == 0, theme.muted_foreground).into_any_element()
                 }
+                Entry::Swatches(row) => swatch_row(ix, row, &theme, cx).into_any_element(),
             })
             .collect();
         div()
