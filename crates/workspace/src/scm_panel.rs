@@ -27,6 +27,9 @@ const GROUP: &str = "scm-row";
 pub(crate) enum ScmEvent {
     /// Open a changed file.
     OpenFile(PathBuf),
+    /// Compare a changed file with what it was: staged changes with the
+    /// last commit, others with what is staged.
+    OpenChanges { path: PathBuf, staged: bool },
     /// The repository changed: refresh what shows its state.
     Changed,
 }
@@ -372,30 +375,21 @@ impl ScmPanel {
             .into_any_element()
     }
 
-    fn render_file(
-        &self,
-        index: usize,
+    /// The buttons shown on a file row while hovered.
+    fn file_actions(
         section: Section,
         change: &Change,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let (letter, color) = letter_and_color(&change.kind, &theme);
-        let name = change.path.file_name().map_or_else(
-            || change.path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        let dir = self
-            .root
-            .as_ref()
-            .and_then(|root| change.path.parent()?.strip_prefix(root).ok())
-            .map(|dir| dir.display().to_string())
-            .unwrap_or_default();
-        let deleted = change.kind == FileChange::Deleted;
+    ) -> Vec<Stateful<Div>> {
         let path = change.path.clone();
-        let open_path = path.clone();
-        let hover = theme.list_hover;
-        let actions: Vec<Stateful<Div>> = match section {
+        let deleted = change.kind == FileChange::Deleted;
+        let file_path = path.clone();
+        let open_file = (!deleted && section != Section::Conflicts).then(|| {
+            row_button("open-file", IconName::FileText, "Open File", cx).on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(ScmEvent::OpenFile(file_path.clone()))),
+            )
+        });
+        let mut actions: Vec<Stateful<Div>> = match section {
             Section::Staged => {
                 let mut paths = vec![path.clone()];
                 if let FileChange::Renamed { from } = &change.kind {
@@ -428,6 +422,33 @@ impl ScmPanel {
                 )),
             ],
         };
+        actions.splice(0..0, open_file);
+        actions
+    }
+
+    fn render_file(
+        &self,
+        index: usize,
+        section: Section,
+        change: &Change,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (letter, color) = letter_and_color(&change.kind, &theme);
+        let name = change.path.file_name().map_or_else(
+            || change.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let dir = self
+            .root
+            .as_ref()
+            .and_then(|root| change.path.parent()?.strip_prefix(root).ok())
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_default();
+        let deleted = change.kind == FileChange::Deleted;
+        let open_path = change.path.clone();
+        let hover = theme.list_hover;
+        let actions = Self::file_actions(section, change, cx);
         h_flex()
             .id(("scm-file", index))
             .group(GROUP)
@@ -472,9 +493,11 @@ impl ScmPanel {
                     .text_color(color)
                     .child(letter),
             )
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(ScmEvent::OpenFile(open_path.clone()));
-            }))
+            .when(!deleted, |el| {
+                el.on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(open_event(section, open_path.clone()));
+                }))
+            })
             .into_any_element()
     }
 }
@@ -632,5 +655,18 @@ impl Render for ScmPanel {
             .child(self.render_commit_box(cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(list))
             .into_any_element()
+    }
+}
+
+/// What clicking a file opens: its changes, or for a conflict the file,
+/// which is resolved in the editor.
+fn open_event(section: Section, path: PathBuf) -> ScmEvent {
+    match section {
+        Section::Conflicts => ScmEvent::OpenFile(path),
+        Section::Staged => ScmEvent::OpenChanges { path, staged: true },
+        Section::Unstaged => ScmEvent::OpenChanges {
+            path,
+            staged: false,
+        },
     }
 }

@@ -11,6 +11,7 @@ mod diff;
 mod error;
 mod ops;
 mod repository;
+mod side_by_side;
 mod status;
 #[cfg(test)]
 mod tests;
@@ -21,4 +22,5 @@ pub use changes::{Change, Changes, FileChange};
 pub use diff::{ChangeKind, LineChange, line_changes};
 pub use error::GitError;
 pub use repository::Repository;
+pub use side_by_side::{DiffRow, RowKind, aligned_rows, changed_span};
 pub use status::{FileStatus, Status};

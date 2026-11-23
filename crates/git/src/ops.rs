@@ -152,6 +152,40 @@ impl Repository {
         cli::command_error(args, out)
     }
 
+    /// Content of `path` in the index (what is staged), with CRLF turned into `\n` like
+    /// [`Repository::head_text`]. `None` when the index has no such file, or it is binary or not
+    /// valid UTF-8.
+    ///
+    /// # Errors
+    /// Fails when the path lies outside the working tree or git cannot run.
+    pub fn index_text(&self, path: &Path) -> Result<Option<String>, GitError> {
+        let rela = self
+            .relative(path)
+            .ok_or_else(|| GitError::OutsideRepository(path.to_path_buf()))?;
+        let mut object = OsString::from(":");
+        object.push(pathspec(&rela, path)?);
+        let out = run(
+            self.workdir(),
+            &[OsString::from("show"), object],
+            None,
+            true,
+        )?;
+        if !out.success {
+            return Ok(None);
+        }
+        let Ok(text) = String::from_utf8(out.stdout) else {
+            return Ok(None);
+        };
+        if text.contains('\0') {
+            return Ok(None);
+        }
+        Ok(Some(if text.contains('\r') {
+            text.replace("\r\n", "\n")
+        } else {
+            text
+        }))
+    }
+
     /// Full message of `HEAD`, for pre-filling an amend. `None` before the first commit.
     #[must_use]
     pub fn last_commit_message(&self) -> Option<String> {

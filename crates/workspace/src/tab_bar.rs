@@ -13,7 +13,7 @@ use vireo_ui::gpui::{
     div, px,
 };
 
-use crate::actions::{TogglePreview, shortcut_label};
+use crate::actions::{OpenChanges, TogglePreview, shortcut_label};
 use crate::workspace::{Workspace, file_name, is_dirty, is_markdown};
 
 pub(crate) const HEIGHT: f32 = 34.0;
@@ -95,6 +95,11 @@ fn toolbar(
         .nth(workspace.active_index())
         .is_some_and(|editor| is_markdown(editor, cx));
     let showing = workspace.preview_open();
+    let tracked = workspace
+        .tabs()
+        .nth(workspace.active_index())
+        .is_some_and(|editor| workspace.has_git_base(editor));
+    let comparing = workspace.diff_open(cx);
     h_flex()
         .flex_none()
         .h_full()
@@ -102,7 +107,19 @@ fn toolbar(
         .gap_0p5()
         .border_b_1()
         .border_color(theme.border)
-        .when(markdown, |el| {
+        .when(tracked, |el| {
+            let tip = if comparing {
+                "Close Changes"
+            } else {
+                "Open Changes"
+            };
+            el.child(
+                tool_button("open-changes", Lucide::GitCompare, comparing, theme)
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenChanges), cx)),
+            )
+        })
+        .when(markdown && !comparing, |el| {
             let tip = if showing {
                 "Close Preview"
             } else {

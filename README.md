@@ -72,7 +72,9 @@ Ctrl+` opens a terminal below the editor, in the open folder. On Windows it star
 
 In a git repository the file tree colors files by state (modified, added, untracked, deleted, conflicted) with the usual letters, the status bar shows the branch, and the editor gutter marks lines added, changed or removed since the last commit.
 
-Source Control (Ctrl+Shift+G) lists staged changes, unstaged changes and merge conflicts. Hover a file to stage, unstage or discard it, or use the buttons on a section header for every file at once; click a file to open it. Type a message and press Ctrl+Enter or the Commit button; with nothing staged, every change is committed. Amend loads the last commit message to edit. Commits run through the installed `git`, so hooks, signing and your git configuration apply.
+Source Control (Ctrl+Shift+G) lists staged changes, unstaged changes and merge conflicts. Hover a file to open, stage, unstage or discard it, or use the buttons on a section header for every file at once. Type a message and press Ctrl+Enter or the Commit button; with nothing staged, every change is committed. Amend loads the last commit message to edit. Commits run through the installed `git`, so hooks, signing and your git configuration apply.
+
+Click a changed file, or the compare button in the tab bar (Git: Open Changes), to see it side by side with the last commit, or for unstaged changes with what is staged. Unchanged stretches are folded (click to show them), the differing part of a changed line is highlighted, and F7 / Shift+F7 move to the next and previous change. The working tree side follows your typing; Escape, or a double-click on a line, goes back to the editor there.
 
 ## Remote folders
 

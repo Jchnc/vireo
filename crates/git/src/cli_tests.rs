@@ -533,3 +533,20 @@ fn long_path_lists_are_split() {
     assert_eq!(groups.iter().map(|g| g.len()).sum::<usize>(), items.len());
     assert!(cli::chunks(&[]).is_empty());
 }
+
+#[test]
+fn index_text_reads_what_is_staged() {
+    let Some(sb) = Sandbox::new(true) else { return };
+    sb.commit_files(BASE);
+    sb.write("a.txt", "staged\n");
+    sb.repo.stage(&[sb.at("a.txt")]).expect("stage");
+    sb.write("a.txt", "on disk\n");
+    assert_eq!(
+        sb.repo
+            .index_text(&sb.at("a.txt"))
+            .expect("read")
+            .as_deref(),
+        Some("staged\n")
+    );
+    assert_eq!(sb.repo.index_text(&sb.at("new.txt")).expect("read"), None);
+}

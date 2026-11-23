@@ -9926,6 +9926,7 @@ dependencies = [
  "vireo-extensions",
  "vireo-fs",
  "vireo-git",
+ "vireo-language",
  "vireo-lsp",
  "vireo-markdown",
  "vireo-platform",

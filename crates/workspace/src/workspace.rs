@@ -1,5 +1,6 @@
 mod bottom;
 mod commands;
+mod diff;
 mod extension_requests;
 mod git;
 mod lsp;
@@ -83,6 +84,8 @@ pub struct Workspace {
     scm: (Entity<crate::scm_panel::ScmPanel>, Subscription),
     terminal_height: Pixels,
     preview: Option<Entity<MarkdownPreview>>,
+    /// The open comparison, shown while its tab is active.
+    diff: Option<(Entity<crate::diff_view::DiffView>, Subscription)>,
     remote_status: Option<String>,
     focus_handle: FocusHandle,
     _search_events: Subscription,
@@ -131,6 +134,9 @@ impl Workspace {
                     crate::scm_panel::ScmEvent::OpenFile(path) => {
                         this.open_path(path.clone(), window, cx);
                     }
+                    crate::scm_panel::ScmEvent::OpenChanges { path, staged } => {
+                        this.open_scm_diff(path, *staged, window, cx);
+                    }
                     crate::scm_panel::ScmEvent::Changed => this.refresh_git(cx),
                 },
             );
@@ -155,6 +161,7 @@ impl Workspace {
             scm,
             terminal_height: px(260.0),
             preview: None,
+            diff: None,
             remote_status: None,
             _search_events: search_events,
             focus_handle: cx.focus_handle(),
@@ -373,6 +380,7 @@ impl Workspace {
         {
             self.preview = None;
         }
+        self.sync_diff(cx);
         self.save_session(cx);
         if index < self.active || self.active >= self.items.len() {
             self.active = self.active.saturating_sub(1);
@@ -398,6 +406,11 @@ impl Workspace {
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(diff) = self.active_diff(cx) {
+            let handle = diff.focus_handle(cx);
+            window.focus(&handle, cx);
+            return;
+        }
         match self.active_editor() {
             Some(editor) => {
                 let handle = editor.focus_handle(cx);
@@ -542,6 +555,7 @@ impl Workspace {
 
     /// Points the preview at the active tab when that is Markdown too.
     fn sync_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_diff(cx);
         let Some(preview) = self.preview.clone() else {
             return;
         };
@@ -1028,6 +1042,7 @@ impl Workspace {
                 let status =
                     status_bar::render(view.editor(), language, &summary, cx).into_any_element();
                 let border = cx.theme().border;
+                let diff = self.active_diff(cx).cloned();
                 let preview = self.preview.clone().map(|preview| {
                     div()
                         .flex_1()
@@ -1040,14 +1055,14 @@ impl Workspace {
                 let main = v_flex()
                     .size_full()
                     .child(tabs)
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .items_stretch()
-                            .child(div().flex_1().min_w_0().h_full().child(editor))
-                            .children(preview),
-                    )
+                    .child(h_flex().flex_1().min_h_0().items_stretch().map(|el| {
+                        match diff {
+                            Some(diff) => el.child(div().flex_1().min_w_0().h_full().child(diff)),
+                            None => el
+                                .child(div().flex_1().min_w_0().h_full().child(editor))
+                                .children(preview),
+                        }
+                    }))
                     .into_any_element();
                 (main, status)
             }
@@ -1093,6 +1108,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::connect_to_host))
             .on_action(cx.listener(Self::toggle_preview))
+            .on_action(cx.listener(Self::open_changes))
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::select_language))

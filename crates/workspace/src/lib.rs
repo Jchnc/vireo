@@ -5,6 +5,7 @@
 
 mod actions;
 mod bottom_tabs;
+mod diff_view;
 mod extensions;
 mod file_finder;
 mod markdown_preview;
@@ -46,6 +47,7 @@ pub fn init(cx: &mut App) {
     project_panel::init(cx);
     file_finder::init(cx);
     search_panel::init(cx);
+    diff_view::init(cx);
     quick_input::init(cx);
     terminal_panel::init(cx);
 }
