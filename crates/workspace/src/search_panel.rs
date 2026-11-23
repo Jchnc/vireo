@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::time::Duration;
 
 use vireo_search::{
-    FileMatches, LineMatch, SearchError, SearchOptions, SearchQuery, SearchSummary,
+    FileMatches, LineMatch, Replacement, SearchError, SearchOptions, SearchQuery, SearchSummary,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -21,10 +21,15 @@ use vireo_ui::gpui::component::{
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled, StyledText,
-    Subscription, Task, UniformListScrollHandle, Window, actions, div, px, uniform_list,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, UniformListScrollHandle, Window,
+    actions, div, px, uniform_list,
 };
+
+mod replace;
+
+use replace::{ROW_GROUP, hover_overlay, row_button};
+pub(crate) use replace::{ReplaceReport, ReplaceRequest, ReplaceScope, describe};
 
 const KEY_CONTEXT: &str = "SearchPanel";
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -38,7 +43,12 @@ const ELLIPSIS: &str = "\u{2026}";
 
 actions!(
     search_panel,
-    [ToggleCaseSensitive, ToggleWholeWord, ToggleRegex]
+    [
+        ToggleCaseSensitive,
+        ToggleWholeWord,
+        ToggleRegex,
+        ReplaceAll
+    ]
 );
 
 /// Registers the search option shortcuts. Call once at startup.
@@ -48,6 +58,15 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("alt-c", ToggleCaseSensitive, context),
         KeyBinding::new("alt-w", ToggleWholeWord, context),
         KeyBinding::new("alt-r", ToggleRegex, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-enter"
+            } else {
+                "ctrl-alt-enter"
+            },
+            ReplaceAll,
+            context,
+        ),
     ]);
 }
 
@@ -59,6 +78,9 @@ pub(crate) enum SearchPanelEvent {
         line: u32,
         range: Range<usize>,
     },
+    /// Replace in the files of a request; answer with
+    /// [`SearchPanel::finish_replace`].
+    Replace(ReplaceRequest),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,6 +128,8 @@ struct FileGroup {
 
 struct LineHit {
     line: u32,
+    // The line as the search delivered it, which replacing matches against.
+    found: LineMatch,
     // Trimmed for display; `ranges` index into it.
     text: SharedString,
     ranges: Vec<Range<usize>>,
@@ -122,7 +146,15 @@ enum Row {
 pub(crate) struct SearchPanel {
     root: Option<PathBuf>,
     query: Entity<InputState>,
+    replacement: Entity<InputState>,
+    show_replace: bool,
     options: Options,
+    // The query that found the current results.
+    searched: Option<SearchQuery>,
+    // That query with the replacement typed, while there is text to preview.
+    replacer: Option<Replacement>,
+    // A replacement the workspace is carrying out.
+    replacing: bool,
     files: Vec<FileGroup>,
     matches: usize,
     rows: Vec<Row>,
@@ -131,7 +163,7 @@ pub(crate) struct SearchPanel {
     scroll: UniformListScrollHandle,
     debounce: Option<Task<()>>,
     run: Option<Run>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<SearchPanelEvent> for SearchPanel {}
@@ -139,15 +171,26 @@ impl EventEmitter<SearchPanelEvent> for SearchPanel {}
 impl SearchPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let subscription = cx.subscribe_in(&query, window, |this, _, event, _, cx| match event {
+        let replacement = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
+        let query_events = cx.subscribe_in(&query, window, |this, _, event, _, cx| match event {
             InputEvent::Change => this.schedule(false, cx),
             InputEvent::PressEnter { .. } => this.schedule(true, cx),
             _ => {}
         });
+        let replacement_events = cx.subscribe_in(&replacement, window, |this, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refresh_replacer(cx);
+            }
+        });
         Self {
             root: None,
             query,
+            replacement,
+            show_replace: false,
             options: Options::default(),
+            searched: None,
+            replacer: None,
+            replacing: false,
             files: Vec::new(),
             matches: 0,
             rows: Vec::new(),
@@ -156,7 +199,7 @@ impl SearchPanel {
             scroll: UniformListScrollHandle::new(),
             debounce: None,
             run: None,
-            _subscription: subscription,
+            _subscriptions: [query_events, replacement_events],
         }
     }
 
@@ -247,6 +290,8 @@ impl SearchPanel {
             whole_word: self.options.whole_word,
             regex: self.options.regex,
         };
+        self.searched = Some(query.clone());
+        self.refresh_replacer(cx);
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
         let worker_cancel = Arc::clone(&cancel);
@@ -342,6 +387,8 @@ impl SearchPanel {
         self.rows.clear();
         self.matches = 0;
         self.selected = None;
+        self.searched = None;
+        self.replacer = None;
         self.status = Status::Idle;
     }
 
@@ -430,21 +477,16 @@ impl SearchPanel {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle, cx)))
     }
 
-    fn render_input(
-        &self,
+    // The frame is drawn here rather than by the input so the focus border
+    // can be matched to the rest of the chrome.
+    fn render_field<S: IntoElement>(
+        input: &Entity<InputState>,
+        suffix: S,
         theme: &Theme,
         window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let focused = self.query.focus_handle(cx).contains_focused(window, cx);
-        let toggles = h_flex()
-            .gap_0p5()
-            .child(self.render_toggle(Toggle::CaseSensitive, theme, cx))
-            .child(self.render_toggle(Toggle::WholeWord, theme, cx))
-            .child(self.render_toggle(Toggle::Regex, theme, cx));
-
-        // The frame is drawn here rather than by the input so the focus
-        // border can be matched to the rest of the chrome.
+        cx: &App,
+    ) -> impl IntoElement + use<S> {
+        let focused = input.focus_handle(cx).contains_focused(window, cx);
         div()
             .flex_none()
             .h(px(28.0))
@@ -454,14 +496,49 @@ impl SearchPanel {
             .border_color(if focused { theme.ring } else { theme.border })
             .bg(theme.input_background())
             .child(
-                Input::new(&self.query)
+                Input::new(input)
                     .appearance(false)
                     .with_size(Size::Small)
                     .size_full()
                     .px(px(6.0))
                     .text_size(px(TEXT_SIZE))
-                    .suffix(toggles),
+                    .suffix(suffix),
             )
+    }
+
+    // The query field, and under it the replace field when shown, beside the
+    // chevron that shows it.
+    fn render_inputs(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let toggles = h_flex()
+            .gap_0p5()
+            .child(self.render_toggle(Toggle::CaseSensitive, theme, cx))
+            .child(self.render_toggle(Toggle::WholeWord, theme, cx))
+            .child(self.render_toggle(Toggle::Regex, theme, cx));
+        let fields = v_flex()
+            .flex_1()
+            .min_w(px(0.0))
+            .gap_1()
+            .child(Self::render_field(&self.query, toggles, theme, window, cx))
+            .when(self.show_replace, |el| {
+                let replace_all = self.render_replace_all(theme, cx);
+                el.child(Self::render_field(
+                    &self.replacement,
+                    replace_all,
+                    theme,
+                    window,
+                    cx,
+                ))
+            });
+        h_flex()
+            .items_stretch()
+            .gap_1()
+            .child(self.render_chevron(theme, cx))
+            .child(fields)
     }
 
     fn render_status(&self, theme: &Theme) -> Option<AnyElement> {
@@ -508,6 +585,19 @@ impl SearchPanel {
     ) -> AnyElement {
         let group = &self.files[file];
         let hover = theme.list_hover;
+        let replace = self.show_replace.then(|| {
+            let button = row_button(
+                ("replace-file", index),
+                IconName::ReplaceAll,
+                "Replace in File",
+                theme,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.replace_file(file, cx);
+            }));
+            hover_overlay(button, hover)
+        });
         let chevron = if group.collapsed {
             IconName::ChevronRight
         } else {
@@ -516,6 +606,8 @@ impl SearchPanel {
 
         h_flex()
             .id(("file", index))
+            .group(ROW_GROUP)
+            .relative()
             .h(px(ROW_HEIGHT))
             .w_full()
             .px_2()
@@ -557,6 +649,7 @@ impl SearchPanel {
                     .text_color(theme.muted_foreground)
                     .child(group.lines.len().to_string()),
             )
+            .children(replace)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(file, cx)))
             .into_any_element()
     }
@@ -576,17 +669,25 @@ impl SearchPanel {
             .as_ref()
             .is_some_and(|(path, number)| path == &group.path && *number == hit.line);
         let hover = theme.list_hover;
-        let highlight = HighlightStyle {
-            color: Some(theme.foreground),
-            font_weight: Some(FontWeight::SEMIBOLD),
-            background_color: Some(theme.primary.opacity(0.3)),
-            ..HighlightStyle::default()
-        };
-        let text = StyledText::new(hit.text.clone())
-            .with_highlights(hit.ranges.iter().map(|range| (range.clone(), highlight)));
+        let text = self.line_text(hit, theme);
+        let replace = self.show_replace.then(|| {
+            let button = row_button(("replace-line", index), IconName::Replace, "Replace", theme)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.replace_line(file, line, cx);
+                }));
+            let background = if is_selected {
+                theme.list_active
+            } else {
+                hover
+            };
+            hover_overlay(button, background)
+        });
 
         h_flex()
             .id(("line", index))
+            .group(ROW_GROUP)
+            .relative()
             .h(px(ROW_HEIGHT))
             .w_full()
             // Lines sit under the file name, past the chevron and icon.
@@ -603,6 +704,7 @@ impl SearchPanel {
                     .text_color(theme.foreground)
                     .child(text),
             )
+            .children(replace)
             .on_click(cx.listener(move |this, _, _, cx| this.open_line(file, line, cx)))
             .into_any_element()
     }
@@ -663,11 +765,16 @@ impl Render for SearchPanel {
         .on_action(cx.listener(|this, _: &ToggleRegex, _, cx| {
             this.toggle(Toggle::Regex, cx);
         }))
+        .on_action(cx.listener(|this, _: &ReplaceAll, window, cx| {
+            if this.show_replace {
+                this.replace_all(window, cx);
+            }
+        }))
         .child(
             div()
                 .flex_none()
                 .p_2()
-                .child(self.render_input(&theme, window, cx)),
+                .child(self.render_inputs(&theme, window, cx)),
         )
         .children(self.render_status(&theme))
         .child(results)
@@ -681,7 +788,7 @@ impl FileGroup {
         Self {
             name: name.to_owned().into(),
             directory: directory.to_owned().into(),
-            lines: file.lines.iter().map(LineHit::new).collect(),
+            lines: file.lines.into_iter().map(LineHit::new).collect(),
             path: file.path,
             relative: file.relative,
             collapsed: false,
@@ -690,7 +797,7 @@ impl FileGroup {
 }
 
 impl LineHit {
-    fn new(line: &LineMatch) -> Self {
+    fn new(line: LineMatch) -> Self {
         let open = line
             .ranges
             .first()
@@ -703,6 +810,7 @@ impl LineHit {
             text: text.into(),
             ranges,
             open,
+            found: line,
         }
     }
 }
@@ -726,28 +834,32 @@ fn flatten(files: impl Iterator<Item = (bool, usize)>) -> Vec<Row> {
 // and a match far from the start is brought into view behind an ellipsis so
 // truncation at the right edge cannot hide it. Match ranges are remapped.
 fn display_line(text: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
-    let indent = text.len() - text.trim_start().len();
-    let mut start = indent;
-    let mut elided = false;
-    if let Some(first) = ranges.first()
-        && first.start.saturating_sub(indent) > LEAD_CONTEXT
-    {
-        start = text.floor_char_boundary(first.start - LEAD_CONTEXT);
-        elided = true;
-    }
-    let prefix = if elided { ELLIPSIS } else { "" };
+    let (start, prefix) = visible_start(text, ranges.first().map(|first| first.start));
     let display = format!("{prefix}{}", &text[start..]);
     let ranges = ranges
         .iter()
-        .filter(|range| range.end > start)
-        .map(|range| {
-            // A match inside the trimmed indentation keeps only what is shown.
-            let from = range.start.max(start) - start + prefix.len();
-            let to = range.end - start + prefix.len();
-            from..to
-        })
+        .filter_map(|range| to_display(range, start, prefix))
         .collect();
     (display, ranges)
+}
+
+// Where the shown part of `text` starts, and what leads it: nothing, or an
+// ellipsis when `first`, the start of the first match, is far from the start.
+fn visible_start(text: &str, first: Option<usize>) -> (usize, &'static str) {
+    let indent = text.len() - text.trim_start().len();
+    match first {
+        Some(first) if first.saturating_sub(indent) > LEAD_CONTEXT => {
+            (text.floor_char_boundary(first - LEAD_CONTEXT), ELLIPSIS)
+        }
+        _ => (indent, ""),
+    }
+}
+
+// The range of `text` as it reads in the shown part, `None` when it lies in
+// what was cut. A match inside the trimmed indentation keeps only what shows.
+fn to_display(range: &Range<usize>, start: usize, prefix: &str) -> Option<Range<usize>> {
+    (range.end > start)
+        .then(|| range.start.max(start) - start + prefix.len()..range.end - start + prefix.len())
 }
 
 // Splits `a/b/c.rs` into (`a/b`, `c.rs`).
@@ -881,7 +993,7 @@ mod tests {
 
     #[test]
     fn open_range_is_in_full_line_offsets() {
-        let hit = LineHit::new(&LineMatch {
+        let hit = LineHit::new(LineMatch {
             line: 7,
             text: "cut needle here".to_owned(),
             offset: 500,

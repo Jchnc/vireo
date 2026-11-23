@@ -46,7 +46,11 @@ fn word_around(rope: &Rope, offset: usize) -> String {
 }
 
 impl Workspace {
-    fn editor_for_path(&self, path: &Path, cx: &Context<Self>) -> Option<Entity<EditorView>> {
+    pub(super) fn editor_for_path(
+        &self,
+        path: &Path,
+        cx: &Context<Self>,
+    ) -> Option<Entity<EditorView>> {
         self.tabs()
             .find(|editor| editor.read(cx).path() == Some(path))
             .cloned()

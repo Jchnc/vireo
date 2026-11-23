@@ -12,9 +12,11 @@ use vireo_ui::gpui::{
 
 use super::Workspace;
 use crate::actions::{
-    OpenFolder, ShowExplorer, ShowSearch, ShowSourceControl, ToggleSidebar, shortcut_label,
+    OpenFolder, ShowExplorer, ShowReplace, ShowSearch, ShowSourceControl, ToggleSidebar,
+    shortcut_label,
 };
 use crate::scm_panel::ScmPanel;
+use crate::search_panel::SearchPanel;
 use crate::tab_bar;
 use vireo_ui::gpui::assets::IconName as Lucide;
 
@@ -75,6 +77,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_view(SidebarView::Search, window, cx);
+    }
+
+    pub(super) fn show_replace(
+        &mut self,
+        _: &ShowReplace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_panel.update(cx, SearchPanel::reveal_replace);
         self.show_view(SidebarView::Search, window, cx);
     }
 

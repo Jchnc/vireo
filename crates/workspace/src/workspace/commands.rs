@@ -14,8 +14,8 @@ use crate::actions::{
     CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
     GoToFile, GoToLine, NewFile, NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder,
     OpenFolder, OpenSettings, PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs,
-    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowSearch,
-    ShowSourceControl, TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap,
+    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowReplace,
+    ShowSearch, ShowSourceControl, TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap,
     shortcut_label,
 };
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -87,6 +87,7 @@ fn commands() -> Vec<Command> {
         command!("View: Toggle Word Wrap", ToggleWordWrap, literal "Alt+Z"),
         command!("View: Show Explorer", ShowExplorer, keys "shift-e"),
         command!("View: Search in Folder", ShowSearch, keys "shift-f"),
+        command!("Replace in Folder…", ShowReplace, keys "shift-h"),
         command!("View: Source Control", ShowSourceControl, keys "shift-g"),
         command!("Git: Open Changes", OpenChanges),
         command!("View: Toggle Terminal", ToggleTerminal, literal "Ctrl+`"),
