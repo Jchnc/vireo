@@ -48,7 +48,10 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let config = settings::settings(cx).editor;
+        let (config, git) = {
+            let settings = settings::settings(cx);
+            (settings.editor, settings.git)
+        };
         editor.update(cx, |view, cx| {
             let detected = config
                 .detect_indentation
@@ -67,6 +70,7 @@ impl Workspace {
             settings.auto_close = config.auto_close_brackets;
             view.set_soft_wrap(config.word_wrap.is_on(), cx);
             view.set_appearance(config.appearance(), window, cx);
+            view.set_inline_blame(git.inline_blame, cx);
         });
     }
 
@@ -101,11 +105,15 @@ impl Workspace {
 
     /// Wraps every open editor and gives it the look the settings say.
     pub(super) fn apply_view_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let config = settings::settings(cx).editor;
+        let (config, git) = {
+            let settings = settings::settings(cx);
+            (settings.editor, settings.git)
+        };
         for editor in self.tabs() {
             editor.update(cx, |view, cx| {
                 view.set_soft_wrap(config.word_wrap.is_on(), cx);
                 view.set_appearance(config.appearance(), window, cx);
+                view.set_inline_blame(git.inline_blame, cx);
             });
         }
         self.apply_folding(window, cx);

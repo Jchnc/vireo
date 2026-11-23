@@ -401,6 +401,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "git.inline_blame",
+        section: Section::Git,
+        group: "Blame",
+        title: "Inline Blame",
+        description: "Show who last changed the line at the cursor, and when, after the line.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
         group: "Startup",

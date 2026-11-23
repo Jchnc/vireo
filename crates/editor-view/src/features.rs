@@ -146,8 +146,6 @@ struct Signature {
 pub(crate) struct Features {
     diagnostics: Option<(u64, Vec<Diagnostic>)>,
     signature: Option<Signature>,
-    /// Changed rows against version control, drawn in the gutter.
-    pub(crate) line_changes: Vec<(Range<u32>, LineChangeKind)>,
     menu: Option<CompletionMenu>,
     pub(crate) hover: HoverState,
     snippet: Option<Snippet>,
@@ -313,19 +311,6 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Replaces the version control markers drawn in the gutter. Rows are
-    /// rows of the current text.
-    pub fn set_line_changes(
-        &mut self,
-        changes: Vec<(Range<u32>, LineChangeKind)>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.features.line_changes != changes {
-            self.features.line_changes = changes;
-            cx.notify();
-        }
-    }
-
     /// Underline segments of the visible diagnostics as `(row, column
     /// range, severity)`, most serious painted last.
     pub(crate) fn diagnostic_underlines(
@@ -411,7 +396,8 @@ impl EditorView {
     pub fn dismiss_popups(&mut self, cx: &mut Context<Self>) {
         let had = self.features.menu.take().is_some()
             | self.features.hover.dismiss()
-            | self.features.signature.take().is_some();
+            | self.features.signature.take().is_some()
+            | self.dismiss_blame_card();
         if had {
             cx.notify();
         }

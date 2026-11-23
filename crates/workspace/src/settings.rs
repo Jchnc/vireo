@@ -222,11 +222,16 @@ pub struct GitSettings {
     /// Fetch from the remote every few minutes, so the status bar and the branch list show what
     /// is new there.
     pub autofetch: bool,
+    /// Show who last changed the line at the cursor, as muted text after it.
+    pub inline_blame: bool,
 }
 
 impl Default for GitSettings {
     fn default() -> Self {
-        Self { autofetch: true }
+        Self {
+            autofetch: true,
+            inline_blame: true,
+        }
     }
 }
 
@@ -569,6 +574,15 @@ mod tests {
         assert!(!off.git.autofetch);
         assert!(Settings::parse(r#"{ "git": { "autofetch": "no" } }"#).is_err());
         assert!(Settings::parse(r#"{ "git": { "auto_fetch": true } }"#).is_err());
+    }
+
+    #[test]
+    fn inline_blame_is_on_unless_turned_off() {
+        assert!(Settings::default().git.inline_blame);
+        let off = Settings::parse(r#"{ "git": { "inline_blame": false } }"#).expect("valid");
+        assert!(!off.git.inline_blame);
+        assert!(off.git.autofetch);
+        assert!(Settings::parse(r#"{ "git": { "inline_blame": "yes" } }"#).is_err());
     }
 
     #[test]

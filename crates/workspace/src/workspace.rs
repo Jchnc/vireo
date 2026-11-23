@@ -1,3 +1,4 @@
+mod blame;
 mod bottom;
 mod branches;
 mod commands;
@@ -10,6 +11,7 @@ mod folds;
 mod git;
 mod groups;
 mod history;
+mod hunks;
 mod inlays;
 mod lsp;
 mod operations;
@@ -313,6 +315,16 @@ impl Workspace {
             EditorEvent::SignatureHelpRequested { offset } => {
                 this.lsp_signature_help(editor, offset, window, cx);
             }
+            EditorEvent::BlameRequested => this.load_blame(editor, cx),
+            EditorEvent::CommitDetailsRequested { id } => {
+                Self::load_commit_details(editor, id, cx);
+            }
+            EditorEvent::CommitChangesRequested { commit } => {
+                this.open_blame_commit(editor, &commit, window, cx);
+            }
+            EditorEvent::StageHunks { version, rows } => {
+                this.stage_hunks(editor, version, rows, window, cx);
+            }
         });
         self.lsp_open(&view, window, cx);
         self.schedule_outline(&view, window, cx);
@@ -370,6 +382,9 @@ impl Workspace {
         Self::emit_extension_event(editor, true, cx);
         self.lsp_saved(editor, window, cx);
         self.refresh_git(cx);
+        if editor.read(cx).has_blame() {
+            self.load_blame(editor, cx);
+        }
         self.sync_window_title(window, cx);
         cx.notify();
     }

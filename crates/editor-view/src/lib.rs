@@ -10,6 +10,8 @@
 #[allow(missing_docs)]
 pub mod actions;
 mod appearance;
+mod blame;
+mod changes;
 mod display;
 mod element;
 mod features;
@@ -22,6 +24,7 @@ mod inlays;
 mod input;
 mod lines;
 mod occurrences;
+mod peek;
 mod rows;
 mod sticky;
 mod syntax;
@@ -31,6 +34,8 @@ mod view;
 mod wrap;
 
 pub use appearance::{Appearance, CursorShape, LineNumbers, Whitespace};
+pub use blame::{Blame, BlameCommit, CommitDetails};
+pub use changes::Hunk;
 pub use features::{
     Completion, CompletionKind, Diagnostic, LineChangeKind, Severity, code_highlights,
 };

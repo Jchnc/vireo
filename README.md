@@ -62,6 +62,8 @@ On macOS, Cmd replaces Ctrl.
 | Toggle comment | Ctrl+/ |
 | Completion / go to definition | Ctrl+Space / F12 or Ctrl+click |
 | Show hover | Ctrl+K Ctrl+I |
+| Next / previous change | Alt+F5 / Shift+Alt+F5 |
+| Show hunk / stage selected ranges / revert hunk | Ctrl+K Ctrl+H / Ctrl+K Ctrl+Alt+S / Ctrl+K Ctrl+Alt+R |
 | Quick fix | Ctrl+. |
 | Rename symbol / find references | F2 / Shift+F12 |
 | Format document | Shift+Alt+F |
@@ -142,6 +144,10 @@ Git: Fetch, Git: Pull, Git: Push, Git: Sync (pull, then push) and Git: Publish B
 
 Git: View File History, or View File History in the right-click menu of a tab or of a file in the tree, lists the commits that changed the file, following renames, with their short id, author and age. Choosing one opens that commit's change to the file in the side-by-side view, the commit's parent against the commit.
 
+Click a bar in the editor gutter (a red mark is a removal) to open a peek under that change: the committed lines tinted red above the current lines tinted green, with buttons to stage the change, revert it, move to the previous or next change, and close the peek; Escape closes it too, and clicking the bar again does the same. The bars widen and brighten under the pointer. Stage puts only that change in the index, whatever else in the file is staged or not, and works from the unsaved text; Revert puts the committed lines back in the editor as one undo step, without writing the file. The same commands are in the palette as Git: Show Hunk, Git: Stage Hunk, Git: Stage Selected Ranges (every change the selections touch) and Git: Revert Hunk, and Alt+F5 and Shift+Alt+F5 (Go to Next Change, Go to Previous Change) walk through the changes of the file, wrapping around. The peek covers the lines below the change rather than moving them.
+
+Once the cursor has rested on a line for half a second, who last changed it shows after the line in muted text: the author ("You" for yours), how long ago and the commit's subject, or "You, now • Uncommitted changes" for lines not committed. Rest the pointer on that text to open a card with the whole message, the date, the short hash with a button that copies the full one, and Open Changes, which shows what that commit changed in the file, as File History does. Blame is read in the background for the file as it is in the editor, so unsaved lines count as uncommitted, and read again when the file is saved or `HEAD` moves; edits made in between move it along. Files over 1 MB and files git does not know are not blamed. `git.inline_blame` turns it off.
+
 ## Remote folders
 
 Connect to Host (Ctrl+K Ctrl+R) lists the hosts in `~/.ssh/config` and also accepts `user@host` or `user@host:port`. Vireo checks the host against `~/.ssh/known_hosts` and asks before trusting a new one; it refuses to connect when a known host presents a different key. It signs in with the SSH agent, then your key files (asking for a passphrase when needed), then a password, which it can keep in the system keychain. Files are read and written over SFTP; saves go through a temporary file so a dropped connection never truncates a file.
@@ -195,7 +201,8 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
     "cursor_style": "block"
   },
   "git": {
-    "autofetch": true
+    "autofetch": true,
+    "inline_blame": true
   }
 }
 ```
@@ -204,7 +211,7 @@ An empty font family and a font size or line height of 0 keep the theme's. `auto
 
 In `terminal`, a `font_size` of 0 uses the editor's. An empty `shell` starts PowerShell 7 or else Windows PowerShell on Windows and `$SHELL` elsewhere; set it to a program name or path, such as `bash` or `C:\Program Files\Git\bin\bash.exe`, with its arguments in `shell_args` (empty keeps the default shell's own). `scrollback` is the number of lines kept above the screen, at most 100000. `copy_on_select` copies text to the clipboard as soon as it is selected. `cursor_style` is `block`, `bar` or `underline`; programs that ask for another shape get it. Saving the file applies the font size and cursor style to open terminals; the shell, its arguments and the scrollback apply to terminals started afterwards.
 
-In `git`, `autofetch` set to `false` stops Vireo from fetching the open folder's remote every three minutes.
+In `git`, `autofetch` set to `false` stops Vireo from fetching the open folder's remote every three minutes, and `inline_blame` set to `false` hides the blame after the cursor's line.
 
 ## Extensions
 

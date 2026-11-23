@@ -30,9 +30,11 @@ use crate::occurrences;
 use crate::rows::Visible;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
+mod ghost;
 mod marks;
 mod sticky;
 
+use ghost::Ghost;
 use marks::FoldMarks;
 use sticky::Sticky;
 pub(crate) use sticky::StickyUi;
@@ -42,6 +44,12 @@ const BAR_RADIUS: f32 = 3.0;
 /// Width of the version control bars and their gap after the numbers.
 const MARKER_WIDTH: f32 = 3.0;
 const MARKER_GAP: f32 = 6.0;
+/// How much wider a bar grows under the pointer, on each side, and how far past it a click still
+/// lands.
+const HOVER_GROWTH: f32 = 1.0;
+const HIT_REACH: f32 = 4.0;
+/// Lightness a bar under the pointer gains.
+const HOVER_LIGHTNESS: f32 = 0.12;
 /// Distance of diagnostic squiggles above the bottom of their row.
 const UNDERLINE_INSET: f32 = 3.0;
 /// Lines searched above and below a blank line for the indentation its
@@ -109,6 +117,10 @@ pub(crate) struct Frame {
     fold_hitboxes: Vec<Hitbox>,
     /// The headers pinned over the top of the text.
     sticky: Option<Sticky>,
+    /// Where a click on a version control bar opens its peek, for the pointer.
+    change_hitboxes: Vec<Hitbox>,
+    /// The blame after the cursor's line.
+    ghost: Option<Ghost>,
 }
 
 impl Element for EditorElement {
@@ -170,7 +182,7 @@ impl Element for EditorElement {
             self.register_sticky_handlers(sticky, window);
         }
         window.set_cursor_style(frame.text_cursor, &frame.text_hitbox);
-        for hitbox in &frame.fold_hitboxes {
+        for hitbox in frame.fold_hitboxes.iter().chain(&frame.change_hitboxes) {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
 
@@ -186,7 +198,7 @@ impl Element for EditorElement {
             }),
             |window| paint_text_layer(frame, window, cx),
         );
-        for (bounds, color) in &frame.annotations.markers {
+        for (bounds, color) in &frame.annotations.markers.bars {
             window.paint_quad(fill(*bounds, *color).corner_radii(px(1.0)));
         }
         for (origin, number) in &frame.numbers {
@@ -267,6 +279,9 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
         );
     }
     frame.folds.paint_pills(line_height, window, cx);
+    if let Some(ghost) = &frame.ghost {
+        paint_line(&ghost.line, ghost.origin, line_height, window, cx);
+    }
     for cursor in &frame.cursors {
         window.paint_quad(if frame.hollow_cursors {
             fill(*cursor, Hsla::transparent_black())
@@ -437,6 +452,8 @@ impl EditorView {
         let annotations = self.annotations(&rows, &shaped, &grid, layout, style.digit_width, cx);
         let marks = self.fold_marks(&rows, &shaped, &grid, &style, window, cx);
         self.fold_ui.hits.clone_from(&marks.hits);
+        let ghost = self.blame_ghost(&rows, &shaped, &grid, &style, (window, cx));
+        self.changes.hits.clone_from(&annotations.markers.hits);
 
         let background = to_hsla(colors.editor_background);
         let cursor_glyphs = if focused {
@@ -492,7 +509,6 @@ impl EditorView {
                 .zip(shaped)
                 .map(|(row, shaped_row)| (point(grid.origin_x, grid.row_top(row)), shaped_row))
                 .collect(),
-            annotations,
             numbers,
             bars,
             fold_hitboxes: marks
@@ -500,8 +516,16 @@ impl EditorView {
                 .iter()
                 .map(|(bounds, _)| window.insert_hitbox(*bounds, HitboxBehavior::Normal))
                 .collect(),
+            change_hitboxes: annotations
+                .markers
+                .hits
+                .iter()
+                .map(|(bounds, _)| window.insert_hitbox(*bounds, HitboxBehavior::Normal))
+                .collect(),
+            annotations,
             folds: marks,
             sticky: sticky.map(|headers| headers.into_sticky(window)),
+            ghost,
         }
     }
 
@@ -904,56 +928,76 @@ impl EditorView {
     }
 
     /// Bars beside the line numbers for rows changed since the last commit;
-    /// a removal is a small wedge on the line below it.
+    /// a removal is a small wedge on the line below it. The one under the
+    /// pointer is wider and brighter.
     fn change_markers(
         &self,
         rows: &Visible,
         grid: &Grid,
         gutter: f32,
         cx: &Context<Self>,
-    ) -> Vec<(Bounds<Pixels>, Hsla)> {
+    ) -> ChangeMarks {
+        let mut marks = ChangeMarks::default();
+        let Some((shown_first, shown_last)) = rows.bounds() else {
+            return marks;
+        };
         let colors = &cx.vireo_theme().colors;
         let x = grid.bounds.left() + px(gutter - GUTTER_PADDING_RIGHT + MARKER_GAP);
-        let mut out = Vec::new();
-        for (changed, kind) in &self.features.line_changes {
-            let (start, end) = (changed.start as usize, changed.end as usize);
-            let color = Hsla::from(color(match kind {
+        let hunks = &self.changes.hunks;
+        // Hunks are in order, so those above the viewport are skipped unseen.
+        let above = hunks.partition_point(|hunk| (hunk.rows.end as usize) < shown_first);
+        for (index, hunk) in hunks.iter().enumerate().skip(above) {
+            let (start, end) = (hunk.rows.start as usize, hunk.rows.end as usize);
+            if start > shown_last + 1 {
+                break;
+            }
+            let hovered = self.changes.hovered == Some(index);
+            let base = Hsla::from(color(match hunk.kind {
                 LineChangeKind::Added => colors.success,
                 LineChangeKind::Modified => colors.accent,
                 LineChangeKind::Deleted => colors.error,
             }));
-            if *kind == LineChangeKind::Deleted {
-                if rows.contains(start) {
-                    let top = grid.row_top(start) - px(MARKER_WIDTH);
-                    out.push((
-                        Bounds::new(
-                            point(x, top),
-                            size(px(MARKER_WIDTH * 2.0), px(MARKER_WIDTH * 2.0)),
-                        ),
-                        color,
-                    ));
+            let tone = if hovered { brightened(base) } else { base };
+            let grow = if hovered { px(HOVER_GROWTH) } else { px(0.0) };
+            let bar = if hunk.kind == LineChangeKind::Deleted {
+                if !rows.contains(start) {
+                    continue;
                 }
-                continue;
-            }
-            let Some((shown_first, shown_last)) = rows.bounds() else {
-                continue;
+                let top = grid.row_top(start) - px(MARKER_WIDTH);
+                Bounds::new(
+                    point(x - grow, top - grow),
+                    size(
+                        px(MARKER_WIDTH * 2.0) + grow * 2.0,
+                        px(MARKER_WIDTH * 2.0) + grow * 2.0,
+                    ),
+                )
+            } else {
+                let first = start.max(shown_first);
+                let last = end.min(shown_last + 1);
+                if first >= last {
+                    continue;
+                }
+                let top = grid.row_top(first);
+                let height = grid.row_top(last) - top;
+                if height <= px(0.0) {
+                    continue;
+                }
+                Bounds::new(
+                    point(x - grow, top),
+                    size(px(MARKER_WIDTH) + grow * 2.0, height),
+                )
             };
-            let first = start.max(shown_first);
-            let last = end.min(shown_last + 1);
-            if first >= last {
-                continue;
-            }
-            let top = grid.row_top(first);
-            let height = grid.row_top(last) - top;
-            if height <= px(0.0) {
-                continue;
-            }
-            out.push((
-                Bounds::new(point(x, top), size(px(MARKER_WIDTH), height)),
-                color,
+            marks.bars.push((bar, tone));
+            let reach = px(HIT_REACH);
+            marks.hits.push((
+                Bounds::new(
+                    point(bar.left() - reach, bar.top()),
+                    size(bar.size.width + reach * 2.0, bar.size.height),
+                ),
+                index,
             ));
         }
-        out
+        marks
     }
 
     /// Diagnostic underlines of the visible rows as origin, width, color.
@@ -1332,12 +1376,29 @@ fn shape_text(text: String, color: Hsla, style: &TextStyle, window: &Window) -> 
         .shape_line(text, style.size, &[run], None)
 }
 
+/// The version control bars of a frame, and where each can be clicked.
+#[derive(Default)]
+struct ChangeMarks {
+    /// Bars and wedges with their colors.
+    bars: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Click areas, with the index of the hunk each opens.
+    hits: Vec<(Bounds<Pixels>, usize)>,
+}
+
+/// `color` a little lighter, for what the pointer is over.
+fn brightened(color: Hsla) -> Hsla {
+    Hsla {
+        l: (color.l + HOVER_LIGHTNESS).min(1.0),
+        ..color
+    }
+}
+
 /// Drawn over or beside the text, besides the cursors and selections.
 struct Annotations {
     /// Diagnostic squiggles as origin, width and color.
     underlines: Vec<(Point<Pixels>, Pixels, Hsla)>,
     /// Version control markers in the gutter.
-    markers: Vec<(Bounds<Pixels>, Hsla)>,
+    markers: ChangeMarks,
     /// Other occurrences of the word at the cursor, drawn under the text.
     occurrences: Vec<Bounds<Pixels>>,
     /// Find matches, drawn under the text; the current one is outlined.

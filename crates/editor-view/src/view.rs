@@ -27,6 +27,8 @@ use crate::actions::{
     SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
 };
 use crate::appearance::Appearance;
+use crate::blame::{BlameCommit, InlineBlame, blame_keys};
+use crate::changes::{Changes, change_keys};
 use crate::element::{EditorElement, StickyUi};
 use crate::features::Features;
 use crate::folding::{FoldUi, fold_keys};
@@ -117,6 +119,27 @@ pub enum EditorEvent {
         /// Byte offset of the cursor.
         offset: usize,
     },
+    /// Who last changed each line is wanted; answer with [`EditorView::set_blame`].
+    BlameRequested,
+    /// The full message of commit `id` is wanted for the blame card; answer with
+    /// [`EditorView::set_commit_details`].
+    CommitDetailsRequested {
+        /// Full object id of the commit.
+        id: String,
+    },
+    /// The user asked to see what `commit` changed in this file.
+    CommitChangesRequested {
+        /// The commit, as the blame knows it.
+        commit: BlameCommit,
+    },
+    /// The user asked to stage the changes in `rows` of the text at buffer `version`; the
+    /// workspace stages them in the index and tells nothing back unless it fails.
+    StageHunks {
+        /// Buffer version the rows belong to.
+        version: u64,
+        /// Changed rows of the text, one range for each hunk.
+        rows: Vec<Range<u32>>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +220,10 @@ pub struct EditorView {
     /// The headers pinned over the top of the text.
     pub(crate) sticky: StickyUi,
     pub(crate) features: Features,
+    /// How the text differs from the last commit.
+    pub(crate) changes: Changes,
+    /// Who last changed the line at the cursor.
+    pub(crate) blame: InlineBlame,
     /// Inlay hints shown inside the text.
     pub(crate) inlays: Inlays,
     pub(crate) find: Option<crate::find::FindBar>,
@@ -258,6 +285,8 @@ impl EditorView {
             fold_ui: FoldUi::default(),
             sticky: StickyUi::default(),
             features: Features::default(),
+            changes: Changes::default(),
+            blame: InlineBlame::default(),
             inlays: Inlays::default(),
             find: None,
             frame_highlights: Vec::new(),
@@ -542,6 +571,7 @@ impl EditorView {
                 self.refresh_find(false, cx);
             }
             self.features_after_edit(changed);
+            self.blame_moved(cx);
             self.marked = None;
             self.reveal_pending |= reveal;
             self.restart_blink(window, cx);
@@ -820,6 +850,11 @@ impl EditorView {
             return;
         }
 
+        if let Some(index) = self.change_hit(event.position) {
+            self.dismiss_popups(cx);
+            self.toggle_peek(index, cx);
+            return;
+        }
         if let Some(line) = self.fold_hit(event.position) {
             self.dismiss_popups(cx);
             self.toggle_fold_at(line, window, cx);
@@ -905,6 +940,8 @@ impl EditorView {
                     cx.notify();
                 }
                 self.track_gutter_hover(event.position, cx);
+                self.track_change_hover(Some(event.position), cx);
+                self.blame_pointer(event.position, cx);
                 if hover.is_none() && event.pressed_button.is_none() {
                     self.hover_moved(event.position, window, cx);
                 }
@@ -1152,26 +1189,27 @@ impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popups = self.render_popups(window, cx);
         let find_bar = self.render_find(cx);
-        let root = fold_keys(
-            find_keys(hover_keys(completion_keys(div().id("editor"), cx), cx), cx),
-            cx,
-        )
-        .size_full()
-        .key_context(KEY_CONTEXT)
-        .track_focus(&self.focus_handle)
-        .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-            if !*hovered {
-                this.hover_left(window, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
-            this.request_completions(None, cx);
-        }))
-        .on_action(cx.listener(|this, _: &GoToDefinition, _, cx| {
-            let offset = this.editor().selections().newest().head;
-            this.dismiss_popups(cx);
-            cx.emit(EditorEvent::DefinitionRequested { offset });
-        }));
+        let peek = self.render_peek(cx);
+        let blame_card = self.render_blame_card(cx);
+        let root = feature_keys(div().id("editor"), cx)
+            .size_full()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                if !*hovered {
+                    this.hover_left(window, cx);
+                    this.track_change_hover(None, cx);
+                    this.blame_pointer_left(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
+                this.request_completions(None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoToDefinition, _, cx| {
+                let offset = this.editor().selections().newest().head;
+                this.dismiss_popups(cx);
+                cx.emit(EditorEvent::DefinitionRequested { offset });
+            }));
         let root = edit_actions!(root, cx, {
             MoveLeft => |e| e.move_cursors(Motion::Left, false),
             MoveRight => |e| e.move_cursors(Motion::Right, false),
@@ -1244,7 +1282,13 @@ impl Render for EditorView {
             .children(popups);
         // The find bar sits beside the editor's key context, so editing
         // shortcuts do not act on the text while typing a search.
-        div().relative().size_full().child(root).children(find_bar)
+        div()
+            .relative()
+            .size_full()
+            .child(root)
+            .children(peek)
+            .children(blame_card)
+            .children(find_bar)
     }
 }
 
@@ -1280,6 +1324,17 @@ fn row_highlights(
             (!range.is_empty()).then_some(HighlightSpan { range, ..span })
         })
         .collect()
+}
+
+/// The commands of the features drawn over the text: completion, hover, find, folding and changes.
+fn feature_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
+    blame_keys(
+        change_keys(
+            fold_keys(find_keys(hover_keys(completion_keys(root, cx), cx), cx), cx),
+            cx,
+        ),
+        cx,
+    )
 }
 
 /// While the completion menu is open, navigation and confirmation keys

@@ -100,6 +100,12 @@ vireo_ui::gpui::actions!(
         ToggleFold,
         FoldAll,
         UnfoldAll,
+        NextChange,
+        PreviousChange,
+        RevertHunk,
+        ShowHunk,
+        StageHunk,
+        StageSelectedRanges,
     ]
 );
 
@@ -206,9 +212,37 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", CollapseSelections, context),
     ];
     bindings.extend(word_bindings(context));
+    bindings.extend(change_bindings(context));
     #[cfg(target_os = "macos")]
     bindings.extend(macos_line_bindings(context));
     bindings
+}
+
+// Moving between changes and acting on them, which are macOS-aware like the rest.
+fn change_bindings(context: Option<&str>) -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("alt-f5", NextChange, context),
+        KeyBinding::new("shift-alt-f5", PreviousChange, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-alt-r"
+            } else {
+                "ctrl-k ctrl-alt-r"
+            },
+            RevertHunk,
+            context,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-alt-s"
+            } else {
+                "ctrl-k ctrl-alt-s"
+            },
+            StageSelectedRanges,
+            context,
+        ),
+        KeyBinding::new(chord!("h"), ShowHunk, context),
+    ]
 }
 
 // Kept separate because the keystroke strings must be 'static literals.
