@@ -392,10 +392,42 @@ impl Workspace {
             );
             return;
         }
+        if is_large(&path) {
+            Self::open_large(path, window, cx);
+            return;
+        }
         match load(&path) {
             Ok(editor) => self.add_item(editor, Some(path), true, window, cx),
             Err(message) => report(window, cx, "The file could not be opened.", &message),
         }
+    }
+
+    /// Reads a large file in the background and opens it once it is
+    /// loaded, so the window keeps responding meanwhile.
+    fn open_large(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let reading = cx.background_executor().spawn({
+            let path = path.clone();
+            async move { load(&path) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let loaded = reading.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Opened twice while the first read was in flight.
+                if let Some(index) = this
+                    .items
+                    .iter()
+                    .position(|item| item.editor.read(cx).path() == Some(path.as_path()))
+                {
+                    this.activate(index, window, cx);
+                    return;
+                }
+                match loaded {
+                    Ok(editor) => this.add_item(editor, Some(path), true, window, cx),
+                    Err(message) => report(window, cx, "The file could not be opened.", &message),
+                }
+            });
+        })
+        .detach();
     }
 
     /// Reads a file over the network and opens it once it arrives.
@@ -1434,6 +1466,14 @@ pub(crate) fn is_markdown(editor: &Entity<EditorView>, cx: &vireo_ui::gpui::App)
 fn is_pristine(editor: &Entity<EditorView>, cx: &vireo_ui::gpui::App) -> bool {
     let view = editor.read(cx);
     view.path().is_none() && view.editor().buffer().is_empty() && !view.editor().is_dirty()
+}
+
+/// Files from this size on are read off the UI thread; below it the read
+/// takes a few milliseconds and the file is there for the next frame.
+const LARGE_FILE_BYTES: u64 = 4 << 20;
+
+fn is_large(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.len() >= LARGE_FILE_BYTES)
 }
 
 fn load(path: &Path) -> Result<Editor, String> {
