@@ -54,7 +54,7 @@ impl Workspace {
 
     /// Applies a workspace edit: open files change in their editors, others
     /// on disk. Returns the number of edits and of files touched.
-    fn apply_workspace_edit(
+    pub(super) fn apply_workspace_edit(
         &mut self,
         files: Vec<FileEdits>,
         encoding: PositionEncoding,

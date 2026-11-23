@@ -139,6 +139,7 @@ fn client_capabilities_are_valid_lsp() {
     );
     let workspace = capabilities.workspace.expect("workspace");
     assert_eq!(workspace.configuration, Some(true));
+    assert_eq!(workspace.apply_edit, Some(true));
     assert_eq!(workspace.workspace_folders, Some(true));
 }
 
@@ -870,6 +871,43 @@ fn returned_futures_can_move_across_threads() {
 }
 
 // --- events and lifecycle -----------------------------------------------------------------
+
+#[test]
+fn edits_the_server_asks_for_become_events_and_are_acknowledged() {
+    let (answered, answer) = mpsc::channel();
+    let harness = start(json!({}), move |message, peer| {
+        if message["method"] == "initialized" {
+            peer.send(&json!({
+                "jsonrpc": "2.0",
+                "id": 77,
+                "method": "workspace/applyEdit",
+                "params": {
+                    "label": "Add import",
+                    "edit": {"changes": {"file:///C:/proj/main.rs": [{
+                        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+                        "newText": "use std::fmt;\n",
+                    }]}},
+                },
+            }));
+        } else if message["id"] == 77 {
+            let _ = answered.send(message["result"].clone());
+        }
+    });
+    let event = harness
+        .events
+        .recv_timeout(Duration::from_secs(10))
+        .expect("event");
+    let ServerEvent::ApplyEdit { label, edit } = event else {
+        panic!("apply edit event");
+    };
+    assert_eq!(label.as_deref(), Some("Add import"));
+    assert_eq!(edit.changes.map(|changes| changes.len()), Some(1));
+    let result = answer
+        .recv_timeout(Duration::from_secs(10))
+        .expect("answer");
+    assert_eq!(result, json!({"applied": true}));
+    harness.finish();
+}
 
 #[test]
 fn server_notifications_become_events_in_order() {
