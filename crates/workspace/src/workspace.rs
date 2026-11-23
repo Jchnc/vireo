@@ -120,6 +120,8 @@ pub struct Workspace {
     fold_tasks: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
     /// Set while a session is reopened, so it is not saved half done.
     restoring: bool,
+    /// The folders the welcome page offers, read in the background.
+    recent: recent::Recent,
     /// How files were left, kept for the next time they open.
     remembered: Remembered,
     /// Status bar texts set by extensions, by extension and key.
@@ -214,6 +216,7 @@ impl Workspace {
             inlay_tasks: std::collections::HashMap::new(),
             fold_tasks: std::collections::HashMap::new(),
             restoring: false,
+            recent: recent::Recent::default(),
             remembered: Remembered::default(),
             extension_status: std::collections::BTreeMap::new(),
             terminal: None,
@@ -233,6 +236,7 @@ impl Workspace {
         };
         Self::report_key_problems(window, cx);
         this.start_autofetch(cx);
+        Self::load_recent_folders(cx);
         match path {
             Some(path) if path.is_dir() => {
                 this.set_project(path, window, cx);
@@ -1194,9 +1198,12 @@ impl Workspace {
                         window.dispatch_action(action.boxed_clone(), cx);
                     })
             });
-        let recent_rows: Vec<_> = recent::recent_folders()
-            .into_iter()
+        let recent_rows: Vec<_> = self
+            .recent
+            .folders()
+            .iter()
             .take(6)
+            .cloned()
             .enumerate()
             .map(|(index, folder)| {
                 let name = folder.file_name().map_or_else(
