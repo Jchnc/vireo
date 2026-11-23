@@ -15,13 +15,14 @@ use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::{
     Anchor, AnyElement, Bounds, ClipboardItem, Context, Div, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, Point, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Task, Window, anchored, canvas, deferred, div, point, px,
+    ParentElement as _, Pixels, Point, ScrollHandle, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, anchored, canvas, deferred, div, point, px,
 };
 
 use crate::actions::{CollapseSelections, Copy as CopyAction};
 use crate::hover::{Painter, Tone, replaces_popup};
 use vireo_ui::popup::{Delay, Pointer, Step, Sticky, Target};
+use vireo_ui::popup_scrollbar;
 
 use crate::popup::copy_selection;
 use crate::view::{EditorEvent, EditorView};
@@ -136,6 +137,8 @@ pub(crate) struct InlineBlame {
     /// The cursor's rest timer.
     rest: Option<Task<()>>,
     focus: Option<FocusHandle>,
+    /// How far the card's message is scrolled.
+    scroll: ScrollHandle,
 }
 
 impl EditorView {
@@ -399,7 +402,7 @@ impl EditorView {
             .focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        let content = Self::card_content(&commit, details.as_ref(), copied, cx);
+        let content = Self::card_content(&commit, details.as_ref(), copied, &self.blame.scroll, cx);
         Some(
             deferred(
                 anchored()
@@ -458,6 +461,7 @@ impl EditorView {
         commit: &BlameCommit,
         details: Option<&CommitDetails>,
         copied: bool,
+        scroll: &ScrollHandle,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
@@ -496,12 +500,18 @@ impl EditorView {
                 false,
             )));
         let body = div()
-            .id("blame-message")
-            .max_h(px(CARD_MAX_MESSAGE_HEIGHT))
-            .overflow_y_scroll()
-            .whitespace_normal()
-            .cursor_text()
-            .child(painter.label(&message, Tone::Text, FontWeight::NORMAL, false));
+            .relative()
+            .child(
+                div()
+                    .id("blame-message")
+                    .max_h(px(CARD_MAX_MESSAGE_HEIGHT))
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .whitespace_normal()
+                    .cursor_text()
+                    .child(painter.label(&message, Tone::Text, FontWeight::NORMAL, false)),
+            )
+            .child(popup_scrollbar("blame-bar", scroll));
         let mut footer = h_flex().gap_2().items_center();
         if !uncommitted {
             footer = footer

@@ -12,7 +12,6 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use vireo_language::{Documentation, SYMBOL_LINK};
-use vireo_ui::OnLink;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     Anchor, AnyElement, Bounds, Context, Div, FocusHandle, Focusable as _, InteractiveElement as _,
@@ -20,6 +19,7 @@ use vireo_ui::gpui::{
     Point, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored,
     canvas, deferred, div, point, px, size,
 };
+use vireo_ui::{OnLink, popup_scrollbar};
 
 use self::content::Content;
 pub(crate) use self::render::{Painter, Tone};
@@ -595,6 +595,10 @@ impl EditorView {
                             }
                         }))
                         .child(probe)
+                        .child(popup_scrollbar(
+                            ("hover-bar", serial),
+                            &self.features.hover.scroll,
+                        ))
                         .child(
                             div()
                                 .id(("hover-scroll", serial))
