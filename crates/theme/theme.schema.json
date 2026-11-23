@@ -137,6 +137,77 @@
       },
       "type": "object"
     },
+    "TerminalColors": {
+      "additionalProperties": false,
+      "description": "ANSI palette of the integrated terminal; programs pick these by number.",
+      "properties": {
+        "black": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 0."
+        },
+        "blue": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 4."
+        },
+        "bright_black": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 8, the bright black."
+        },
+        "bright_blue": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 12, the bright blue."
+        },
+        "bright_cyan": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 14, the bright cyan."
+        },
+        "bright_green": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 10, the bright green."
+        },
+        "bright_magenta": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 13, the bright magenta."
+        },
+        "bright_red": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 9, the bright red."
+        },
+        "bright_white": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 15, the bright white."
+        },
+        "bright_yellow": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 11, the bright yellow."
+        },
+        "cyan": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 6."
+        },
+        "green": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 2."
+        },
+        "magenta": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 5."
+        },
+        "red": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 1."
+        },
+        "white": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 7."
+        },
+        "yellow": {
+          "$ref": "#/$defs/Color",
+          "description": "ANSI color 3."
+        }
+      },
+      "type": "object"
+    },
     "UiColors": {
       "additionalProperties": false,
       "description": "Interface colors.",
@@ -311,6 +382,10 @@
       },
       "description": "Syntax styles keyed by tree-sitter capture name, such as `keyword`.",
       "type": "object"
+    },
+    "terminal": {
+      "$ref": "#/$defs/TerminalColors",
+      "description": "The sixteen ANSI colors of the integrated terminal."
     },
     "window": {
       "$ref": "#/$defs/WindowStyle",

@@ -13,5 +13,7 @@ pub use color::{Color, ParseColorError};
 pub use error::{LoadError, ThemeError};
 pub use registry::ThemeRegistry;
 pub use schema::json_schema;
-pub use theme::{Appearance, Backdrop, Fonts, Radius, SyntaxStyle, Theme, UiColors, WindowStyle};
+pub use theme::{
+    Appearance, Backdrop, Fonts, Radius, SyntaxStyle, TerminalColors, Theme, UiColors, WindowStyle,
+};
 pub use watcher::ThemeWatcher;

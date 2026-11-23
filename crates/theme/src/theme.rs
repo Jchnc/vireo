@@ -55,6 +55,70 @@ pub struct Theme {
     pub radius: Radius,
     /// Window material and opacity.
     pub window: WindowStyle,
+    /// The sixteen ANSI colors of the integrated terminal.
+    pub terminal: TerminalColors,
+}
+
+/// ANSI palette of the integrated terminal; programs pick these by number.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalColors {
+    /// ANSI color 0.
+    pub black: Color,
+    /// ANSI color 1.
+    pub red: Color,
+    /// ANSI color 2.
+    pub green: Color,
+    /// ANSI color 3.
+    pub yellow: Color,
+    /// ANSI color 4.
+    pub blue: Color,
+    /// ANSI color 5.
+    pub magenta: Color,
+    /// ANSI color 6.
+    pub cyan: Color,
+    /// ANSI color 7.
+    pub white: Color,
+    /// ANSI color 8, the bright black.
+    pub bright_black: Color,
+    /// ANSI color 9, the bright red.
+    pub bright_red: Color,
+    /// ANSI color 10, the bright green.
+    pub bright_green: Color,
+    /// ANSI color 11, the bright yellow.
+    pub bright_yellow: Color,
+    /// ANSI color 12, the bright blue.
+    pub bright_blue: Color,
+    /// ANSI color 13, the bright magenta.
+    pub bright_magenta: Color,
+    /// ANSI color 14, the bright cyan.
+    pub bright_cyan: Color,
+    /// ANSI color 15, the bright white.
+    pub bright_white: Color,
+}
+
+impl TerminalColors {
+    /// The palette in ANSI order, 0 to 15.
+    pub fn ansi(&self) -> [Color; 16] {
+        [
+            self.black,
+            self.red,
+            self.green,
+            self.yellow,
+            self.blue,
+            self.magenta,
+            self.cyan,
+            self.white,
+            self.bright_black,
+            self.bright_red,
+            self.bright_green,
+            self.bright_yellow,
+            self.bright_blue,
+            self.bright_magenta,
+            self.bright_cyan,
+            self.bright_white,
+        ]
+    }
 }
 
 /// Interface colors.

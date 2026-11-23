@@ -64,3 +64,21 @@ large = 10.0
 [window]
 backdrop = "mica"
 opacity = 0.8
+
+[terminal]
+black = "#1f2430"
+red = "#c93a48"
+green = "#3d8a3a"
+yellow = "#9a6a00"
+blue = "#2f62d9"
+magenta = "#8a4fd0"
+cyan = "#1d7fa8"
+white = "#b8bdc8"
+bright_black = "#6b7280"
+bright_red = "#e0505e"
+bright_green = "#4ea34b"
+bright_yellow = "#b88300"
+bright_blue = "#4a7ef0"
+bright_magenta = "#a26ae0"
+bright_cyan = "#2c98c4"
+bright_white = "#e5e7ec"
