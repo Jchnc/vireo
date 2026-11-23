@@ -9884,6 +9884,7 @@ name = "vireo-terminal"
 version = "0.0.0"
 dependencies = [
  "alacritty_terminal",
+ "regex",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",

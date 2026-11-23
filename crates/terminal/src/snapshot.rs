@@ -81,6 +81,17 @@ pub enum CursorShape {
     HollowBlock,
 }
 
+impl CursorShape {
+    pub(crate) fn to_vte(self) -> VteCursorShape {
+        match self {
+            Self::Block => VteCursorShape::Block,
+            Self::Underline => VteCursorShape::Underline,
+            Self::Beam => VteCursorShape::Beam,
+            Self::HollowBlock => VteCursorShape::HollowBlock,
+        }
+    }
+}
+
 /// Where the cursor is, relative to the viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SnapshotCursor {

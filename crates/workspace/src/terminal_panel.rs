@@ -11,22 +11,34 @@ use vireo_terminal::{
     ViewportPoint,
 };
 use vireo_ui::gpui::assets::IconName as Lucide;
+use vireo_ui::gpui::component::menu::ContextMenuExt as _;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontStyle,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, NoAction, ParentElement as _, Pixels, Render, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _,
-    StyledText, Task, TextRun, UnderlineStyle, Window, canvas, div, font, px, rgb,
+    AnyElement, App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font,
+    FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction,
+    ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText, Task, TextRun,
+    UnderlineStyle, Window, canvas, div, font, px, rgb,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::bottom_tabs;
+use crate::settings;
+
+mod clipboard;
+mod find;
+mod links;
+mod menu;
+mod metrics;
+mod overlays;
+
+use find::FindBar;
+use links::HoverLink;
+use metrics::{Metrics, cell_pixels};
 
 const KEY_CONTEXT: &str = "Terminal";
-const FONT_SIZE: f32 = 13.0;
-const LINE_HEIGHT: f32 = 18.0;
 const PADDING: f32 = 8.0;
 
 /// Workspace shortcuts on Ctrl that shells use for line editing; inside
@@ -43,12 +55,20 @@ pub(crate) fn init(cx: &mut App) {
                 .map(|keys| KeyBinding::new(keys, NoAction, Some(KEY_CONTEXT))),
         );
     }
+    find::init(cx);
 }
 
 /// What the panel asks of the workspace.
 pub(crate) enum TerminalPanelEvent {
     /// The kill button was used: the shell should end.
     Close,
+    /// A file named in the output was opened: `line` and `column` are
+    /// one-based.
+    OpenFile {
+        path: PathBuf,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
 }
 
 /// One shell of the panel.
@@ -59,6 +79,8 @@ struct Session {
     /// Set once the shell ended, with its exit code when known.
     exited: bool,
     exit_code: Option<i32>,
+    /// Why the shell could not be started, when it could not.
+    failure: Option<String>,
     /// Grid size the shell was last told.
     size: (u16, u16),
     _events: Task<()>,
@@ -83,10 +105,16 @@ pub(crate) struct TerminalPanel {
     focus_handle: FocusHandle,
     /// Where the cell grid was drawn last frame, for mouse input and sizing.
     grid_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    cell_width: f32,
+    metrics: Metrics,
     size: (u16, u16),
     selecting: bool,
     problem_count: usize,
+    /// Where the pointer was last seen over the panel.
+    pointer: Option<vireo_ui::gpui::Point<Pixels>>,
+    /// The link under the pointer while the open key is held.
+    hover: Option<HoverLink>,
+    /// The find bar, while it is open.
+    find: Option<FindBar>,
 }
 
 impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
@@ -103,6 +131,7 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (family, font_size) = Metrics::wanted(cx);
         let mut this = Self {
             sessions: Vec::new(),
             active: 0,
@@ -113,12 +142,14 @@ impl TerminalPanel {
             },
             focus_handle: cx.focus_handle(),
             grid_bounds: Rc::new(Cell::new(None)),
-            cell_width: FONT_SIZE * 0.6,
+            metrics: Metrics::measure(family, font_size, window),
             size: (0, 0),
             selecting: false,
             problem_count: 0,
+            pointer: None,
+            hover: None,
+            find: None,
         };
-        this.cell_width = cell_width(window, cx);
         this.add_session(cx);
         this
     }
@@ -135,11 +166,33 @@ impl TerminalPanel {
         self.session().is_some_and(|session| session.exited)
     }
 
+    /// What the footer of a finished shell says.
+    fn exit_notice(&self) -> SharedString {
+        match self
+            .session()
+            .and_then(|session| session.failure.as_deref())
+        {
+            Some(failure) => {
+                let mut chars = failure.chars();
+                let sentence: String = chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default();
+                format!(
+                    "{sentence}. Check terminal.shell in the settings, or press Enter to try again."
+                )
+                .into()
+            }
+            None => "Press Enter to start a new shell.".into(),
+        }
+    }
+
     /// Starts another shell and shows it.
     pub(crate) fn add_session(&mut self, cx: &mut Context<Self>) {
         let session = self.spawn(cx);
         self.sessions.push(session);
         self.active = self.sessions.len() - 1;
+        self.refresh_find(true, cx);
         cx.notify();
     }
 
@@ -147,6 +200,7 @@ impl TerminalPanel {
         if index < self.sessions.len() {
             self.active = index;
             self.selecting = false;
+            self.refresh_find(true, cx);
             window.focus(&self.focus_handle, cx);
             cx.notify();
         }
@@ -168,6 +222,32 @@ impl TerminalPanel {
         if self.active >= index && self.active > 0 {
             self.active -= 1;
         }
+        self.refresh_find(true, cx);
+        cx.notify();
+    }
+
+    /// How a new shell is started: the panel's folder and the settings.
+    fn session_options(&self, cx: &App) -> TerminalOptions {
+        let config = settings::terminal_settings(cx);
+        let shell = config.shell.trim();
+        TerminalOptions {
+            shell: (!shell.is_empty()).then(|| PathBuf::from(shell)),
+            args: config.shell_args,
+            scrollback: config.scrollback,
+            cursor: config.cursor_style.shape(),
+            ..self.options.clone()
+        }
+    }
+
+    /// Applies the settings running shells follow; the font is read as the
+    /// panel is drawn.
+    pub(crate) fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        let shape = settings::terminal_settings(cx).cursor_style.shape();
+        for session in &self.sessions {
+            if let Some(terminal) = &session.terminal {
+                terminal.set_cursor_shape(shape);
+            }
+        }
         cx.notify();
     }
 
@@ -176,7 +256,7 @@ impl TerminalPanel {
         let id = self.next_id;
         self.next_id += 1;
         let (sender, mut receiver) = mpsc::unbounded();
-        let spawned = Terminal::spawn(&self.options, move |event| {
+        let spawned = Terminal::spawn(&self.session_options(cx), move |event| {
             let _ = sender.unbounded_send(event);
         });
         let mut session = Session {
@@ -185,6 +265,7 @@ impl TerminalPanel {
             title: None,
             exited: false,
             exit_code: None,
+            failure: None,
             size: (0, 0),
             _events: Task::ready(()),
         };
@@ -200,8 +281,8 @@ impl TerminalPanel {
                     terminal.resize(
                         self.size.0,
                         self.size.1,
-                        cell_pixels(self.cell_width),
-                        cell_pixels(LINE_HEIGHT),
+                        cell_pixels(self.metrics.cell_width),
+                        cell_pixels(self.metrics.line_height),
                     );
                     session.size = self.size;
                 }
@@ -209,15 +290,18 @@ impl TerminalPanel {
             }
             Err(err) => {
                 tracing::warn!("cannot start the terminal: {err}");
+                session.failure = Some(err.to_string());
                 session.exited = true;
             }
         }
         let events = cx.spawn(async move |this, cx| {
             while let Some(event) = receiver.next().await {
                 let alive = this.update(cx, |this, cx| {
+                    let shown = this.session().is_some_and(|session| session.id == id);
                     let Some(session) = this.sessions.iter_mut().find(|s| s.id == id) else {
                         return;
                     };
+                    let output = matches!(event, TerminalEvent::Wakeup);
                     match event {
                         TerminalEvent::Wakeup | TerminalEvent::Bell => {}
                         TerminalEvent::Title(title) => session.title = Some(title),
@@ -229,6 +313,9 @@ impl TerminalPanel {
                             session.exited = true;
                             session.exit_code = code;
                         }
+                    }
+                    if output && shown {
+                        this.schedule_find_refresh(cx);
                     }
                     cx.notify();
                 });
@@ -255,6 +342,7 @@ impl TerminalPanel {
             self.sessions.push(fresh);
             self.active = self.sessions.len() - 1;
         }
+        self.refresh_find(true, cx);
         cx.notify();
     }
 
@@ -263,10 +351,12 @@ impl TerminalPanel {
         let Some(bounds) = self.grid_bounds.get() else {
             return;
         };
-        let columns = (bounds.size.width.as_f32() / self.cell_width)
+        let columns = (bounds.size.width.as_f32() / self.metrics.cell_width)
             .floor()
             .max(2.0);
-        let rows = (bounds.size.height.as_f32() / LINE_HEIGHT).floor().max(1.0);
+        let rows = (bounds.size.height.as_f32() / self.metrics.line_height)
+            .floor()
+            .max(1.0);
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -283,8 +373,8 @@ impl TerminalPanel {
                 terminal.resize(
                     size.0,
                     size.1,
-                    cell_pixels(self.cell_width),
-                    cell_pixels(LINE_HEIGHT),
+                    cell_pixels(self.metrics.cell_width),
+                    cell_pixels(self.metrics.line_height),
                 );
             }
         }
@@ -296,12 +386,42 @@ impl TerminalPanel {
         let y = (position.y - bounds.top()).as_f32().max(0.0);
         #[expect(clippy::cast_possible_truncation, reason = "a screen's worth of cells")]
         Some(ViewportPoint {
-            line: ((y / LINE_HEIGHT) as i32).min(i32::from(self.size.1) - 1),
-            column: ((x / self.cell_width) as i32).min(i32::from(self.size.0) - 1),
+            line: ((y / self.metrics.line_height) as i32).min(i32::from(self.size.1) - 1),
+            column: ((x / self.metrics.cell_width) as i32).min(i32::from(self.size.0) - 1),
         })
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// The line and column of the cell at `position`, if it is on the grid.
+    fn cell_inside(&self, position: vireo_ui::gpui::Point<Pixels>) -> Option<(usize, u16)> {
+        let bounds = self.grid_bounds.get().filter(|b| b.contains(&position))?;
+        let x = (position.x - bounds.left()).as_f32();
+        let y = (position.y - bounds.top()).as_f32();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "inside the grid"
+        )]
+        let (line, column) = (
+            (y / self.metrics.line_height) as usize,
+            (x / self.metrics.cell_width) as u16,
+        );
+        (line < usize::from(self.size.1) && column < self.size.0).then_some((line, column))
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys typed in the find field bubble up to here; they are not the
+        // shell's.
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
+        if self.find_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.clipboard_key(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let keystroke = &event.keystroke;
         let mods = &keystroke.modifiers;
         // A finished shell restarts on Enter, as other terminals offer.
@@ -315,30 +435,6 @@ impl TerminalPanel {
         let Some(terminal) = self.active_terminal() else {
             return;
         };
-        let primary = if cfg!(target_os = "macos") {
-            mods.platform
-        } else {
-            mods.control
-        };
-        let copy = (primary && mods.shift && keystroke.key == "c")
-            || (cfg!(target_os = "macos") && mods.platform && keystroke.key == "c");
-        let paste = (primary && keystroke.key == "v") || (mods.shift && keystroke.key == "insert");
-        if copy || (mods.control && keystroke.key == "c" && terminal.selected_text().is_some()) {
-            if let Some(text) = terminal.selected_text() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                terminal.clear_selection();
-                cx.notify();
-            }
-            cx.stop_propagation();
-            return;
-        }
-        if paste {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                terminal.paste(&text);
-            }
-            cx.stop_propagation();
-            return;
-        }
         if mods.platform {
             // Command shortcuts belong to the application on macOS.
             return;
@@ -370,6 +466,9 @@ impl TerminalPanel {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        if event.modifiers.secondary(cx) && self.open_link_at(event.position, cx) {
+            return;
+        }
         let (Some(terminal), Some(point)) = (self.active_terminal(), self.cell_at(event.position))
         else {
             return;
@@ -387,7 +486,19 @@ impl TerminalPanel {
         cx.notify();
     }
 
+    /// Ends a selection, copying it when the settings ask for that.
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let was_selecting = std::mem::take(&mut self.selecting);
+        if was_selecting && settings::terminal_settings(cx).copy_on_select {
+            let text = self.active_terminal().and_then(Terminal::selected_text);
+            if let Some(text) = text {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+        }
+    }
+
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.update_hover(Some(event.position), event.modifiers.secondary(cx), cx);
         if !self.selecting || !event.dragging() {
             self.selecting = false;
             return;
@@ -406,7 +517,7 @@ impl TerminalPanel {
         };
         let lines = match event.delta {
             ScrollDelta::Lines(delta) => delta.y * 3.0,
-            ScrollDelta::Pixels(delta) => delta.y.as_f32() / LINE_HEIGHT,
+            ScrollDelta::Pixels(delta) => delta.y.as_f32() / self.metrics.line_height,
         };
         #[expect(clippy::cast_possible_truncation, reason = "a wheel step")]
         let lines = lines.round() as i32;
@@ -460,8 +571,8 @@ impl TerminalPanel {
                     .size(px(16.0))
                     .rounded(px(3.0))
                     .invisible()
-                    .group_hover("terminal-chip", vireo_ui::gpui::Styled::visible)
-                    .when(selected, vireo_ui::gpui::Styled::visible)
+                    .group_hover("terminal-chip", Styled::visible)
+                    .when(selected, Styled::visible)
                     .hover(move |style| style.bg(hover))
                     .child(Icon::new(Lucide::X).with_size(px(11.0)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -599,17 +710,6 @@ fn short_title(title: &str) -> String {
     }
 }
 
-/// A cell dimension in whole pixels, as the shell is told it.
-fn cell_pixels(size: f32) -> u16 {
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a few pixels"
-    )]
-    let pixels = size.round().clamp(1.0, 255.0) as u16;
-    pixels
-}
-
 fn key_for(key: &str) -> Option<Key> {
     Some(match key {
         "enter" => Key::Enter,
@@ -632,15 +732,6 @@ fn key_for(key: &str) -> Option<Key> {
             (1..=12).contains(&number).then_some(Key::F(number))?
         }
     })
-}
-
-fn cell_width(window: &Window, cx: &App) -> f32 {
-    let mono = font(cx.theme().mono_font_family.clone());
-    let text_system = window.text_system();
-    let font_id = text_system.resolve_font(&mono);
-    text_system
-        .advance(font_id, px(FONT_SIZE), 'M')
-        .map_or(FONT_SIZE * 0.6, |advance| advance.width.as_f32())
 }
 
 /// Colors of the theme the terminal draws with.
@@ -751,73 +842,72 @@ fn line_text(
     (text.into(), runs)
 }
 
-impl Render for TerminalPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.fit();
-        let snapshot: Option<Snapshot> = self.active_terminal().map(Terminal::snapshot);
-        let palette = Palette::new(cx);
-        let theme = cx.theme().clone();
-        let mono = font(theme.mono_font_family.clone());
-        let focused = self.focus_handle.is_focused(window);
-        let cell = self.cell_width;
-        let selection = theme.selection;
+/// The lines of the grid as styled text.
+fn text_lines(
+    snapshot: &Snapshot,
+    palette: &Palette,
+    mono: &Font,
+    line_height: f32,
+) -> Vec<AnyElement> {
+    snapshot
+        .cells
+        .iter()
+        .map(|line| {
+            let (text, runs) = line_text(line, palette, mono);
+            div()
+                .h(px(line_height))
+                .whitespace_nowrap()
+                .child(StyledText::new(text).with_runs(runs))
+                .into_any_element()
+        })
+        .collect()
+}
 
-        let mut overlays = Vec::new();
-        let mut lines = Vec::new();
-        if let Some(snapshot) = &snapshot {
-            for span in &snapshot.selection {
-                overlays.push(
-                    div()
-                        .absolute()
-                        .left(px(f32::from(span.start_column) * cell))
-                        .top(px(f32::from(span.line) * LINE_HEIGHT))
-                        .w(px(f32::from(span.end_column + 1 - span.start_column) * cell))
-                        .h(px(LINE_HEIGHT))
-                        .bg(selection)
-                        .into_any_element(),
-                );
-            }
-            if let Some(cursor) = &snapshot.cursor {
-                let width = if cursor.wide { cell * 2.0 } else { cell };
-                let x = f32::from(cursor.column) * cell;
-                let y = f32::from(cursor.line) * LINE_HEIGHT;
-                let caret = color(cx.vireo_theme().colors.cursor);
-                overlays.push(
-                    div()
-                        .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .w(px(width))
-                        .h(px(LINE_HEIGHT))
-                        .when(focused, |el| el.bg(Hsla::from(caret).opacity(0.7)))
-                        .when(!focused, |el| el.border_1().border_color(caret))
-                        .into_any_element(),
-                );
-            }
-            for line in &snapshot.cells {
-                let (text, runs) = line_text(line, &palette, &mono);
-                lines.push(
-                    div()
-                        .h(px(LINE_HEIGHT))
-                        .whitespace_nowrap()
-                        .child(StyledText::new(text).with_runs(runs))
-                        .into_any_element(),
-                );
+impl TerminalPanel {
+    /// Measures the cells again when the font or its size changed.
+    fn sync_metrics(&mut self, window: &Window, cx: &App) {
+        let (family, font_size) = Metrics::wanted(cx);
+        if !self.metrics.is_for(&family, font_size) {
+            self.metrics = Metrics::measure(family, font_size, window);
+            // Every shell is told the new cell size when it is next fitted.
+            for session in &mut self.sessions {
+                session.size = (0, 0);
             }
         }
+    }
 
+    /// The cell grid: the text with everything drawn over it.
+    fn render_grid(
+        &self,
+        palette: &Palette,
+        mono: &Font,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let snapshot: Option<Snapshot> = self.active_terminal().map(Terminal::snapshot);
+        let focused = self.focus_handle.is_focused(window);
+        let (overlays, lines) = snapshot.as_ref().map_or_else(
+            || (Vec::new(), Vec::new()),
+            |snapshot| {
+                (
+                    self.overlays(snapshot, focused, cx),
+                    text_lines(snapshot, palette, mono, self.metrics.line_height),
+                )
+            },
+        );
         let bounds = Rc::clone(&self.grid_bounds);
         let entity = cx.entity().downgrade();
-        let grid = div()
+        div()
             .relative()
             .flex_1()
             .min_h_0()
             .m(px(PADDING))
             .overflow_hidden()
             .font(mono.clone())
-            .text_size(px(FONT_SIZE))
-            .line_height(px(LINE_HEIGHT))
+            .text_size(px(self.metrics.font_size))
+            .line_height(px(self.metrics.line_height))
             .text_color(palette.foreground)
+            .when(self.hover.is_some(), Styled::cursor_pointer)
             .child(
                 canvas(
                     move |area, _, cx| {
@@ -834,7 +924,19 @@ impl Render for TerminalPanel {
                 .size_full(),
             )
             .children(overlays)
-            .child(v_flex().children(lines));
+            .child(v_flex().children(lines))
+    }
+}
+
+impl Render for TerminalPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_metrics(window, cx);
+        self.fit();
+        let palette = Palette::new(cx);
+        let theme = cx.theme().clone();
+        let mono = font(theme.mono_font_family.clone());
+        let grid = self.render_grid(&palette, &mono, window, cx);
+        let panel = cx.entity().downgrade();
 
         v_flex()
             .id("terminal-panel")
@@ -844,10 +946,40 @@ impl Render for TerminalPanel {
             .bg(palette.background)
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
+            )
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.update_hover(this.pointer, event.modifiers.secondary(cx), cx);
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.update_hover(None, false, cx);
+                }
+            }))
             .child(self.render_header(cx))
-            .child(grid)
+            .child(
+                div()
+                    .id("terminal-body")
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(grid)
+                    .children(self.render_find(cx))
+                    .context_menu(move |menu, _, cx| {
+                        let selected = panel
+                            .read_with(cx, |this, _| this.has_selection())
+                            .unwrap_or(false);
+                        Self::build_menu(&panel, selected, menu)
+                    }),
+            )
             .when(self.exited(), |el| {
                 el.child(
                     div()
@@ -855,7 +987,7 @@ impl Render for TerminalPanel {
                         .pb_2()
                         .text_size(px(12.0))
                         .text_color(theme.muted_foreground)
-                        .child("Press Enter to start a new shell."),
+                        .child(self.exit_notice()),
                 )
             })
     }

@@ -62,9 +62,10 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Section(Section::Editor),
         Self::Section(Section::Files),
+        Self::Section(Section::Terminal),
         Self::Section(Section::Window),
         Self::Appearance,
         Self::Keyboard,

@@ -257,6 +257,7 @@ impl Workspace {
                         if Self::settings_saved(&path, window, cx) {
                             this.sync_outlines(window, cx);
                             this.settings_file_saved(window, cx);
+                            this.apply_terminal_settings(cx);
                         }
                         Self::keybindings_saved(&path, window, cx);
                         this.apply_view_settings(window, cx);

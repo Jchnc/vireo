@@ -24,6 +24,8 @@ pub struct Settings {
     pub files: FileSettings,
     /// How the window starts.
     pub window: WindowSettings,
+    /// The integrated terminal.
+    pub terminal: TerminalSettings,
 }
 
 /// How text is edited and drawn.
@@ -185,6 +187,62 @@ pub struct WindowSettings {
     pub restore_session: bool,
 }
 
+/// The integrated terminal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerminalSettings {
+    /// Font size in points; 0 uses the editor's.
+    pub font_size: f32,
+    /// Program to run in new terminals; empty picks PowerShell (`pwsh`,
+    /// else Windows PowerShell) on Windows and `$SHELL` elsewhere.
+    pub shell: String,
+    /// Arguments for `shell`; empty keeps the ones the default shell gets.
+    pub shell_args: Vec<String>,
+    /// Lines of output kept above the screen in new terminals.
+    pub scrollback: usize,
+    /// Copy text to the clipboard as soon as it is selected.
+    pub copy_on_select: bool,
+    /// `block`, `bar` or `underline`.
+    pub cursor_style: TerminalCursorStyle,
+}
+
+/// How the terminal's cursor is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalCursorStyle {
+    /// A filled cell.
+    #[default]
+    Block,
+    /// A vertical line at the left of the cell.
+    Bar,
+    /// A line under the cell.
+    Underline,
+}
+
+impl TerminalCursorStyle {
+    /// The shape the terminal emulator knows it by.
+    pub fn shape(self) -> vireo_terminal::CursorShape {
+        match self {
+            Self::Block => vireo_terminal::CursorShape::Block,
+            Self::Bar => vireo_terminal::CursorShape::Beam,
+            Self::Underline => vireo_terminal::CursorShape::Underline,
+        }
+    }
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            font_size: 0.0,
+            shell: String::new(),
+            shell_args: Vec::new(),
+            scrollback: vireo_terminal::TerminalOptions::default().scrollback,
+            copy_on_select: false,
+            cursor_style: TerminalCursorStyle::Block,
+        }
+    }
+}
+
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
@@ -306,6 +364,13 @@ pub fn settings(cx: &App) -> Settings {
     cx.try_global::<Settings>().cloned().unwrap_or_default()
 }
 
+/// The terminal settings in effect.
+pub fn terminal_settings(cx: &App) -> TerminalSettings {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.terminal.clone())
+        .unwrap_or_default()
+}
+
 /// Indentation a text already uses, judged from its indented lines:
 /// `(insert_spaces, tab_size)`, or `None` when it has too few to tell.
 pub fn detect_indentation(text: &str) -> Option<(bool, usize)> {
@@ -417,6 +482,47 @@ mod tests {
         ] {
             assert!(Settings::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn terminal_settings_keep_defaults_and_parse_their_values() {
+        let defaults = TerminalSettings::default();
+        assert_eq!(defaults.scrollback, 10_000);
+        assert_eq!(defaults.cursor_style, TerminalCursorStyle::Block);
+        assert!(defaults.shell.is_empty() && defaults.shell_args.is_empty());
+        assert!(!defaults.copy_on_select);
+
+        let text = r#"{ "terminal": {
+            "font_size": 12.5,
+            "shell": "/usr/bin/zsh",
+            "shell_args": ["--login", "-i"],
+            "scrollback": 500,
+            "copy_on_select": true,
+            "cursor_style": "bar"
+        } }"#;
+        let terminal = Settings::parse(text).expect("valid").terminal;
+        assert_eq!(terminal.shell, "/usr/bin/zsh");
+        assert_eq!(terminal.shell_args, ["--login", "-i"]);
+        assert_eq!(terminal.scrollback, 500);
+        assert!(terminal.copy_on_select);
+        assert_eq!(terminal.cursor_style, TerminalCursorStyle::Bar);
+        assert!((terminal.font_size - 12.5).abs() < f32::EPSILON);
+
+        let partial = Settings::parse(r#"{ "terminal": { "scrollback": 1 } }"#).expect("valid");
+        assert_eq!(partial.terminal.cursor_style, TerminalCursorStyle::Block);
+        assert!(Settings::parse(r#"{ "terminal": { "cursor": "bar" } }"#).is_err());
+        assert!(Settings::parse(r#"{ "terminal": { "cursor_style": "beam" } }"#).is_err());
+    }
+
+    #[test]
+    fn cursor_styles_map_to_emulator_shapes() {
+        use vireo_terminal::CursorShape;
+        assert_eq!(TerminalCursorStyle::Block.shape(), CursorShape::Block);
+        assert_eq!(TerminalCursorStyle::Bar.shape(), CursorShape::Beam);
+        assert_eq!(
+            TerminalCursorStyle::Underline.shape(),
+            CursorShape::Underline
+        );
     }
 
     #[test]

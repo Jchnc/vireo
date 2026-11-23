@@ -5,6 +5,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::snapshot::CursorShape;
+
 /// How to start a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalOptions {
@@ -26,6 +28,8 @@ pub struct TerminalOptions {
     pub rows: u16,
     /// Lines of history kept above the screen.
     pub scrollback: usize,
+    /// The shape of the cursor, until a program asks for another.
+    pub cursor: CursorShape,
 }
 
 impl Default for TerminalOptions {
@@ -38,6 +42,7 @@ impl Default for TerminalOptions {
             columns: 80,
             rows: 24,
             scrollback: 10_000,
+            cursor: CursorShape::Block,
         }
     }
 }

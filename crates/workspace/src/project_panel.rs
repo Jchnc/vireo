@@ -18,7 +18,7 @@ use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
 use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
-use vireo_ui::gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use vireo_ui::gpui::component::menu::{ContextMenuExt as _, PopupMenu};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -28,6 +28,8 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
     WeakEntity, Window, actions, deferred, div, px, uniform_list,
 };
+
+use crate::menu_items::{keyed_menu_item, menu_item};
 
 use self::names::{
     NameProblem, Rules, check_name, differs_only_by_case, rebase, relative_path, rename_selection,
@@ -1229,38 +1231,6 @@ fn reveal_label() -> &'static str {
     } else {
         "Reveal in File Manager"
     }
-}
-
-fn menu_item(
-    panel: &WeakEntity<ProjectPanel>,
-    label: &'static str,
-    run: impl Fn(&mut ProjectPanel, &mut Window, &mut Context<ProjectPanel>) + 'static,
-) -> PopupMenuItem {
-    let panel = panel.clone();
-    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-        let _ = panel.update(cx, |this, cx| run(this, window, cx));
-    })
-}
-
-/// A menu item with its shortcut drawn as key caps at the right.
-fn keyed_menu_item(
-    panel: &WeakEntity<ProjectPanel>,
-    label: &'static str,
-    keys: &'static str,
-    run: impl Fn(&mut ProjectPanel, &mut Window, &mut Context<ProjectPanel>) + 'static,
-) -> PopupMenuItem {
-    let panel = panel.clone();
-    PopupMenuItem::element(move |_, _| {
-        h_flex()
-            .w_full()
-            .gap_6()
-            .justify_between()
-            .child(label)
-            .child(vireo_ui::Shortcut::new(keys).small())
-    })
-    .on_click(move |_, window, cx| {
-        let _ = panel.update(cx, |this, cx| run(this, window, cx));
-    })
 }
 
 fn build_menu(

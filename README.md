@@ -32,6 +32,7 @@ On macOS, Cmd replaces Ctrl.
 | Markdown preview | Ctrl+K V or Ctrl+Shift+V |
 | Command palette | Ctrl+Shift+P or F1 |
 | Terminal / new terminal | Ctrl+` / Ctrl+Shift+` |
+| Find in the terminal | Ctrl+F while the terminal has focus |
 | Color theme | Ctrl+K Ctrl+T |
 | Go to line | Ctrl+G |
 | Toggle word wrap | Alt+Z |
@@ -102,6 +103,12 @@ Keys are written `ctrl-shift-d` or `Ctrl+Shift+D`; a chord is several keys separ
 
 Ctrl+` opens a terminal below the editor, in the open folder. On Windows it starts PowerShell 7 when installed, then Windows PowerShell, through the system pseudo console. Shell line-editing keys such as Ctrl+W, Ctrl+P or Ctrl+K go to the shell while it has focus; Ctrl+Shift+C and Ctrl+V copy and paste, and Ctrl+C copies when text is selected. Ctrl+Shift+` or the + button starts another shell; each shell has a tab in the panel header (middle-click closes it), and the last one closed hides the panel.
 
+Ctrl+F searches the terminal's output, scrollback included: a bar over the top right corner has match case, whole word and regular expression switches (Alt+C, Alt+W, Alt+R) and shows "3 of 12". Matches are highlighted and the current one is outlined and scrolled into view; Enter and Shift+Enter, or F3 and Shift+F3, step through them, and Escape closes the bar. While it is open it follows new output.
+
+Hold Ctrl (Cmd on macOS) over a web address or a file path in the output to underline it, and click to open it: addresses in the browser, files in the editor at the line and column the output names. Paths are found as `src/main.rs:12:5`, `C:\proj\a.cs(12,5)` and `File "a.py", line 12`, absolute or relative to the folder the terminal started in, and only files that exist are linked. Paths containing spaces and links wrapped over two lines are not found.
+
+Right-click in the terminal for Copy, Paste, Select All, Clear (empties the scrollback and the screen above the prompt), Find and Kill Terminal. Select All is Ctrl+Shift+A.
+
 In a git repository the file tree colors files by state (modified, added, untracked, deleted, conflicted) with the usual letters, the status bar shows the branch, and the editor gutter marks lines added, changed or removed since the last commit.
 
 Source Control (Ctrl+Shift+G) lists staged changes, unstaged changes and merge conflicts. Hover a file to open, stage, unstage or discard it, or use the buttons on a section header for every file at once. Type a message and press Ctrl+Enter or the Commit button; with nothing staged, every change is committed. Amend loads the last commit message to edit. Commits run through the installed `git`, so hooks, signing and your git configuration apply.
@@ -148,11 +155,21 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
   },
   "window": {
     "restore_session": true
+  },
+  "terminal": {
+    "font_size": 0,
+    "shell": "",
+    "shell_args": [],
+    "scrollback": 10000,
+    "copy_on_select": false,
+    "cursor_style": "block"
   }
 }
 ```
 
 An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `word_wrap` set to `on` wraps long lines at the edge of the editor; Alt+Z switches it for the session. `breadcrumbs` set to `false` hides the bar of path and symbols above the editor. `inlay_hints` set to `off` hides the labels that language servers add to the code; the command palette switches them for the session. `cursor_style` is `line`, `block` (a box over the character, drawn as an outline while the window is inactive) or `underline`; `cursor_blinking` set to `false` keeps the cursor steady. `line_numbers` is `on`, `relative` (each line shows its distance from the cursor's line, which shows its own number) or `off`, which leaves only the marks of changed lines in the gutter. `render_whitespace` draws a dot for each space and an arrow for each tab: `none`, `boundary` (tabs, spaces at the ends of lines and runs of several), `selection` (inside the selection) or `all`. `highlight_active_line` and `indent_guides` set to `false` turn off the band behind the cursor's line and the vertical guides at the indentation levels. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files.
+
+In `terminal`, a `font_size` of 0 uses the editor's. An empty `shell` starts PowerShell 7 or else Windows PowerShell on Windows and `$SHELL` elsewhere; set it to a program name or path, such as `bash` or `C:\Program Files\Git\bin\bash.exe`, with its arguments in `shell_args` (empty keeps the default shell's own). `scrollback` is the number of lines kept above the screen, at most 100000. `copy_on_select` copies text to the clipboard as soon as it is selected. `cursor_style` is `block`, `bar` or `underline`; programs that ask for another shape get it. Saving the file applies the font size and cursor style to open terminals; the shell, its arguments and the scrollback apply to terminals started afterwards.
 
 ## Extensions
 

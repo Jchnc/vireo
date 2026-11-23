@@ -8,16 +8,22 @@
 
 mod error;
 mod keys;
+mod links;
 mod listener;
 mod options;
+mod search;
 mod snapshot;
 mod terminal;
+mod text;
 
 pub use error::TerminalError;
 pub use keys::{Key, KeyMode, Modifiers, encode_key};
+pub use links::{Link, LinkTarget, PathLink, find_links, link_at};
 pub use listener::TerminalEvent;
 pub use options::TerminalOptions;
+pub use search::{SearchError, SearchMatch, SearchQuery, search};
 pub use snapshot::{
     CursorShape, Run, SelectionSpan, Snapshot, SnapshotCursor, SnapshotLine, TermColor,
 };
 pub use terminal::{SelectionKind, Terminal, ViewportPoint};
+pub use text::CellLine;

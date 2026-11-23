@@ -12,6 +12,7 @@ mod file_finder;
 mod keybindings;
 mod keymap;
 mod markdown_preview;
+mod menu_items;
 mod problems_panel;
 mod project_panel;
 mod quick_input;

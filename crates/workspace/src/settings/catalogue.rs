@@ -10,6 +10,8 @@ pub enum Section {
     Editor,
     /// What happens when files are saved.
     Files,
+    /// How the integrated terminal starts and looks.
+    Terminal,
     /// How the window starts.
     Window,
 }
@@ -21,6 +23,7 @@ impl Section {
         match self {
             Self::Editor => "editor",
             Self::Files => "files",
+            Self::Terminal => "terminal",
             Self::Window => "window",
         }
     }
@@ -30,6 +33,7 @@ impl Section {
         match self {
             Self::Editor => "Editor",
             Self::Files => "Files",
+            Self::Terminal => "Terminal",
             Self::Window => "Window",
         }
     }
@@ -90,6 +94,11 @@ pub fn matches_query(query: &str, fields: &[&str]) -> bool {
 }
 
 const ON_OFF: &[(&str, &str)] = &[("on", "On"), ("off", "Off")];
+
+/// Settings kept in the file only, because no control edits their kind of
+/// value (lists).
+#[cfg(test)]
+pub const FILE_ONLY: &[&str] = &["terminal.shell_args"];
 
 /// All settings, in the order they are listed.
 pub const CATALOGUE: &[SettingSpec] = &[
@@ -259,6 +268,53 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "terminal.shell",
+        section: Section::Terminal,
+        title: "Shell",
+        description: "Program new terminals run; empty picks PowerShell 7, then Windows PowerShell.",
+        kind: Kind::Text,
+    },
+    SettingSpec {
+        key: "terminal.font_size",
+        section: Section::Terminal,
+        title: "Font Size",
+        description: "Size of the terminal text in points; 0 follows the editor.",
+        kind: Kind::Number {
+            min: 0.0,
+            max: 72.0,
+            step: 1.0,
+        },
+    },
+    SettingSpec {
+        key: "terminal.cursor_style",
+        section: Section::Terminal,
+        title: "Cursor Style",
+        description: "Shape of the terminal's cursor.",
+        kind: Kind::Enum(&[
+            ("block", "Block"),
+            ("bar", "Bar"),
+            ("underline", "Underline"),
+        ]),
+    },
+    SettingSpec {
+        key: "terminal.scrollback",
+        section: Section::Terminal,
+        title: "Scrollback",
+        description: "Lines of output kept above the screen in new terminals.",
+        kind: Kind::Number {
+            min: 0.0,
+            max: 100_000.0,
+            step: 1000.0,
+        },
+    },
+    SettingSpec {
+        key: "terminal.copy_on_select",
+        section: Section::Terminal,
+        title: "Copy on Select",
+        description: "Copy text to the clipboard as soon as it is selected.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
         title: "Restore Session",
@@ -302,7 +358,12 @@ mod tests {
         let defaults = serde_json::to_value(Settings::default()).expect("serializes");
         let mut in_struct = Vec::new();
         leaves("", &defaults, &mut in_struct);
-        let mut in_table: Vec<String> = CATALOGUE.iter().map(|spec| spec.key.to_owned()).collect();
+        let mut in_table: Vec<String> = CATALOGUE
+            .iter()
+            .map(|spec| spec.key)
+            .chain(FILE_ONLY.iter().copied())
+            .map(str::to_owned)
+            .collect();
         in_struct.sort();
         in_table.sort();
         assert_eq!(in_table, in_struct);
