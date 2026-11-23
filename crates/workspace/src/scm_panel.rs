@@ -504,7 +504,7 @@ impl ScmPanel {
     }
 }
 
-fn open(root: &Path) -> Result<Repository, GitError> {
+pub(crate) fn open(root: &Path) -> Result<Repository, GitError> {
     Repository::discover(root)?.ok_or_else(|| GitError::OutsideRepository(root.to_path_buf()))
 }
 

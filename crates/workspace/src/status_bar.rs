@@ -89,15 +89,22 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
     };
     let branch = summary.branch.clone().map(|branch| {
         h_flex()
+            .id("branch")
             .h_full()
             .px_2()
             .gap_1()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
             .child(
                 Icon::new(IconName::GitBranch)
                     .with_size(px(13.0))
                     .text_color(theme.muted_foreground),
             )
             .child(branch)
+            .tooltip(vireo_ui::tooltip("Checkout to…"))
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(crate::actions::CheckoutBranch), cx);
+            })
     });
     h_flex()
         .flex_1()

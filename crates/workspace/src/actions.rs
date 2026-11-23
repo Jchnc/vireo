@@ -44,6 +44,7 @@ actions!(
         CloseBottomPanel,
         ShowSourceControl,
         OpenChanges,
+        CheckoutBranch,
         NewTerminal,
         ToggleWordWrap,
         ToggleBreadcrumbs,

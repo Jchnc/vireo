@@ -15,6 +15,7 @@ use vireo_git::{ChangeKind, Repository, line_changes};
 use vireo_ui::gpui::{AppContext as _, Context, Entity, EntityId, Task};
 
 use super::Workspace;
+use super::operations::Operation;
 
 /// Pause after typing before the gutter is diffed again.
 const DIFF_DELAY: Duration = Duration::from_millis(150);
@@ -25,6 +26,9 @@ const STATUS_DELAY: Duration = Duration::from_millis(300);
 #[derive(Default)]
 pub(super) struct Git {
     pub(super) branch: Option<String>,
+    /// The operation running in the background, which others wait for.
+    pub(super) running: Option<Operation>,
+    pub(super) operation_task: Option<Task<()>>,
     status_task: Option<Task<()>>,
     /// Each open file's text at the last commit; `None` when it has none.
     bases: HashMap<EntityId, Option<Arc<str>>>,
@@ -32,7 +36,7 @@ pub(super) struct Git {
 }
 
 impl Workspace {
-    fn git_root(&self) -> Option<PathBuf> {
+    pub(super) fn git_root(&self) -> Option<PathBuf> {
         let project = self.project.as_ref()?;
         // Remote folders have no local repository to read.
         self.remote_fs(&project.root)

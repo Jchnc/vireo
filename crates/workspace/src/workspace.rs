@@ -1,10 +1,12 @@
 mod bottom;
+mod branches;
 mod commands;
 mod diff;
 mod extension_requests;
 mod git;
 mod inlays;
 mod lsp;
+mod operations;
 mod outline;
 mod preferences;
 mod project;
@@ -1312,6 +1314,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::connect_to_host))
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::open_changes))
+            .on_action(cx.listener(Self::checkout_branch))
             .on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::go_to_line))
