@@ -1,0 +1,326 @@
+//! Every setting the settings editor shows, described once.
+//!
+//! Adding a setting is one entry in [`CATALOGUE`]; a test keeps the table
+//! and [`Settings`](super::Settings) from drifting apart.
+
+/// A group of settings, as the keys of the settings file group them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    /// How text is edited and drawn.
+    Editor,
+    /// What happens when files are saved.
+    Files,
+    /// How the window starts.
+    Window,
+}
+
+impl Section {
+    /// Every section, in the order the editor lists them.
+    pub const ALL: [Self; 3] = [Self::Editor, Self::Files, Self::Window];
+
+    /// The key of the section in the settings file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Editor => "editor",
+            Self::Files => "files",
+            Self::Window => "window",
+        }
+    }
+
+    /// The name shown to people.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Editor => "Editor",
+            Self::Files => "Files",
+            Self::Window => "Window",
+        }
+    }
+}
+
+/// What kind of value a setting holds, and so which control edits it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// On or off.
+    Bool,
+    /// A number within `min..=max`, stepped by `step`. Whole numbers when
+    /// the default is one.
+    Number {
+        /// Smallest accepted value.
+        min: f64,
+        /// Largest accepted value.
+        max: f64,
+        /// Amount the stepper buttons and arrow keys add.
+        step: f64,
+    },
+    /// One of a fixed list of `(value in the file, label)`.
+    Enum(&'static [(&'static str, &'static str)]),
+    /// Free text.
+    Text,
+}
+
+/// One setting: where it lives in the file and how it is shown.
+#[derive(Debug, Clone, Copy)]
+pub struct SettingSpec {
+    /// Dotted path in the settings file, such as `editor.word_wrap`.
+    pub key: &'static str,
+    /// The group it is listed under.
+    pub section: Section,
+    /// Short name shown on the row.
+    pub title: &'static str,
+    /// One line telling what the setting does.
+    pub description: &'static str,
+    /// The kind of value, which picks the control.
+    pub kind: Kind,
+}
+
+impl SettingSpec {
+    /// Whether the setting belongs in a search for `query`: every word of
+    /// it appears, in any case, in the title, description or key.
+    pub fn matches(&self, query: &str) -> bool {
+        matches_query(query, &[self.title, self.description, self.key])
+    }
+}
+
+/// Whether every word of `query` is part of one of `fields`, ignoring case.
+/// An empty query matches everything.
+pub fn matches_query(query: &str, fields: &[&str]) -> bool {
+    let fields: Vec<String> = fields.iter().map(|field| field.to_lowercase()).collect();
+    query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .all(|word| fields.iter().any(|field| field.contains(&word)))
+}
+
+const ON_OFF: &[(&str, &str)] = &[("on", "On"), ("off", "Off")];
+
+/// All settings, in the order they are listed.
+pub const CATALOGUE: &[SettingSpec] = &[
+    SettingSpec {
+        key: "editor.font_family",
+        section: Section::Editor,
+        title: "Font Family",
+        description: "Font of the editor; empty keeps the theme's.",
+        kind: Kind::Text,
+    },
+    SettingSpec {
+        key: "editor.font_size",
+        section: Section::Editor,
+        title: "Font Size",
+        description: "Size of the editor text in points; 0 keeps the theme's.",
+        kind: Kind::Number {
+            min: 0.0,
+            max: 72.0,
+            step: 1.0,
+        },
+    },
+    SettingSpec {
+        key: "editor.line_height",
+        section: Section::Editor,
+        title: "Line Height",
+        description: "Height of a line as a multiple of the font size; 0 keeps the theme's.",
+        kind: Kind::Number {
+            min: 0.0,
+            max: 4.0,
+            step: 0.1,
+        },
+    },
+    SettingSpec {
+        key: "editor.tab_size",
+        section: Section::Editor,
+        title: "Tab Size",
+        description: "Width of a tab stop and of one indent level.",
+        kind: Kind::Number {
+            min: 1.0,
+            max: 16.0,
+            step: 1.0,
+        },
+    },
+    SettingSpec {
+        key: "editor.insert_spaces",
+        section: Section::Editor,
+        title: "Insert Spaces",
+        description: "Indent with spaces rather than tabs.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "editor.detect_indentation",
+        section: Section::Editor,
+        title: "Detect Indentation",
+        description: "Follow the indentation a file already uses when it is opened.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "editor.auto_close_brackets",
+        section: Section::Editor,
+        title: "Auto Close Brackets",
+        description: "Type closing brackets and quotes along with opening ones.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "editor.word_wrap",
+        section: Section::Editor,
+        title: "Word Wrap",
+        description: "Wrap long lines at the edge of the editor instead of scrolling sideways.",
+        kind: Kind::Enum(&[("off", "Off"), ("on", "On")]),
+    },
+    SettingSpec {
+        key: "editor.breadcrumbs",
+        section: Section::Editor,
+        title: "Breadcrumbs",
+        description: "Show the path of the file and the symbols around the cursor.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "editor.inlay_hints",
+        section: Section::Editor,
+        title: "Inlay Hints",
+        description: "Show what language servers infer, such as types and parameter names.",
+        kind: Kind::Enum(ON_OFF),
+    },
+    SettingSpec {
+        key: "files.auto_save",
+        section: Section::Files,
+        title: "Auto Save",
+        description: "When modified files save themselves.",
+        kind: Kind::Enum(&[
+            ("off", "Off"),
+            ("after_delay", "After a Delay"),
+            ("on_focus_change", "On Focus Change"),
+        ]),
+    },
+    SettingSpec {
+        key: "files.trim_trailing_whitespace",
+        section: Section::Files,
+        title: "Trim Trailing Whitespace",
+        description: "Remove spaces and tabs at the ends of lines on save.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "files.insert_final_newline",
+        section: Section::Files,
+        title: "Insert Final Newline",
+        description: "End the file with a line break on save.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "files.format_on_save",
+        section: Section::Files,
+        title: "Format on Save",
+        description: "Format the file with its language server before saving.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "window.restore_session",
+        section: Section::Window,
+        title: "Restore Session",
+        description: "Reopen the last folder and files when started without arguments.",
+        kind: Kind::Bool,
+    },
+];
+
+/// The settings of `section`, in listing order.
+pub fn in_section(section: Section) -> impl Iterator<Item = &'static SettingSpec> {
+    CATALOGUE.iter().filter(move |spec| spec.section == section)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+    use crate::settings::Settings;
+    use crate::settings::document::default_of;
+
+    /// Dotted keys of every leaf of a JSON object.
+    fn leaves(prefix: &str, value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, value) in map {
+                    let path = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    leaves(&path, value, out);
+                }
+            }
+            _ => out.push(prefix.to_owned()),
+        }
+    }
+
+    #[test]
+    fn catalogue_and_settings_describe_the_same_keys() {
+        let defaults = serde_json::to_value(Settings::default()).expect("serializes");
+        let mut in_struct = Vec::new();
+        leaves("", &defaults, &mut in_struct);
+        let mut in_table: Vec<String> = CATALOGUE.iter().map(|spec| spec.key.to_owned()).collect();
+        in_struct.sort();
+        in_table.sort();
+        assert_eq!(in_table, in_struct);
+    }
+
+    #[test]
+    fn keys_are_unique_and_live_in_their_section() {
+        for (index, spec) in CATALOGUE.iter().enumerate() {
+            let (section, name) = spec.key.split_once('.').expect("dotted key");
+            assert_eq!(section, spec.section.key(), "{}", spec.key);
+            assert!(!name.contains('.'), "{}", spec.key);
+            assert!(
+                CATALOGUE[index + 1..]
+                    .iter()
+                    .all(|other| other.key != spec.key),
+                "{} is listed twice",
+                spec.key
+            );
+        }
+    }
+
+    #[test]
+    fn defaults_fit_their_kind() {
+        for spec in CATALOGUE {
+            let default = default_of(spec.key).expect("has a default");
+            match spec.kind {
+                Kind::Bool => assert!(default.is_boolean(), "{}", spec.key),
+                Kind::Text => assert!(default.is_string(), "{}", spec.key),
+                Kind::Number { min, max, step } => {
+                    let number = default.as_f64().expect("a number");
+                    assert!((min..=max).contains(&number), "{}", spec.key);
+                    assert!(step > 0.0 && min < max, "{}", spec.key);
+                }
+                Kind::Enum(choices) => {
+                    let name = default.as_str().expect("a string");
+                    assert!(
+                        choices.iter().any(|(value, _)| *value == name),
+                        "{}",
+                        spec.key
+                    );
+                    // Every choice must be a value the file accepts.
+                    for (value, _) in choices {
+                        let (section, key) = spec.key.split_once('.').expect("dotted");
+                        let text = format!(r#"{{ "{section}": {{ "{key}": "{value}" }} }}"#);
+                        assert!(Settings::parse(&text).is_ok(), "{text}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_looks_at_title_description_and_key() {
+        let found = |query: &str| -> Vec<&str> {
+            CATALOGUE
+                .iter()
+                .filter(|spec| spec.matches(query))
+                .map(|spec| spec.key)
+                .collect()
+        };
+        assert_eq!(found("").len(), CATALOGUE.len());
+        assert_eq!(found("word wrap"), ["editor.word_wrap"]);
+        assert_eq!(found("WORD_WRAP"), ["editor.word_wrap"]);
+        assert!(found("language server").contains(&"editor.inlay_hints"));
+        assert!(found("files.").contains(&"files.auto_save"));
+        assert_eq!(found("nothing like this"), Vec::<&str>::new());
+        // Every word must match, though not in the same field.
+        assert_eq!(found("trailing files"), ["files.trim_trailing_whitespace"]);
+    }
+}
