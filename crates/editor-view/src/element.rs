@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use vireo_editor_core::Point as BufferPoint;
+use vireo_editor_core::{Point as BufferPoint, Selection};
 use vireo_ui::gpui::{
     App, Bounds, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
@@ -15,6 +15,10 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use crate::appearance::{
+    CURSOR_WIDTH, CursorShape, LineNumbers, Whitespace, cell_width, cursor_rect, displayed_number,
+    mark_rects, whitespace_marks,
+};
 use crate::features::{LineChangeKind, severity_color};
 use crate::find::FindBar;
 use crate::geometry::{
@@ -25,7 +29,6 @@ use crate::lines::{ShapedRow, TextStyle};
 use crate::occurrences;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
-const CURSOR_WIDTH: f32 = 2.0;
 const SELECTION_RADIUS: f32 = 2.0;
 const BAR_RADIUS: f32 = 3.0;
 /// Width of the version control bars and their gap after the numbers.
@@ -48,6 +51,7 @@ const HINT_PAD: f32 = 2.0;
 const HINT_INSET: f32 = 2.0;
 const HINT_RADIUS: f32 = 3.0;
 const HINT_OPACITY: f32 = 0.14;
+const WHITESPACE_OPACITY: f32 = 0.35;
 
 pub(crate) struct EditorElement {
     view: Entity<EditorView>,
@@ -82,6 +86,10 @@ pub(crate) struct Frame {
     active_rows: Vec<Bounds<Pixels>>,
     selections: Vec<Bounds<Pixels>>,
     cursors: Vec<Bounds<Pixels>>,
+    /// Whether the cursors are only outlined, as in a window not in use.
+    hollow_cursors: bool,
+    /// The characters under block cursors, drawn over them.
+    cursor_glyphs: Vec<(Point<Pixels>, ShapedLine)>,
     lines: Vec<(Point<Pixels>, Rc<ShapedRow>)>,
     /// Diagnostics, version control markers, find matches and brackets.
     annotations: Annotations,
@@ -156,73 +164,7 @@ impl Element for EditorElement {
             Some(ContentMask {
                 bounds: frame.text_bounds,
             }),
-            |window| {
-                for bounds in &frame.annotations.occurrences {
-                    window.paint_quad(
-                        fill(*bounds, frame.annotations.occurrence_color)
-                            .corner_radii(px(SELECTION_RADIUS)),
-                    );
-                }
-                for (bounds, current) in &frame.annotations.matches {
-                    let quad = fill(*bounds, frame.annotations.match_color).corner_radii(px(2.0));
-                    window.paint_quad(if *current {
-                        quad.border_widths(px(1.0)).border_color(frame.cursor)
-                    } else {
-                        quad
-                    });
-                }
-                for guide in &frame.annotations.guides {
-                    window.paint_quad(fill(*guide, frame.annotations.guide_color));
-                }
-                let placeholder = frame.annotations.placeholder_color;
-                for bounds in &frame.annotations.placeholders {
-                    window.paint_quad(
-                        fill(*bounds, placeholder.opacity(0.10))
-                            .border_widths(px(1.0))
-                            .border_color(placeholder.opacity(0.45))
-                            .corner_radii(px(2.0)),
-                    );
-                }
-                for bounds in &frame.annotations.brackets {
-                    window.paint_quad(
-                        fill(*bounds, Hsla::transparent_black())
-                            .border_widths(px(1.0))
-                            .border_color(frame.annotations.bracket_color)
-                            .corner_radii(px(2.0)),
-                    );
-                }
-                for selection in &frame.selections {
-                    window.paint_quad(
-                        fill(*selection, frame.selection).corner_radii(px(SELECTION_RADIUS)),
-                    );
-                }
-                for bounds in &frame.annotations.hints {
-                    window.paint_quad(
-                        fill(*bounds, frame.annotations.hint_color).corner_radii(px(HINT_RADIUS)),
-                    );
-                }
-                for (origin, row) in &frame.lines {
-                    let mut origin = *origin;
-                    for piece in row.pieces() {
-                        paint_line(&piece.line, origin, line_height, window, cx);
-                        origin.y += line_height;
-                    }
-                }
-                for (origin, width, color) in &frame.annotations.underlines {
-                    window.paint_underline(
-                        *origin,
-                        *width,
-                        &UnderlineStyle {
-                            color: Some(*color),
-                            thickness: px(1.0),
-                            wavy: true,
-                        },
-                    );
-                }
-                for cursor in &frame.cursors {
-                    window.paint_quad(fill(*cursor, frame.cursor));
-                }
-            },
+            |window| paint_text_layer(frame, window, cx),
         );
         for (bounds, color) in &frame.annotations.markers {
             window.paint_quad(fill(*bounds, *color).corner_radii(px(1.0)));
@@ -233,6 +175,84 @@ impl Element for EditorElement {
         for (thumb, color) in &frame.bars {
             window.paint_quad(fill(*thumb, *color).corner_radii(px(BAR_RADIUS)));
         }
+    }
+}
+
+/// Everything drawn inside the text area: highlights, text and cursors.
+fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
+    let line_height = frame.line_height;
+    for bounds in &frame.annotations.occurrences {
+        window.paint_quad(
+            fill(*bounds, frame.annotations.occurrence_color).corner_radii(px(SELECTION_RADIUS)),
+        );
+    }
+    for (bounds, current) in &frame.annotations.matches {
+        let quad = fill(*bounds, frame.annotations.match_color).corner_radii(px(2.0));
+        window.paint_quad(if *current {
+            quad.border_widths(px(1.0)).border_color(frame.cursor)
+        } else {
+            quad
+        });
+    }
+    for guide in &frame.annotations.guides {
+        window.paint_quad(fill(*guide, frame.annotations.guide_color));
+    }
+    for mark in &frame.annotations.whitespace {
+        window.paint_quad(fill(*mark, frame.annotations.whitespace_color));
+    }
+    let placeholder = frame.annotations.placeholder_color;
+    for bounds in &frame.annotations.placeholders {
+        window.paint_quad(
+            fill(*bounds, placeholder.opacity(0.10))
+                .border_widths(px(1.0))
+                .border_color(placeholder.opacity(0.45))
+                .corner_radii(px(2.0)),
+        );
+    }
+    for bounds in &frame.annotations.brackets {
+        window.paint_quad(
+            fill(*bounds, Hsla::transparent_black())
+                .border_widths(px(1.0))
+                .border_color(frame.annotations.bracket_color)
+                .corner_radii(px(2.0)),
+        );
+    }
+    for selection in &frame.selections {
+        window.paint_quad(fill(*selection, frame.selection).corner_radii(px(SELECTION_RADIUS)));
+    }
+    for bounds in &frame.annotations.hints {
+        window
+            .paint_quad(fill(*bounds, frame.annotations.hint_color).corner_radii(px(HINT_RADIUS)));
+    }
+    for (origin, row) in &frame.lines {
+        let mut origin = *origin;
+        for piece in row.pieces() {
+            paint_line(&piece.line, origin, line_height, window, cx);
+            origin.y += line_height;
+        }
+    }
+    for (origin, width, color) in &frame.annotations.underlines {
+        window.paint_underline(
+            *origin,
+            *width,
+            &UnderlineStyle {
+                color: Some(*color),
+                thickness: px(1.0),
+                wavy: true,
+            },
+        );
+    }
+    for cursor in &frame.cursors {
+        window.paint_quad(if frame.hollow_cursors {
+            fill(*cursor, Hsla::transparent_black())
+                .border_widths(px(1.0))
+                .border_color(frame.cursor)
+        } else {
+            fill(*cursor, frame.cursor)
+        });
+    }
+    for (origin, glyph) in &frame.cursor_glyphs {
+        paint_line(glyph, *origin, line_height, window, cx);
     }
 }
 
@@ -344,6 +364,8 @@ struct Decorations {
     active_rows: Vec<Bounds<Pixels>>,
     selections: Vec<Bounds<Pixels>>,
     cursors: Vec<Bounds<Pixels>>,
+    /// Where the characters under block cursors start.
+    glyphs: Vec<(Point<Pixels>, char)>,
     /// Rows holding a cursor head, ascending.
     cursor_rows: Vec<usize>,
 }
@@ -369,20 +391,7 @@ impl EditorView {
 
         let rows = self.visible_lines(layout);
         self.batch_highlights(&rows);
-        let mut shaped = Vec::with_capacity(rows.len());
-        for row in rows.clone() {
-            if let Some(shaped_row) = self.shaped_row(row, window) {
-                self.max_line_width = self.max_line_width.max(shaped_row.width().as_f32());
-                shaped.push(shaped_row);
-            }
-        }
-        // Width measured just now can only widen the scroll range, but a
-        // stale offset from before a font change must still be pulled in.
-        self.set_scroll(self.scroll_top, self.scroll_left);
-        if (self.scroll_top - self.reported_scroll).abs() > 0.5 {
-            self.reported_scroll = self.scroll_top;
-            cx.emit(EditorEvent::Scrolled);
-        }
+        let shaped = self.shape_rows(&rows, window, cx);
 
         let focused = self.focus_handle(cx).is_focused(window) && window.is_window_active();
         let to_hsla = |value| Hsla::from(color(value));
@@ -401,20 +410,32 @@ impl EditorView {
                 .map(|line| self.wrap.start_of(line))
                 .collect(),
         };
-        let decorations = self.decorations(&rows, &shaped, &grid, focused && self.cursor_visible);
+        let cursor_mode = self.cursor_mode(focused, style.digit_width);
+        let decorations = self.decorations(&rows, &shaped, &grid, cursor_mode);
         let annotations = self.annotations(&rows, &shaped, &grid, gutter, style.digit_width, cx);
 
+        let background = to_hsla(colors.editor_background);
+        let cursor_glyphs = if focused {
+            cursor_glyphs(&decorations.glyphs, background, &style, window)
+        } else {
+            Vec::new()
+        };
         let selection_color = to_hsla(colors.selection);
-        let numbers = line_numbers(
-            &rows,
-            &decorations.cursor_rows,
-            [
+        let numbers = Numbers {
+            mode: self.appearance.line_numbers,
+            current: self.newest_row(),
+            colors: [
                 to_hsla(colors.editor_line_number),
                 to_hsla(colors.editor_active_line_number),
             ],
+            gutter,
+        };
+        let numbers = line_numbers(
+            &rows,
+            &decorations.cursor_rows,
+            &numbers,
             &style,
             &grid,
-            gutter,
             window,
         );
         let bars = self.thumbs(to_hsla(colors.scrollbar_thumb));
@@ -430,7 +451,7 @@ impl EditorView {
             bounds,
             text_bounds,
             line_height: px(line_height),
-            background: to_hsla(colors.editor_background),
+            background,
             active_line: to_hsla(colors.editor_active_line_background),
             selection: if focused {
                 selection_color
@@ -441,6 +462,8 @@ impl EditorView {
             active_rows: decorations.active_rows,
             selections: decorations.selections,
             cursors: decorations.cursors,
+            hollow_cursors: !focused,
+            cursor_glyphs,
             lines: rows
                 .zip(shaped)
                 .map(|(row, shaped_row)| (point(grid.origin_x, grid.row_top(row)), shaped_row))
@@ -464,7 +487,11 @@ impl EditorView {
         let layout = Layout {
             bounds,
             line_height: style.line_height.as_f32(),
-            gutter: gutter_width(line_count, style.digit_width),
+            gutter: gutter_width(
+                line_count,
+                style.digit_width,
+                self.appearance.line_numbers.shown(),
+            ),
         };
         style.wrap_columns = self
             .soft_wrap
@@ -489,6 +516,52 @@ impl EditorView {
             self.scroll_top = self.scroll_for_line(line);
         }
         (style, layout)
+    }
+
+    /// Shapes the rows of lines `rows`, widening the scroll range to fit
+    /// them and announcing a vertical scroll.
+    fn shape_rows(
+        &mut self,
+        rows: &Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Rc<ShapedRow>> {
+        let mut shaped = Vec::with_capacity(rows.len());
+        for row in rows.clone() {
+            if let Some(shaped_row) = self.shaped_row(row, window) {
+                self.max_line_width = self.max_line_width.max(shaped_row.width().as_f32());
+                shaped.push(shaped_row);
+            }
+        }
+        // Width measured just now can only widen the scroll range, but a
+        // stale offset from before a font change must still be pulled in.
+        self.set_scroll(self.scroll_top, self.scroll_left);
+        if (self.scroll_top - self.reported_scroll).abs() > 0.5 {
+            self.reported_scroll = self.scroll_top;
+            cx.emit(EditorEvent::Scrolled);
+        }
+        shaped
+    }
+
+    /// How the cursors are drawn while the view has `focused` focus.
+    fn cursor_mode(&self, focused: bool, digit_width: f32) -> CursorMode {
+        let shape = self.appearance.cursor_shape;
+        CursorMode {
+            shape,
+            // A block stays as an outline while another window has focus.
+            show: if focused {
+                self.cursor_visible
+            } else {
+                shape == CursorShape::Block
+            },
+            digit_width,
+        }
+    }
+
+    /// The line of the newest cursor.
+    fn newest_row(&self) -> usize {
+        let head = self.editor().selections().newest().head;
+        self.editor().buffer().offset_to_point(head).row
     }
 
     /// Lines with a row in the viewport as of the last frame, or none
@@ -547,7 +620,12 @@ impl EditorView {
             occurrences: self.occurrence_boxes(rows, shaped, grid),
             matches: self.match_boxes(rows, shaped, grid),
             brackets: self.bracket_boxes(rows, shaped, grid),
-            guides: self.indent_guides(rows, grid, digit_width),
+            guides: if self.appearance.indent_guides {
+                self.indent_guides(rows, grid, digit_width)
+            } else {
+                Vec::new()
+            },
+            whitespace: self.whitespace_boxes(rows, shaped, grid),
             hints: hint_boxes(rows, shaped, grid),
             placeholders: self
                 .snippet_placeholders()
@@ -559,6 +637,7 @@ impl EditorView {
             match_color: Hsla::from(color(colors.accent)).opacity(0.22),
             placeholder_color: Hsla::from(color(colors.accent)),
             guide_color: Hsla::from(color(colors.text_muted)).opacity(0.16),
+            whitespace_color: Hsla::from(color(colors.text_muted)).opacity(WHITESPACE_OPACITY),
             bracket_color: Hsla::from(color(colors.text_muted)).opacity(0.6),
         }
     }
@@ -836,13 +915,33 @@ impl EditorView {
             .collect()
     }
 
+    /// The selections that touch the visible lines `rows`, which must not
+    /// be empty.
+    fn visible_selections(&self, rows: &Range<usize>) -> &[Selection] {
+        let buffer = self.editor().buffer();
+        let first = buffer.point_to_offset(BufferPoint {
+            row: rows.start,
+            column: 0,
+        });
+        let last = buffer.point_to_offset(BufferPoint {
+            row: rows.end - 1,
+            column: usize::MAX,
+        });
+        // Selections are sorted and disjoint, so the visible ones form a
+        // contiguous run; this keeps thousands of off-screen cursors free.
+        let all = self.editor().selections().iter().as_slice();
+        let start = all.partition_point(|selection| selection.range().end < first);
+        let len = all[start..].partition_point(|selection| selection.range().start <= last);
+        &all[start..start + len]
+    }
+
     /// Active line bands, selection rectangles and cursors of the visible rows.
     fn decorations(
         &self,
         rows: &Range<usize>,
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
-        show_cursors: bool,
+        cursor: CursorMode,
     ) -> Decorations {
         let mut out = Decorations::default();
         if rows.is_empty() {
@@ -850,22 +949,7 @@ impl EditorView {
         }
         let buffer = self.editor().buffer();
         let (first, last) = (rows.start, rows.end - 1);
-        let first_offset = buffer.point_to_offset(BufferPoint {
-            row: first,
-            column: 0,
-        });
-        let last_offset = buffer.point_to_offset(BufferPoint {
-            row: last,
-            column: usize::MAX,
-        });
-        // Selections are sorted and disjoint, so the visible ones form a
-        // contiguous run; this keeps thousands of off-screen cursors free.
-        let all = self.editor().selections().iter().as_slice();
-        let start = all.partition_point(|selection| selection.range().end < first_offset);
-        for selection in all[start..]
-            .iter()
-            .take_while(|selection| selection.range().start <= last_offset)
-        {
+        for selection in self.visible_selections(rows) {
             let range = selection.range();
             let from = buffer.offset_to_point(range.start);
             let to = buffer.offset_to_point(range.end);
@@ -874,14 +958,12 @@ impl EditorView {
             if (first..=last).contains(&head.row) {
                 if out.cursor_rows.last() != Some(&head.row) {
                     out.cursor_rows.push(head.row);
-                    if selection.is_empty() {
+                    if selection.is_empty() && self.appearance.highlight_active_line {
                         out.active_rows.push(grid.band(head.row));
                     }
                 }
-                if show_cursors {
-                    let (row, x) = shaped[head.row - first].place(head.column);
-                    out.cursors
-                        .push(grid.line_box(head.row, row, x, x + px(CURSOR_WIDTH)));
+                if cursor.show {
+                    self.place_cursor(&mut out, head, &shaped[head.row - first], grid, cursor);
                 }
             }
 
@@ -889,23 +971,131 @@ impl EditorView {
                 continue;
             }
             for row in from.row.max(first)..=to.row.min(last) {
-                let from_column = if row == from.row { from.column } else { 0 };
-                let to_column = if row == to.row {
-                    to.column
-                } else {
-                    buffer.line_len(row)
-                };
                 let start = out.selections.len();
                 out.selections.extend(grid.span_boxes(
                     row,
                     &shaped[row - first],
-                    from_column..to_column,
+                    columns_on(buffer.line_len(row), from, to, row),
                 ));
                 if row < to.row
                     && let Some(last) = out.selections[start..].last_mut()
                 {
                     last.size.width += grid.newline_width;
                 }
+            }
+        }
+        out
+    }
+
+    /// Adds the cursor at `head`, drawn in the shape `cursor` asks for. A
+    /// block also records the character under it, to be drawn over it.
+    fn place_cursor(
+        &self,
+        out: &mut Decorations,
+        head: BufferPoint,
+        shaped: &ShapedRow,
+        grid: &Grid,
+        cursor: CursorMode,
+    ) {
+        let (row, x) = shaped.place(head.column);
+        let character = (cursor.shape != CursorShape::Line)
+            .then(|| self.char_at(head))
+            .flatten();
+        let measured = character.and_then(|ch| {
+            let (at, from, to) = *shaped
+                .spans(head.column..head.column + ch.len_utf8())
+                .first()?;
+            // Hints around the character move its start off the caret.
+            (at == row && (from - x).abs() < px(0.5)).then(|| (to - from).as_f32())
+        });
+        let width = cell_width(measured, cursor.digit_width);
+        let [dx, dy, w, h] = cursor_rect(cursor.shape, width, grid.line_height);
+        let cell = grid.line_box(head.row, row, x + px(dx), x + px(dx + w));
+        out.cursors.push(Bounds::new(
+            point(cell.left(), cell.top() + px(dy)),
+            size(cell.size.width, px(h)),
+        ));
+        if cursor.shape == CursorShape::Block
+            && let Some(ch) = character.filter(|ch| !ch.is_whitespace() && !ch.is_control())
+        {
+            out.glyphs.push((cell.origin, ch));
+        }
+    }
+
+    /// The character at `at`, unless that is the end of its line.
+    fn char_at(&self, at: BufferPoint) -> Option<char> {
+        let buffer = self.editor().buffer();
+        if at.column >= buffer.line_len(at.row) {
+            return None;
+        }
+        let line = buffer.line(at.row);
+        line.get_char(line.byte_to_char(at.column))
+    }
+
+    /// Dots and arrows over the spaces and tabs the whitespace setting
+    /// marks on the visible rows. Hints are never marked.
+    fn whitespace_boxes(
+        &self,
+        rows: &Range<usize>,
+        shaped: &[Rc<ShapedRow>],
+        grid: &Grid,
+    ) -> Vec<Bounds<Pixels>> {
+        let mode = self.appearance.render_whitespace;
+        let mut out = Vec::new();
+        if mode == Whitespace::Off || rows.is_empty() {
+            return out;
+        }
+        let buffer = self.editor().buffer();
+        let selected = if mode == Whitespace::Selection {
+            self.selected_columns(rows)
+        } else {
+            Vec::new()
+        };
+        for (row, shaped_row) in rows.clone().zip(shaped) {
+            let own = &selected[selected.partition_point(|(line, _)| *line < row)..];
+            let own = &own[..own.partition_point(|(line, _)| *line == row)];
+            if mode == Whitespace::Selection && own.is_empty() {
+                continue;
+            }
+            let line = buffer.line(row);
+            let text = line
+                .slice(..line.len_chars().min(MAX_SHAPED_BYTES))
+                .to_string();
+            let marks = whitespace_marks(&text, mode, |column| {
+                own.iter().any(|(_, columns)| columns.contains(&column))
+            });
+            for mark in marks {
+                for cell in grid.span_boxes(row, shaped_row, mark.column..mark.column + 1) {
+                    if cell.right() < grid.bounds.left() || cell.left() > grid.bounds.right() {
+                        continue;
+                    }
+                    let rects = mark_rects(mark.tab, cell.size.width.as_f32(), grid.line_height);
+                    out.extend(rects.map(|[x, y, w, h]| {
+                        Bounds::new(
+                            point(cell.left() + px(x), cell.top() + px(y)),
+                            size(px(w), px(h)),
+                        )
+                    }));
+                }
+            }
+        }
+        out
+    }
+
+    /// The byte columns of each visible line that are selected, as
+    /// `(line, columns)` in order.
+    fn selected_columns(&self, rows: &Range<usize>) -> Vec<(usize, Range<usize>)> {
+        let buffer = self.editor().buffer();
+        let mut out = Vec::new();
+        for selection in self.visible_selections(rows) {
+            let range = selection.range();
+            let from = buffer.offset_to_point(range.start);
+            let to = buffer.offset_to_point(range.end);
+            if selection.is_empty() {
+                continue;
+            }
+            for row in from.row.max(rows.start)..=to.row.min(rows.end - 1) {
+                out.push((row, columns_on(buffer.line_len(row), from, to, row)));
             }
         }
         out
@@ -961,17 +1151,47 @@ fn hint_boxes(rows: &Range<usize>, shaped: &[Rc<ShapedRow>], grid: &Grid) -> Vec
         .collect()
 }
 
+/// The byte columns of line `row` that the range from `from` to `to` covers;
+/// `len` is the length of the line.
+fn columns_on(len: usize, from: BufferPoint, to: BufferPoint, row: usize) -> Range<usize> {
+    let start = if row == from.row { from.column } else { 0 };
+    let end = if row == to.row { to.column } else { len };
+    start..end
+}
+
+/// How the cursors are drawn in a frame.
+#[derive(Clone, Copy)]
+struct CursorMode {
+    shape: CursorShape,
+    /// Whether they are drawn at all, which blinking can turn off.
+    show: bool,
+    digit_width: f32,
+}
+
+/// What the line numbers of a frame show.
+struct Numbers {
+    mode: LineNumbers,
+    /// The line of the newest cursor, which relative numbers count from.
+    current: usize,
+    /// Colors of other lines and of those with a cursor.
+    colors: [Hsla; 2],
+    gutter: f32,
+}
+
 /// Right-aligned numbers of `rows`; rows in `cursor_rows` use the second color.
 fn line_numbers(
     rows: &Range<usize>,
     cursor_rows: &[usize],
-    [inactive, active]: [Hsla; 2],
+    numbers: &Numbers,
     style: &TextStyle,
     grid: &Grid,
-    gutter: f32,
     window: &Window,
 ) -> Vec<(Point<Pixels>, ShapedLine)> {
-    let right = grid.bounds.left() + px(gutter - GUTTER_PADDING_RIGHT);
+    if !numbers.mode.shown() {
+        return Vec::new();
+    }
+    let [inactive, active] = numbers.colors;
+    let right = grid.bounds.left() + px(numbers.gutter - GUTTER_PADDING_RIGHT);
     rows.clone()
         .map(|row| {
             let color = if cursor_rows.binary_search(&row).is_ok() {
@@ -979,14 +1199,29 @@ fn line_numbers(
             } else {
                 inactive
             };
-            let line = shape_number(row + 1, color, style, window);
+            let number = displayed_number(numbers.mode, row, numbers.current);
+            let line = shape_text(number.to_string(), color, style, window);
             (point(right - line.width(), grid.row_top(row)), line)
         })
         .collect()
 }
 
-fn shape_number(number: usize, color: Hsla, style: &TextStyle, window: &Window) -> ShapedLine {
-    let text = SharedString::from(number.to_string());
+/// The characters under block cursors, shaped to be drawn in `color`.
+fn cursor_glyphs(
+    glyphs: &[(Point<Pixels>, char)],
+    color: Hsla,
+    style: &TextStyle,
+    window: &Window,
+) -> Vec<(Point<Pixels>, ShapedLine)> {
+    glyphs
+        .iter()
+        .map(|(origin, ch)| (*origin, shape_text(ch.to_string(), color, style, window)))
+        .collect()
+}
+
+/// `text` shaped in the editor font and `color`.
+fn shape_text(text: String, color: Hsla, style: &TextStyle, window: &Window) -> ShapedLine {
+    let text = SharedString::from(text);
     let run = vireo_ui::gpui::TextRun {
         len: text.len(),
         font: style.font.clone(),
@@ -1014,6 +1249,8 @@ struct Annotations {
     brackets: Vec<Bounds<Pixels>>,
     /// Indentation guides, one pixel wide.
     guides: Vec<Bounds<Pixels>>,
+    /// Dots and arrows over spaces and tabs.
+    whitespace: Vec<Bounds<Pixels>>,
     /// Snippet placeholders still to fill in.
     placeholders: Vec<Bounds<Pixels>>,
     /// Backgrounds of inlay hints, drawn under the text.
@@ -1024,4 +1261,5 @@ struct Annotations {
     placeholder_color: Hsla,
     bracket_color: Hsla,
     guide_color: Hsla,
+    whitespace_color: Hsla,
 }

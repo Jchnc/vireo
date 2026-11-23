@@ -9,6 +9,7 @@
 // The `actions!` macro cannot carry doc comments; each name says what it does.
 #[allow(missing_docs)]
 pub mod actions;
+mod appearance;
 mod display;
 mod element;
 mod features;
@@ -22,6 +23,7 @@ mod syntax;
 mod view;
 mod wrap;
 
+pub use appearance::{Appearance, CursorShape, LineNumbers, Whitespace};
 pub use features::{
     Completion, CompletionKind, Diagnostic, LineChangeKind, Severity, code_highlights,
 };

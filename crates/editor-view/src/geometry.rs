@@ -140,8 +140,15 @@ fn digit_count(mut n: usize) -> usize {
     digits
 }
 
-/// Width of the line number gutter including its padding.
-pub(crate) fn gutter_width(line_count: usize, digit_width: f32) -> f32 {
+/// Width of the gutter without line numbers: room for the change marks.
+const MARKS_GUTTER: f32 = GUTTER_PADDING_RIGHT;
+
+/// Width of the line number gutter including its padding, or of the narrow
+/// one that only holds change marks when `numbers` is off.
+pub(crate) fn gutter_width(line_count: usize, digit_width: f32, numbers: bool) -> f32 {
+    if !numbers {
+        return MARKS_GUTTER;
+    }
     let digits = digit_count(line_count).max(MIN_GUTTER_DIGITS);
     GUTTER_PADDING_LEFT + count_f32(digits) * digit_width + GUTTER_PADDING_RIGHT
 }
@@ -341,12 +348,21 @@ mod tests {
 
     #[test]
     fn gutter_has_a_three_digit_minimum_and_grows() {
-        assert_eq!(gutter_width(1, 10.0), gutter_width(999, 10.0));
-        assert!(gutter_width(1000, 10.0) > gutter_width(999, 10.0));
+        assert_eq!(gutter_width(1, 10.0, true), gutter_width(999, 10.0, true));
+        assert!(gutter_width(1000, 10.0, true) > gutter_width(999, 10.0, true));
         assert_eq!(
-            gutter_width(100_000, 10.0),
+            gutter_width(100_000, 10.0, true),
             GUTTER_PADDING_LEFT + 60.0 + GUTTER_PADDING_RIGHT
         );
+    }
+
+    #[test]
+    fn gutter_without_numbers_is_narrow_and_fixed() {
+        assert_eq!(
+            gutter_width(5, 10.0, false),
+            gutter_width(500_000, 10.0, false)
+        );
+        assert!(gutter_width(5, 10.0, false) < gutter_width(5, 10.0, true));
     }
 
     #[test]

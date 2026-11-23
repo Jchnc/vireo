@@ -26,6 +26,7 @@ use crate::actions::{
     SelectPageUp, SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft,
     SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
 };
+use crate::appearance::Appearance;
 use crate::element::EditorElement;
 use crate::features::Features;
 use crate::geometry::{
@@ -172,6 +173,8 @@ pub struct EditorView {
     pub(crate) syntax: SyntaxState,
     /// Whether long lines wrap at the edge of the view.
     pub(crate) soft_wrap: bool,
+    /// Cursor, gutter and whitespace choices.
+    pub(crate) appearance: Appearance,
     pub(crate) wrap: WrapMap,
     pub(crate) features: Features,
     /// Inlay hints shown inside the text.
@@ -229,6 +232,7 @@ impl EditorView {
             dragging_bar: None,
             syntax: SyntaxState::default(),
             soft_wrap: false,
+            appearance: Appearance::default(),
             wrap: WrapMap::default(),
             features: Features::default(),
             inlays: Inlays::default(),
@@ -297,6 +301,30 @@ impl EditorView {
             self.scroll_left = 0.0;
             cx.notify();
         }
+    }
+
+    /// How the view looks now.
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    /// Changes the cursor, the line numbers, the whitespace marks and the
+    /// highlights of the view.
+    pub fn set_appearance(
+        &mut self,
+        appearance: Appearance,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.appearance == appearance {
+            return;
+        }
+        let blink_changed = self.appearance.cursor_blinking != appearance.cursor_blinking;
+        self.appearance = appearance;
+        if blink_changed {
+            self.restart_blink(window, cx);
+        }
+        cx.notify();
     }
 
     /// Replaces the inlay hints: text such as inferred types shown inside
@@ -489,7 +517,10 @@ impl EditorView {
 
     fn restart_blink(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.cursor_visible = true;
-        if !self.focus_handle.is_focused(window) {
+        if !self.appearance.cursor_blinking || !self.focus_handle.is_focused(window) {
+            // Replacing the task cancels the timer; a steady cursor has none.
+            self.blink = Task::ready(());
+            cx.notify();
             return;
         }
         // Replacing the task cancels the previous timer, so every edit or
