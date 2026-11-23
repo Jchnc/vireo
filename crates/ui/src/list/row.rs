@@ -125,6 +125,7 @@ pub struct ListRow {
     icon: Option<Icon>,
     icon_color: Option<Hsla>,
     label: Option<AnyElement>,
+    field: Option<AnyElement>,
     detail: Option<AnyElement>,
     detail_align: Align,
     trailing: Option<AnyElement>,
@@ -148,6 +149,7 @@ impl ListRow {
             icon: None,
             icon_color: None,
             label: None,
+            field: None,
             detail: None,
             detail_align: Align::Start,
             trailing: None,
@@ -236,6 +238,14 @@ impl ListRow {
     #[must_use]
     pub fn label(mut self, label: impl IntoElement) -> Self {
         self.label = Some(label.into_any_element());
+        self
+    }
+
+    /// An inline field, such as the box a name is typed into, in place of
+    /// the label. It is not cut off, so what it opens below it shows.
+    #[must_use]
+    pub fn field(mut self, field: impl IntoElement) -> Self {
+        self.field = Some(field.into_any_element());
         self
     }
 
@@ -339,6 +349,7 @@ impl RenderOnce for ListRow {
                         .text_color(self.icon_color.unwrap_or(muted)),
                 )
             })
+            .when_some(self.field, ParentElement::child)
             .when_some(self.label, |el, label| {
                 el.child(if has_detail {
                     div().flex_none().whitespace_nowrap().child(label)
