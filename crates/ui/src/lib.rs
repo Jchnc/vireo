@@ -1,4 +1,4 @@
-//! Interface layer over GPUI: application bootstrap and theming.
+//! Interface layer over GPUI: application bootstrap, theming and menus.
 //!
 //! The rest of Vireo reaches GPUI through [`gpui`], so a GPUI upgrade is
 //! absorbed here.
@@ -7,6 +7,7 @@
 
 mod assets;
 mod keys;
+pub mod menu;
 mod theme;
 mod theme_state;
 
@@ -29,4 +30,5 @@ pub fn application() -> Application {
 /// Registers the component library. Call once before opening windows.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    menu::init(cx);
 }

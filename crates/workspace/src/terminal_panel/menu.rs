@@ -1,10 +1,10 @@
 //! The menu of the right mouse button.
 
-use vireo_ui::gpui::component::menu::PopupMenu;
-use vireo_ui::gpui::{Context, WeakEntity, Window, px};
+use vireo_ui::gpui::assets::IconName as Lucide;
+use vireo_ui::gpui::{Context, WeakEntity, Window};
+use vireo_ui::menu::{Menu, MenuItem};
 
 use super::TerminalPanel;
-use crate::menu_items::{keyed_menu_item, menu_item};
 
 const COPY: &str = if cfg!(target_os = "macos") {
     "cmd+c"
@@ -39,50 +39,39 @@ fn then_focus(
 
 impl TerminalPanel {
     /// The items of the menu; copying needs a selection.
-    pub(super) fn build_menu(
-        panel: &WeakEntity<Self>,
-        has_selection: bool,
-        menu: PopupMenu,
-    ) -> PopupMenu {
-        menu.min_w(px(200.0))
+    pub(super) fn build_menu(panel: &WeakEntity<Self>, has_selection: bool) -> Menu {
+        let item = |label, icon, keys| MenuItem::new(label).icon(icon).keys(keys);
+        Menu::new()
             .item(
-                keyed_menu_item(
-                    panel,
-                    "Copy",
-                    COPY,
-                    then_focus(|this, _, cx| this.copy_selection(cx)),
-                )
-                .disabled(!has_selection),
+                item("Copy", Lucide::Copy, COPY)
+                    .disabled(!has_selection)
+                    .on_view(panel, then_focus(|this, _, cx| this.copy_selection(cx))),
             )
-            .item(keyed_menu_item(
-                panel,
-                "Paste",
-                PASTE,
-                then_focus(|this, _, cx| this.paste_clipboard(cx)),
-            ))
-            .item(keyed_menu_item(
-                panel,
-                "Select All",
-                SELECT_ALL,
-                then_focus(|this, _, cx| this.select_all(cx)),
-            ))
+            .item(
+                item("Paste", Lucide::ClipboardPaste, PASTE)
+                    .on_view(panel, then_focus(|this, _, cx| this.paste_clipboard(cx))),
+            )
+            .item(
+                item("Select All", Lucide::ScanText, SELECT_ALL)
+                    .on_view(panel, then_focus(|this, _, cx| this.select_all(cx))),
+            )
             .separator()
-            .item(menu_item(
-                panel,
-                "Clear",
-                then_focus(|this, _, cx| this.clear_buffer(cx)),
-            ))
-            .item(keyed_menu_item(
-                panel,
-                "Find…",
-                FIND,
-                |this, window, cx| {
+            .item(
+                MenuItem::new("Clear")
+                    .icon(Lucide::Eraser)
+                    .on_view(panel, then_focus(|this, _, cx| this.clear_buffer(cx))),
+            )
+            .item(
+                item("Find…", Lucide::Search, FIND).on_view(panel, |this, window, cx| {
                     this.open_find(window, cx);
-                },
-            ))
+                }),
+            )
             .separator()
-            .item(menu_item(panel, "Kill Terminal", |this, _, cx| {
-                this.close_session(this.active, cx);
-            }))
+            .item(
+                MenuItem::new("Kill Terminal")
+                    .icon(Lucide::Trash)
+                    .danger()
+                    .on_view(panel, |this, _, cx| this.close_session(this.active, cx)),
+            )
     }
 }

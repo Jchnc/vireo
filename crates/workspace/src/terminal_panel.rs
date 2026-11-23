@@ -11,7 +11,6 @@ use vireo_terminal::{
     ViewportPoint,
 };
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::menu::ContextMenuExt as _;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -22,6 +21,7 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText, Task, TextRun,
     UnderlineStyle, Window, canvas, div, font, px, rgb,
 };
+use vireo_ui::menu::ContextMenuExt as _;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::bottom_tabs;
@@ -976,11 +976,11 @@ impl Render for TerminalPanel {
                     .min_h_0()
                     .child(grid)
                     .children(self.render_find(cx))
-                    .context_menu(move |menu, _, cx| {
+                    .context_menu(move |_, cx| {
                         let selected = panel
                             .read_with(cx, |this, _| this.has_selection())
                             .unwrap_or(false);
-                        Self::build_menu(&panel, selected, menu)
+                        Self::build_menu(&panel, selected)
                     }),
             )
             .when(self.exited(), |el| {

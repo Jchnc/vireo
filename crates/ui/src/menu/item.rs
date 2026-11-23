@@ -1,0 +1,321 @@
+//! What a menu holds: items, separators and headers.
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::{Action, App, Context, SharedString, WeakEntity, Window};
+
+/// What an item does when it is chosen.
+pub(super) type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A row of a menu that can be chosen.
+///
+/// An item either dispatches an action ([`MenuItem::action`]), which also
+/// shows the keys bound to it, or runs a closure ([`MenuItem::on_click`]).
+pub struct MenuItem {
+    pub(super) label: SharedString,
+    pub(super) icon: Option<IconName>,
+    pub(super) action: Option<Box<dyn Action>>,
+    pub(super) hint: Option<Box<dyn Action>>,
+    pub(super) keys: Option<SharedString>,
+    pub(super) handler: Option<Handler>,
+    pub(super) disabled: bool,
+    pub(super) danger: bool,
+    pub(super) checked: bool,
+}
+
+impl MenuItem {
+    /// An item labelled `label` that does nothing until given a handler.
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            icon: None,
+            action: None,
+            hint: None,
+            keys: None,
+            handler: None,
+            disabled: false,
+            danger: false,
+            checked: false,
+        }
+    }
+
+    /// An item that dispatches `action` to the view that had the focus,
+    /// showing the keys currently bound to it.
+    pub fn action(label: impl Into<SharedString>, action: impl Action) -> Self {
+        let mut item = Self::new(label);
+        item.action = Some(Box::new(action));
+        item
+    }
+
+    /// Draws `icon` before the label.
+    #[must_use]
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Runs `run` when the item is chosen, after the menu has closed.
+    #[must_use]
+    pub fn on_click(mut self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.handler = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs `run` on `view` when the item is chosen, if it still exists.
+    #[must_use]
+    pub fn on_view<T: 'static>(
+        self,
+        view: &WeakEntity<T>,
+        run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    ) -> Self {
+        let view = view.clone();
+        self.on_click(move |window, cx| {
+            let _ = view.update(cx, |this, cx| run(this, window, cx));
+        })
+    }
+
+    /// Shows the live keys of `action` while the item does something else,
+    /// as a closure that stands in for a command.
+    #[must_use]
+    pub fn hint(mut self, action: impl Action) -> Self {
+        self.hint = Some(Box::new(action));
+        self
+    }
+
+    /// Shows `keys`, such as `F2` or `Ctrl+Shift+C`, for a key that no
+    /// action carries, or until the keymap names one.
+    #[must_use]
+    pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
+        self.keys = Some(keys.into());
+        self
+    }
+
+    /// Dims the item and makes it unavailable when `disabled`.
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Draws the item in the danger color, as for deleting.
+    #[must_use]
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    /// Marks the item as the current choice of a group.
+    #[must_use]
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+}
+
+/// One line of a menu.
+pub(super) enum Entry {
+    Item(MenuItem),
+    Separator,
+    Header(SharedString),
+}
+
+impl Entry {
+    /// Whether the keyboard and pointer can land on the entry.
+    pub(super) fn selectable(&self) -> bool {
+        matches!(self, Self::Item(item) if !item.disabled)
+    }
+}
+
+/// The content of a menu, built up in the order it is shown.
+///
+/// ```ignore
+/// Menu::new()
+///     .item(MenuItem::action("Close", CloseTab).icon(IconName::X))
+///     .separator()
+///     .item(MenuItem::new("Delete").danger().on_click(|_, _| {}))
+/// ```
+#[derive(Default)]
+pub struct Menu {
+    entries: Vec<Entry>,
+}
+
+impl Menu {
+    /// An empty menu.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds `item` at the end.
+    #[must_use]
+    pub fn item(mut self, item: MenuItem) -> Self {
+        self.entries.push(Entry::Item(item));
+        self
+    }
+
+    /// Adds a hairline between groups; one that would open the menu, close
+    /// it, or repeat another is left out.
+    #[must_use]
+    pub fn separator(mut self) -> Self {
+        if !matches!(self.entries.last(), None | Some(Entry::Separator)) {
+            self.entries.push(Entry::Separator);
+        }
+        self
+    }
+
+    /// Adds a small caption above the group that follows.
+    #[must_use]
+    pub fn header(mut self, text: impl Into<SharedString>) -> Self {
+        self.entries.push(Entry::Header(text.into()));
+        self
+    }
+
+    /// Applies `build` when `condition` holds.
+    #[must_use]
+    pub fn when(self, condition: bool, build: impl FnOnce(Self) -> Self) -> Self {
+        if condition { build(self) } else { self }
+    }
+
+    /// Applies `build` to the value of `option`, when there is one.
+    #[must_use]
+    pub fn when_some<T>(self, option: Option<T>, build: impl FnOnce(Self, T) -> Self) -> Self {
+        match option {
+            Some(value) => build(self, value),
+            None => self,
+        }
+    }
+
+    /// Whether nothing is selectable or shown.
+    pub fn is_empty(&self) -> bool {
+        !self
+            .entries
+            .iter()
+            .any(|entry| !matches!(entry, Entry::Separator))
+    }
+
+    /// The entries, without a separator left at the end.
+    pub(super) fn into_entries(mut self) -> Vec<Entry> {
+        while matches!(self.entries.last(), Some(Entry::Separator)) {
+            self.entries.pop();
+        }
+        self.entries
+    }
+}
+
+/// Whether rows reserve room for an icon: when any of them has one, so
+/// that labels line up whether or not their own row has an icon.
+pub(super) fn has_icon_column(entries: &[Entry]) -> bool {
+    entries
+        .iter()
+        .any(|entry| matches!(entry, Entry::Item(item) if item.icon.is_some() || item.checked))
+}
+
+/// The keys to show: the live ones when the keymap has some, else the
+/// ones written down with the item.
+pub(super) fn resolve_shortcut(live: Option<String>, fallback: Option<&str>) -> Option<String> {
+    live.or_else(|| fallback.map(str::to_owned))
+}
+
+/// The entry the selection moves to from `current`, skipping what cannot
+/// be chosen and wrapping around; `None` when nothing can be chosen.
+pub(super) fn step(entries: &[Entry], current: Option<usize>, forward: bool) -> Option<usize> {
+    let len = entries.len();
+    if len == 0 {
+        return None;
+    }
+    // With no selection yet, stepping starts just outside the first or
+    // last entry, so that the first step lands on it.
+    let start = match (current, forward) {
+        (Some(at), _) => at,
+        (None, true) => len - 1,
+        (None, false) => 0,
+    };
+    (1..=len)
+        .map(|offset| {
+            if forward {
+                (start + offset) % len
+            } else {
+                (start + len - offset) % len
+            }
+        })
+        .find(|&at| entries[at].selectable())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu() -> Vec<Entry> {
+        Menu::new()
+            .item(MenuItem::new("a"))
+            .item(MenuItem::new("b").disabled(true))
+            .separator()
+            .header("More")
+            .item(MenuItem::new("c"))
+            .separator()
+            .into_entries()
+    }
+
+    #[test]
+    fn separators_stay_between_items() {
+        let menu = Menu::new()
+            .separator()
+            .item(MenuItem::new("a"))
+            .separator()
+            .separator();
+        assert_eq!(menu.entries.len(), 2);
+        assert_eq!(menu.into_entries().len(), 1);
+    }
+
+    #[test]
+    fn a_menu_of_separators_is_empty() {
+        assert!(Menu::new().separator().is_empty());
+        assert!(!Menu::new().item(MenuItem::new("a")).is_empty());
+    }
+
+    #[test]
+    fn the_icon_column_exists_when_any_row_has_an_icon() {
+        let plain = Menu::new().item(MenuItem::new("a")).into_entries();
+        assert!(!has_icon_column(&plain));
+        let some = Menu::new()
+            .item(MenuItem::new("a"))
+            .item(MenuItem::new("b").icon(IconName::X))
+            .into_entries();
+        assert!(has_icon_column(&some));
+        let checked = Menu::new()
+            .item(MenuItem::new("a").checked(true))
+            .into_entries();
+        assert!(has_icon_column(&checked));
+    }
+
+    #[test]
+    fn live_keys_win_over_written_ones() {
+        assert_eq!(
+            resolve_shortcut(Some("Ctrl+W".into()), Some("Ctrl+Q")).as_deref(),
+            Some("Ctrl+W")
+        );
+        assert_eq!(resolve_shortcut(None, Some("F2")).as_deref(), Some("F2"));
+        assert_eq!(resolve_shortcut(None, None), None);
+    }
+
+    #[test]
+    fn the_selection_skips_what_cannot_be_chosen() {
+        let entries = menu();
+        // Entries: a, b (disabled), separator, header, c.
+        assert_eq!(step(&entries, None, true), Some(0));
+        assert_eq!(step(&entries, Some(0), true), Some(4));
+        assert_eq!(step(&entries, Some(4), true), Some(0));
+        assert_eq!(step(&entries, None, false), Some(4));
+        assert_eq!(step(&entries, Some(4), false), Some(0));
+        assert_eq!(step(&entries, Some(0), false), Some(4));
+    }
+
+    #[test]
+    fn nothing_is_chosen_from_a_menu_of_disabled_items() {
+        let entries = Menu::new()
+            .item(MenuItem::new("a").disabled(true))
+            .into_entries();
+        assert_eq!(step(&entries, None, true), None);
+        assert_eq!(step(&[], None, true), None);
+    }
+}

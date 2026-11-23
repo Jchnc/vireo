@@ -17,8 +17,8 @@ use vireo_fs::Fs;
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list_dir_with};
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
+use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
-use vireo_ui::gpui::component::menu::{ContextMenuExt as _, PopupMenu};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -28,8 +28,7 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
     WeakEntity, Window, actions, deferred, div, px, uniform_list,
 };
-
-use crate::menu_items::{keyed_menu_item, menu_item};
+use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 
 use self::names::{
     NameProblem, Rules, check_name, differs_only_by_case, rebase, relative_path, rename_selection,
@@ -1077,7 +1076,7 @@ impl ProjectPanel {
                 cx.notify();
             }),
         )
-        .context_menu(move |menu, _, _| build_menu(&panel, &target, remote, menu))
+        .context_menu(move |_, _| build_menu(&panel, &target, remote))
         .into_any_element()
     }
 }
@@ -1164,7 +1163,7 @@ impl Render for ProjectPanel {
             )
             // Rows have menus of their own; this one answers for the empty
             // area, which stands for the root folder.
-            .context_menu(move |menu, _, _| build_menu(&panel, &root, remote, menu))
+            .context_menu(move |_, _| build_menu(&panel, &root, remote))
     }
 }
 
@@ -1239,53 +1238,56 @@ fn reveal_label() -> &'static str {
     }
 }
 
-fn build_menu(
-    panel: &WeakEntity<ProjectPanel>,
-    target: &Target,
-    remote: bool,
-    menu: PopupMenu,
-) -> PopupMenu {
-    let new_item = |label, kind| {
+fn build_menu(panel: &WeakEntity<ProjectPanel>, target: &Target, remote: bool) -> Menu {
+    let new_item = |label, icon, kind| {
         let (path, is_dir) = (target.path.clone(), target.is_dir);
-        menu_item(panel, label, move |this, window, cx| {
-            this.start_new(kind, &path, is_dir, window, cx);
-        })
+        MenuItem::new(label)
+            .icon(icon)
+            .on_view(panel, move |this, window, cx| {
+                this.start_new(kind, &path, is_dir, window, cx);
+            })
     };
-    let mut menu = menu
-        .min_w(px(200.0))
-        .item(new_item("New File…", NewKind::File))
-        .item(new_item("New Folder…", NewKind::Folder))
-        .separator();
-
-    if !target.is_root {
-        let path = target.path.clone();
-        let rename = keyed_menu_item(panel, "Rename…", "F2", move |this, window, cx| {
+    let path = target.path.clone();
+    let rename = MenuItem::new("Rename…")
+        .icon(Lucide::Pencil)
+        .hint(Rename)
+        .keys("F2")
+        .on_view(panel, move |this, window, cx| {
             this.start_rename(&path, window, cx);
         });
-        let (path, is_dir) = (target.path.clone(), target.is_dir);
-        let delete = keyed_menu_item(panel, "Delete", "Delete", move |_, window, cx| {
+    let (path, is_dir) = (target.path.clone(), target.is_dir);
+    let delete = MenuItem::new("Delete")
+        .icon(Lucide::Trash)
+        .danger()
+        .hint(Delete)
+        .keys("Delete")
+        .on_view(panel, move |_, window, cx| {
             ProjectPanel::confirm_delete(path.clone(), is_dir, window, cx);
         });
-        menu = menu.item(rename).item(delete).separator();
-    }
-
     let path = target.path.clone();
-    let copy = menu_item(panel, "Copy Path", move |_, _, cx| {
-        ProjectPanel::copy_path(&path, cx);
-    });
+    let copy = MenuItem::new("Copy Path")
+        .icon(Lucide::Copy)
+        .on_view(panel, move |_, _, cx| ProjectPanel::copy_path(&path, cx));
     let path = target.path.clone();
-    let copy_relative = menu_item(panel, "Copy Relative Path", move |this, _, cx| {
-        this.copy_relative_path(&path, cx);
-    });
+    let copy_relative = MenuItem::new("Copy Relative Path")
+        .icon(Lucide::ClipboardCopy)
+        .on_view(panel, move |this, _, cx| this.copy_relative_path(&path, cx));
     let path = target.path.clone();
-    let reveal = menu_item(
-        panel,
-        reveal_label(),
-        move |_, _, cx| cx.reveal_path(&path),
-    )
-    // The path of a remote file means nothing to the local file manager.
-    .disabled(remote);
-    menu.item(copy).item(copy_relative).item(reveal)
+    let reveal = MenuItem::new(reveal_label())
+        .icon(Lucide::FolderOpen)
+        // The path of a remote file means nothing to the local file manager.
+        .disabled(remote)
+        .on_click(move |_, cx| cx.reveal_path(&path));
+    Menu::new()
+        .item(new_item("New File…", Lucide::FilePlus, NewKind::File))
+        .item(new_item("New Folder…", Lucide::FolderPlus, NewKind::Folder))
+        .separator()
+        .when(!target.is_root, |menu| {
+            menu.item(rename).item(delete).separator()
+        })
+        .item(copy)
+        .item(copy_relative)
+        .item(reveal)
 }
 
 async fn run_op(fs: &dyn Fs, op: Op) -> Result<(), OpError> {

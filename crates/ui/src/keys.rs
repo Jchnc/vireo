@@ -7,7 +7,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div, px, transparent_black,
 };
 
 /// How large the caps are drawn.
@@ -25,6 +25,7 @@ pub enum KeySize {
 pub struct Shortcut {
     strokes: Vec<Vec<SharedString>>,
     size: KeySize,
+    subtle: bool,
 }
 
 impl Shortcut {
@@ -33,6 +34,7 @@ impl Shortcut {
         Self {
             strokes: parse(text),
             size: KeySize::Regular,
+            subtle: false,
         }
     }
 
@@ -40,6 +42,14 @@ impl Shortcut {
     #[must_use]
     pub fn small(mut self) -> Self {
         self.size = KeySize::Small;
+        self
+    }
+
+    /// Draws flat, muted caps for menus, which already have rows to read.
+    #[must_use]
+    pub fn subtle(mut self) -> Self {
+        self.size = KeySize::Small;
+        self.subtle = true;
         self
     }
 }
@@ -94,14 +104,31 @@ fn key_name(key: &str) -> String {
 impl RenderOnce for Shortcut {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (height, text, pad) = match self.size {
-            KeySize::Small => (18.0, 10.5, 4.0),
-            KeySize::Regular => (21.0, 11.5, 6.0),
+        let (height, text, pad) = match (self.size, self.subtle) {
+            (KeySize::Small, true) => (16.0, 10.5, 4.0),
+            (KeySize::Small, false) => (18.0, 10.5, 4.0),
+            (KeySize::Regular, _) => (21.0, 11.5, 6.0),
         };
-        let (face, edge, label) = (theme.secondary, theme.border, theme.secondary_foreground);
         // The cap sits on a darker lip that shows below it, like the side of
         // a real key; a translucent gray reads in light and dark themes.
-        let lip = theme.muted_foreground.opacity(0.32);
+        // Subtle caps are flat: an outline and muted letters.
+        let (face, edge, label, lip) = if self.subtle {
+            (
+                transparent_black(),
+                theme.border,
+                theme.muted_foreground,
+                None,
+            )
+        } else {
+            (
+                theme.secondary,
+                theme.border,
+                theme.secondary_foreground,
+                Some(theme.muted_foreground.opacity(0.32)),
+            )
+        };
+        let lip_depth = if lip.is_some() { 2.0 } else { 0.0 };
+        let cap_height = height - lip_depth;
         div()
             .flex()
             .flex_none()
@@ -113,24 +140,28 @@ impl RenderOnce for Shortcut {
                     .items_center()
                     .gap(px(3.0))
                     .children(keys.into_iter().map(|key| {
-                        div().rounded(px(4.0)).bg(lip).pb(px(2.0)).child(
-                            div()
-                                .h(px(height - 2.0))
-                                .min_w(px(height))
-                                .px(px(pad))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(4.0))
-                                .border_1()
-                                .border_color(edge)
-                                .bg(face)
-                                .text_size(px(text))
-                                .line_height(px(height - 4.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(label)
-                                .child(key),
-                        )
+                        let cap = div()
+                            .h(px(cap_height))
+                            .min_w(px(height))
+                            .px(px(pad))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(edge)
+                            .bg(face)
+                            .text_size(px(text))
+                            .line_height(px(height - 4.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(label)
+                            .child(key);
+                        match lip {
+                            Some(lip) => {
+                                div().rounded(px(4.0)).bg(lip).pb(px(lip_depth)).child(cap)
+                            }
+                            None => div().child(cap),
+                        }
                     }))
             }))
     }
