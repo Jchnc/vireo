@@ -351,6 +351,7 @@ impl ScmPanel {
         };
         h_flex()
             .id(("scm-header", index))
+            .w_full()
             .group(GROUP)
             .h(px(ROW_HEIGHT))
             .px_2()
@@ -451,6 +452,7 @@ impl ScmPanel {
         let actions = Self::file_actions(section, change, cx);
         h_flex()
             .id(("scm-file", index))
+            .w_full()
             .group(GROUP)
             .h(px(ROW_HEIGHT))
             .pl(px(18.0))

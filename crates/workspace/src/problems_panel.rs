@@ -127,6 +127,7 @@ impl ProblemsPanel {
                 let hover = theme.list_hover;
                 let row = h_flex()
                     .id(("problem-row", index))
+                    .w_full()
                     .h(px(ROW_HEIGHT))
                     .px_3()
                     .gap_1p5()

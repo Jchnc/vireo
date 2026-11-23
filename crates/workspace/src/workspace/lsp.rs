@@ -40,6 +40,9 @@ struct Server {
     handle: Arc<LanguageServer>,
     status: ServerStatus,
     progress: Option<String>,
+    /// Running operations by token, with their titles: later reports only
+    /// send a message, and several operations can overlap.
+    tasks: Vec<(String, String)>,
 }
 
 /// What the server last saw of one open document.
@@ -208,6 +211,7 @@ impl Workspace {
                         handle: Arc::clone(&server),
                         status: ServerStatus::Starting,
                         progress: None,
+                        tasks: Vec::new(),
                     },
                 );
                 cx.notify();
@@ -617,27 +621,35 @@ impl Workspace {
                 self.apply_diagnostics(language, &path, version, &diagnostics, cx);
             }
             ServerEvent::Progress {
+                token,
                 title,
                 message,
                 percentage,
                 done,
-                ..
             } => {
                 if let Some(server) = self.lsp.servers.get_mut(language) {
                     server.status = ServerStatus::Ready;
-                    server.progress = (!done).then(|| {
-                        let mut text = title.unwrap_or_default();
-                        if let Some(message) = message {
-                            if !text.is_empty() {
-                                text.push_str(": ");
-                            }
-                            text.push_str(&message);
+                    if done {
+                        server.tasks.retain(|(running, _)| *running != token);
+                        // An operation still running is shown, without the
+                        // detail it last reported.
+                        server.progress = server
+                            .tasks
+                            .last()
+                            .map(|(_, title)| progress_text(Some(title), None, None));
+                    } else {
+                        if let Some(title) = title {
+                            server.tasks.retain(|(running, _)| *running != token);
+                            server.tasks.push((token.clone(), title));
                         }
-                        if let Some(percentage) = percentage {
-                            let _ = write!(text, " {percentage}%");
-                        }
-                        text
-                    });
+                        let title = server
+                            .tasks
+                            .iter()
+                            .find(|(running, _)| *running == token)
+                            .map(|(_, title)| title.as_str());
+                        server.progress =
+                            Some(progress_text(title, message.as_deref(), percentage));
+                    }
                 }
             }
             ServerEvent::Exited { status } => {
@@ -645,6 +657,7 @@ impl Workspace {
                 if let Some(server) = self.lsp.servers.get_mut(language) {
                     server.status = ServerStatus::Exited;
                     server.progress = None;
+                    server.tasks.clear();
                 }
             }
             ServerEvent::LogMessage { message, .. } | ServerEvent::ShowMessage { message, .. } => {
@@ -733,5 +746,62 @@ impl Workspace {
             extra: Vec::new(),
             branch: None,
         }
+    }
+}
+
+/// A short status line for a server's progress report: the operation and
+/// how far along it is. Messages that name files or run long, as indexers
+/// send for every crate, are left out.
+fn progress_text(title: Option<&str>, message: Option<&str>, percentage: Option<u32>) -> String {
+    let mut text = title.unwrap_or("Working").to_owned();
+    if let Some(message) = message
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && m.chars().count() <= 24 && !names_a_path(m))
+    {
+        let _ = write!(text, " ({message})");
+    }
+    if let Some(percentage) = percentage {
+        let _ = write!(text, " {percentage}%");
+    }
+    text
+}
+
+/// Whether `text` holds a file path: a backslash, or a slash next to a
+/// letter. Counters such as `3/10` are not paths.
+fn names_a_path(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.contains('\\')
+        || bytes.iter().enumerate().any(|(at, b)| {
+            *b == b'/'
+                && [at.checked_sub(1), Some(at + 1)]
+                    .into_iter()
+                    .flatten()
+                    .any(|near| bytes.get(near).is_some_and(u8::is_ascii_alphabetic))
+        })
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::progress_text;
+
+    #[test]
+    fn progress_keeps_short_messages_and_drops_paths() {
+        assert_eq!(
+            progress_text(
+                Some("Indexing"),
+                Some("194/747: C:\\cargo\\russh"),
+                Some(25)
+            ),
+            "Indexing 25%"
+        );
+        assert_eq!(
+            progress_text(Some("Building"), Some("3/10"), None),
+            "Building (3/10)"
+        );
+        assert_eq!(progress_text(None, None, Some(5)), "Working 5%");
+        assert_eq!(
+            progress_text(Some("Loading"), Some("crates/ui"), None),
+            "Loading"
+        );
     }
 }

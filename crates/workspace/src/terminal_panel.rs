@@ -1,7 +1,7 @@
 //! The integrated terminal: a shell drawn in a panel below the editor.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use futures::StreamExt as _;
@@ -324,7 +324,7 @@ impl TerminalPanel {
         match (&self.title, self.exited, self.exit_code) {
             (_, true, Some(code)) => format!("Process exited with code {code}").into(),
             (_, true, None) => "Process exited".into(),
-            (Some(title), false, _) => title.clone().into(),
+            (Some(title), false, _) => short_title(title).into(),
             (None, false, _) => "Terminal".into(),
         }
     }
@@ -389,6 +389,32 @@ impl Drop for TerminalPanel {
         if let Some(mut terminal) = self.terminal.take() {
             terminal.kill();
         }
+    }
+}
+
+/// The console sets the title to the full path of the running program;
+/// `C:\WINDOWS\...\powershell.exe` reads better as `powershell`.
+fn short_title(title: &str) -> String {
+    let title = title.trim();
+    let (prefix, rest) = match title.split_once(": ") {
+        Some((prefix, rest)) if !prefix.contains(['\\', '/']) => (Some(prefix), rest),
+        _ => (None, title),
+    };
+    let is_program = rest.contains(['\\', '/'])
+        && Path::new(rest)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    if !is_program {
+        return title.to_owned();
+    }
+    let name = rest
+        .rsplit(['\\', '/'])
+        .next()
+        .and_then(|file| file.get(..file.len() - 4))
+        .unwrap_or(rest);
+    match prefix {
+        Some(prefix) => format!("{prefix}: {name}"),
+        None => name.to_owned(),
     }
 }
 
@@ -656,6 +682,21 @@ impl Render for TerminalPanel {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn program_paths_shorten_to_their_name() {
+        assert_eq!(
+            short_title(r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            "powershell"
+        );
+        assert_eq!(
+            short_title(r"Administrator: C:\Program Files\PowerShell\7\pwsh.exe"),
+            "Administrator: pwsh"
+        );
+        assert_eq!(short_title("vim notes.txt"), "vim notes.txt");
+        assert_eq!(short_title("~/src: cargo test"), "~/src: cargo test");
+    }
+
     use super::*;
 
     #[test]

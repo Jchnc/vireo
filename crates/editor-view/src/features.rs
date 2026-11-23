@@ -13,10 +13,10 @@ use vireo_language::Syntax;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, Context, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Task, UniformListScrollHandle,
-    Window, anchored, deferred, div, font, point, px, uniform_list,
+    Anchor, AnyElement, App, Bounds, Context, FontStyle, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Task,
+    UniformListScrollHandle, Window, anchored, deferred, div, font, point, px, size, uniform_list,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
@@ -599,11 +599,17 @@ impl EditorView {
             && let Some(origin) = self.position_of(start, window)
             && let Some(layout) = self.layout
         {
-            let below = point(
-                origin.x - px(8.0),
-                origin.y + px(layout.line_height) + px(2.0),
-            );
-            popups.push(self.render_menu(below, cx));
+            // Below the line when the menu fits there, otherwise above it:
+            // the menu must never cover what is being typed.
+            let height = px(self.menu_height());
+            let below = origin.y + px(layout.line_height) + px(2.0);
+            let room_below = window.viewport_size().height - below - px(8.0);
+            let y = if height > room_below && origin.y - height - px(2.0) > px(8.0) {
+                origin.y - height - px(2.0)
+            } else {
+                below
+            };
+            popups.push(self.render_menu(point(origin.x - px(8.0), y), cx));
         }
         if let Some(offset) = self
             .features
@@ -628,15 +634,25 @@ impl EditorView {
         popups
     }
 
+    /// Height of the completion menu for its current items.
+    fn menu_height(&self) -> f32 {
+        let rows = self
+            .features
+            .menu
+            .as_ref()
+            .map_or(0, |menu| menu.visible.len().min(MENU_ROWS));
+        #[expect(clippy::cast_precision_loss, reason = "a handful of rows")]
+        let rows = rows as f32;
+        rows * MENU_ROW_HEIGHT + 8.0
+    }
+
     fn render_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let mono = cx.theme().mono_font_family.clone();
         let Some(menu) = self.features.menu.as_ref() else {
             return div().into_any_element();
         };
-        let rows = menu.visible.len().min(MENU_ROWS);
-        #[expect(clippy::cast_precision_loss, reason = "a handful of rows")]
-        let height = rows as f32 * MENU_ROW_HEIGHT + 8.0;
+        let height = self.menu_height();
         let scroll = menu.scroll.clone();
         let count = menu.visible.len();
         let colors = kind_colors(cx);
@@ -672,20 +688,23 @@ impl EditorView {
                                         .text_color(label_color)
                                         .child(item.label.clone()),
                                 )
-                                .when_some(item.detail.clone(), |el, detail| {
-                                    el.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .text_right()
-                                            .text_size(px(12.0))
-                                            .text_color(theme.muted_foreground)
-                                            .child(detail),
-                                    )
-                                })
+                                .when_some(
+                                    item.detail.clone().filter(|detail| *detail != item.label),
+                                    |el, detail| {
+                                        el.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .text_right()
+                                                .text_size(px(12.0))
+                                                .text_color(theme.muted_foreground)
+                                                .child(detail),
+                                        )
+                                    },
+                                )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(menu) = this.features.menu.as_mut() {
                                         menu.selected = row;
@@ -810,10 +829,13 @@ impl EditorView {
         }
 
         let line_height = self.layout.map_or(20.0, |layout| layout.line_height);
+        // Below the hovered line, or above it when the window ends first.
+        let line = Bounds::new(origin, size(px(1.0), px(line_height)));
         deferred(
             anchored()
-                .position(origin)
-                .offset(point(px(-8.0), px(line_height + 2.0)))
+                .attach(line, Anchor::BottomLeft)
+                .anchor(Anchor::TopLeft)
+                .offset(point(px(-8.0), px(2.0)))
                 .snap_to_window_with_margin(px(8.0))
                 .child(
                     div()
@@ -879,7 +901,7 @@ fn render_markdown(text: &str, cx: &Context<EditorView>) -> Vec<AnyElement> {
     let flush = |paragraph: &mut String, out: &mut Vec<AnyElement>| {
         let text = paragraph.trim();
         if !text.is_empty() {
-            out.push(div().child(strip_inline_markers(text)).into_any_element());
+            out.push(div().child(styled_prose(text, cx)).into_any_element());
         }
         paragraph.clear();
     };
@@ -904,6 +926,31 @@ fn render_markdown(text: &str, cx: &Context<EditorView>) -> Vec<AnyElement> {
         } else if trimmed.chars().all(|c| c == '-' || c == '_' || c == '*') && trimmed.len() >= 3 {
             flush(&mut paragraph, &mut out);
             out.push(div().h(px(1.0)).bg(theme.border).into_any_element());
+        } else if let Some(item) = list_item(trimmed) {
+            flush(&mut paragraph, &mut out);
+            out.push(
+                div()
+                    .flex()
+                    .gap_1p5()
+                    .pl_1()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .child("\u{2022}"),
+                    )
+                    .child(div().flex_1().min_w_0().child(styled_prose(item, cx)))
+                    .into_any_element(),
+            );
+        } else if let Some(heading) = trimmed.strip_prefix('#') {
+            flush(&mut paragraph, &mut out);
+            let heading = heading.trim_start_matches('#').trim();
+            out.push(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(styled_prose(heading, cx))
+                    .into_any_element(),
+            );
         } else {
             if !paragraph.is_empty() {
                 paragraph.push(' ');
@@ -918,24 +965,197 @@ fn render_markdown(text: &str, cx: &Context<EditorView>) -> Vec<AnyElement> {
     out
 }
 
-fn strip_inline_markers(text: &str) -> String {
+/// The text of a list item line (`- `, `* `, `+ ` or `1. `).
+fn list_item(line: &str) -> Option<&str> {
+    if let Some(rest) = line
+        .strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .or_else(|| line.strip_prefix("+ "))
+    {
+        return Some(rest);
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    (digits > 0)
+        .then(|| line[digits..].strip_prefix(". "))
+        .flatten()
+}
+
+/// How a piece of inline Markdown is shown: a set of the flags below.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Inline(u8);
+
+impl Inline {
+    const CODE: u8 = 1;
+    const BOLD: u8 = 2;
+    const ITALIC: u8 = 4;
+    const LINK: u8 = 8;
+
+    fn has(self, flag: u8) -> bool {
+        self.0 & flag != 0
+    }
+
+    fn with(self, flag: u8) -> Self {
+        Self(self.0 | flag)
+    }
+
+    fn toggle(&mut self, flag: u8) {
+        self.0 ^= flag;
+    }
+}
+
+type Styles = Vec<(Range<usize>, Inline)>;
+
+fn push_styled(out: &mut String, styles: &mut Styles, piece: &str, style: Inline) {
+    let start = out.len();
+    out.push_str(piece);
+    if style != Inline::default() && !piece.is_empty() {
+        styles.push((start..out.len(), style));
+    }
+}
+
+/// Plain text of inline Markdown with the style of each byte range: the
+/// markers go, link text stays without its target, escapes are resolved.
+/// Markers without a partner are kept as text.
+fn parse_inline(text: &str) -> (String, Styles) {
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                if let Some(next) = chars.next() {
-                    out.push(next);
+    let mut styles = Styles::new();
+    let mut current = Inline::default();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        rest = match c {
+            '\\' if after.starts_with(|n: char| n.is_ascii_punctuation()) => {
+                let next = after.chars().next().map_or(0, char::len_utf8);
+                push_styled(&mut out, &mut styles, &after[..next], current);
+                &after[next..]
+            }
+            '`' => {
+                let ticks = rest.bytes().take_while(|b| *b == b'`').count();
+                let fence = &rest[..ticks];
+                if let Some(end) = rest[ticks..].find(fence) {
+                    let code = rest[ticks..ticks + end].trim();
+                    push_styled(&mut out, &mut styles, code, current.with(Inline::CODE));
+                    &rest[ticks + end + ticks..]
+                } else {
+                    push_styled(&mut out, &mut styles, fence, current);
+                    &rest[ticks..]
                 }
             }
-            '`' | '*' => {}
-            '_' if out.ends_with(' ')
-                || out.is_empty()
-                || chars.peek().is_some_and(|c| *c == ' ') => {}
-            c => out.push(c),
-        }
+            '[' => {
+                if let Some((label, used)) = link(rest) {
+                    push_link(&mut out, &mut styles, label, current);
+                    &rest[used..]
+                } else {
+                    push_styled(&mut out, &mut styles, "[", current);
+                    after
+                }
+            }
+            '*' | '_' => {
+                let run = rest.bytes().take_while(|b| *b == c as u8).count().min(2);
+                let marker = &rest[..run];
+                let flag = if run == 2 {
+                    Inline::BOLD
+                } else {
+                    Inline::ITALIC
+                };
+                let word_inside = c == '_'
+                    && out.ends_with(|p: char| p.is_alphanumeric())
+                    && rest[run..].starts_with(|n: char| n.is_alphanumeric());
+                let unpaired = !current.has(flag) && !rest[run..].contains(marker);
+                if word_inside || unpaired {
+                    push_styled(&mut out, &mut styles, marker, current);
+                } else {
+                    current.toggle(flag);
+                }
+                &rest[run..]
+            }
+            _ => {
+                let len = rest
+                    .find(['\\', '`', '[', '*', '_'])
+                    .filter(|at| *at > 0)
+                    .unwrap_or(c.len_utf8());
+                push_styled(&mut out, &mut styles, &rest[..len], current);
+                &rest[len..]
+            }
+        };
     }
-    out
+    (out, styles)
+}
+
+/// Appends a link label in link style, keeping its own code or emphasis.
+fn push_link(out: &mut String, styles: &mut Styles, label: &str, current: Inline) {
+    let (inner, inner_styles) = parse_inline(label);
+    let base = out.len();
+    out.push_str(&inner);
+    let mut cuts = vec![0, inner.len()];
+    for (range, _) in &inner_styles {
+        cuts.extend([range.start, range.end]);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    for pair in cuts.windows(2) {
+        let own = inner_styles
+            .iter()
+            .find(|(range, _)| range.contains(&pair[0]))
+            .map_or(0, |(_, style)| style.0);
+        let style = Inline(current.0 | own).with(Inline::LINK);
+        styles.push((base + pair[0]..base + pair[1], style));
+    }
+}
+
+/// A `[label](target)` link, or a `[label]` reference written with code
+/// inside, at the start of `text`: its label and the bytes it spans.
+fn link(text: &str) -> Option<(&str, usize)> {
+    let mut depth = 0;
+    let close = text.char_indices().find_map(|(at, c)| {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+        None
+    })?;
+    let label = &text[1..close];
+    let after = &text[close + 1..];
+    if let Some(target) = after.strip_prefix('(') {
+        let end = target.find(')')?;
+        return Some((label, close + 2 + end + 1));
+    }
+    // Rustdoc intra-doc links such as [`Vec`] that the server left as is.
+    (label.starts_with('`') && label.ends_with('`')).then_some((label, close + 1))
+}
+
+/// A paragraph of hover text with its inline Markdown styled.
+fn styled_prose(text: &str, cx: &App) -> StyledText {
+    let theme = cx.theme();
+    let link = theme.link;
+    let code_background = theme.muted;
+    let (plain, styles) = parse_inline(text);
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = styles
+        .into_iter()
+        .map(|(range, inline)| {
+            let mut style = HighlightStyle::default();
+            if inline.has(Inline::CODE) {
+                style.background_color = Some(code_background);
+            }
+            if inline.has(Inline::BOLD) {
+                style.font_weight = Some(FontWeight::SEMIBOLD);
+            }
+            if inline.has(Inline::ITALIC) {
+                style.font_style = Some(FontStyle::Italic);
+            }
+            if inline.has(Inline::LINK) {
+                style.color = Some(link);
+            }
+            (range, style)
+        })
+        .collect();
+    StyledText::new(plain).with_highlights(highlights)
 }
 
 /// Syntax highlights for a code snippet in `language` (a name or a common
@@ -1043,10 +1263,38 @@ mod tests {
         assert_eq!(word_at(&buffer, buffer.len()), 15..17);
     }
 
+    fn plain(text: &str) -> String {
+        parse_inline(text).0
+    }
+
     #[test]
     fn inline_markers_are_dropped() {
-        assert_eq!(strip_inline_markers("**bold** and `code`"), "bold and code");
-        assert_eq!(strip_inline_markers(r"a \* b"), "a * b");
-        assert_eq!(strip_inline_markers("snake_case_name"), "snake_case_name");
+        assert_eq!(plain("**bold** and `code`"), "bold and code");
+        assert_eq!(plain(r"a \* b"), "a * b");
+        assert_eq!(plain("snake_case_name"), "snake_case_name");
+        assert_eq!(plain("2 * 3"), "2 * 3");
+    }
+
+    #[test]
+    fn links_keep_their_text_and_style() {
+        let (text, styles) =
+            parse_inline("calls [snapshot](https://docs.rs/x#method.snapshot) once");
+        assert_eq!(text, "calls snapshot once");
+        assert_eq!(styles.len(), 1);
+        assert_eq!(styles[0].0, 6..14);
+        assert!(styles[0].1.has(Inline::LINK));
+
+        let (text, styles) = parse_inline("see [`Vec`] and `len`");
+        assert_eq!(text, "see Vec and len");
+        assert!(styles[0].1.has(Inline::LINK) && styles[0].1.has(Inline::CODE));
+        assert_eq!(styles[1], (12..15, Inline(Inline::CODE)));
+    }
+
+    #[test]
+    fn list_items_and_their_markers() {
+        assert_eq!(list_item("- one"), Some("one"));
+        assert_eq!(list_item("12. twelve"), Some("twelve"));
+        assert_eq!(list_item("-not"), None);
+        assert_eq!(list_item("2024 was"), None);
     }
 }

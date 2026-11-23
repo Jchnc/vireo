@@ -1,0 +1,170 @@
+//! The icons the application draws.
+//!
+//! The component library embeds only the icons its own widgets use. Every
+//! other Lucide icon Vireo draws is listed here; an icon missing from this
+//! list renders blank, which the test below catches.
+
+use std::borrow::Cow;
+
+use gpui_kit::assets::{Assets as ComponentAssets, icon_assets};
+use gpui_kit::{AssetSource, Result, SharedString};
+
+icon_assets!(
+    AppIcons,
+    [
+        ArrowDown,
+        ArrowUp,
+        BookOpenText,
+        CaseSensitive,
+        Check,
+        ChevronDown,
+        ChevronRight,
+        CircleX,
+        File,
+        FileText,
+        Folder,
+        FolderClosed,
+        FolderOpen,
+        GitBranch,
+        GitCompare,
+        Info,
+        Minus,
+        Plus,
+        Regex,
+        Replace,
+        ReplaceAll,
+        RotateCcw,
+        Search,
+        Trash,
+        TriangleAlert,
+        Undo2,
+        UnfoldVertical,
+        WholeWord,
+        X,
+    ]
+);
+
+/// The component library's icons plus the ones Vireo adds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match AppIcons.load(path)? {
+            Some(data) => Ok(Some(data)),
+            None => ComponentAssets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = ComponentAssets.list(path)?;
+        for extra in AppIcons.list(path)? {
+            if !paths.contains(&extra) {
+                paths.push(extra);
+            }
+        }
+        Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    /// `GitCompare` → `icons/git-compare.svg`, `Undo2` → `icons/undo-2.svg`.
+    fn icon_path(name: &str) -> String {
+        let mut kebab = String::new();
+        let mut previous: Option<char> = None;
+        for ch in name.chars() {
+            let boundary = match previous {
+                Some(p) => ch.is_ascii_uppercase() || (ch.is_ascii_digit() && !p.is_ascii_digit()),
+                None => false,
+            };
+            if boundary {
+                kebab.push('-');
+            }
+            kebab.push(ch.to_ascii_lowercase());
+            previous = Some(ch);
+        }
+        format!("icons/{kebab}.svg")
+    }
+
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).expect("read dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Icon names written as `IconName::Name`, or through an alias such as
+    /// `use ...::IconName as Lucide`.
+    fn referenced_icons() -> Vec<String> {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates directory");
+        let mut files = Vec::new();
+        rust_files(crates, &mut files);
+        let mut names = Vec::new();
+        for file in files
+            .into_iter()
+            // This file names the pattern in its own comments.
+            .filter(|file| !file.ends_with(Path::new("ui").join("src").join("assets.rs")))
+        {
+            let text = fs::read_to_string(&file).expect("read source");
+            let mut prefixes = vec!["IconName::".to_owned()];
+            for (at, _) in text.match_indices("IconName as ") {
+                let alias: String = text[at + "IconName as ".len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                prefixes.push(format!("{alias}::"));
+            }
+            for prefix in &prefixes {
+                for (at, _) in text.match_indices(prefix) {
+                    let rest = &text[at + prefix.len()..];
+                    let name: String = rest
+                        .chars()
+                        .take_while(char::is_ascii_alphanumeric)
+                        .collect();
+                    if name.starts_with(|c: char| c.is_ascii_uppercase())
+                        && name != "ALL"
+                        && !names.contains(&name)
+                    {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn paths_follow_the_file_names() {
+        assert_eq!(icon_path("GitCompare"), "icons/git-compare.svg");
+        assert_eq!(icon_path("Undo2"), "icons/undo-2.svg");
+        assert_eq!(icon_path("X"), "icons/x.svg");
+    }
+
+    #[test]
+    fn every_icon_in_the_source_is_embedded() {
+        let names = referenced_icons();
+        assert!(names.len() > 10, "found {names:?}");
+        let missing: Vec<_> = names
+            .iter()
+            // Component-only aliases resolve to other files inside the library.
+            .filter(|name| !matches!(name.as_str(), "Close"))
+            .filter(|name| !matches!(Assets.load(&icon_path(name)), Ok(Some(_))))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "add these to the icon list in crates/ui/src/assets.rs: {missing:?}"
+        );
+    }
+}
