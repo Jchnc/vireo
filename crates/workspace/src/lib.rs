@@ -12,7 +12,6 @@ mod file_finder;
 mod keybindings;
 mod keymap;
 mod markdown_preview;
-mod menu_items;
 mod problems_panel;
 mod project_panel;
 mod quick_input;
@@ -58,6 +57,7 @@ pub fn init(cx: &mut App) {
     terminal_panel::init(cx);
     // Last, so that every default binding is in place to override.
     keybindings::init(cx);
+    vireo_ui::menu::set_shortcut_lookup(keybindings::shortcut, cx);
 }
 
 /// Opens the main window, centered on the primary display, editing `path`

@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -12,9 +11,12 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
 };
 
-use crate::actions::{OpenChanges, TogglePreview};
+use crate::actions::{
+    CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, OpenChanges, TogglePreview,
+};
 use crate::keybindings::with_shortcut;
 use crate::workspace::{Workspace, file_name, is_dirty, is_markdown};
+use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 
 pub(crate) const HEIGHT: f32 = 34.0;
 const GROUP: &str = "tab";
@@ -201,7 +203,7 @@ fn render_tab(tab: Tab, theme: &Theme, cx: &mut Context<Workspace>) -> impl Into
             MouseButton::Middle,
             cx.listener(move |this, _, window, cx| this.close_item(&middle_editor, window, cx)),
         )
-        .context_menu(move |popup, window, cx| menu.build(popup, window, cx))
+        .context_menu(move |_, cx| menu.build(cx))
 }
 
 /// The box of a tab: separators, and the active one opening onto the
@@ -266,16 +268,19 @@ impl TabMenu {
     fn item(
         &self,
         label: &'static str,
+        icon: Lucide,
         run: impl Fn(&mut Workspace, &Entity<EditorView>, &mut Window, &mut Context<Workspace>)
         + 'static,
-    ) -> PopupMenuItem {
-        let (workspace, editor) = (self.workspace.clone(), self.editor.clone());
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            let _ = workspace.update(cx, |this, cx| run(this, &editor, window, cx));
-        })
+    ) -> MenuItem {
+        let editor = self.editor.clone();
+        MenuItem::new(label)
+            .icon(icon)
+            .on_view(&self.workspace, move |this, window, cx| {
+                run(this, &editor, window, cx);
+            })
     }
 
-    fn build(&self, popup: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    fn build(&self, cx: &App) -> Menu {
         let local = self
             .path
             .as_ref()
@@ -287,60 +292,79 @@ impl TabMenu {
                 .and_then(|workspace| workspace.read(cx).relative_to_project(path))
         });
         let markdown = is_markdown(&self.editor, cx);
-        let mut popup = popup
-            .item(self.item("Close", |this, editor, window, cx| {
-                this.close_item(editor, window, cx);
-            }))
-            .item(self.item("Close Others", |this, editor, window, cx| {
-                this.close_others(editor, window, cx);
-            }))
-            .item(self.item("Close to the Right", |this, editor, window, cx| {
-                this.close_to_right(editor, window, cx);
-            }))
-            .item(self.item("Close Saved", |this, _, window, cx| {
-                this.close_saved(window, cx);
-            }))
-            .item(self.item("Close All", |this, _, window, cx| {
-                let all = this.tabs().cloned().collect();
-                this.close_many(all, window, cx);
-            }))
-            .separator();
-        if let Some(path) = self.path.clone() {
-            popup = popup.item(PopupMenuItem::new("Copy Path").on_click(move |_, _, cx| {
-                copy(&path.display().to_string(), cx);
-            }));
-        }
-        if let Some(relative) = relative {
-            popup = popup.item(PopupMenuItem::new("Copy Relative Path").on_click(
-                move |_, _, cx| {
-                    copy(&relative, cx);
-                },
-            ));
-        }
-        if let Some(path) = local {
-            popup = popup
-                .item(PopupMenuItem::new(REVEAL).on_click(move |_, _, cx| cx.reveal_path(&path)));
-        }
-        if markdown {
-            let workspace = self.workspace.clone();
-            let editor = self.editor.clone();
-            popup = popup
-                .separator()
-                .item(
-                    PopupMenuItem::new("Open Preview").on_click(move |_, window, cx| {
-                        let _ = workspace.update(cx, |this, cx| {
-                            let index = this.tabs().position(|tab| *tab == editor);
-                            if let Some(index) = index {
-                                this.activate(index, window, cx);
-                            }
-                            if !this.preview_open() {
-                                window.dispatch_action(Box::new(TogglePreview), cx);
-                            }
-                        });
-                    }),
-                );
-        }
-        popup
+        Menu::new()
+            .item(
+                self.item("Close", Lucide::X, |this, editor, window, cx| {
+                    this.close_item(editor, window, cx);
+                })
+                .hint(CloseTab),
+            )
+            .item(
+                self.item("Close Others", Lucide::CopyX, |this, editor, window, cx| {
+                    this.close_others(editor, window, cx);
+                })
+                .hint(CloseOtherTabs),
+            )
+            .item(
+                self.item(
+                    "Close to the Right",
+                    Lucide::ArrowRightToLine,
+                    Workspace::close_to_right,
+                )
+                .hint(CloseTabsToRight),
+            )
+            .item(
+                self.item("Close Saved", Lucide::CircleCheck, |this, _, window, cx| {
+                    this.close_saved(window, cx);
+                }),
+            )
+            .item(
+                self.item("Close All", Lucide::ListX, |this, _, window, cx| {
+                    let all = this.tabs().cloned().collect();
+                    this.close_many(all, window, cx);
+                })
+                .hint(CloseAllTabs),
+            )
+            .separator()
+            .when_some(self.path.clone(), |menu, path| {
+                menu.item(
+                    MenuItem::new("Copy Path")
+                        .icon(Lucide::Copy)
+                        .on_click(move |_, cx| copy(&path.display().to_string(), cx)),
+                )
+            })
+            .when_some(relative, |menu, relative| {
+                menu.item(
+                    MenuItem::new("Copy Relative Path")
+                        .icon(Lucide::ClipboardCopy)
+                        .on_click(move |_, cx| copy(&relative, cx)),
+                )
+            })
+            .when_some(local, |menu, path| {
+                menu.item(
+                    MenuItem::new(REVEAL)
+                        .icon(Lucide::FolderOpen)
+                        .on_click(move |_, cx| cx.reveal_path(&path)),
+                )
+            })
+            .when(markdown, |menu| menu.separator().item(self.preview_item()))
+    }
+
+    /// Opens the preview beside this tab, making the tab the active one.
+    fn preview_item(&self) -> MenuItem {
+        let editor = self.editor.clone();
+        MenuItem::new("Open Preview")
+            .icon(Lucide::Eye)
+            .hint(TogglePreview)
+            .on_view(&self.workspace, move |this, window, cx| {
+                let index = this.tabs().position(|tab| *tab == editor);
+                if let Some(index) = index {
+                    this.activate(index, window, cx);
+                }
+                if !this.preview_open() {
+                    window.dispatch_action(Box::new(TogglePreview), cx);
+                }
+            })
     }
 }
 
