@@ -222,7 +222,12 @@ impl Workspace {
             }
             Some(path) => this.open_path(path, window, cx),
             None => {
+                let started = std::time::Instant::now();
                 this.restore_session(window, cx);
+                tracing::debug!(
+                    took_ms = started.elapsed().as_secs_f64() * 1000.0,
+                    "session restored"
+                );
                 this.focus_active(window, cx);
             }
         }

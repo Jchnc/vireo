@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Result, bail};
-use tracing::{Level, error, info};
+use tracing::{Level, debug, error, info};
 use vireo_theme::Appearance;
 use vireo_ui::gpui::{App, WindowAppearance};
 
@@ -24,14 +24,21 @@ fn main() -> Result<()> {
         path,
     } = parse_args(std::env::args_os().skip(1))?;
 
-    let themes = Themes::load(vireo_platform::config_dir().map(|dir| dir.join("themes")));
+    let phase = Phases(started);
+    let themes = phase.time("themes loaded", || {
+        Themes::load(vireo_platform::config_dir().map(|dir| dir.join("themes")))
+    });
 
     vireo_ui::application().run(move |cx| {
-        vireo_ui::init(cx);
-        vireo_workspace::init(cx);
-        let themes = themes.activate(system_appearance(cx), cx);
+        phase.time("interface initialised", || vireo_ui::init(cx));
+        phase.time("workspace initialised", || vireo_workspace::init(cx));
+        let themes = phase.time("theme applied", || {
+            themes.activate(system_appearance(cx), cx)
+        });
 
-        let window = match vireo_workspace::open_main_window(path, cx) {
+        let window = match phase.time("window opened", || {
+            vireo_workspace::open_main_window(path, cx)
+        }) {
             Ok(window) => window,
             Err(err) => {
                 error!("failed to open the main window: {err:#}");
@@ -48,13 +55,35 @@ fn main() -> Result<()> {
                     cx.quit();
                     return;
                 }
-                info!(startup_ms = elapsed.as_secs_f64() * 1000.0, "first frame");
+                info!(
+                    startup_ms = elapsed.as_secs_f64() * 1000.0,
+                    "ready in {} ms",
+                    elapsed.as_millis()
+                );
                 themes.watch(cx);
                 vireo_workspace::load_extensions(cx);
             });
         });
     });
     Ok(())
+}
+
+/// Logs how long each step of startup takes and when it ended, from the
+/// start of the process, at debug level.
+#[derive(Clone, Copy)]
+struct Phases(Instant);
+
+impl Phases {
+    fn time<T>(self, name: &str, step: impl FnOnce() -> T) -> T {
+        let begun = Instant::now();
+        let result = step();
+        debug!(
+            took_ms = begun.elapsed().as_secs_f64() * 1000.0,
+            at_ms = self.0.elapsed().as_secs_f64() * 1000.0,
+            "{name}"
+        );
+        result
+    }
 }
 
 struct Args {
