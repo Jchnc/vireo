@@ -152,7 +152,7 @@ impl Workspace {
             Ok(settings) => {
                 settings.apply(cx);
                 self.sync_outlines(window, cx);
-                self.apply_word_wrap(cx);
+                self.apply_view_settings(window, cx);
                 self.apply_inlay_hints(window, cx);
             }
             Err(err) => {
