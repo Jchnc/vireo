@@ -24,6 +24,7 @@ mod found;
 mod geometry;
 mod hover;
 mod inlays;
+mod inline;
 mod input;
 mod lines;
 mod menu;
@@ -38,7 +39,7 @@ mod timing;
 mod view;
 mod wrap;
 
-pub use appearance::{Appearance, CursorShape, LineNumbers, Whitespace};
+pub use appearance::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Whitespace};
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use changes::Hunk;
 pub use features::{

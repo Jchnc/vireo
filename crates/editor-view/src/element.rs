@@ -32,10 +32,12 @@ use crate::rows::Visible;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
 mod ghost;
+mod inline;
 mod marks;
 mod sticky;
 
 use ghost::Ghost;
+use inline::Inline;
 use marks::FoldMarks;
 use sticky::Sticky;
 pub(crate) use sticky::StickyUi;
@@ -122,6 +124,10 @@ pub(crate) struct Frame {
     change_hitboxes: Vec<Hitbox>,
     /// The blame after the cursor's line.
     ghost: Option<Ghost>,
+    /// Diagnostics written after their lines, and the tints behind them.
+    inline: Inline,
+    /// Over each of those, to show an arrow rather than the text cursor.
+    inline_hitboxes: Vec<Hitbox>,
     /// Over each shortened inlay hint, what shows its whole label.
     hint_tips: Vec<AnyElement>,
 }
@@ -202,11 +208,15 @@ impl Element for EditorElement {
         for hitbox in frame.fold_hitboxes.iter().chain(&frame.change_hitboxes) {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
+        for hitbox in &frame.inline_hitboxes {
+            window.set_cursor_style(CursorStyle::Arrow, hitbox);
+        }
 
         window.paint_quad(fill(frame.bounds, frame.background));
         for row in &frame.active_rows {
             window.paint_quad(fill(*row, frame.active_line));
         }
+        frame.inline.paint_bands(window);
 
         let line_height = frame.line_height;
         window.with_content_mask(
@@ -309,6 +319,7 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
     if let Some(ghost) = &frame.ghost {
         paint_line(&ghost.line, ghost.origin, line_height, window, cx);
     }
+    frame.inline.paint(line_height, window, cx);
     for cursor in &frame.cursors {
         window.paint_quad(if frame.hollow_cursors {
             fill(*cursor, Hsla::transparent_black())
@@ -479,7 +490,8 @@ impl EditorView {
         let annotations = self.annotations(&rows, &shaped, &grid, layout, style.digit_width, cx);
         let marks = self.fold_marks(&rows, &shaped, &grid, &style, window, cx);
         self.fold_ui.hits.clone_from(&marks.hits);
-        let ghost = self.blame_ghost(&rows, &shaped, &grid, &style, (window, cx));
+        let inline = self.inline_messages(&rows, &shaped, &grid, &style, (window, cx));
+        let ghost = self.blame_ghost(&rows, &shaped, &grid, &style, &inline, (window, cx));
         self.changes.hits.clone_from(&annotations.markers.hits);
 
         let background = to_hsla(colors.editor_background);
@@ -538,21 +550,14 @@ impl EditorView {
                 .collect(),
             numbers,
             bars,
-            fold_hitboxes: marks
-                .hits
-                .iter()
-                .map(|(bounds, _)| window.insert_hitbox(*bounds, HitboxBehavior::Normal))
-                .collect(),
-            change_hitboxes: annotations
-                .markers
-                .hits
-                .iter()
-                .map(|(bounds, _)| window.insert_hitbox(*bounds, HitboxBehavior::Normal))
-                .collect(),
+            fold_hitboxes: hitboxes(&marks.hits, window),
+            change_hitboxes: hitboxes(&annotations.markers.hits, window),
             annotations,
             folds: marks,
             sticky: sticky.map(|headers| headers.into_sticky(window)),
             ghost,
+            inline_hitboxes: hitboxes(&inline.hits, window),
+            inline,
             hint_tips: Vec::new(),
         }
     }
@@ -1289,6 +1294,14 @@ impl EditorView {
         );
         self.set_scroll(new_top, new_left);
     }
+}
+
+/// A hitbox over each of `areas`, which are paired with what a click means.
+fn hitboxes<T>(areas: &[(Bounds<Pixels>, T)], window: &mut Window) -> Vec<Hitbox> {
+    areas
+        .iter()
+        .map(|(bounds, _)| window.insert_hitbox(*bounds, HitboxBehavior::Normal))
+        .collect()
 }
 
 /// Backgrounds of the inlay hints of the visible rows, with the whole

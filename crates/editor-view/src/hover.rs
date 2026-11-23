@@ -81,13 +81,12 @@ pub(crate) struct Hover {
     peek: Option<Content>,
     /// Whether the definition was asked for.
     peeked: bool,
+    /// Whether the popup opened from a diagnostic written after its line,
+    /// which it then hangs from.
+    inline: bool,
 }
 
 impl Hover {
-    pub(crate) fn range_start(&self) -> usize {
-        self.range.start
-    }
-
     /// Whether there is anything to show yet.
     pub(crate) fn has_content(&self) -> bool {
         !self.content.is_empty() || !self.diagnostics.is_empty() || self.peek.is_some()
@@ -183,6 +182,8 @@ impl EditorView {
     ) -> Pointer<Range<usize>> {
         if self.features.hover.sticky.over_popup(position) {
             Pointer::Popup
+        } else if let Some(range) = self.inline_hit_at(position) {
+            Pointer::Over(range)
         } else if let Some(word) = self.hover_target(position, window) {
             Pointer::Over(word)
         } else if self.in_corridor(position, window) {
@@ -194,26 +195,43 @@ impl EditorView {
 
     /// Whether `position` is between the open popup and the word it is for.
     fn in_corridor(&mut self, position: Point<Pixels>, window: &Window) -> bool {
-        let (Some(range), Some(layout)) = (
-            self.features.hover.sticky.tracker.target().cloned(),
-            self.layout,
-        ) else {
+        let Some(range) = self.features.hover.sticky.tracker.target().cloned() else {
             return false;
         };
-        let (Some(left), Some(right)) = (
-            self.position_of(range.start, window),
-            self.position_of(range.end, window),
-        ) else {
+        let Some(anchor) = self.hover_anchor(&range, window) else {
             return false;
         };
-        let word = Bounds::from_corners(
+        self.features.hover.sticky.in_corridor(position, anchor)
+    }
+
+    /// The box the popup for `range` hangs from: the diagnostic written
+    /// after its line when it opened from there, else the text itself.
+    fn hover_anchor(&mut self, range: &Range<usize>, window: &Window) -> Option<Bounds<Pixels>> {
+        let inline = self
+            .features
+            .hover
+            .shown()
+            .is_some_and(|hover| hover.inline);
+        if inline && let Some((bounds, _)) = self.inline.hits.iter().find(|(_, at)| at == range) {
+            return Some(*bounds);
+        }
+        let left = self.position_of(range.start, window)?;
+        let right = self.position_of(range.end, window)?;
+        let line_height = self.layout?.line_height;
+        Some(Bounds::from_corners(
             left,
-            point(
-                right.x.max(left.x + px(1.0)),
-                left.y + px(layout.line_height),
-            ),
-        );
-        self.features.hover.sticky.in_corridor(position, word)
+            point(right.x.max(left.x + px(1.0)), left.y + px(line_height)),
+        ))
+    }
+
+    /// Where the open popup hangs from.
+    pub(crate) fn hover_origin(&mut self, window: &Window) -> Option<Point<Pixels>> {
+        let range = self.features.hover.shown()?.range.clone();
+        let inline = self.inline.hits.iter().find(|(_, at)| *at == range);
+        match inline {
+            Some((bounds, _)) if self.features.hover.shown()?.inline => Some(bounds.origin),
+            _ => self.position_of(range.start, window),
+        }
     }
 
     /// Does what the tracker asked for.
@@ -277,9 +295,9 @@ impl EditorView {
         let diagnostic = self
             .features
             .current(buffer)
-            .into_iter()
+            .iter()
             .find(|diagnostic| diagnostic.range.start <= offset && offset < diagnostic.range.end)
-            .map(|diagnostic| diagnostic.range);
+            .map(|diagnostic| diagnostic.range.clone());
         let word = word_at(buffer, offset);
         diagnostic.or((!word.is_empty()).then_some(word))
     }
@@ -289,13 +307,20 @@ impl EditorView {
         let diagnostics: Vec<Diagnostic> = self
             .features
             .current(buffer)
-            .into_iter()
+            .iter()
             .filter(|diagnostic| {
                 diagnostic.range.start < range.end.max(range.start + 1)
                     && range.start < diagnostic.range.end.max(diagnostic.range.start + 1)
             })
+            .cloned()
             .collect();
         let local = self.local_docs(range.start);
+        let inline = self
+            .features
+            .hover
+            .pointer
+            .and_then(|pointer| self.inline_hit_at(pointer))
+            .is_some_and(|hit| hit == range);
         // One popup at a time: the blame card gives way.
         self.dismiss_blame_card();
         let state = &mut self.features.hover;
@@ -309,6 +334,7 @@ impl EditorView {
             local,
             peek: None,
             peeked: false,
+            inline,
         });
         cx.emit(EditorEvent::HoverRequested {
             offset: range.start,

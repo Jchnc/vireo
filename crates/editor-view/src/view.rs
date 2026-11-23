@@ -40,6 +40,7 @@ use crate::geometry::{
 };
 use crate::hover::{hover_keys, hover_pointer};
 use crate::inlays::{InlayHint, Inlays};
+use crate::inline::InlineState;
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
 use crate::menu::{MenuSource, editor_menu};
 use crate::rows::RowMap;
@@ -232,6 +233,8 @@ pub struct EditorView {
     pub(crate) folds: Folds,
     /// What the view keeps of folding besides the folds themselves.
     pub(crate) fold_ui: FoldUi,
+    /// Where the diagnostics written after lines were drawn.
+    pub(crate) inline: InlineState,
     /// The headers pinned over the top of the text.
     pub(crate) sticky: StickyUi,
     pub(crate) features: Features,
@@ -300,6 +303,7 @@ impl EditorView {
             rows: RowMap::default(),
             folds: Folds::default(),
             fold_ui: FoldUi::default(),
+            inline: InlineState::default(),
             sticky: StickyUi::default(),
             features: Features::default(),
             changes: Changes::default(),
