@@ -57,6 +57,7 @@ icon_assets!(
         Minus,
         Package,
         Palette,
+        PanelTop,
         Pencil,
         Plus,
         RefreshCw,

@@ -110,14 +110,7 @@ impl TabMenu {
                 .hint(CloseAllTabs),
             )
             .separator()
-            .item(
-                self.split_item("Split Right", Lucide::Columns2, Side::Right)
-                    .hint(SplitRight),
-            )
-            .item(
-                self.split_item("Split Down", Lucide::Rows2, Side::Bottom)
-                    .hint(SplitDown),
-            )
+            .item(self.split_menu())
             .separator()
             .when_some(workspace.as_ref(), |menu, workspace| {
                 self.group_section(menu, workspace.read(cx), cx)
@@ -156,40 +149,33 @@ impl TabMenu {
             .when(markdown, |menu| menu.separator().item(self.preview_item()))
     }
 
+    /// The submenu that splits this tab off to any side.
+    fn split_menu(&self) -> MenuItem {
+        let this = self.clone();
+        MenuItem::submenu("Split", move |menu| {
+            menu.item(
+                this.split_item("Right", Lucide::PanelRight, Side::Right)
+                    .hint(SplitRight),
+            )
+            .item(
+                this.split_item("Down", Lucide::PanelBottom, Side::Bottom)
+                    .hint(SplitDown),
+            )
+            .item(this.split_item("Left", Lucide::PanelLeft, Side::Left))
+            .item(this.split_item("Up", Lucide::PanelTop, Side::Top))
+        })
+        .icon(Lucide::Columns2)
+    }
+
     /// The items that put this tab, or the ones picked with it, in a tab
     /// group or take them out.
     fn group_section(&self, menu: Menu, workspace: &Workspace, cx: &App) -> Menu {
         let keys = workspace.tabs_for(self.key);
         let dark = cx.theme().is_dark();
-        let new_label = if keys.len() > 1 {
-            format!("Add {} Tabs to New Group", keys.len())
-        } else {
-            "Add Tab to New Group".to_owned()
-        };
         let choices = workspace.tab_groups_for(&keys);
         let grouped = workspace.any_in_tab_group(&keys);
-        let for_new = keys.clone();
         let for_remove = keys.clone();
-        let menu = menu.item(MenuItem::new(new_label).icon(Lucide::Group).on_view(
-            &self.workspace,
-            move |this, window, cx| {
-                this.add_to_new_tab_group(&for_new, window, cx);
-            },
-        ));
-        let menu = menu.when(!choices.is_empty(), |menu| {
-            choices
-                .iter()
-                .fold(menu.header("Add to Group"), |menu, group| {
-                    let (id, keys) = (group.id, keys.clone());
-                    menu.item(
-                        MenuItem::new(title(group))
-                            .swatch(palette::color(group.color, dark))
-                            .on_view(&self.workspace, move |this, window, cx| {
-                                this.add_to_tab_group(&keys, id, window, cx);
-                            }),
-                    )
-                })
-        });
+        let menu = menu.item(self.add_to_group(keys, choices, dark));
         menu.when(grouped, |menu| {
             menu.item(
                 MenuItem::new("Remove from Group")
@@ -200,6 +186,53 @@ impl TabMenu {
                     }),
             )
         })
+    }
+
+    /// Puts `keys` in a new tab group, or in one of `groups` through a
+    /// submenu when there are some.
+    fn add_to_group(&self, keys: Vec<TabKey>, groups: Vec<TabGroup>, dark: bool) -> MenuItem {
+        let several = keys.len() > 1;
+        let new_group = {
+            let (workspace, keys) = (self.workspace.clone(), keys.clone());
+            move |label: String| {
+                let keys = keys.clone();
+                MenuItem::new(label).icon(Lucide::Group).on_view(
+                    &workspace,
+                    move |this, window, cx| {
+                        this.add_to_new_tab_group(&keys, window, cx);
+                    },
+                )
+            }
+        };
+        if groups.is_empty() {
+            return new_group(if several {
+                format!("Add {} Tabs to New Group", keys.len())
+            } else {
+                "Add Tab to New Group".to_owned()
+            });
+        }
+        let label = if several {
+            format!("Add {} Tabs to Group", keys.len())
+        } else {
+            "Add to Group".to_owned()
+        };
+        let workspace = self.workspace.clone();
+        MenuItem::submenu(label, move |menu| {
+            groups.iter().fold(
+                menu.item(new_group("New Group".to_owned())).separator(),
+                |menu, group| {
+                    let (id, keys) = (group.id, keys.clone());
+                    menu.item(
+                        MenuItem::new(title(group))
+                            .swatch(palette::color(group.color, dark))
+                            .on_view(&workspace, move |this, window, cx| {
+                                this.add_to_tab_group(&keys, id, window, cx);
+                            }),
+                    )
+                },
+            )
+        })
+        .icon(Lucide::Group)
     }
 
     /// Opens the preview beside this tab, making the tab the active one.
