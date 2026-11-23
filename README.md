@@ -101,6 +101,7 @@ Keys are written `ctrl-shift-d` or `Ctrl+Shift+D`; a chord is several keys separ
 - Right-click a tab to close others, close saved tabs, copy its path or reveal it in the file manager; Markdown tabs also offer the preview, which has a button in the tab bar.
 - The Markdown preview scrolls with the editor in both directions, and the divider between them can be dragged. Select its text and copy it with Ctrl+C; links open web pages in the browser, local files in a tab and `#anchors` at their heading.
 - If Vireo crashes, the message and backtrace are saved to `crash.log` in the configuration directory.
+- Setting `VIREO_CONFIG_DIR` to an absolute path makes Vireo keep its settings, themes, key bindings and session there instead, which gives a separate profile, for example for a development build.
 - Right-click the file tree to create, rename and delete files and folders, which are edited in place.
 - The welcome page lists recently opened folders.
 
