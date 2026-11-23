@@ -33,7 +33,9 @@ actions!(
         SelectTheme,
         OpenExtensionsFolder,
         ReloadExtensions,
-        OpenSettings
+        OpenSettings,
+        ToggleProblems,
+        CloseBottomPanel
     ]
 );
 
@@ -89,6 +91,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-g", GoToLine, context),
         KeyBinding::new(secondary!(","), OpenSettings, context),
         KeyBinding::new("ctrl-`", ToggleTerminal, context),
+        KeyBinding::new(secondary!("shift-m"), ToggleProblems, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-k cmd-t"

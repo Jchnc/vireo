@@ -1,9 +1,11 @@
+mod bottom;
 mod commands;
 mod extension_requests;
 mod git;
 mod lsp;
 mod preferences;
 mod project;
+mod refactor;
 mod remote;
 mod sidebar;
 
@@ -33,14 +35,13 @@ use self::project::{Project, ProjectSource};
 use self::sidebar::Sidebar;
 use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
-    OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview, ToggleTerminal,
-    shortcut_label,
+    OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview, shortcut_label,
 };
 use crate::file_finder::{FileFinder, FileFinderEvent};
 use crate::markdown_preview::MarkdownPreview;
 use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
-use crate::terminal_panel::{TerminalPanel, TerminalPanelEvent};
+use crate::terminal_panel::TerminalPanel;
 use crate::{status_bar, tab_bar};
 
 const UNTITLED: &str = "Untitled";
@@ -76,7 +77,9 @@ pub struct Workspace {
     /// Status bar texts set by extensions, by extension and key.
     extension_status: std::collections::BTreeMap<(String, String), String>,
     terminal: Option<(Entity<TerminalPanel>, Subscription)>,
-    terminal_visible: bool,
+    /// Which view the bottom panel shows, when it is open.
+    bottom: Option<crate::bottom_tabs::Tab>,
+    problems: (Entity<crate::problems_panel::ProblemsPanel>, Subscription),
     terminal_height: Pixels,
     preview: Option<Entity<MarkdownPreview>>,
     remote_status: Option<String>,
@@ -117,6 +120,7 @@ impl Workspace {
             },
         );
 
+        let problems = Self::new_problems_panel(window, cx);
         let mut this = Self {
             items: Vec::new(),
             active: 0,
@@ -132,7 +136,8 @@ impl Workspace {
             restoring: false,
             extension_status: std::collections::BTreeMap::new(),
             terminal: None,
-            terminal_visible: false,
+            bottom: None,
+            problems,
             terminal_height: px(260.0),
             preview: None,
             remote_status: None,
@@ -208,6 +213,16 @@ impl Workspace {
                 }
                 EditorEvent::DefinitionRequested { offset } => {
                     this.lsp_definition(editor, offset, window, cx);
+                }
+                EditorEvent::RenameRequested { offset } => {
+                    this.lsp_rename(editor, offset, window, cx);
+                }
+                EditorEvent::ReferencesRequested { offset } => {
+                    this.lsp_references(editor, offset, window, cx);
+                }
+                EditorEvent::FormatRequested => this.lsp_format(editor, window, cx, None),
+                EditorEvent::SignatureHelpRequested { offset } => {
+                    this.lsp_signature_help(editor, offset, window, cx);
                 }
             },
         );
@@ -521,49 +536,6 @@ impl Workspace {
         }
     }
 
-    /// Shows the terminal, starting a shell in the open folder the first
-    /// time; hides it when it has focus.
-    fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((terminal, _)) = &self.terminal
-            && self.terminal_visible
-            && terminal.focus_handle(cx).contains_focused(window, cx)
-        {
-            self.terminal_visible = false;
-            self.focus_active(window, cx);
-            cx.notify();
-            return;
-        }
-        if self.terminal.is_none() {
-            // Remote folders open the shell at home, on this machine.
-            let working_dir = self
-                .project
-                .as_ref()
-                .map(|project| project.root.clone())
-                .filter(|root| !vireo_remote::is_remote_path(root))
-                .or_else(std::env::home_dir);
-            let terminal = cx.new(|cx| TerminalPanel::new(working_dir, window, cx));
-            let events = cx.subscribe_in(
-                &terminal,
-                window,
-                |this, _, event, window, cx| match event {
-                    TerminalPanelEvent::Close => {
-                        this.terminal = None;
-                        this.terminal_visible = false;
-                        this.focus_active(window, cx);
-                        cx.notify();
-                    }
-                },
-            );
-            self.terminal = Some((terminal, events));
-        }
-        self.terminal_visible = true;
-        if let Some((terminal, _)) = &self.terminal {
-            let handle = terminal.focus_handle(cx);
-            window.focus(&handle, cx);
-        }
-        cx.notify();
-    }
-
     fn go_to_file(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = &self.project else {
             self.open(&Open, window, cx);
@@ -661,6 +633,30 @@ impl Workspace {
     // Runs `then` once the file is safely on disk; it is dropped if the user
     // cancels the save dialog or the write fails.
     fn save_then(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Then,
+    ) {
+        // Formatting first, when asked for and a server can, then the save.
+        if crate::settings::settings(cx).files.format_on_save && editor.read(cx).path().is_some() {
+            let target = editor.clone();
+            self.lsp_format(
+                editor,
+                window,
+                cx,
+                Some(Box::new(move |this, window, cx| {
+                    this.save_now(&target, window, cx, then);
+                })),
+            );
+            return;
+        }
+        self.save_now(editor, window, cx, then);
+    }
+
+    /// Writes the file now, after the save-time tidying.
+    fn save_now(
         &mut self,
         editor: &Entity<EditorView>,
         window: &mut Window,
@@ -1087,6 +1083,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_tabs_to_right))
             .on_action(cx.listener(Self::close_all_tabs))
             .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::toggle_problems))
+            .on_action(cx.listener(Self::close_bottom_panel))
             .on_action(cx.listener(Self::select_theme))
             .on_action(cx.listener(Self::open_extensions_folder))
             .on_action(cx.listener(Self::reload_extensions))
@@ -1109,17 +1107,9 @@ impl Render for Workspace {
                             .min_w_0()
                             .h_full()
                             .child(div().flex_1().min_h_0().child(main))
-                            .when_some(
-                                self.terminal
-                                    .as_ref()
-                                    .filter(|_| self.terminal_visible)
-                                    .map(|(terminal, _)| terminal.clone()),
-                                |el, terminal| {
-                                    el.child(
-                                        div().flex_none().h(self.terminal_height).child(terminal),
-                                    )
-                                },
-                            ),
+                            .when_some(self.bottom_view(), |el, view| {
+                                el.child(div().flex_none().h(self.terminal_height).child(view))
+                            }),
                     ),
             )
             .child(status)

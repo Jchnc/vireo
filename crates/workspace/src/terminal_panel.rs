@@ -23,8 +23,9 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use crate::bottom_tabs;
+
 const KEY_CONTEXT: &str = "Terminal";
-pub(crate) const HEADER_HEIGHT: f32 = 30.0;
 const FONT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 18.0;
 const PADDING: f32 = 8.0;
@@ -47,7 +48,7 @@ pub(crate) fn init(cx: &mut App) {
 
 /// What the panel asks of the workspace.
 pub(crate) enum TerminalPanelEvent {
-    /// The close button was used.
+    /// The kill button was used: the shell should end.
     Close,
 }
 
@@ -64,6 +65,7 @@ pub(crate) struct TerminalPanel {
     cell_width: f32,
     size: (u16, u16),
     selecting: bool,
+    problem_count: usize,
     events: Task<()>,
 }
 
@@ -95,6 +97,7 @@ impl TerminalPanel {
             cell_width: FONT_SIZE * 0.6,
             size: (0, 0),
             selecting: false,
+            problem_count: 0,
             events: Task::ready(()),
         };
         this.cell_width = cell_width(window, cx);
@@ -342,25 +345,12 @@ impl TerminalPanel {
                 .child(Icon::new(icon).with_size(px(14.0)))
                 .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         };
-        h_flex()
-            .h(px(HEADER_HEIGHT))
-            .flex_none()
-            .px_3()
+        let extra = h_flex()
             .gap_1()
-            .border_t_1()
-            .border_color(theme.border)
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .child("TERMINAL"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pl_2()
+                    .max_w(px(320.0))
+                    .pr_2()
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
@@ -373,9 +363,24 @@ impl TerminalPanel {
                     .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
             )
             .child(
-                button("terminal-close", Lucide::X, "Close Terminal")
+                button("terminal-kill", Lucide::Trash, "Kill Terminal")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalPanelEvent::Close))),
             )
+            .into_any_element();
+        bottom_tabs::header(
+            bottom_tabs::Tab::Terminal,
+            self.problem_count,
+            Some(extra),
+            cx,
+        )
+    }
+
+    /// The number shown on the Problems tab.
+    pub(crate) fn set_problem_count(&mut self, count: usize, cx: &mut Context<Self>) {
+        if self.problem_count != count {
+            self.problem_count = count;
+            cx.notify();
+        }
     }
 }
 

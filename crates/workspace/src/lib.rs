@@ -4,9 +4,11 @@
 #![warn(missing_docs)]
 
 mod actions;
+mod bottom_tabs;
 mod extensions;
 mod file_finder;
 mod markdown_preview;
+mod problems_panel;
 mod project_panel;
 mod quick_input;
 mod search_panel;

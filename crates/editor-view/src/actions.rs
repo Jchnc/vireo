@@ -79,6 +79,9 @@ vireo_ui::gpui::actions!(
         ReplaceNext,
         ReplaceAll,
         JumpToBracket,
+        RenameSymbol,
+        FindReferences,
+        FormatDocument,
     ]
 );
 
@@ -146,6 +149,9 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary!("/"), ToggleComment, context),
         KeyBinding::new("ctrl-space", ShowCompletions, context),
         KeyBinding::new("f12", GoToDefinition, context),
+        KeyBinding::new("f2", RenameSymbol, context),
+        KeyBinding::new("shift-f12", FindReferences, context),
+        KeyBinding::new("shift-alt-f", FormatDocument, context),
         KeyBinding::new(secondary!("f"), Find, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {

@@ -1,0 +1,156 @@
+//! The bottom panel: the terminal or the list of problems.
+
+use std::path::PathBuf;
+
+use vireo_ui::gpui::{
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement, Subscription, Window,
+};
+
+use super::Workspace;
+use crate::actions::{CloseBottomPanel, ToggleProblems, ToggleTerminal};
+use crate::bottom_tabs::Tab;
+use crate::problems_panel::{Problem, ProblemsEvent, ProblemsPanel};
+use crate::terminal_panel::{TerminalPanel, TerminalPanelEvent};
+
+impl Workspace {
+    pub(super) fn new_problems_panel(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<ProblemsPanel>, Subscription) {
+        let panel = cx.new(ProblemsPanel::new);
+        let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
+            ProblemsEvent::Open {
+                path,
+                range,
+                encoding,
+            } => this.open_lsp_location(path, *range, *encoding, window, cx),
+        });
+        (panel, events)
+    }
+
+    /// Shows the terminal, starting a shell in the open folder the first
+    /// time; hides it when it has focus.
+    pub(super) fn toggle_terminal(
+        &mut self,
+        _: &ToggleTerminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((terminal, _)) = &self.terminal
+            && self.bottom == Some(Tab::Terminal)
+            && terminal.focus_handle(cx).contains_focused(window, cx)
+        {
+            self.bottom = None;
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.terminal.is_none() {
+            // Remote folders open the shell at home, on this machine.
+            let working_dir = self
+                .project
+                .as_ref()
+                .map(|project| project.root.clone())
+                .filter(|root| !vireo_remote::is_remote_path(root))
+                .or_else(std::env::home_dir);
+            let terminal = cx.new(|cx| TerminalPanel::new(working_dir, window, cx));
+            let events = cx.subscribe_in(
+                &terminal,
+                window,
+                |this, _, event, window, cx| match event {
+                    TerminalPanelEvent::Close => {
+                        this.terminal = None;
+                        if this.bottom == Some(Tab::Terminal) {
+                            this.bottom = None;
+                        }
+                        this.focus_active(window, cx);
+                        cx.notify();
+                    }
+                },
+            );
+            self.terminal = Some((terminal, events));
+            self.sync_problem_count(cx);
+        }
+        self.bottom = Some(Tab::Terminal);
+        if let Some((terminal, _)) = &self.terminal {
+            let handle = terminal.focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_problems(
+        &mut self,
+        _: &ToggleProblems,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bottom == Some(Tab::Problems) {
+            self.bottom = None;
+            self.focus_active(window, cx);
+        } else {
+            self.bottom = Some(Tab::Problems);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_bottom_panel(
+        &mut self,
+        _: &CloseBottomPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.bottom = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// The bottom panel's content, when it is open.
+    pub(super) fn bottom_view(&self) -> Option<AnyElement> {
+        match self.bottom? {
+            Tab::Terminal => self
+                .terminal
+                .as_ref()
+                .map(|(terminal, _)| terminal.clone().into_any_element()),
+            Tab::Problems => Some(self.problems.0.clone().into_any_element()),
+        }
+    }
+
+    /// Hands the current problems to the panel and the tab count.
+    pub(super) fn refresh_problems(
+        &mut self,
+        files: Vec<(PathBuf, Vec<Problem>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.project.as_ref().map(|project| project.root.clone());
+        let display = move |path: &PathBuf| {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            let dir = path
+                .parent()
+                .map(|parent| match &root {
+                    Some(root) => parent.strip_prefix(root).map_or_else(
+                        |_| parent.display().to_string(),
+                        |dir| dir.display().to_string(),
+                    ),
+                    None => parent.display().to_string(),
+                })
+                .unwrap_or_default();
+            (name, dir)
+        };
+        self.problems
+            .0
+            .update(cx, |panel, cx| panel.set_problems(files, display, cx));
+        self.sync_problem_count(cx);
+    }
+
+    fn sync_problem_count(&self, cx: &mut Context<Self>) {
+        let summary = self.lsp_summary();
+        let count = summary.errors + summary.warnings;
+        if let Some((terminal, _)) = &self.terminal {
+            terminal.update(cx, |terminal, cx| terminal.set_problem_count(count, cx));
+        }
+    }
+}

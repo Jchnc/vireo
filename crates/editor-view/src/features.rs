@@ -123,9 +123,19 @@ struct Hover {
     info: Option<SharedString>,
 }
 
+/// The signature of the call around the cursor.
+struct Signature {
+    /// Where the popup hangs from.
+    offset: usize,
+    label: SharedString,
+    /// The parameter being typed, as a byte range of `label`.
+    active: Option<Range<usize>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Features {
     diagnostics: Option<(u64, Vec<Diagnostic>)>,
+    signature: Option<Signature>,
     /// Changed rows against version control, drawn in the gutter.
     pub(crate) line_changes: Vec<(Range<u32>, LineChangeKind)>,
     menu: Option<CompletionMenu>,
@@ -314,9 +324,28 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Shows the signature of the call around the cursor, with the active
+    /// parameter as a byte range of `label`; an empty label hides it.
+    pub fn show_signature(
+        &mut self,
+        offset: usize,
+        label: String,
+        active: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.features.signature = (!label.is_empty()).then(|| Signature {
+            offset,
+            active: active.filter(|range| range.end <= label.len()),
+            label: label.into(),
+        });
+        cx.notify();
+    }
+
     /// Closes the completion menu and the hover popup.
     pub fn dismiss_popups(&mut self, cx: &mut Context<Self>) {
-        let had = self.features.menu.take().is_some() | self.features.hover.take().is_some();
+        let had = self.features.menu.take().is_some()
+            | self.features.hover.take().is_some()
+            | self.features.signature.take().is_some();
         self.features.hover_pending = None;
         self.features.hover_timer = None;
         if had {
@@ -355,6 +384,20 @@ impl EditorView {
         }
     }
 
+    /// Drops the signature once the cursor left the line it was shown for.
+    pub(crate) fn follow_signature(&mut self) {
+        let Some(signature) = &self.features.signature else {
+            return;
+        };
+        let buffer = self.editor().buffer();
+        let head = self.editor().selections().newest().head;
+        if head < signature.offset.saturating_sub(1)
+            || buffer.offset_to_point(head).row != buffer.offset_to_point(signature.offset).row
+        {
+            self.features.signature = None;
+        }
+    }
+
     pub(crate) fn clear_hover(&mut self) {
         self.features.hover = None;
         self.features.hover_pending = None;
@@ -372,6 +415,14 @@ impl EditorView {
         };
         if self.editor().selections().len() != 1 || self.marked.is_some() {
             return;
+        }
+        match c {
+            '(' | ',' => {
+                let offset = self.editor().selections().newest().head;
+                cx.emit(EditorEvent::SignatureHelpRequested { offset });
+            }
+            ')' => self.features.signature = None,
+            _ => {}
         }
         if is_word_char(c) {
             if self.features.menu.is_some() {
@@ -547,6 +598,16 @@ impl EditorView {
             );
             popups.push(self.render_menu(below, cx));
         }
+        if let Some(offset) = self
+            .features
+            .signature
+            .as_ref()
+            .map(|signature| signature.offset)
+            && self.features.menu.is_none()
+            && let Some(origin) = self.position_of(offset, window)
+        {
+            popups.push(self.render_signature(origin, cx));
+        }
         if let Some(start) = self.features.hover.as_ref().map(|hover| hover.range.start)
             && self
                 .features
@@ -651,6 +712,55 @@ impl EditorView {
                         .font_family(mono)
                         .text_size(px(13.0))
                         .child(list),
+                ),
+        )
+        .with_priority(1)
+        .into_any_element()
+    }
+
+    fn render_signature(&mut self, origin: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(signature) = self.features.signature.as_ref() else {
+            return div().into_any_element();
+        };
+        let highlights = signature
+            .active
+            .clone()
+            .map(|range| {
+                vec![(
+                    range,
+                    HighlightStyle {
+                        color: Some(theme.primary),
+                        font_weight: Some(FontWeight::BOLD),
+                        ..HighlightStyle::default()
+                    },
+                )]
+            })
+            .unwrap_or_default();
+        let mono = cx.theme().mono_font_family.clone();
+        deferred(
+            anchored()
+                .position(origin)
+                .offset(point(px(-8.0), px(-34.0)))
+                .snap_to_window_with_margin(px(8.0))
+                .child(
+                    div()
+                        .id("signature-help")
+                        .occlude()
+                        .max_w(px(POPUP_MAX_WIDTH))
+                        .px_2()
+                        .py_1()
+                        .bg(theme.popover)
+                        .text_color(theme.popover_foreground)
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded(px(6.0))
+                        .shadow_md()
+                        .font(font(mono))
+                        .text_size(px(12.5))
+                        .child(
+                            StyledText::new(signature.label.clone()).with_highlights(highlights),
+                        ),
                 ),
         )
         .with_priority(1)

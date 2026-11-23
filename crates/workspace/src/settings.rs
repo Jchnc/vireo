@@ -53,6 +53,8 @@ pub struct FileSettings {
     pub trim_trailing_whitespace: bool,
     /// End the file with a line break on save.
     pub insert_final_newline: bool,
+    /// Format the file with its language server before saving.
+    pub format_on_save: bool,
 }
 
 /// When files save themselves.
@@ -95,6 +97,7 @@ impl Default for FileSettings {
             auto_save: AutoSave::Off,
             trim_trailing_whitespace: false,
             insert_final_newline: false,
+            format_on_save: false,
         }
     }
 }

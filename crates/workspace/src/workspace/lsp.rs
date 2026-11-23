@@ -63,8 +63,8 @@ pub(super) struct Lsp {
     registry: ServerRegistry,
     servers: HashMap<String, Server>,
     documents: HashMap<EntityId, Document>,
-    /// Diagnostic counts per file, as (errors, warnings).
-    counts: HashMap<PathBuf, (usize, usize)>,
+    /// Problems reported per file, for the panel and the counts.
+    problems: HashMap<PathBuf, Vec<crate::problems_panel::Problem>>,
     events: Option<Task<()>>,
     sender: Option<mpsc::UnboundedSender<(String, ServerEvent)>>,
     extensions_applied: bool,
@@ -377,7 +377,7 @@ impl Workspace {
         }
     }
 
-    fn document_server(
+    pub(super) fn document_server(
         &self,
         editor: &Entity<EditorView>,
     ) -> Option<(PathBuf, Arc<LanguageServer>)> {
@@ -530,7 +530,7 @@ impl Workspace {
     }
 
     /// Opens `path` and selects an LSP range in it.
-    fn open_lsp_location(
+    pub(super) fn open_lsp_location(
         &mut self,
         path: &Path,
         range: lsp_types::Range,
@@ -568,15 +568,37 @@ impl Workspace {
                 let Some(path) = path_from_uri(&uri) else {
                     return;
                 };
-                let errors = diagnostics
+                let encoding = self
+                    .lsp
+                    .servers
+                    .get(language)
+                    .map_or(PositionEncoding::Utf16, |server| {
+                        server.handle.position_encoding()
+                    });
+                let problems = diagnostics
                     .iter()
-                    .filter(|d| severity(d.severity) == Severity::Error)
-                    .count();
-                let warnings = diagnostics
+                    .map(|d| crate::problems_panel::Problem {
+                        level: match severity(d.severity) {
+                            Severity::Error => crate::problems_panel::Level::Error,
+                            Severity::Warning => crate::problems_panel::Level::Warning,
+                            Severity::Information | Severity::Hint => {
+                                crate::problems_panel::Level::Info
+                            }
+                        },
+                        message: d.message.clone(),
+                        source: d.source.clone(),
+                        range: d.range,
+                        encoding,
+                    })
+                    .collect();
+                self.lsp.problems.insert(path.clone(), problems);
+                let all = self
+                    .lsp
+                    .problems
                     .iter()
-                    .filter(|d| severity(d.severity) == Severity::Warning)
-                    .count();
-                self.lsp.counts.insert(path.clone(), (errors, warnings));
+                    .map(|(path, problems)| (path.clone(), problems.clone()))
+                    .collect();
+                self.refresh_problems(all, cx);
                 self.apply_diagnostics(language, &path, version, &diagnostics, cx);
             }
             ServerEvent::Progress {
@@ -668,11 +690,16 @@ impl Workspace {
     }
 
     pub(super) fn lsp_summary(&self) -> LspSummary {
-        let (errors, warnings) = self
-            .lsp
-            .counts
-            .values()
-            .fold((0, 0), |(e, w), (de, dw)| (e + de, w + dw));
+        let level_count = |level| {
+            self.lsp
+                .problems
+                .values()
+                .flatten()
+                .filter(|problem| problem.level == level)
+                .count()
+        };
+        let errors = level_count(crate::problems_panel::Level::Error);
+        let warnings = level_count(crate::problems_panel::Level::Warning);
         let activity = self.lsp.servers.values().find_map(|server| {
             let name = server.handle.name();
             match server.status {

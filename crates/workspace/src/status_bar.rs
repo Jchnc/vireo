@@ -80,6 +80,7 @@ pub(crate) fn render_empty(summary: &LspSummary, cx: &App) -> impl IntoElement +
 /// Problem counts and language server activity, on the left.
 fn left(summary: &LspSummary, cx: &App) -> AnyElement {
     let theme = cx.theme();
+    let hover = theme.list_hover;
     let count = |icon: IconName, count: usize, color| {
         h_flex()
             .h_full()
@@ -105,24 +106,33 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
         .min_w_0()
         .h_full()
         .children(branch)
-        .child(count(
-            IconName::CircleX,
-            summary.errors,
-            if summary.errors > 0 {
-                theme.danger
-            } else {
-                theme.muted_foreground
-            },
-        ))
-        .child(count(
-            IconName::TriangleAlert,
-            summary.warnings,
-            if summary.warnings > 0 {
-                theme.warning
-            } else {
-                theme.muted_foreground
-            },
-        ))
+        .child(
+            h_flex()
+                .id("problem-counts")
+                .h_full()
+                .hover(move |style| style.bg(hover))
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::actions::ToggleProblems), cx);
+                })
+                .child(count(
+                    IconName::CircleX,
+                    summary.errors,
+                    if summary.errors > 0 {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    },
+                ))
+                .child(count(
+                    IconName::TriangleAlert,
+                    summary.warnings,
+                    if summary.warnings > 0 {
+                        theme.warning
+                    } else {
+                        theme.muted_foreground
+                    },
+                )),
+        )
         .children(
             summary
                 .extra

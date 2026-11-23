@@ -18,12 +18,13 @@ use vireo_ui::gpui::{
 
 use crate::actions::{
     AddCursorAbove, AddCursorBelow, Backspace, CollapseSelections, Copy, Cut, Delete, DeleteLines,
-    DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReplace, GoToDefinition, Home,
-    JumpToBracket, KEY_CONTEXT, MoveDown, MoveLeft, MoveLinesDown, MoveLinesUp, MoveRight,
-    MoveToEnd, MoveToStart, MoveUp, MoveWordLeft, MoveWordRight, Newline, Outdent, PageDown,
-    PageUp, Paste, Redo, SelectAll, SelectDown, SelectEnd, SelectHome, SelectLeft,
-    SelectNextOccurrence, SelectPageDown, SelectPageUp, SelectRight, SelectToEnd, SelectToStart,
-    SelectUp, SelectWordLeft, SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
+    DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReferences, FindReplace,
+    FormatDocument, GoToDefinition, Home, JumpToBracket, KEY_CONTEXT, MoveDown, MoveLeft,
+    MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
+    MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, Redo, RenameSymbol, SelectAll,
+    SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
+    SelectPageUp, SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft,
+    SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
 };
 use crate::element::EditorElement;
 use crate::features::Features;
@@ -72,6 +73,24 @@ pub enum EditorEvent {
     /// The user asked to go to the definition of the symbol at `offset`.
     DefinitionRequested {
         /// Byte offset in the text.
+        offset: usize,
+    },
+    /// The user asked to rename the symbol at `offset`.
+    RenameRequested {
+        /// Byte offset in the text.
+        offset: usize,
+    },
+    /// The user asked where the symbol at `offset` is used.
+    ReferencesRequested {
+        /// Byte offset in the text.
+        offset: usize,
+    },
+    /// The user asked to format the document.
+    FormatRequested,
+    /// The parameters of the call around `offset` are wanted; answer with
+    /// [`EditorView::show_signature`].
+    SignatureHelpRequested {
+        /// Byte offset of the cursor.
         offset: usize,
     },
 }
@@ -269,6 +288,7 @@ impl EditorView {
     // menu; plain cursor moves out of the word close it too.
     fn features_after_edit(&mut self, changed: bool) {
         self.clear_hover();
+        self.follow_signature();
         if self.features.menu_open() {
             if changed {
                 self.refilter();
@@ -308,6 +328,17 @@ impl EditorView {
                 editor.prepare_for_save(trim_trailing_whitespace, final_newline);
             });
         }
+    }
+
+    /// Applies edits from elsewhere, such as a rename or formatting, as one
+    /// undo step. Returns false when they do not fit the current text.
+    pub fn apply_edits(
+        &mut self,
+        edits: Vec<vireo_editor_core::Edit>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.apply(window, cx, |editor| editor.apply_edits(edits))
     }
 
     /// Types `text` at every cursor, replacing selections, as one edit.
@@ -1067,13 +1098,21 @@ fn completion_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Statefu
 
 /// Opening find and stepping through matches from the editor itself.
 fn find_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
-    root.on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(false, window, cx)))
-        .on_action(
-            cx.listener(|this, _: &FindReplace, window, cx| this.open_find(true, window, cx)),
-        )
-        .on_action(cx.listener(EditorView::find_next))
-        .on_action(cx.listener(EditorView::find_previous))
-        .on_action(cx.listener(|this, _: &JumpToBracket, window, cx| {
-            this.apply(window, cx, Editor::jump_to_bracket);
-        }))
+    let head = |this: &EditorView| this.editor().selections().newest().head;
+    root.on_action(cx.listener(move |this, _: &RenameSymbol, _, cx| {
+        cx.emit(EditorEvent::RenameRequested { offset: head(this) });
+    }))
+    .on_action(cx.listener(move |this, _: &FindReferences, _, cx| {
+        cx.emit(EditorEvent::ReferencesRequested { offset: head(this) });
+    }))
+    .on_action(cx.listener(|_, _: &FormatDocument, _, cx| {
+        cx.emit(EditorEvent::FormatRequested);
+    }))
+    .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(false, window, cx)))
+    .on_action(cx.listener(|this, _: &FindReplace, window, cx| this.open_find(true, window, cx)))
+    .on_action(cx.listener(EditorView::find_next))
+    .on_action(cx.listener(EditorView::find_previous))
+    .on_action(cx.listener(|this, _: &JumpToBracket, window, cx| {
+        this.apply(window, cx, Editor::jump_to_bracket);
+    }))
 }

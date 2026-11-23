@@ -1,0 +1,403 @@
+//! Language server features that act on code: rename, references,
+//! formatting and signature help.
+
+use std::path::{Path, PathBuf};
+
+use ropey::Rope;
+use vireo_editor_core::Edit;
+use vireo_editor_view::EditorView;
+use vireo_lsp::lsp_types::{self, ParameterLabel, SignatureHelp, TextEdit};
+use vireo_lsp::{FileEdits, PositionEncoding, offset_from_lsp, path_from_uri};
+use vireo_ui::gpui::component::WindowExt as _;
+use vireo_ui::gpui::component::notification::Notification;
+use vireo_ui::gpui::{Context, Entity, Window};
+
+use super::Workspace;
+use crate::quick_input::{QuickInputOptions, QuickItem};
+
+/// Text edits from a language server as byte edits of `rope`.
+pub(super) fn byte_edits(rope: &Rope, edits: &[TextEdit], encoding: PositionEncoding) -> Vec<Edit> {
+    edits
+        .iter()
+        .map(|edit| {
+            let start = offset_from_lsp(rope, edit.range.start, encoding);
+            let end = offset_from_lsp(rope, edit.range.end, encoding).max(start);
+            Edit {
+                range: start..end,
+                text: edit.new_text.replace("\r\n", "\n"),
+            }
+        })
+        .collect()
+}
+
+/// The word of identifier characters around `offset`.
+fn word_around(rope: &Rope, offset: usize) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let char_index = rope.byte_to_char(offset.min(rope.len_bytes()));
+    let mut start = char_index;
+    while start > 0 && is_word(rope.char(start - 1)) {
+        start -= 1;
+    }
+    let mut end = char_index;
+    while end < rope.len_chars() && is_word(rope.char(end)) {
+        end += 1;
+    }
+    rope.slice(start..end).to_string()
+}
+
+impl Workspace {
+    fn editor_for_path(&self, path: &Path, cx: &Context<Self>) -> Option<Entity<EditorView>> {
+        self.tabs()
+            .find(|editor| editor.read(cx).path() == Some(path))
+            .cloned()
+    }
+
+    /// Applies a workspace edit: open files change in their editors, others
+    /// on disk. Returns the number of edits and of files touched.
+    fn apply_workspace_edit(
+        &mut self,
+        files: Vec<FileEdits>,
+        encoding: PositionEncoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(usize, usize), String> {
+        let mut edits = 0;
+        let mut touched = 0;
+        for file in files {
+            let Some(path) = path_from_uri(&file.uri) else {
+                continue;
+            };
+            edits += file.edits.len();
+            touched += 1;
+            if let Some(editor) = self.editor_for_path(&path, cx) {
+                let rope = editor.read(cx).editor().buffer().rope().clone();
+                let changes = byte_edits(&rope, &file.edits, encoding);
+                if !editor.update(cx, |view, cx| view.apply_edits(changes, window, cx)) {
+                    return Err(format!("The edits do not fit {}.", path.display()));
+                }
+            } else {
+                apply_on_disk(&path, &file.edits, encoding)?;
+            }
+        }
+        Ok((edits, touched))
+    }
+
+    pub(super) fn lsp_rename(
+        &mut self,
+        editor: &Entity<EditorView>,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lsp_changed(editor, cx);
+        let Some((path, server)) = self.document_server(editor) else {
+            window.push_notification(
+                Notification::warning("No language server can rename in this file."),
+                cx,
+            );
+            return;
+        };
+        let buffer = editor.read(cx).editor().buffer();
+        let rope = buffer.rope().clone();
+        let point = buffer.offset_to_point(offset);
+        let word = word_around(&rope, offset);
+        if word.is_empty() {
+            return;
+        }
+        let options = QuickInputOptions {
+            title: Some(format!("Rename {word}").into()),
+            placeholder: "New name".into(),
+            initial: word.clone(),
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |_, new_name, _, _, window, cx| {
+            let new_name = new_name.trim().to_owned();
+            if new_name.is_empty() || new_name == word {
+                return;
+            }
+            let encoding = server.position_encoding();
+            let request = server.rename(&path, &rope, point, &new_name);
+            cx.spawn_in(window, async move |this, cx| {
+                let result = request.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let outcome = result
+                        .map_err(|err| err.to_string())
+                        .and_then(|files| this.apply_workspace_edit(files, encoding, window, cx));
+                    let note = match outcome {
+                        Ok((0, _)) => Notification::warning("Nothing to rename here."),
+                        Ok((edits, 1)) => {
+                            Notification::success(format!("Renamed {edits} occurrences."))
+                        }
+                        Ok((edits, files)) => Notification::success(format!(
+                            "Renamed {edits} occurrences in {files} files."
+                        )),
+                        Err(err) => Notification::error(err).title("Rename failed"),
+                    };
+                    window.push_notification(note, cx);
+                });
+            })
+            .detach();
+        });
+    }
+
+    pub(super) fn lsp_references(
+        &mut self,
+        editor: &Entity<EditorView>,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lsp_changed(editor, cx);
+        let Some((path, server)) = self.document_server(editor) else {
+            return;
+        };
+        let buffer = editor.read(cx).editor().buffer();
+        let request = server.references(&path, buffer.rope(), buffer.offset_to_point(offset));
+        let encoding = server.position_encoding();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(locations) = request.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.show_locations(locations, encoding, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Lists locations in a picker that opens the chosen one.
+    fn show_locations(
+        &mut self,
+        locations: Vec<lsp_types::Location>,
+        encoding: PositionEncoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found: Vec<(PathBuf, lsp_types::Range)> = locations
+            .into_iter()
+            .filter_map(|location| Some((path_from_uri(&location.uri)?, location.range)))
+            .collect();
+        if found.is_empty() {
+            window.push_notification(Notification::info("No references found."), cx);
+            return;
+        }
+        let items = found
+            .iter()
+            .map(|(path, range)| {
+                let name = self
+                    .relative_to_project(path)
+                    .unwrap_or_else(|| path.display().to_string());
+                QuickItem {
+                    label: format!("{name}:{}", range.start.line + 1).into(),
+                    detail: self.line_text(path, range.start.line, cx).into(),
+                    keys: None,
+                }
+            })
+            .collect();
+        let count = found.len();
+        let options = QuickInputOptions {
+            title: Some(format!("{count} references").into()),
+            placeholder: "Filter references".into(),
+            items,
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            if let Some((path, range)) = item.and_then(|index| found.get(index)) {
+                this.open_lsp_location(path, *range, encoding, window, cx);
+            }
+        });
+    }
+
+    /// A line of a file, from its editor when open, trimmed for display.
+    fn line_text(&self, path: &Path, line: u32, cx: &Context<Self>) -> String {
+        let row = line as usize;
+        let text = match self.editor_for_path(path, cx) {
+            Some(editor) => {
+                let buffer = editor.read(cx).editor().buffer();
+                (row < buffer.line_count()).then(|| buffer.line(row).to_string())
+            }
+            None => std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| text.lines().nth(row).map(str::to_owned)),
+        };
+        text.unwrap_or_default().trim().chars().take(120).collect()
+    }
+
+    /// Formats the document with its language server; `then` runs after,
+    /// whether or not anything changed.
+    pub(super) fn lsp_format(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Option<super::Then>,
+    ) {
+        self.lsp_changed(editor, cx);
+        let server = self.document_server(editor).filter(|(_, server)| {
+            server
+                .capabilities()
+                .is_some_and(|caps| caps.document_formatting_provider.is_some())
+        });
+        let Some((path, server)) = server else {
+            match then {
+                Some(then) => then(self, window, cx),
+                None => window.push_notification(
+                    Notification::warning("No language server can format this file."),
+                    cx,
+                ),
+            }
+            return;
+        };
+        let settings = editor.read(cx).editor().settings().clone();
+        let version = editor.read(cx).editor().buffer().version();
+        let tab_size = u32::try_from(settings.tab_width).unwrap_or(4);
+        let request = server.formatting(&path, tab_size, settings.insert_spaces);
+        let encoding = server.position_encoding();
+        let editor = editor.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    // Edits for an older text would land in the wrong places.
+                    Ok(edits) if editor.read(cx).editor().buffer().version() == version => {
+                        let rope = editor.read(cx).editor().buffer().rope().clone();
+                        let changes = byte_edits(&rope, &edits, encoding);
+                        editor.update(cx, |view, cx| view.apply_edits(changes, window, cx));
+                    }
+                    Ok(_) => {}
+                    Err(err) => tracing::debug!("formatting failed: {err}"),
+                }
+                if let Some(then) = then {
+                    then(this, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn lsp_signature_help(
+        &mut self,
+        editor: &Entity<EditorView>,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lsp_changed(editor, cx);
+        let Some((path, server)) = self.document_server(editor) else {
+            return;
+        };
+        let buffer = editor.read(cx).editor().buffer();
+        let request = server.signature_help(&path, buffer.rope(), buffer.offset_to_point(offset));
+        let editor = editor.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(help) = request.await else {
+                return;
+            };
+            let (label, active) = help.map(signature_parts).unwrap_or_default();
+            editor.update(cx, |view, cx| {
+                view.show_signature(offset, label, active, cx);
+            });
+        })
+        .detach();
+    }
+}
+
+/// The active signature's label and the active parameter's byte range.
+fn signature_parts(help: SignatureHelp) -> (String, Option<std::ops::Range<usize>>) {
+    let index = help.active_signature.unwrap_or(0) as usize;
+    let Some(signature) = help.signatures.into_iter().nth(index) else {
+        return (String::new(), None);
+    };
+    let parameter = signature
+        .active_parameter
+        .or(help.active_parameter)
+        .and_then(|index| signature.parameters.as_ref()?.get(index as usize).cloned());
+    let label = signature.label;
+    let active = parameter.and_then(|parameter| match parameter.label {
+        // Searched after the opening parenthesis, so a parameter named like
+        // the function is not found in the name.
+        ParameterLabel::Simple(text) => {
+            let from = label.find('(').unwrap_or(0);
+            label[from..]
+                .find(&text)
+                .map(|at| from + at..from + at + text.len())
+        }
+        ParameterLabel::LabelOffsets([start, end]) => {
+            let to_byte = |units: u32| {
+                let mut seen = 0;
+                for (byte, c) in label.char_indices() {
+                    if seen >= units as usize {
+                        return byte;
+                    }
+                    seen += c.len_utf16();
+                }
+                label.len()
+            };
+            Some(to_byte(start)..to_byte(end))
+        }
+    });
+    (label, active)
+}
+
+/// Applies edits to a file that is not open.
+fn apply_on_disk(
+    path: &Path,
+    edits: &[TextEdit],
+    encoding: PositionEncoding,
+) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let crlf = text.contains("\r\n");
+    let rope = Rope::from_str(&text.replace("\r\n", "\n"));
+    let mut changes = byte_edits(&rope, edits, encoding);
+    changes.sort_by_key(|edit| std::cmp::Reverse(edit.range.start));
+    let mut result = rope.to_string();
+    for change in changes {
+        if change.range.end > result.len() || !result.is_char_boundary(change.range.start) {
+            return Err(format!("The edits do not fit {}.", path.display()));
+        }
+        result.replace_range(change.range, &change.text);
+    }
+    if crlf {
+        result = result.replace('\n', "\r\n");
+    }
+    std::fs::write(path, result).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_lsp::lsp_types::{ParameterInformation, SignatureInformation};
+
+    use super::*;
+
+    #[test]
+    fn active_parameter_is_found_in_the_label() {
+        let help = SignatureHelp {
+            signatures: vec![SignatureInformation {
+                label: "fn add(a: u32, b: u32) -> u32".to_owned(),
+                documentation: None,
+                parameters: Some(vec![
+                    ParameterInformation {
+                        label: ParameterLabel::Simple("a: u32".to_owned()),
+                        documentation: None,
+                    },
+                    ParameterInformation {
+                        label: ParameterLabel::LabelOffsets([15, 21]),
+                        documentation: None,
+                    },
+                ]),
+                active_parameter: None,
+            }],
+            active_signature: Some(0),
+            active_parameter: Some(1),
+        };
+        let (label, active) = signature_parts(help);
+        assert_eq!(&label[active.expect("found")], "b: u32");
+    }
+
+    #[test]
+    fn words_stop_at_punctuation() {
+        let rope = Rope::from_str("let value_1 = other;");
+        assert_eq!(word_around(&rope, 6), "value_1");
+        assert_eq!(word_around(&rope, 12), "");
+    }
+}
