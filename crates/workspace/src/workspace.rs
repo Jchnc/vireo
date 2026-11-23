@@ -27,9 +27,10 @@ use self::project::{Project, ProjectSource};
 use self::sidebar::Sidebar;
 use crate::actions::{
     CloseTab, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open, PreviousTab, Save, SaveAs,
-    shortcut_label,
+    TogglePreview, shortcut_label,
 };
 use crate::file_finder::{FileFinder, FileFinderEvent};
+use crate::markdown_preview::MarkdownPreview;
 use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::{status_bar, tab_bar};
@@ -58,6 +59,7 @@ pub struct Workspace {
     search_panel: Entity<SearchPanel>,
     finder: Option<(Entity<FileFinder>, Subscription)>,
     quick_input: Option<(Entity<QuickInput>, Subscription)>,
+    preview: Option<Entity<MarkdownPreview>>,
     remote_status: Option<String>,
     focus_handle: FocusHandle,
     _search_events: Subscription,
@@ -98,6 +100,7 @@ impl Workspace {
             search_panel,
             finder: None,
             quick_input: None,
+            preview: None,
             remote_status: None,
             _search_events: search_events,
             focus_handle: cx.focus_handle(),
@@ -188,6 +191,7 @@ impl Workspace {
             self.items.insert(index, item);
             self.active = index;
         }
+        self.sync_preview(window, cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
         cx.notify();
@@ -262,6 +266,7 @@ impl Workspace {
             return;
         }
         self.active = index;
+        self.sync_preview(window, cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
         cx.notify();
@@ -278,6 +283,13 @@ impl Workspace {
         };
         self.lsp_close(editor);
         self.items.remove(index);
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.read(cx).source() == editor)
+        {
+            self.preview = None;
+        }
         if index < self.active || self.active >= self.items.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -405,6 +417,35 @@ impl Workspace {
 
     fn render_search(&self) -> AnyElement {
         self.search_panel.clone().into_any_element()
+    }
+
+    fn toggle_preview(&mut self, _: &TogglePreview, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if let Some(editor) = self
+            .active_editor()
+            .cloned()
+            .filter(|editor| is_markdown(editor, cx))
+        {
+            self.preview = Some(cx.new(|cx| MarkdownPreview::new(editor, window, cx)));
+            cx.notify();
+        }
+    }
+
+    /// Points the preview at the active tab when that is Markdown too.
+    fn sync_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(preview) = self.preview.clone() else {
+            return;
+        };
+        if let Some(editor) = self
+            .active_editor()
+            .cloned()
+            .filter(|editor| is_markdown(editor, cx))
+        {
+            preview.update(cx, |preview, cx| preview.set_source(editor, window, cx));
+        }
     }
 
     fn go_to_file(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -748,12 +789,11 @@ impl Workspace {
     }
 }
 
-impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.render_title(cx);
-        let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
-
-        let (main, status) = match self.active_editor().cloned() {
+impl Workspace {
+    /// The editor area (tabs, editor, preview) and the status bar for the
+    /// active tab, or the empty state without one.
+    fn render_main(&mut self, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
+        match self.active_editor().cloned() {
             Some(editor) => {
                 let tabs = tab_bar::render(self, cx);
                 let view = editor.read(cx);
@@ -764,10 +804,27 @@ impl Render for Workspace {
                 }
                 let status =
                     status_bar::render(view.editor(), language, &summary, cx).into_any_element();
+                let border = cx.theme().border;
+                let preview = self.preview.clone().map(|preview| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .border_l_1()
+                        .border_color(border)
+                        .child(preview)
+                });
                 let main = v_flex()
                     .size_full()
                     .child(tabs)
-                    .child(div().flex_1().min_h_0().child(editor))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .items_stretch()
+                            .child(div().flex_1().min_w_0().h_full().child(editor))
+                            .children(preview),
+                    )
                     .into_any_element();
                 (main, status)
             }
@@ -782,7 +839,16 @@ impl Render for Workspace {
                 )
                 .into_any_element(),
             ),
-        };
+        }
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.render_title(cx);
+        let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
+
+        let (main, status) = self.render_main(cx);
 
         let theme = cx.theme();
         v_flex()
@@ -801,6 +867,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_search))
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::connect_to_host))
+            .on_action(cx.listener(Self::toggle_preview))
             .on_mouse_move(cx.listener(Self::resize_sidebar))
             .relative()
             .size_full()
@@ -852,6 +919,13 @@ pub(crate) fn file_name(path: Option<&Path>) -> SharedString {
 
 pub(crate) fn is_dirty(editor: &Entity<EditorView>, cx: &vireo_ui::gpui::App) -> bool {
     editor.read(cx).editor().is_dirty()
+}
+
+fn is_markdown(editor: &Entity<EditorView>, cx: &vireo_ui::gpui::App) -> bool {
+    editor
+        .read(cx)
+        .language()
+        .is_some_and(|language| language.name() == "Markdown")
 }
 
 fn is_pristine(editor: &Entity<EditorView>, cx: &vireo_ui::gpui::App) -> bool {

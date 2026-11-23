@@ -5,6 +5,7 @@
 
 mod actions;
 mod file_finder;
+mod markdown_preview;
 mod project_panel;
 mod quick_input;
 mod search_panel;

@@ -19,7 +19,8 @@ actions!(
         ShowExplorer,
         ShowSearch,
         GoToFile,
-        ConnectToHost
+        ConnectToHost,
+        TogglePreview
     ]
 );
 
@@ -69,6 +70,16 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(secondary!("shift-e"), ShowExplorer, context),
         KeyBinding::new(secondary!("shift-f"), ShowSearch, context),
         KeyBinding::new(secondary!("p"), GoToFile, context),
+        KeyBinding::new(secondary!("shift-v"), TogglePreview, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k v"
+            } else {
+                "ctrl-k v"
+            },
+            TogglePreview,
+            context,
+        ),
     ]);
     if cfg!(not(target_os = "macos")) {
         cx.bind_keys([KeyBinding::new("ctrl-f4", CloseTab, context)]);

@@ -16,6 +16,7 @@ vireo-editor-core.workspace = true
 vireo-editor-view.workspace = true
 vireo-fs.workspace = true
 vireo-lsp.workspace = true
+vireo-markdown.workspace = true
 vireo-project.workspace = true
 vireo-remote.workspace = true
 vireo-search.workspace = true
