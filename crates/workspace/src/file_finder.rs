@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use vireo_search::PathMatcher;
 use vireo_ui::gpui;
-use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -16,6 +16,8 @@ use vireo_ui::gpui::{
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, StyledText,
     Subscription, Task, UniformListScrollHandle, Window, actions, div, px, uniform_list,
 };
+
+use crate::quick_input::palette_field;
 
 const KEY_CONTEXT: &str = "FileFinder";
 const WIDTH: f32 = 560.0;
@@ -311,19 +313,7 @@ impl Render for FileFinder {
         let theme = cx.theme();
         let (border, muted) = (theme.border, theme.muted_foreground);
 
-        let input = Styled::h(
-            Input::new(&self.input)
-                .appearance(false)
-                .bordered(false)
-                .focus_bordered(false)
-                .prefix(
-                    Icon::new(IconName::Search)
-                        .with_size(px(14.0))
-                        .text_color(muted),
-                ),
-            px(INPUT_HEIGHT - 1.0),
-        )
-        .text_size(px(13.0));
+        let input = palette_field("file-finder", &self.input, true, INPUT_HEIGHT - 1.0);
 
         let body = if self.entries.is_empty() {
             div()

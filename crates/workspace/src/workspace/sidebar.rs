@@ -1,14 +1,14 @@
 //! The left sidebar: the file tree and project search, one at a time.
 
-use vireo_ui::gpui::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex,
-};
+use vireo_ui::gpui::component::{ActiveTheme as _, IconName, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, Context, CursorStyle, Focusable as _, FontWeight, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    SharedString, Styled as _, Window, div, px,
 };
+
+use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
 
 use super::Workspace;
 use crate::actions::{
@@ -188,7 +188,7 @@ impl Workspace {
                     .text_color(theme.muted_foreground)
                     .child(title),
             )
-            .child(switchers(view, &theme, cx));
+            .child(switchers(view, cx));
 
         let body: AnyElement = match (view, &self.project) {
             (SidebarView::Explorer, Some(project)) => project.panel.clone().into_any_element(),
@@ -243,7 +243,6 @@ struct Switch {
 fn switcher(
     switch: Switch,
     current: SidebarView,
-    theme: &Theme,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
     let Switch {
@@ -253,30 +252,14 @@ fn switcher(
         tip,
         action,
     } = switch;
-    let active = current == target;
-    let hover = theme.list_hover;
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(24.0))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .text_color(if active {
-            theme.foreground
-        } else {
-            theme.muted_foreground
-        })
-        .when(active, |el| el.bg(theme.list_active))
-        .when(!active, |el| el.hover(move |style| style.bg(hover)))
-        .child(Icon::new(icon).with_size(px(15.0)))
-        .tooltip(vireo_ui::tooltip(with_shortcut(tip, &*action(), cx)))
+    IconButton::new(id, icon)
+        .size(FieldSize::Small)
+        .toggled(current == target)
+        .tooltip(with_shortcut(tip, &*action(), cx))
         .on_click(cx.listener(move |this, _, window, cx| this.show_view(target, window, cx)))
 }
 
 fn no_folder(theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
-    let (background, foreground) = (theme.primary, theme.primary_foreground);
     v_flex()
         .p_3()
         .gap_3()
@@ -287,18 +270,9 @@ fn no_folder(theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement + u
                 .child("No folder is open."),
         )
         .child(
-            div()
-                .id("open-folder")
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(px(28.0))
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .bg(background)
-                .text_color(foreground)
-                .hover(|style| style.opacity(0.9))
-                .child("Open Folder")
+            Button::new("open-folder", "Open Folder")
+                .kind(ButtonKind::Primary)
+                .full_width()
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_folder(&OpenFolder, window, cx);
                 })),
@@ -306,11 +280,7 @@ fn no_folder(theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement + u
 }
 
 /// The buttons that switch the sidebar between its views.
-fn switchers(
-    view: SidebarView,
-    theme: &Theme,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement + use<> {
+fn switchers(view: SidebarView, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
     h_flex()
         .gap_0p5()
         .child(switcher(
@@ -322,7 +292,6 @@ fn switchers(
                 action: || Box::new(ShowExplorer),
             },
             view,
-            theme,
             cx,
         ))
         .child(switcher(
@@ -334,7 +303,6 @@ fn switchers(
                 action: || Box::new(ShowSearch),
             },
             view,
-            theme,
             cx,
         ))
         .child(switcher(
@@ -346,7 +314,6 @@ fn switchers(
                 action: || Box::new(ShowSourceControl),
             },
             view,
-            theme,
             cx,
         ))
 }

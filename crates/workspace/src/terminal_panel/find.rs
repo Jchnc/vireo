@@ -5,16 +5,16 @@ use std::time::Duration;
 
 use vireo_terminal::{SearchMatch, SearchQuery, Snapshot, Terminal};
 // The derive inside `actions!` expands to `gpui::...` paths.
+use vireo_ui::form::{FieldSize, IconButton, SearchField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
+use vireo_ui::gpui::component::{ActiveTheme as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, Focusable as _, Hsla,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, actions, div, px,
+    ParentElement as _, SharedString, Styled as _, Subscription, Window, actions, div, px,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
@@ -317,53 +317,45 @@ impl TerminalPanel {
             .collect()
     }
 
-    /// Match case, whole word and regular expression switches.
-    fn render_toggles(options: &SearchQuery, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        h_flex()
-            .gap_1()
-            .child(
-                icon_button(
-                    "terminal-find-case",
-                    IconName::CaseSensitive,
-                    "Match Case (Alt+C)",
-                    options.case_sensitive,
-                    cx,
-                )
+    /// The match case, whole word and regular expression switches.
+    fn toggles(options: &SearchQuery, cx: &mut Context<Self>) -> [IconButton; 3] {
+        [
+            IconButton::new("terminal-find-case", IconName::CaseSensitive)
+                .tooltip("Match Case")
+                .shortcut("Alt+C")
+                .toggled(options.case_sensitive)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_option(|q| q.case_sensitive = !q.case_sensitive, cx);
                 })),
-            )
-            .child(
-                icon_button(
-                    "terminal-find-word",
-                    IconName::WholeWord,
-                    "Match Whole Word (Alt+W)",
-                    options.whole_word,
-                    cx,
-                )
+            IconButton::new("terminal-find-word", IconName::WholeWord)
+                .tooltip("Match Whole Word")
+                .shortcut("Alt+W")
+                .toggled(options.whole_word)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_option(|q| q.whole_word = !q.whole_word, cx);
                 })),
-            )
-            .child(
-                icon_button(
-                    "terminal-find-regex",
-                    IconName::Regex,
-                    "Use Regular Expression (Alt+R)",
-                    options.regex,
-                    cx,
-                )
+            IconButton::new("terminal-find-regex", IconName::Regex)
+                .tooltip("Use Regular Expression")
+                .shortcut("Alt+R")
+                .toggled(options.regex)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_option(|q| q.regex = !q.regex, cx);
                 })),
-            )
+        ]
     }
 
     pub(super) fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let bar = self.find.as_ref()?;
         let theme = cx.theme().clone();
         let failed = bar.error.is_some();
-        let options = bar.query.clone();
+        let mut field = SearchField::new("terminal-find-field", &bar.input)
+            .size(FieldSize::Small)
+            .icon(false)
+            .clearable(false)
+            .invalid(failed);
+        for toggle in Self::toggles(&bar.query, cx) {
+            field = field.toggle(toggle);
+        }
         Some(
             h_flex()
                 .id("terminal-find")
@@ -390,14 +382,14 @@ impl TerminalPanel {
                 .w(px(WIDTH))
                 .p_1()
                 .gap_1()
+                .items_center()
                 .rounded(px(6.0))
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.popover)
                 .shadow_md()
                 .text_size(px(13.0))
-                .child(find_field(&bar.input, cx))
-                .child(Self::render_toggles(&options, cx))
+                .child(field.flex_1())
                 .child(
                     div()
                         .flex_none()
@@ -415,80 +407,29 @@ impl TerminalPanel {
                         .child(bar.summary()),
                 )
                 .child(
-                    icon_button(
-                        "terminal-find-previous",
-                        IconName::ArrowUp,
-                        "Previous Match (Shift+Enter)",
-                        false,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.step_match(false, cx))),
+                    IconButton::new("terminal-find-previous", IconName::ArrowUp)
+                        .size(FieldSize::Small)
+                        .tooltip("Previous Match")
+                        .shortcut("Shift+Enter")
+                        .on_click(cx.listener(|this, _, _, cx| this.step_match(false, cx))),
                 )
                 .child(
-                    icon_button(
-                        "terminal-find-next",
-                        IconName::ArrowDown,
-                        "Next Match (Enter)",
-                        false,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.step_match(true, cx))),
+                    IconButton::new("terminal-find-next", IconName::ArrowDown)
+                        .size(FieldSize::Small)
+                        .tooltip("Next Match")
+                        .shortcut("Enter")
+                        .on_click(cx.listener(|this, _, _, cx| this.step_match(true, cx))),
                 )
                 .child(
-                    icon_button("terminal-find-close", IconName::X, "Close (Escape)", false, cx)
+                    IconButton::new("terminal-find-close", IconName::X)
+                        .size(FieldSize::Small)
+                        .tooltip("Close")
+                        .shortcut("Escape")
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 )
                 .into_any_element(),
         )
     }
-}
-
-fn icon_button(
-    id: &'static str,
-    icon: IconName,
-    tip: &'static str,
-    active: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (hover, active_bg) = (theme.list_hover, theme.list_active);
-    div()
-        .id(id)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(22.0))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .text_color(if active {
-            theme.foreground
-        } else {
-            theme.muted_foreground
-        })
-        .when(active, |el| el.bg(active_bg))
-        .hover(move |style| style.bg(hover))
-        .child(Icon::new(icon).with_size(px(14.0)))
-        .tooltip(vireo_ui::tooltip(tip))
-}
-
-fn find_field(input: &Entity<InputState>, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    div()
-        .flex_1()
-        .min_w_0()
-        .h(px(26.0))
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .child(
-            Input::new(input)
-                .appearance(false)
-                .bordered(false)
-                .focus_bordered(false)
-                .small(),
-        )
 }
 
 #[cfg(test)]

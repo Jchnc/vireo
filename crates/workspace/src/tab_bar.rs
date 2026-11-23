@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use vireo_editor_view::EditorView;
+use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -124,8 +125,8 @@ fn toolbar(
                 "Open Changes"
             };
             el.child(
-                tool_button("open-changes", Lucide::GitCompare, comparing, theme)
-                    .tooltip(vireo_ui::tooltip(tip))
+                tool_button("open-changes", Lucide::GitCompare, comparing)
+                    .tooltip(tip)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenChanges), cx)),
             )
         })
@@ -136,31 +137,17 @@ fn toolbar(
                 "Open Preview to the Side"
             };
             el.child(
-                tool_button("toggle-preview", Lucide::BookOpenText, showing, theme)
-                    .tooltip(vireo_ui::tooltip(with_shortcut(tip, &TogglePreview, cx)))
+                tool_button("toggle-preview", Lucide::BookOpenText, showing)
+                    .tooltip(with_shortcut(tip, &TogglePreview, cx))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePreview), cx)),
             )
         })
 }
 
-fn tool_button(id: &'static str, icon: Lucide, active: bool, theme: &Theme) -> Stateful<Div> {
-    let (hover, foreground) = (theme.list_hover, theme.foreground);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(26.0))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .text_color(if active {
-            theme.foreground
-        } else {
-            theme.muted_foreground
-        })
-        .when(active, |el| el.bg(theme.list_active))
-        .hover(move |style| style.bg(hover).text_color(foreground))
-        .child(Icon::new(icon).with_size(px(15.0)))
+fn tool_button(id: &'static str, icon: Lucide, active: bool) -> IconButton {
+    IconButton::new(id, icon)
+        .size(FieldSize::Small)
+        .toggled(active)
 }
 
 fn render_tab(tab: Tab, theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {

@@ -11,13 +11,12 @@ use vireo_search::{
     FileMatches, LineMatch, Replacement, SearchError, SearchOptions, SearchQuery, SearchSummary,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
+use vireo_ui::form::{IconButton, SearchField, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
-use vireo_ui::gpui::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, Theme, h_flex, v_flex,
-};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -428,12 +427,7 @@ impl SearchPanel {
 
     // --- Rendering -------------------------------------------------------
 
-    fn render_toggle(
-        &self,
-        toggle: Toggle,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn render_toggle(&self, toggle: Toggle, cx: &mut Context<Self>) -> IconButton {
         let (icon, label, key, active) = match toggle {
             Toggle::CaseSensitive => (
                 IconName::CaseSensitive,
@@ -454,91 +448,37 @@ impl SearchPanel {
                 self.options.regex,
             ),
         };
-        let tooltip: SharedString = format!("{label} ({})", alt_label(key)).into();
-        let (hover, foreground) = (theme.list_hover, theme.foreground);
-
-        div()
-            .id(label)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(22.0))
-            .rounded(px(4.0))
-            .cursor_pointer()
-            .when(active, |el| {
-                el.bg(theme.primary.opacity(0.25)).text_color(foreground)
-            })
-            .when(!active, |el| {
-                el.text_color(theme.muted_foreground)
-                    .hover(move |style| style.bg(hover).text_color(foreground))
-            })
-            .child(Icon::new(icon).with_size(px(15.0)))
-            .tooltip(vireo_ui::tooltip(tooltip))
+        IconButton::new(label, icon)
+            .tooltip(label)
+            .shortcut(alt_label(key))
+            .toggled(active)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle, cx)))
-    }
-
-    // The frame is drawn here rather than by the input so the focus border
-    // can be matched to the rest of the chrome.
-    fn render_field<S: IntoElement>(
-        input: &Entity<InputState>,
-        suffix: S,
-        theme: &Theme,
-        window: &Window,
-        cx: &App,
-    ) -> impl IntoElement + use<S> {
-        let focused = input.focus_handle(cx).contains_focused(window, cx);
-        div()
-            .flex_none()
-            .h(px(28.0))
-            .w_full()
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(if focused { theme.ring } else { theme.border })
-            .bg(theme.input_background())
-            .child(
-                Input::new(input)
-                    .appearance(false)
-                    .with_size(Size::Small)
-                    .size_full()
-                    .px(px(6.0))
-                    .text_size(px(TEXT_SIZE))
-                    .suffix(suffix),
-            )
     }
 
     // The query field, and under it the replace field when shown, beside the
     // chevron that shows it.
-    fn render_inputs(
-        &self,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let toggles = h_flex()
-            .gap_0p5()
-            .child(self.render_toggle(Toggle::CaseSensitive, theme, cx))
-            .child(self.render_toggle(Toggle::WholeWord, theme, cx))
-            .child(self.render_toggle(Toggle::Regex, theme, cx));
-        let fields = v_flex()
-            .flex_1()
-            .min_w(px(0.0))
-            .gap_1()
-            .child(Self::render_field(&self.query, toggles, theme, window, cx))
-            .when(self.show_replace, |el| {
-                let replace_all = self.render_replace_all(theme, cx);
-                el.child(Self::render_field(
-                    &self.replacement,
-                    replace_all,
-                    theme,
-                    window,
-                    cx,
-                ))
-            });
+    fn render_inputs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let query = SearchField::new("search-query", &self.query)
+            .icon(false)
+            .toggle(self.render_toggle(Toggle::CaseSensitive, cx))
+            .toggle(self.render_toggle(Toggle::WholeWord, cx))
+            .toggle(self.render_toggle(Toggle::Regex, cx));
+        let fields =
+            v_flex()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap_1()
+                .child(query)
+                .when(self.show_replace, |el| {
+                    el.child(
+                        TextField::new("search-replacement", &self.replacement)
+                            .trailing(self.render_replace_all(cx)),
+                    )
+                });
         h_flex()
             .items_stretch()
             .gap_1()
-            .child(self.render_chevron(theme, cx))
+            .child(self.render_chevron(cx))
             .child(fields)
     }
 
@@ -591,7 +531,6 @@ impl SearchPanel {
                 ("replace-file", index),
                 IconName::ReplaceAll,
                 "Replace in File",
-                theme,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -672,7 +611,7 @@ impl SearchPanel {
         let hover = theme.list_hover;
         let text = self.line_text(hit, theme);
         let replace = self.show_replace.then(|| {
-            let button = row_button(("replace-line", index), IconName::Replace, "Replace", theme)
+            let button = row_button(("replace-line", index), IconName::Replace, "Replace")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.replace_line(file, line, cx);
@@ -718,7 +657,7 @@ impl Focusable for SearchPanel {
 }
 
 impl Render for SearchPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let root = v_flex()
             .key_context(KEY_CONTEXT)
@@ -771,12 +710,7 @@ impl Render for SearchPanel {
                 this.replace_all(window, cx);
             }
         }))
-        .child(
-            div()
-                .flex_none()
-                .p_2()
-                .child(self.render_inputs(&theme, window, cx)),
-        )
+        .child(div().flex_none().p_2().child(self.render_inputs(cx)))
         .children(self.render_status(&theme))
         .child(results)
         .into_any_element()

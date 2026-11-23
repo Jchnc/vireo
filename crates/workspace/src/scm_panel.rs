@@ -8,15 +8,16 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use vireo_git::{Change, Changes, FileChange, GitError, Repository};
+use vireo_ui::form::{Button, ButtonKind, CheckField, FieldSize, IconButton, TextArea};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::input::{InputEvent, Textarea, TextareaState};
+use vireo_ui::gpui::component::input::{InputEvent, TextareaState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PromptLevel,
-    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, UniformListScrollHandle, Window, div, px, uniform_list,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
 const ROW_HEIGHT: f32 = 22.0;
@@ -376,11 +377,7 @@ impl ScmPanel {
     }
 
     /// The buttons shown on a file row while hovered.
-    fn file_actions(
-        section: Section,
-        change: &Change,
-        cx: &mut Context<Self>,
-    ) -> Vec<Stateful<Div>> {
+    fn file_actions(section: Section, change: &Change, cx: &mut Context<Self>) -> Vec<IconButton> {
         let path = change.path.clone();
         let deleted = change.kind == FileChange::Deleted;
         let file_path = path.clone();
@@ -389,7 +386,7 @@ impl ScmPanel {
                 cx.listener(move |_, _, _, cx| cx.emit(ScmEvent::OpenFile(file_path.clone()))),
             )
         });
-        let mut actions: Vec<Stateful<Div>> = match section {
+        let mut actions: Vec<IconButton> = match section {
             Section::Staged => {
                 let mut paths = vec![path.clone()];
                 if let FileChange::Renamed { from } = &change.kind {
@@ -521,21 +518,8 @@ fn letter_and_color(
     }
 }
 
-fn row_button(id: &'static str, icon: IconName, tip: &'static str, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    let hover = theme.list_active;
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(20.0))
-        .rounded(px(3.0))
-        .cursor_pointer()
-        .text_color(theme.muted_foreground)
-        .hover(move |style| style.bg(hover))
-        .child(Icon::new(icon).with_size(px(13.0)))
-        .tooltip(vireo_ui::tooltip(tip))
+fn row_button(id: &'static str, icon: IconName, tip: &'static str, _: &App) -> IconButton {
+    IconButton::new(id, icon).row().tooltip(tip)
 }
 
 impl ScmPanel {
@@ -548,63 +532,26 @@ impl ScmPanel {
             (false, 0) => "Commit All".into(),
             (false, _) => "Commit".into(),
         };
-        let checked = self.amend;
-        let busy = self.busy;
-        let primary = (theme.primary, theme.primary_foreground);
+        let (checked, busy) = (self.amend, self.busy);
 
         v_flex()
             .p_2()
             .gap_2()
+            .child(TextArea::new("scm-message", &self.message))
             .child(
-                div()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.background)
-                    .child(Textarea::new(&self.message).appearance(false).small()),
-            )
-            .child(
-                div()
-                    .id("scm-commit")
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .bg(primary.0)
-                    .text_color(primary.1)
-                    .when(busy, |el| el.opacity(0.6))
-                    .hover(|style| style.opacity(0.9))
-                    .child(label)
+                Button::new("scm-commit", label)
+                    .kind(ButtonKind::Primary)
+                    .full_width()
+                    .busy(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
             )
             .child(
-                h_flex()
-                    .id("scm-amend")
-                    .cursor_pointer()
-                    .gap_2()
-                    .text_size(px(12.0))
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        div()
-                            .size(px(13.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(3.0))
-                            .border_1()
-                            .border_color(if checked { theme.primary } else { theme.border })
-                            .when(checked, |el| {
-                                el.bg(theme.primary).child(
-                                    Icon::new(IconName::Check)
-                                        .with_size(px(10.0))
-                                        .text_color(theme.primary_foreground),
-                                )
-                            }),
-                    )
-                    .child("Amend the last commit")
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_amend(window, cx))),
+                CheckField::new("scm-amend", checked)
+                    .label("Amend the last commit")
+                    .size(FieldSize::Small)
+                    .on_change(cx.listener(|this, _: &bool, window, cx| {
+                        this.toggle_amend(window, cx);
+                    })),
             )
             .when_some(
                 self.error.clone().or_else(|| self.read_error.clone()),

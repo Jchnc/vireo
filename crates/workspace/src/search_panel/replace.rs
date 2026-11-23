@@ -5,13 +5,12 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use vireo_search::{LineMatch, ReplaceError, Replacement};
+use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{Icon, Sizable as _, Theme, h_flex};
-use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::component::{Theme, h_flex};
 use vireo_ui::gpui::{
     Context, Div, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PromptLevel, Stateful, StatefulInteractiveElement as _, StrikethroughStyle,
-    Styled, StyledText, Window, div, px,
+    ParentElement as _, PromptLevel, StrikethroughStyle, Styled, StyledText, Window, px,
 };
 
 use super::{
@@ -298,59 +297,30 @@ impl SearchPanel {
 
     // --- Rendering -------------------------------------------------------
 
-    /// The chevron that shows and hides the replace field.
-    pub(super) fn render_chevron(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// The chevron that shows and hides the replace field, as tall as the
+    /// fields beside it.
+    pub(super) fn render_chevron(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let chevron = if self.show_replace {
             IconName::ChevronDown
         } else {
             IconName::ChevronRight
         };
-        let (hover, foreground) = (theme.list_hover, theme.foreground);
-        div()
-            .id("toggle-replace")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .w(px(16.0))
-            .rounded(px(4.0))
-            .cursor_pointer()
-            .text_color(theme.muted_foreground)
-            .hover(move |style| style.bg(hover).text_color(foreground))
-            .child(Icon::new(chevron).with_size(px(14.0)))
-            .tooltip(vireo_ui::tooltip("Toggle Replace (Ctrl+Shift+H)"))
+        IconButton::new("toggle-replace", chevron)
+            .w(px(18.0))
+            .h_auto()
+            .tooltip("Toggle Replace")
+            .shortcut("Ctrl+Shift+H")
             .on_click(cx.listener(|this, _, _, cx| this.toggle_replace(cx)))
     }
 
     /// The button that replaces everything found, drawn inside the field.
-    pub(super) fn render_replace_all(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let enabled = self.can_replace();
-        let (hover, foreground) = (theme.list_hover, theme.foreground);
-        div()
-            .id("replace-all")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(22.0))
-            .rounded(px(4.0))
-            .text_color(theme.muted_foreground)
-            .child(Icon::new(IconName::ReplaceAll).with_size(px(15.0)))
-            .tooltip(vireo_ui::tooltip("Replace All (Ctrl+Alt+Enter)"))
-            .when(enabled, |el| {
-                el.cursor_pointer()
-                    .hover(move |style| style.bg(hover).text_color(foreground))
-                    .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx)))
-            })
-            .when(!enabled, |el| el.opacity(0.4))
+    pub(super) fn render_replace_all(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        IconButton::new("replace-all", IconName::ReplaceAll)
+            .inside(FieldSize::Medium)
+            .tooltip("Replace All")
+            .shortcut("Ctrl+Alt+Enter")
+            .disabled(!self.can_replace())
+            .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx)))
     }
 
     /// A result line's text, with the replacement drawn after each match
@@ -402,27 +372,13 @@ pub(super) fn row_button(
     id: (&'static str, usize),
     icon: IconName,
     tip: &'static str,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let (hover, foreground) = (theme.list_active, theme.foreground);
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(20.0))
-        .rounded(px(3.0))
-        .cursor_pointer()
-        .text_color(theme.muted_foreground)
-        .hover(move |style| style.bg(hover).text_color(foreground))
-        .child(Icon::new(icon).with_size(px(13.0)))
-        .tooltip(vireo_ui::tooltip(tip))
+) -> IconButton {
+    IconButton::new(id, icon).row().tooltip(tip)
 }
 
 /// Draws `button` over the right end of its row while the pointer is on it,
 /// on `background` so the row's own text does not show through.
-pub(super) fn hover_overlay(button: Stateful<Div>, background: Hsla) -> Div {
+pub(super) fn hover_overlay(button: impl IntoElement, background: Hsla) -> Div {
     h_flex()
         .absolute()
         .top_0()

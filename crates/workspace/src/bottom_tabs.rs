@@ -1,8 +1,9 @@
 //! The header of the bottom panel, switching between problems and the
 //! terminal.
 
+use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, h_flex};
 use vireo_ui::gpui::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
@@ -63,7 +64,6 @@ pub(crate) fn header(
     } else {
         format!("PROBLEMS {problems}")
     };
-    let hover = theme.list_hover;
     h_flex()
         .h(px(HEIGHT))
         .flex_none()
@@ -76,18 +76,9 @@ pub(crate) fn header(
         .child(div().flex_1())
         .children(extra)
         .child(
-            div()
-                .id("bottom-close")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.0))
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .text_color(theme.muted_foreground)
-                .hover(move |style| style.bg(hover))
-                .child(Icon::new(IconName::X).with_size(px(14.0)))
-                .tooltip(vireo_ui::tooltip("Close Panel"))
+            IconButton::new("bottom-close", IconName::X)
+                .size(FieldSize::Small)
+                .tooltip("Close Panel")
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(CloseBottomPanel), cx)),
         )
 }
