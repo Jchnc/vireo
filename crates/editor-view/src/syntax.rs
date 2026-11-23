@@ -31,6 +31,11 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(Languages(Arc::new(LanguageRegistry::new())));
 }
 
+/// The languages every editor can use, for pickers and previews.
+pub fn languages(cx: &App) -> Arc<LanguageRegistry> {
+    Arc::clone(&cx.global::<Languages>().0)
+}
+
 struct Parsed {
     syntax: Syntax,
     /// The text `syntax` was parsed from; node text and query predicates

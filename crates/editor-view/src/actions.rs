@@ -71,9 +71,9 @@ vireo_ui::gpui::actions!(
     ]
 );
 
-/// Registers the editor key bindings. Call once at startup, after the
+/// Registers the editor key bindings. Called by [`crate::init`], after the
 /// interface layer is initialized.
-pub fn init(cx: &mut App) {
+pub(crate) fn init(cx: &mut App) {
     cx.bind_keys(bindings());
 }
 

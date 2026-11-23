@@ -158,7 +158,17 @@ impl Editor {
         &self.settings
     }
 
-    /// Mutable access to the indentation settings.
+    /// Changes the line ending used when saving; the document then reads
+    /// as modified.
+    pub fn set_line_ending(&mut self, line_ending: LineEnding) {
+        if self.buffer.line_ending() != line_ending {
+            self.buffer.set_line_ending(line_ending);
+            // Only the bytes on disk change, but they do need saving.
+            self.buffer.mark_unsaved();
+        }
+    }
+
+    /// Mutable indentation settings.
     pub fn settings_mut(&mut self) -> &mut EditorSettings {
         &mut self.settings
     }

@@ -6,7 +6,9 @@
 
 #![warn(missing_docs)]
 
-mod actions;
+// The `actions!` macro cannot carry doc comments; each name says what it does.
+#[allow(missing_docs)]
+pub mod actions;
 mod element;
 mod features;
 mod geometry;
@@ -16,8 +18,9 @@ mod syntax;
 mod view;
 
 pub use features::{Completion, CompletionKind, Diagnostic, Severity, code_highlights};
+pub use syntax::languages;
 pub use view::{EditorEvent, EditorView};
-pub use vireo_language::Language;
+pub use vireo_language::{Language, LanguageRegistry};
 
 /// Registers the key bindings and the bundled languages. Call once at
 /// startup.
