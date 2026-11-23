@@ -346,6 +346,8 @@ impl EditorView {
                 .on_action(cx.listener(Self::toggle_word))
                 .on_action(cx.listener(Self::toggle_regex))
                 .on_action(cx.listener(Self::replace_all))
+                // Hides the editor beneath from clicks, hovers and the wheel.
+                .occlude()
                 .absolute()
                 .top(px(6.0))
                 .right(px(18.0))
