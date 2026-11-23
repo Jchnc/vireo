@@ -94,12 +94,12 @@ impl TabStyle {
             Self::Pills => Metrics {
                 bar: 40.0,
                 tab: 28.0,
-                tab_radius: 14.0,
+                tab_radius: vireo_ui::list::PILL_RADIUS,
                 gap: 4.0,
                 lead: 6.0,
                 mark: Mark::Capsule,
                 label: 24.0,
-                label_radius: 12.0,
+                label_radius: 5.0,
                 label_pad: 10.0,
                 inset: 2.0,
                 fade: 24.0,
@@ -116,6 +116,12 @@ impl Metrics {
     /// Height of a capsule: its tabs, the room around them and its frame.
     pub(super) fn capsule(&self) -> f32 {
         self.tab + 2.0 * (self.inset + BORDER)
+    }
+
+    /// Corner radius of a capsule, concentric with the tabs it holds so the
+    /// space between their corners stays even.
+    pub(super) fn capsule_radius(&self) -> f32 {
+        self.tab_radius + self.inset + BORDER
     }
 
     /// Space between a capsule's rounded end and a label that sits in it
@@ -177,7 +183,11 @@ mod tests {
         let m = TabStyle::Pills.metrics();
         assert!((m.bar - m.tab - 12.0).abs() < f32::EPSILON);
         assert!((26.0..=28.0).contains(&m.tab));
-        assert!((m.tab_radius - m.tab / 2.0).abs() < f32::EPSILON);
+        assert!(
+            m.tab_radius < m.tab / 2.0,
+            "rounded rectangles, not capsules"
+        );
+        assert!((m.capsule_radius() - m.tab_radius - m.inset - BORDER).abs() < f32::EPSILON);
         assert!(m.gap > 0.0 && m.fade > 0.0);
     }
 

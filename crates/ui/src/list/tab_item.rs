@@ -30,6 +30,9 @@ const CHIP_MAX_WIDTH: f32 = 180.0;
 
 /// Height of a pill.
 pub const PILL_HEIGHT: f32 = 28.0;
+/// Corner radius of a pill tab: a rounded rectangle rather than a capsule,
+/// which keeps labels square to the strip.
+pub const PILL_RADIUS: f32 = 6.0;
 
 /// Maximum width of a pill, past which its label is cut off.
 const PILL_MAX_WIDTH: f32 = 240.0;
@@ -485,7 +488,7 @@ fn shaped(
             .pl(px(11.0))
             .pr(px(5.0))
             .gap(px(6.0))
-            .rounded_full()
+            .rounded(px(PILL_RADIUS))
             .border_1()
             .border_color(border)
             .text_size(px(12.5))
