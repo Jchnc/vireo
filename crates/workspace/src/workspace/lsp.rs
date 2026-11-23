@@ -21,6 +21,8 @@ use vireo_lsp::lsp_types::{
 use vireo_lsp::{
     LanguageServer, PositionEncoding, ServerEvent, ServerRegistry, offset_from_lsp, path_from_uri,
 };
+use vireo_ui::gpui::component::WindowExt as _;
+use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, EntityId, Task, Window};
 
 use super::Workspace;
@@ -567,11 +569,40 @@ impl Workspace {
         });
     }
 
+    /// Marks a server stopped, saying why when it failed.
+    fn server_exited(
+        &mut self,
+        language: &str,
+        status: Option<i32>,
+        stderr: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::warn!(language, ?status, "language server exited");
+        // A server that fails says why on its error output; a clean exit,
+        // as when the folder closes, needs no message.
+        if status != Some(0)
+            && let Some(stderr) = stderr
+            && let Some(server) = self.lsp.servers.get(language)
+        {
+            let title = format!("{} stopped", server.handle.name());
+            window.push_notification(
+                Notification::warning(exit_message(&stderr)).title(title),
+                cx,
+            );
+        }
+        if let Some(server) = self.lsp.servers.get_mut(language) {
+            server.status = ServerStatus::Exited;
+            server.progress = None;
+            server.tasks.clear();
+        }
+    }
+
     fn server_event(
         &mut self,
         language: &str,
         event: ServerEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -651,13 +682,8 @@ impl Workspace {
                     }
                 }
             }
-            ServerEvent::Exited { status } => {
-                tracing::warn!(language, ?status, "language server exited");
-                if let Some(server) = self.lsp.servers.get_mut(language) {
-                    server.status = ServerStatus::Exited;
-                    server.progress = None;
-                    server.tasks.clear();
-                }
+            ServerEvent::Exited { status, stderr } => {
+                self.server_exited(language, status, stderr, window, cx);
             }
             ServerEvent::LogMessage { message, .. } | ServerEvent::ShowMessage { message, .. } => {
                 tracing::debug!(language, "{message}");
@@ -748,6 +774,29 @@ impl Workspace {
     }
 }
 
+/// What to tell the user when a server stops: the line of its error
+/// output that explains it, and how to fix the usual causes.
+fn exit_message(stderr: &str) -> String {
+    let reason = stderr
+        .lines()
+        .rev()
+        .find(|line| line.to_ascii_lowercase().contains("error"))
+        .or_else(|| stderr.lines().last())
+        .unwrap_or(stderr)
+        .trim();
+    let reason = reason
+        .strip_prefix("error:")
+        .or_else(|| reason.strip_prefix("Error:"))
+        .unwrap_or(reason)
+        .trim();
+    if reason.contains("Unknown binary 'rust-analyzer") {
+        return format!(
+            "{reason}\nInstall it for this toolchain with: rustup component add rust-analyzer"
+        );
+    }
+    reason.to_owned()
+}
+
 /// A short status line for a server's progress report: the operation and
 /// how far along it is. Messages that name files or run long, as indexers
 /// send for every crate, are left out.
@@ -798,6 +847,12 @@ mod progress_tests {
             "Building (3/10)"
         );
         assert_eq!(progress_text(None, None, Some(5)), "Working 5%");
+        let message = super::exit_message(
+            "info: syncing\nerror: Unknown binary 'rust-analyzer.exe' in official toolchain 'stable'",
+        );
+        assert!(message.starts_with("Unknown binary"), "{message}");
+        assert!(message.contains("rustup component add rust-analyzer"));
+        assert_eq!(super::exit_message("panicked here"), "panicked here");
         assert_eq!(
             progress_text(Some("Loading"), Some("crates/ui"), None),
             "Loading"
