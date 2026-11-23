@@ -12,7 +12,7 @@ use vireo_terminal::{
 };
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font,
@@ -22,6 +22,7 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText, Task, TextRun,
     UnderlineStyle, Window, canvas, div, font, px, rgb,
 };
+use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::menu::ContextMenuExt as _;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
@@ -533,67 +534,20 @@ impl TerminalPanel {
         index: usize,
         label: SharedString,
         selected: bool,
-        theme: &vireo_ui::gpui::component::Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let (hover, list_active) = (theme.list_hover, theme.list_active);
-        h_flex()
-            .id(("terminal-session", index))
-            .group("terminal-chip")
-            .h(px(22.0))
-            .max_w(px(180.0))
-            .pl_2()
-            .pr_1()
-            .gap_1()
-            .rounded(px(4.0))
-            .cursor_pointer()
-            .text_size(px(12.0))
-            .when(selected, |el| {
-                el.bg(list_active).text_color(theme.foreground)
-            })
-            .when(!selected, |el| {
-                el.text_color(theme.muted_foreground)
-                    .hover(move |style| style.bg(hover))
-            })
-            .child(Icon::new(Lucide::SquareTerminal).with_size(px(13.0)))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(label),
-            )
-            .child(
-                div()
-                    .id(("terminal-session-close", index))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(16.0))
-                    .rounded(px(3.0))
-                    .cursor_pointer()
-                    .invisible()
-                    .group_hover("terminal-chip", Styled::visible)
-                    .when(selected, Styled::visible)
-                    .hover(move |style| style.bg(hover))
-                    .child(Icon::new(Lucide::X).with_size(px(11.0)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.close_session(index, cx);
-                    })),
-            )
+        TabItem::new(("terminal-session", index))
+            .shape(TabShape::Chip)
+            .icon(Lucide::SquareTerminal)
+            .label(label)
+            .selected(selected)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_session(index, window, cx);
             }))
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, _, cx| this.close_session(index, cx)),
-            )
+            .on_close(cx.listener(move |this, (), _, cx| this.close_session(index, cx)))
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
         let button = |id: &'static str, icon: Lucide, tip: &'static str| {
             IconButton::new(id, icon)
                 .size(FieldSize::Small)
@@ -603,7 +557,7 @@ impl TerminalPanel {
         let chips: Vec<_> = session_labels(&self.sessions)
             .into_iter()
             .enumerate()
-            .map(|(index, label)| Self::session_chip(index, label, index == active, &theme, cx))
+            .map(|(index, label)| Self::session_chip(index, label, index == active, cx))
             .collect();
         let extra = h_flex()
             .gap_1()

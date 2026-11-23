@@ -5,9 +5,10 @@ use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex};
 use vireo_ui::gpui::{
-    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, App, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    div, px,
 };
+use vireo_ui::list::{TabItem, TabShape};
 
 use crate::actions::{CloseBottomPanel, ToggleProblems, ToggleTerminal};
 
@@ -27,32 +28,13 @@ pub(crate) fn header(
     extra: Option<AnyElement>,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let theme = cx.theme().clone();
+    let theme = cx.theme();
     let tab = |id: &'static str, label: String, tab: Tab| {
         let selected = tab == active;
-        let underline = theme.primary;
-        div()
-            .id(id)
-            .h_full()
-            .flex()
-            .items_center()
-            .px_1()
-            .cursor_pointer()
-            .border_b_1()
-            .border_color(if selected {
-                underline
-            } else {
-                theme.transparent
-            })
-            .text_size(px(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(if selected {
-                theme.foreground
-            } else {
-                theme.muted_foreground
-            })
-            .hover(|style| style.text_color(theme.foreground))
-            .child(label)
+        TabItem::new(id)
+            .shape(TabShape::Underline)
+            .label(label)
+            .selected(selected)
             .on_click(move |_, window, cx| match tab {
                 Tab::Problems if !selected => window.dispatch_action(Box::new(ToggleProblems), cx),
                 Tab::Terminal if !selected => window.dispatch_action(Box::new(ToggleTerminal), cx),
