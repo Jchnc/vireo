@@ -869,7 +869,7 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
             len,
             font: run_font,
             color: text_color,
-            background_color: style.code.then_some(ctx.code_background),
+            background_color: None,
             underline: link.then_some(UnderlineStyle {
                 color: Some(text_color.opacity(0.5)),
                 thickness: px(1.0),
@@ -884,6 +884,7 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
 
     let mut runs = Vec::new();
     let mut links: Vec<(Range<usize>, SharedString)> = Vec::new();
+    let mut pills = Vec::new();
     let mut at = 0;
     for span in &content.spans {
         if span.range.start > at {
@@ -892,6 +893,9 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
         runs.push(run(span.range.len(), Some(&span.style)));
         if let Some(url) = &span.style.link {
             links.push((span.range.clone(), SharedString::from(url.clone())));
+        }
+        if span.style.code {
+            pills.push(span.range.clone());
         }
         at = span.range.end;
     }
@@ -910,6 +914,7 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
         Rc::clone(&ctx.on_link),
         ctx.selection,
     )
+    .pills(pills, ctx.code_background)
     .into_any_element()
 }
 

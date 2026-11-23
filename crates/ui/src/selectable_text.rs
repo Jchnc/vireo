@@ -20,6 +20,15 @@ pub type OnLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 /// A pointer that moved less than this between press and release clicked.
 const CLICK_SLOP: f32 = 4.0;
 
+/// How far a pill reaches past its text on each side.
+const PILL_PAD: f32 = 3.0;
+
+/// How far a pill stays clear of the top and bottom of its line.
+const PILL_INSET: f32 = 1.5;
+
+/// Corner radius of a pill.
+const PILL_RADIUS: f32 = 4.0;
+
 /// Styled text that can be selected with the mouse, together with the other
 /// selectable text of the window, and whose links open on click.
 pub struct SelectableText {
@@ -31,6 +40,9 @@ pub struct SelectableText {
     on_link: OnLink,
     selection: Hsla,
     link_underline: Option<Hsla>,
+    /// Byte ranges drawn on rounded, padded backgrounds, and their color.
+    pills: Vec<Range<usize>>,
+    pill_color: Hsla,
 }
 
 impl SelectableText {
@@ -56,7 +68,19 @@ impl SelectableText {
             on_link,
             selection,
             link_underline: None,
+            pills: Vec::new(),
+            pill_color: transparent_black(),
         }
+    }
+
+    /// Draws `ranges` of the text, such as inline code, on rounded
+    /// backgrounds of `color` that reach a little past the text. Text runs
+    /// cannot pad or round their own background.
+    #[must_use]
+    pub fn pills(mut self, ranges: Vec<Range<usize>>, color: Hsla) -> Self {
+        self.pills = ranges;
+        self.pill_color = color;
+        self
     }
 
     /// Underlines a link in `color` while the pointer is over it.
@@ -176,6 +200,11 @@ impl Element for SelectableText {
             ],
             cx,
         );
+        for range in &self.pills {
+            for pill in pill_boxes(&layout, range.clone()) {
+                window.paint_quad(fill(pill, self.pill_color).corner_radii(px(PILL_RADIUS)));
+            }
+        }
         self.styled
             .paint(id, inspector_id, bounds, &mut (), &mut (), window, cx);
         // Over the text, so inline code backgrounds do not cut the band; an
@@ -294,6 +323,22 @@ fn fill(bounds: Bounds<Pixels>, color: Hsla) -> PaintQuad {
         border_color: transparent_black(),
         border_style: BorderStyle::default(),
     }
+}
+
+/// The backgrounds of a pill over `range`: the boxes of the text, wider by
+/// [`PILL_PAD`] at its first and last end and shorter than their lines.
+fn pill_boxes(layout: &TextLayout, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+    let mut boxes = range_boxes(layout, range);
+    let last = boxes.len().saturating_sub(1);
+    for (at, line) in boxes.iter_mut().enumerate() {
+        let left = if at == 0 { PILL_PAD } else { 0.0 };
+        let right = if at == last { PILL_PAD } else { 0.0 };
+        *line = Bounds::from_corners(
+            point(line.left() - px(left), line.top() + px(PILL_INSET)),
+            point(line.right() + px(right), line.bottom() - px(PILL_INSET)),
+        );
+    }
+    boxes
 }
 
 /// The boxes covering `range` of `layout`, one per wrapped line.
