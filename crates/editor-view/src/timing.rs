@@ -74,13 +74,9 @@ fn edit(buffer: &mut Buffer, at: impl IntoIterator<Item = usize>, text: &str) {
         .expect("valid edits");
 }
 
-#[test]
-#[ignore = "timing report"]
-fn timing_of_fold_sync() {
-    let text = code(100_000);
-    let base = Buffer::new(&text);
-    let mut folds = Folds::default();
-    folds.install(ranges(100_000), base.version(), &base, false);
+/// `base` after typical edits: one character, a character on each of a
+/// thousand lines, one line break and a thousand of them.
+fn edit_cases(base: &Buffer) -> [(&'static str, Buffer); 4] {
     let edited = |offsets: Vec<usize>, text: &str| {
         let mut buffer = base.clone();
         edit(&mut buffer, offsets, text);
@@ -91,16 +87,36 @@ fn timing_of_fold_sync() {
             .map(|i| base.rope().line_to_byte(i * step) + 4)
             .collect()
     };
-    let cases = [
+    [
         ("1 character", edited(lines(1, 1), "x")),
         (
             "1,000 characters on 1,000 lines",
             edited(lines(90, 1000), "x"),
         ),
-        ("1 line break", edited(lines(1, 1), "\n")),
-        ("1,000 line breaks", edited(lines(90, 1000), "\n")),
-    ];
-    for (label, buffer) in &cases {
+        (
+            "1 line break",
+            edited(
+                lines(1, 1),
+                "
+",
+            ),
+        ),
+        (
+            "1,000 line breaks",
+            edited(
+                lines(90, 1000),
+                "
+",
+            ),
+        ),
+    ]
+}
+
+#[test]
+#[ignore = "timing report"]
+fn timing_of_fold_sync() {
+    let base = Buffer::new(&code(100_000));
+    for (label, buffer) in &edit_cases(&base) {
         let time = median(
             || {
                 let mut folds = Folds::default();
@@ -114,7 +130,33 @@ fn timing_of_fold_sync() {
         );
         report(&format!("fold sync of 25k ranges, {label}"), time);
     }
-    black_box(&mut folds);
+}
+
+#[test]
+#[ignore = "timing report"]
+fn timing_of_inlay_sync() {
+    let base = Buffer::new(&code(100_000));
+    let hints = (0..10_000)
+        .map(|i| InlayHint {
+            offset: base.rope().line_to_byte(i * 10) + 30,
+            label: ": u32".to_owned(),
+            kind: InlayKind::Type,
+            padding_left: false,
+            padding_right: false,
+        })
+        .collect::<Vec<_>>();
+    let mut inlays = Inlays::default();
+    inlays.set(&base, base.version(), hints);
+    for (label, buffer) in &edit_cases(&base) {
+        let time = median(
+            || inlays.clone(),
+            |mut inlays| {
+                inlays.sync(buffer);
+                black_box(inlays);
+            },
+        );
+        report(&format!("inlay sync of 10k hints, {label}"), time);
+    }
 }
 
 #[test]

@@ -4,6 +4,7 @@
 use vireo_editor_core::{Buffer, TextChange};
 use vireo_language::{FoldRange, normalize};
 
+use crate::changes::{Run, Span};
 use crate::rows::HiddenLines;
 use crate::sticky::{Scopes, parents};
 
@@ -69,6 +70,28 @@ fn moves_lines(change: &TextChange) -> bool {
     first != change.old_end_point.row || first != change.new_end_point.row
 }
 
+/// Where lines `start..=end` end up after all the changes of `run`, or
+/// `None` when one of them removes them. The same as mapping them through
+/// the changes one by one, but the changes far from the lines are jumped
+/// over rather than visited.
+fn map_through(run: &Run<'_>, mut start: usize, mut end: usize) -> Option<(usize, usize)> {
+    let mut at = 0;
+    while at < run.len() {
+        if start > run.span(at).old_end {
+            // Below this change, so below the rest: they only move the lines.
+            return Some((run.shifted(at, start), run.shifted(at, end)));
+        }
+        let near = run.skip_above(at, end);
+        if near > at {
+            at = near;
+            continue;
+        }
+        (start, end) = map_lines(start, end, run.change(at))?;
+        at += 1;
+    }
+    Some((start, end))
+}
+
 /// Maps `lines`, which are sorted by start, through `changes`; those that
 /// do not survive are dropped.
 fn map_all<T>(
@@ -78,11 +101,12 @@ fn map_all<T>(
     with: impl Fn(&mut T, usize, usize),
 ) {
     // Typing at a thousand cursors would otherwise walk every item a
-    // thousand times to change nothing.
-    for change in changes.iter().filter(|change| moves_lines(change)) {
+    // thousand times to change nothing, or to move it.
+    let moving: Vec<TextChange> = changes.iter().copied().filter(moves_lines).collect();
+    for run in Run::split(&moving, Span::lines) {
         items.retain_mut(|item| {
             let (start, end) = lines(item);
-            map_lines(start, end, change).is_some_and(|(start, end)| {
+            map_through(&run, start, end).is_some_and(|(start, end)| {
                 with(item, start, end);
                 true
             })
@@ -336,6 +360,8 @@ mod tests {
 
     use vireo_editor_core::Edit;
     use vireo_language::FoldKind;
+
+    use crate::changes::testing::{Rng, numbered_lines, random_edits};
 
     use super::*;
 
@@ -651,6 +677,55 @@ mod tests {
         assert_eq!(map_lines(0, 4, &change), Some((0, 5)));
         // Nothing left to hide.
         assert_eq!(map_lines(2, 2, &change), None);
+    }
+
+    /// What `map_all` replaced: every change that moves lines, in turn.
+    fn map_one_at_a_time(items: &[(usize, usize)], changes: &[TextChange]) -> Vec<(usize, usize)> {
+        let mut items = items.to_vec();
+        for change in changes.iter().filter(|change| moves_lines(change)) {
+            items.retain_mut(|(start, end)| {
+                map_lines(*start, *end, change).is_some_and(|(new_start, new_end)| {
+                    (*start, *end) = (new_start, new_end);
+                    true
+                })
+            });
+        }
+        items
+    }
+
+    #[test]
+    fn lines_follow_random_edits_as_they_did_one_change_at_a_time() {
+        let mut rng = Rng::new(0xf01d);
+        for _ in 0..300 {
+            let lines = 3 + rng.below(40);
+            let mut buffer = Buffer::new(&numbered_lines(lines));
+            let version = buffer.version();
+            let last = buffer.line_count() - 1;
+            let versions = 1 + rng.below(4);
+            random_edits(&mut rng, &mut buffer, versions);
+            let changes = buffer.changes_since(version).expect("logged");
+            let mut items: Vec<(usize, usize)> = (0..=rng.below(30))
+                .map(|_| {
+                    let start = rng.below(last);
+                    (start, start + 1 + rng.below(last - start))
+                })
+                .collect();
+            items.sort_unstable();
+            let mut mapped = items.clone();
+            map_all(
+                &mut mapped,
+                &changes,
+                |&item| item,
+                |item, start, end| {
+                    *item = (start, end);
+                },
+            );
+            assert_eq!(
+                mapped,
+                map_one_at_a_time(&items, &changes),
+                "{items:?} through {changes:?}"
+            );
+        }
     }
 
     #[test]

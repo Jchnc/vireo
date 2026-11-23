@@ -10,6 +10,7 @@
 #[allow(missing_docs)]
 pub mod actions;
 mod appearance;
+mod changes;
 mod display;
 mod element;
 mod features;
