@@ -25,5 +25,5 @@ pub use movement::{
     next_grapheme, next_word_end, offset_at_display_column, prev_grapheme, prev_word_start,
     smart_home,
 };
-pub use search::{FindError, FindQuery};
+pub use search::{FindError, FindQuery, Replacer};
 pub use selection::{Motion, Selection, Selections};
