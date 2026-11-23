@@ -113,6 +113,7 @@ impl Workspace {
         let items = hosts
             .iter()
             .map(|host| QuickItem {
+                keys: None,
                 label: host.alias.clone().into(),
                 detail: format!("{}@{}:{}", host.user, host.host_name, host.port).into(),
             })

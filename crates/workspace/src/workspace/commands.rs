@@ -18,6 +18,9 @@ use crate::actions::{
 };
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
+/// Commands remembered as recently used in the palette.
+const RECENT_COMMANDS: usize = 5;
+
 /// Folders kept in the recent list.
 const RECENT_LIMIT: usize = 10;
 const RECENT_FILE: &str = "recent-folders.json";
@@ -104,28 +107,49 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let commands = commands();
+        // Recently run commands come first, most recent on top.
+        let mut commands = commands();
+        let recent = self.recent_commands.clone();
+        commands.sort_by_key(|command| {
+            recent
+                .iter()
+                .position(|label| *label == command.label)
+                .unwrap_or(usize::MAX)
+        });
+        let recent_count = commands
+            .iter()
+            .take_while(|command| recent.contains(&command.label))
+            .count();
         let items = commands
             .iter()
-            .map(|command| QuickItem {
+            .enumerate()
+            .map(|(index, command)| QuickItem {
                 label: command.label.into(),
-                detail: command
+                detail: if index == 0 && recent_count > 0 {
+                    "recently used".into()
+                } else {
+                    "".into()
+                },
+                keys: command
                     .literal
                     .map(str::to_owned)
                     .or_else(|| command.keys.map(shortcut_label))
-                    .unwrap_or_default()
-                    .into(),
+                    .map(Into::into),
             })
             .collect();
         let options = QuickInputOptions {
             placeholder: "Type a command".into(),
             items,
+            empty_text: Some("No matching commands".into()),
             ..QuickInputOptions::default()
         };
         self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
             let Some(command) = item.and_then(|index| commands.get(index)) else {
                 return;
             };
+            this.recent_commands.retain(|label| *label != command.label);
+            this.recent_commands.insert(0, command.label);
+            this.recent_commands.truncate(RECENT_COMMANDS);
             let action = (command.action)();
             // The palette's input had focus; actions go to the editor or
             // the workspace, so focus returns there first.
@@ -185,6 +209,7 @@ impl Workspace {
         let items = names
             .iter()
             .map(|name| QuickItem {
+                keys: None,
                 label: name.clone().into(),
                 detail: if current.as_deref().unwrap_or("Plain Text") == name {
                     "Current".into()
@@ -229,6 +254,7 @@ impl Workspace {
         let items = choices
             .iter()
             .map(|(label, spaces, width)| QuickItem {
+                keys: None,
                 label: (*label).into(),
                 detail: if settings.insert_spaces == *spaces && settings.tab_width == *width {
                     "Current".into()
@@ -270,6 +296,7 @@ impl Workspace {
         let items = choices
             .iter()
             .map(|(label, ending)| QuickItem {
+                keys: None,
                 label: (*label).into(),
                 detail: if *ending == current {
                     "Current".into()

@@ -1,5 +1,6 @@
 //! A small input panel that hangs below the title bar, like quick open:
-//! picking a host, typing a remote folder, entering a password.
+//! the command palette, picking a host or a language, typing a remote
+//! folder, entering a password.
 
 use std::ops::Range;
 
@@ -8,17 +9,19 @@ use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle,
-    Window, actions, div, px, uniform_list,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled, StyledText, Subscription, UniformListScrollHandle, Window, actions, div, px,
+    uniform_list,
 };
 
 const KEY_CONTEXT: &str = "QuickInput";
-const WIDTH: f32 = 560.0;
-const INPUT_HEIGHT: f32 = 36.0;
-const ROW_HEIGHT: f32 = 28.0;
-const VISIBLE_ROWS: usize = 10;
+const WIDTH: f32 = 600.0;
+const INPUT_HEIGHT: f32 = 40.0;
+const ROW_HEIGHT: f32 = 30.0;
+const LIST_INSET: f32 = 4.0;
+const VISIBLE_ROWS: usize = 12;
 
 actions!(quick_input, [SelectNext, SelectPrevious, Confirm, Cancel]);
 
@@ -34,10 +37,15 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 /// One choice in the list under the input.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct QuickItem {
+    /// Main text, matched against what is typed. A `Category: ` prefix is
+    /// drawn muted.
     pub label: SharedString,
+    /// Secondary text after the label, such as `user@host`.
     pub detail: SharedString,
+    /// Shortcut drawn as key caps on the right, such as `Ctrl+K Ctrl+O`.
+    pub keys: Option<SharedString>,
 }
 
 /// What the panel shows and accepts.
@@ -56,6 +64,8 @@ pub(crate) struct QuickInputOptions {
     pub free_text: Option<SharedString>,
     /// Shows a "Remember" check box with this initial state.
     pub remember: Option<bool>,
+    /// Shown when nothing matches; defaults to "No matching results".
+    pub empty_text: Option<SharedString>,
 }
 
 /// How the panel closed.
@@ -73,7 +83,8 @@ pub(crate) enum QuickInputEvent {
 
 enum Row {
     Free(SharedString),
-    Item(usize),
+    /// A choice with the byte ranges of its label that matched the query.
+    Item(usize, Vec<Range<usize>>),
 }
 
 pub(crate) struct QuickInput {
@@ -95,25 +106,98 @@ impl Focusable for QuickInput {
     }
 }
 
-/// Indices of `items` whose label or detail contains `query`, label
-/// prefixes first.
-fn filter(items: &[QuickItem], query: &str) -> Vec<usize> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return (0..items.len()).collect();
-    }
-    let mut prefix = Vec::new();
-    let mut contains = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let label = item.label.to_lowercase();
-        if label.starts_with(&query) {
-            prefix.push(index);
-        } else if label.contains(&query) || item.detail.to_lowercase().contains(&query) {
-            contains.push(index);
+fn is_boundary(previous: Option<char>, current: char) -> bool {
+    match previous {
+        None => true,
+        Some(previous) => {
+            !previous.is_alphanumeric() || (previous.is_lowercase() && current.is_uppercase())
         }
     }
-    prefix.extend(contains);
-    prefix
+}
+
+/// Fuzzy match of `query` against `text`: every query character must
+/// appear in order, case-insensitively. Matches at word starts and runs of
+/// consecutive characters score higher. Returns the score and the matched
+/// byte ranges, merged.
+fn fuzzy_match(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
+    let query: Vec<char> = query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if query.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut score = 0_i64;
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut next = 0;
+    let mut last_match: Option<usize> = None;
+    for &wanted in &query {
+        // Prefer the next occurrence at a word start, so "fs" in
+        // "File: Save" lands on both capitals rather than on "File".
+        let candidates =
+            (next..chars.len()).filter(|&i| chars[i].1.to_lowercase().eq(std::iter::once(wanted)));
+        let mut first = None;
+        let mut at_boundary = None;
+        for i in candidates {
+            first.get_or_insert(i);
+            let previous = i.checked_sub(1).map(|p| chars[p].1);
+            if last_match == Some(i.wrapping_sub(1)) {
+                at_boundary = Some(i);
+                break;
+            }
+            if is_boundary(previous, chars[i].1) {
+                at_boundary = Some(i);
+                break;
+            }
+        }
+        let i = at_boundary.or(first)?;
+        let previous = i.checked_sub(1).map(|p| chars[p].1);
+        if last_match.is_some_and(|last| last + 1 == i) {
+            score += 8;
+        } else if is_boundary(previous, chars[i].1) {
+            score += 10;
+        } else {
+            score += 1;
+        }
+        if let Some(last) = last_match {
+            score -= i64::try_from(i - last - 1).unwrap_or(i64::MAX).min(10);
+        }
+        let (start, c) = chars[i];
+        let end = start + c.len_utf8();
+        match ranges.last_mut() {
+            Some(range) if range.end == start => range.end = end,
+            _ => ranges.push(start..end),
+        }
+        last_match = Some(i);
+        next = i + 1;
+    }
+    Some((score, ranges))
+}
+
+/// Choices matching `query`, best first; ties keep the given order.
+fn filter(items: &[QuickItem], query: &str) -> Vec<(usize, Vec<Range<usize>>)> {
+    if query.trim().is_empty() {
+        return (0..items.len()).map(|index| (index, Vec::new())).collect();
+    }
+    let mut matches: Vec<(i64, usize, Vec<Range<usize>>)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            if let Some((score, ranges)) = fuzzy_match(query, &item.label) {
+                Some((score, index, ranges))
+            } else {
+                // The detail can still find a choice, without highlights.
+                fuzzy_match(query, &item.detail).map(|(score, _)| (score - 20, index, Vec::new()))
+            }
+        })
+        .collect();
+    matches.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    matches
+        .into_iter()
+        .map(|(_, index, ranges)| (index, ranges))
+        .collect()
 }
 
 impl QuickInput {
@@ -159,7 +243,7 @@ impl QuickInput {
         let matches = filter(&self.options.items, &text);
         let exact = matches
             .iter()
-            .any(|&index| self.options.items[index].label.as_ref() == text.trim());
+            .any(|(index, _)| self.options.items[*index].label.as_ref() == text.trim());
         self.rows = Vec::new();
         if let Some(hint) = &self.options.free_text
             && !text.trim().is_empty()
@@ -167,7 +251,11 @@ impl QuickInput {
         {
             self.rows.push(Row::Free(hint.clone()));
         }
-        self.rows.extend(matches.into_iter().map(Row::Item));
+        self.rows.extend(
+            matches
+                .into_iter()
+                .map(|(index, ranges)| Row::Item(index, ranges)),
+        );
         self.selected = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
@@ -179,7 +267,7 @@ impl QuickInput {
         }
         let text = self.text(cx);
         let item = match index.and_then(|index| self.rows.get(index)) {
-            Some(Row::Item(item)) => Some(*item),
+            Some(Row::Item(item, _)) => Some(*item),
             Some(Row::Free(_)) => None,
             // With no list, Enter confirms the text itself.
             None if self.options.items.is_empty() => None,
@@ -201,8 +289,8 @@ impl QuickInput {
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected + 1 < self.rows.len() {
-            self.selected += 1;
+        if !self.rows.is_empty() {
+            self.selected = (self.selected + 1) % self.rows.len();
             self.scroll
                 .scroll_to_item(self.selected, ScrollStrategy::Nearest);
             cx.notify();
@@ -210,8 +298,8 @@ impl QuickInput {
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected > 0 {
-            self.selected -= 1;
+        if !self.rows.is_empty() {
+            self.selected = self.selected.checked_sub(1).unwrap_or(self.rows.len() - 1);
             self.scroll
                 .scroll_to_item(self.selected, ScrollStrategy::Nearest);
             cx.notify();
@@ -236,11 +324,21 @@ impl QuickInput {
         let text = self.text(cx);
         range
             .filter_map(|index| {
-                let (label, detail): (SharedString, SharedString) = match self.rows.get(index)? {
-                    Row::Free(hint) => (text.trim().to_owned().into(), hint.clone()),
-                    Row::Item(item) => {
+                let (label, ranges, detail, keys) = match self.rows.get(index)? {
+                    Row::Free(hint) => (
+                        SharedString::from(text.trim().to_owned()),
+                        Vec::new(),
+                        hint.clone(),
+                        None,
+                    ),
+                    Row::Item(item, ranges) => {
                         let item = &self.options.items[*item];
-                        (item.label.clone(), item.detail.clone())
+                        (
+                            item.label.clone(),
+                            ranges.clone(),
+                            item.detail.clone(),
+                            item.keys.clone(),
+                        )
                     }
                 };
                 let selected = index == self.selected;
@@ -249,17 +347,16 @@ impl QuickInput {
                     h_flex()
                         .id(("quick-row", index))
                         .h(px(ROW_HEIGHT))
-                        .px_2()
-                        .gap_3()
-                        .rounded(px(4.0))
+                        .px(px(10.0))
+                        .gap_2()
+                        .rounded(px(5.0))
                         .when(selected, |el| el.bg(theme.list_active))
                         .when(!selected, |el| el.hover(move |style| style.bg(hover)))
                         .child(
                             div()
                                 .flex_none()
                                 .whitespace_nowrap()
-                                .text_color(theme.foreground)
-                                .child(label),
+                                .child(label_text(&label, &ranges, cx)),
                         )
                         .child(
                             div()
@@ -272,6 +369,7 @@ impl QuickInput {
                                 .text_color(theme.muted_foreground)
                                 .child(detail),
                         )
+                        .when_some(keys, |el, keys| el.child(key_caps(&keys, cx)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.confirm_row(Some(index), cx);
                         })),
@@ -281,34 +379,112 @@ impl QuickInput {
     }
 }
 
-impl Render for QuickInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let input = Styled::h(
-            Input::new(&self.input)
-                .appearance(false)
-                .bordered(false)
-                .focus_bordered(false),
-            px(INPUT_HEIGHT - 1.0),
-        )
-        .text_size(px(13.0));
+/// The label with a muted `Category: ` prefix and the matched characters
+/// emphasized.
+fn label_text(label: &SharedString, matched: &[Range<usize>], cx: &App) -> StyledText {
+    let theme = cx.theme();
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    let prefix_end = label.find(": ").map(|at| at + 1);
+    // Highlights must not overlap, so the prefix is split around matches.
+    let mut cursor = 0;
+    let muted = HighlightStyle {
+        color: Some(theme.muted_foreground),
+        ..HighlightStyle::default()
+    };
+    let strong = HighlightStyle {
+        color: Some(theme.primary),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..HighlightStyle::default()
+    };
+    for range in matched {
+        if let Some(end) = prefix_end
+            && cursor < range.start.min(end)
+        {
+            highlights.push((cursor..range.start.min(end), muted));
+        }
+        highlights.push((range.clone(), strong));
+        cursor = range.end;
+    }
+    if let Some(end) = prefix_end
+        && cursor < end
+    {
+        highlights.push((cursor..end, muted));
+    }
+    StyledText::new(label.clone()).with_highlights(highlights)
+}
 
-        let list = (!self.rows.is_empty()).then(|| {
+/// A shortcut such as `Ctrl+K Ctrl+O` as rows of small key caps.
+fn key_caps(keys: &str, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    h_flex()
+        .flex_none()
+        .gap_1p5()
+        .children(keys.split(' ').map(|stroke| {
+            h_flex().gap_0p5().children(stroke.split('+').map(|key| {
+                div()
+                    .h(px(18.0))
+                    .min_w(px(18.0))
+                    .px(px(5.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.secondary)
+                    .text_size(px(11.0))
+                    .text_color(theme.muted_foreground)
+                    .child(key.to_owned())
+            }))
+        }))
+}
+
+impl QuickInput {
+    fn render_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let has_list = !self.options.items.is_empty() || self.options.free_text.is_some();
+        if self.rows.is_empty() {
+            (has_list && !self.text(cx).trim().is_empty()).then(|| {
+                div()
+                    .h(px(ROW_HEIGHT))
+                    .px(px(10.0 + LIST_INSET))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.5))
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        self.options
+                            .empty_text
+                            .clone()
+                            .unwrap_or_else(|| "No matching results".into()),
+                    )
+                    .into_any_element()
+            })
+        } else {
             let rows = self.rows.len().min(VISIBLE_ROWS);
             #[expect(clippy::cast_precision_loss, reason = "a handful of rows")]
             let height = rows as f32 * ROW_HEIGHT;
-            div().w_full().p_1().child(
-                uniform_list(
-                    "quick-input-rows",
-                    self.rows.len(),
-                    cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
-                )
-                .track_scroll(&self.scroll)
-                .h(px(height)),
+            Some(
+                div()
+                    .w_full()
+                    .p(px(LIST_INSET))
+                    .child(
+                        uniform_list(
+                            "quick-input-rows",
+                            self.rows.len(),
+                            cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+                        )
+                        .track_scroll(&self.scroll)
+                        .h(px(height)),
+                    )
+                    .into_any_element(),
             )
-        });
+        }
+    }
 
-        let remember = self.options.remember.is_some().then(|| {
+    fn render_remember(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let theme = cx.theme().clone();
+        self.options.remember.is_some().then(|| {
             let checked = self.remember;
             h_flex()
                 .id("quick-remember")
@@ -341,7 +517,31 @@ impl Render for QuickInput {
                     this.remember = !this.remember;
                     cx.notify();
                 }))
-        });
+        })
+    }
+}
+
+impl Render for QuickInput {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let input = Styled::h(
+            Input::new(&self.input)
+                .appearance(false)
+                .bordered(false)
+                .focus_bordered(false)
+                .when(!self.options.masked, |input| {
+                    input.prefix(
+                        Icon::new(IconName::Search)
+                            .with_size(px(14.0))
+                            .text_color(theme.muted_foreground),
+                    )
+                }),
+            px(INPUT_HEIGHT - 1.0),
+        )
+        .text_size(px(13.5));
+
+        let list = self.render_list(cx);
+        let remember = self.render_remember(cx);
 
         v_flex()
             .key_context(KEY_CONTEXT)
@@ -351,18 +551,20 @@ impl Render for QuickInput {
             .on_action(cx.listener(Self::cancel))
             .w(px(WIDTH))
             .overflow_hidden()
-            .rounded(px(6.0))
+            .rounded(px(8.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
+            .text_size(px(13.0))
             .shadow_lg()
             .when_some(self.options.title.clone(), |el, title| {
                 el.child(
                     div()
                         .px_3()
-                        .pt_2()
+                        .pt_2p5()
                         .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
                         .child(title),
                 )
@@ -372,8 +574,10 @@ impl Render for QuickInput {
                     .h(px(INPUT_HEIGHT))
                     .w_full()
                     .flex_none()
-                    .border_b_1()
-                    .border_color(theme.border)
+                    .px_1()
+                    .when(list.is_some(), |el| {
+                        el.border_b_1().border_color(theme.border)
+                    })
                     .child(input),
             )
             .children(list)
@@ -389,19 +593,49 @@ mod tests {
         QuickItem {
             label: label.to_owned().into(),
             detail: detail.to_owned().into(),
+            keys: None,
         }
     }
 
     #[test]
-    fn labels_starting_with_the_query_come_first() {
+    fn word_starts_win() {
+        let (_, ranges) = fuzzy_match("fs", "File: Save").expect("matches");
+        assert_eq!(ranges, [0..1, 6..7]);
+        let (_, ranges) = fuzzy_match("save", "File: Save As").expect("matches");
+        assert_eq!(ranges, vec![6..10]);
+        assert!(fuzzy_match("xyz", "File: Save").is_none());
+    }
+
+    #[test]
+    fn better_matches_rank_first() {
+        let items = [
+            item("Editor: Select All", ""),
+            item("File: Save", ""),
+            item("File: Save As…", ""),
+            item("Tabs: Close Saved", ""),
+        ];
+        let order: Vec<usize> = filter(&items, "save").into_iter().map(|(i, _)| i).collect();
+        assert_eq!(order[..2], [1, 2]);
+        assert!(!order.contains(&0));
+        let all: Vec<usize> = filter(&items, "").into_iter().map(|(i, _)| i).collect();
+        assert_eq!(all, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn detail_finds_without_highlights() {
         let items = [
             item("staging", "deploy@10.0.0.2"),
             item("prod", "root@example.com"),
-            item("dev-box", "me@dev.example.com"),
         ];
-        assert_eq!(filter(&items, "dev"), [2]);
-        assert_eq!(filter(&items, "example"), [1, 2]);
-        assert_eq!(filter(&items, "s"), [0]);
-        assert_eq!(filter(&items, ""), [0, 1, 2]);
+        assert_eq!(filter(&items, "example"), [(1, Vec::new())]);
+    }
+
+    #[test]
+    fn unicode_ranges_stay_on_char_boundaries() {
+        let (_, ranges) = fuzzy_match("ñu", "Año: ñu").expect("matches");
+        let text = "Año: ñu";
+        for range in ranges {
+            assert!(text.is_char_boundary(range.start) && text.is_char_boundary(range.end));
+        }
     }
 }
