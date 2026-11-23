@@ -433,15 +433,13 @@ impl EditorView {
             Vec::new()
         };
         let selection_color = to_hsla(colors.selection);
-        let numbers = Numbers {
-            mode: self.appearance.line_numbers,
-            current: self.newest_row(),
-            colors: [
+        let numbers = self.number_style(
+            [
                 to_hsla(colors.editor_line_number),
                 to_hsla(colors.editor_active_line_number),
             ],
-            gutter: gutter - layout.folds,
-        };
+            gutter - layout.folds,
+        );
         let numbers = line_numbers(
             &rows,
             &decorations.cursor_rows,
@@ -490,6 +488,17 @@ impl EditorView {
                 .map(|(bounds, _)| window.insert_hitbox(*bounds, HitboxBehavior::Normal))
                 .collect(),
             folds: marks,
+        }
+    }
+
+    /// What the line numbers show, in `gutter` pixels of room, in the
+    /// `colors` of other lines and of those with a cursor.
+    fn number_style(&self, colors: [Hsla; 2], gutter: f32) -> Numbers {
+        Numbers {
+            mode: self.appearance.line_numbers,
+            current: self.newest_row(),
+            colors,
+            gutter,
         }
     }
 
@@ -1242,20 +1251,33 @@ fn line_numbers(
     if !numbers.mode.shown() {
         return Vec::new();
     }
-    let [inactive, active] = numbers.colors;
     let right = grid.bounds.left() + px(numbers.gutter - GUTTER_PADDING_RIGHT);
     rows.iter()
         .map(|row| {
-            let color = if cursor_rows.binary_search(&row).is_ok() {
-                active
-            } else {
-                inactive
-            };
-            let number = displayed_number(numbers.mode, row, numbers.current);
-            let line = shape_text(number.to_string(), color, style, window);
+            let active = cursor_rows.binary_search(&row).is_ok();
+            let line = number_line(numbers, row, active, style, window);
             (point(right - line.width(), grid.row_top(row)), line)
         })
         .collect()
+}
+
+/// The number of line `row` shaped for the gutter, in the color of lines
+/// with a cursor when `active`.
+fn number_line(
+    numbers: &Numbers,
+    row: usize,
+    active: bool,
+    style: &TextStyle,
+    window: &Window,
+) -> ShapedLine {
+    let [inactive, with_cursor] = numbers.colors;
+    let number = displayed_number(numbers.mode, row, numbers.current);
+    shape_text(
+        number.to_string(),
+        if active { with_cursor } else { inactive },
+        style,
+        window,
+    )
 }
 
 /// The characters under block cursors, shaped to be drawn in `color`.
