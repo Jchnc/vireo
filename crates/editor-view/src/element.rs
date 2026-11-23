@@ -68,10 +68,8 @@ pub(crate) struct Frame {
     selections: Vec<Bounds<Pixels>>,
     cursors: Vec<Bounds<Pixels>>,
     lines: Vec<(Point<Pixels>, Rc<ShapedRow>)>,
-    /// Diagnostic squiggles as origin, width and color.
-    underlines: Vec<(Point<Pixels>, Pixels, Hsla)>,
-    /// Version control markers in the gutter.
-    markers: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Diagnostics, version control markers, find matches and brackets.
+    annotations: Annotations,
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
     bars: Vec<(Bounds<Pixels>, Hsla)>,
 }
@@ -144,6 +142,22 @@ impl Element for EditorElement {
                 bounds: frame.text_bounds,
             }),
             |window| {
+                for (bounds, current) in &frame.annotations.matches {
+                    let quad = fill(*bounds, frame.annotations.match_color).corner_radii(px(2.0));
+                    window.paint_quad(if *current {
+                        quad.border_widths(px(1.0)).border_color(frame.cursor)
+                    } else {
+                        quad
+                    });
+                }
+                for bounds in &frame.annotations.brackets {
+                    window.paint_quad(
+                        fill(*bounds, Hsla::transparent_black())
+                            .border_widths(px(1.0))
+                            .border_color(frame.annotations.bracket_color)
+                            .corner_radii(px(2.0)),
+                    );
+                }
                 for selection in &frame.selections {
                     window.paint_quad(
                         fill(*selection, frame.selection).corner_radii(px(SELECTION_RADIUS)),
@@ -152,7 +166,7 @@ impl Element for EditorElement {
                 for (origin, row) in &frame.lines {
                     paint_line(&row.line, *origin, line_height, window, cx);
                 }
-                for (origin, width, color) in &frame.underlines {
+                for (origin, width, color) in &frame.annotations.underlines {
                     window.paint_underline(
                         *origin,
                         *width,
@@ -168,7 +182,7 @@ impl Element for EditorElement {
                 }
             },
         );
-        for (bounds, color) in &frame.markers {
+        for (bounds, color) in &frame.annotations.markers {
             window.paint_quad(fill(*bounds, *color).corner_radii(px(1.0)));
         }
         for (origin, number) in &frame.numbers {
@@ -333,8 +347,7 @@ impl EditorView {
             newline_width: px(style.digit_width / 2.0),
         };
         let decorations = self.decorations(&rows, &shaped, &grid, focused && self.cursor_visible);
-        let markers = self.change_markers(&rows, &grid, gutter, cx);
-        let underlines = self.squiggles(&rows, &shaped, &grid, style.digit_width, cx);
+        let annotations = self.annotations(&rows, &shaped, &grid, gutter, style.digit_width, cx);
 
         let selection_color = to_hsla(colors.selection);
         let numbers = line_numbers(
@@ -377,8 +390,7 @@ impl EditorView {
                 .zip(shaped)
                 .map(|(row, shaped_row)| (point(grid.origin_x, grid.row_top(row)), shaped_row))
                 .collect(),
-            underlines,
-            markers,
+            annotations,
             numbers,
             bars,
         }
@@ -396,6 +408,100 @@ impl EditorView {
         let end = rope.line_to_byte(rows.end.min(rope.len_lines()));
         let spans = self.syntax.highlights(buffer, start..end);
         self.frame_highlights = Some((start..end, spans));
+    }
+
+    /// Everything drawn over or beside the text besides the cursor and the
+    /// selections.
+    fn annotations(
+        &self,
+        rows: &Range<usize>,
+        shaped: &[Rc<ShapedRow>],
+        grid: &Grid,
+        gutter: f32,
+        digit_width: f32,
+        cx: &Context<Self>,
+    ) -> Annotations {
+        let colors = &cx.vireo_theme().colors;
+        Annotations {
+            underlines: self.squiggles(rows, shaped, grid, digit_width, cx),
+            markers: self.change_markers(rows, grid, gutter, cx),
+            matches: self.match_boxes(rows, shaped, grid),
+            brackets: self.bracket_boxes(rows, shaped, grid),
+            match_color: Hsla::from(color(colors.accent)).opacity(0.22),
+            bracket_color: Hsla::from(color(colors.text_muted)).opacity(0.6),
+        }
+    }
+
+    /// Boxes of the find matches on the visible rows, with whether each is
+    /// the current match.
+    fn match_boxes(
+        &self,
+        rows: &Range<usize>,
+        shaped: &[Rc<ShapedRow>],
+        grid: &Grid,
+    ) -> Vec<(Bounds<Pixels>, bool)> {
+        let Some((matches, current)) = self.find.as_ref().map(crate::find::FindBar::highlights)
+        else {
+            return Vec::new();
+        };
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let buffer = self.editor().buffer();
+        let first = buffer.rope().line_to_byte(rows.start);
+        let last = buffer.point_to_offset(BufferPoint {
+            row: rows.end - 1,
+            column: usize::MAX,
+        });
+        let start = matches.partition_point(|m| m.end < first);
+        let mut out = Vec::new();
+        for (index, found) in matches.iter().enumerate().skip(start) {
+            if found.start > last {
+                break;
+            }
+            let from = buffer.offset_to_point(found.start);
+            let to = buffer.offset_to_point(found.end);
+            for row in from.row.max(rows.start)..=to.row.min(rows.end - 1) {
+                let shaped_row = &shaped[row - rows.start];
+                let left = shaped_row.x_for_column(if row == from.row { from.column } else { 0 });
+                let right = shaped_row.x_for_column(if row == to.row {
+                    to.column
+                } else {
+                    buffer.line_len(row)
+                });
+                out.push((grid.line_box(row, left, right), Some(index) == current));
+            }
+        }
+        out
+    }
+
+    /// Outlines of the bracket next to the cursor and its partner.
+    fn bracket_boxes(
+        &self,
+        rows: &Range<usize>,
+        shaped: &[Rc<ShapedRow>],
+        grid: &Grid,
+    ) -> Vec<Bounds<Pixels>> {
+        let editor = self.editor();
+        let selection = editor.selections().newest();
+        if !selection.is_empty() {
+            return Vec::new();
+        }
+        let Some((bracket, partner)) = editor.matching_bracket(selection.head) else {
+            return Vec::new();
+        };
+        let buffer = editor.buffer();
+        [bracket, partner]
+            .into_iter()
+            .filter_map(|offset| {
+                let at = buffer.offset_to_point(offset);
+                let shaped_row = shaped.get(at.row.checked_sub(rows.start)?)?;
+                // Brackets are one byte wide.
+                let left = shaped_row.x_for_column(at.column);
+                let right = shaped_row.x_for_column(at.column + 1);
+                Some(grid.line_box(at.row, left, right))
+            })
+            .collect()
     }
 
     /// Bars beside the line numbers for rows changed since the last commit;
@@ -625,4 +731,18 @@ fn shape_number(number: usize, color: Hsla, style: &TextStyle, window: &Window) 
     window
         .text_system()
         .shape_line(text, style.size, &[run], None)
+}
+
+/// Drawn over or beside the text, besides the cursors and selections.
+struct Annotations {
+    /// Diagnostic squiggles as origin, width and color.
+    underlines: Vec<(Point<Pixels>, Pixels, Hsla)>,
+    /// Version control markers in the gutter.
+    markers: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Find matches, drawn under the text; the current one is outlined.
+    matches: Vec<(Bounds<Pixels>, bool)>,
+    /// The bracket at the cursor and its partner.
+    brackets: Vec<Bounds<Pixels>>,
+    match_color: Hsla,
+    bracket_color: Hsla,
 }

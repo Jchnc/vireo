@@ -68,6 +68,17 @@ vireo_ui::gpui::actions!(
         CollapseSelections,
         ShowCompletions,
         GoToDefinition,
+        Find,
+        FindReplace,
+        FindNext,
+        FindPrevious,
+        CloseFind,
+        ToggleFindCase,
+        ToggleFindWord,
+        ToggleFindRegex,
+        ReplaceNext,
+        ReplaceAll,
+        JumpToBracket,
     ]
 );
 
@@ -75,6 +86,17 @@ vireo_ui::gpui::actions!(
 /// interface layer is initialized.
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys(bindings());
+    let find = Some(crate::find::FIND_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseFind, find),
+        KeyBinding::new(secondary!("f"), Find, find),
+        KeyBinding::new("f3", FindNext, find),
+        KeyBinding::new("shift-f3", FindPrevious, find),
+        KeyBinding::new("alt-c", ToggleFindCase, find),
+        KeyBinding::new("alt-w", ToggleFindWord, find),
+        KeyBinding::new("alt-r", ToggleFindRegex, find),
+        KeyBinding::new(secondary!("alt-enter"), ReplaceAll, find),
+    ]);
 }
 
 fn bindings() -> Vec<KeyBinding> {
@@ -124,6 +146,19 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary!("/"), ToggleComment, context),
         KeyBinding::new("ctrl-space", ShowCompletions, context),
         KeyBinding::new("f12", GoToDefinition, context),
+        KeyBinding::new(secondary!("f"), Find, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-f"
+            } else {
+                "ctrl-h"
+            },
+            FindReplace,
+            context,
+        ),
+        KeyBinding::new("f3", FindNext, context),
+        KeyBinding::new("shift-f3", FindPrevious, context),
+        KeyBinding::new(secondary!("shift-\\"), JumpToBracket, context),
         KeyBinding::new("escape", CollapseSelections, context),
     ];
     bindings.extend(word_bindings(context));

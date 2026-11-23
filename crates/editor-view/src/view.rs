@@ -18,12 +18,12 @@ use vireo_ui::gpui::{
 
 use crate::actions::{
     AddCursorAbove, AddCursorBelow, Backspace, CollapseSelections, Copy, Cut, Delete, DeleteLines,
-    DeleteWordLeft, DeleteWordRight, DuplicateLines, End, GoToDefinition, Home, KEY_CONTEXT,
-    MoveDown, MoveLeft, MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp,
-    MoveWordLeft, MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, Redo, SelectAll,
-    SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
-    SelectPageUp, SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft,
-    SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
+    DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReplace, GoToDefinition, Home,
+    JumpToBracket, KEY_CONTEXT, MoveDown, MoveLeft, MoveLinesDown, MoveLinesUp, MoveRight,
+    MoveToEnd, MoveToStart, MoveUp, MoveWordLeft, MoveWordRight, Newline, Outdent, PageDown,
+    PageUp, Paste, Redo, SelectAll, SelectDown, SelectEnd, SelectHome, SelectLeft,
+    SelectNextOccurrence, SelectPageDown, SelectPageUp, SelectRight, SelectToEnd, SelectToStart,
+    SelectUp, SelectWordLeft, SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
 };
 use crate::element::EditorElement;
 use crate::features::Features;
@@ -139,6 +139,7 @@ pub struct EditorView {
     pub(crate) dragging_bar: Option<Axis>,
     pub(crate) syntax: SyntaxState,
     pub(crate) features: Features,
+    pub(crate) find: Option<crate::find::FindBar>,
     /// Highlights of the rows painted this frame, as `(byte range, spans)`,
     /// so shaping them does not query the tree once per row.
     pub(crate) frame_highlights: Option<(Range<usize>, Vec<HighlightSpan>)>,
@@ -190,6 +191,7 @@ impl EditorView {
             dragging_bar: None,
             syntax: SyntaxState::default(),
             features: Features::default(),
+            find: None,
             frame_highlights: None,
             drag: None,
             blink: Task::ready(()),
@@ -292,6 +294,22 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Tidies the text before it is written, as the user's settings ask:
+    /// trailing whitespace removed, a final line break added.
+    pub fn prepare_for_save(
+        &mut self,
+        trim_trailing_whitespace: bool,
+        final_newline: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if trim_trailing_whitespace || final_newline {
+            self.apply(window, cx, |editor| {
+                editor.prepare_for_save(trim_trailing_whitespace, final_newline);
+            });
+        }
+    }
+
     /// Types `text` at every cursor, replacing selections, as one edit.
     pub fn insert_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
         self.apply(window, cx, |editor| editor.insert(text));
@@ -323,6 +341,9 @@ impl EditorView {
         let changed = self.editor.buffer().version() != version;
         let moved = *self.editor.selections() != before;
         if changed || moved {
+            if changed && self.find.is_some() {
+                self.refresh_find(false, cx);
+            }
             self.features_after_edit(changed);
             self.marked = None;
             self.reveal_pending |= reveal;
@@ -870,7 +891,8 @@ macro_rules! edit_actions {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popups = self.render_popups(window, cx);
-        let root = completion_keys(div().id("editor"), cx)
+        let find_bar = self.render_find(cx);
+        let root = find_keys(completion_keys(div().id("editor"), cx), cx)
             .size_full()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -930,30 +952,38 @@ impl Render for EditorView {
                 e.set_cursor(head, false);
             },
         });
-        root.on_action(cx.listener(|this, _: &ToggleComment, window, cx| {
-            // Plain text and block-comment-only languages have no line
-            // comment to toggle.
-            let prefix = this
-                .language()
-                .and_then(|language| language.line_comment())
-                .map(str::to_owned);
-            if let Some(prefix) = prefix {
-                this.apply(window, cx, |e| e.toggle_line_comment(&prefix));
-            }
-        }))
-        .on_action(cx.listener(|this, _: &PageUp, window, cx| this.page(false, false, window, cx)))
-        .on_action(cx.listener(|this, _: &PageDown, window, cx| this.page(true, false, window, cx)))
-        .on_action(
-            cx.listener(|this, _: &SelectPageUp, window, cx| this.page(false, true, window, cx)),
-        )
-        .on_action(
-            cx.listener(|this, _: &SelectPageDown, window, cx| this.page(true, true, window, cx)),
-        )
-        .on_action(cx.listener(Self::copy))
-        .on_action(cx.listener(Self::cut))
-        .on_action(cx.listener(Self::paste))
-        .child(EditorElement::new(cx.entity()))
-        .children(popups)
+        let root = root
+            .on_action(cx.listener(|this, _: &ToggleComment, window, cx| {
+                // Plain text and block-comment-only languages have no line
+                // comment to toggle.
+                let prefix = this
+                    .language()
+                    .and_then(|language| language.line_comment())
+                    .map(str::to_owned);
+                if let Some(prefix) = prefix {
+                    this.apply(window, cx, |e| e.toggle_line_comment(&prefix));
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &PageUp, window, cx| this.page(false, false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PageDown, window, cx| this.page(true, false, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SelectPageUp, window, cx| {
+                this.page(false, true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPageDown, window, cx| {
+                this.page(true, true, window, cx);
+            }))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::paste))
+            .child(EditorElement::new(cx.entity()))
+            .children(popups);
+        // The find bar sits beside the editor's key context, so editing
+        // shortcuts do not act on the text while typing a search.
+        div().relative().size_full().child(root).children(find_bar)
     }
 }
 
@@ -1033,4 +1063,17 @@ fn completion_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Statefu
             cx.stop_propagation();
         }
     }))
+}
+
+/// Opening find and stepping through matches from the editor itself.
+fn find_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
+    root.on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(false, window, cx)))
+        .on_action(
+            cx.listener(|this, _: &FindReplace, window, cx| this.open_find(true, window, cx)),
+        )
+        .on_action(cx.listener(EditorView::find_next))
+        .on_action(cx.listener(EditorView::find_previous))
+        .on_action(cx.listener(|this, _: &JumpToBracket, window, cx| {
+            this.apply(window, cx, Editor::jump_to_bracket);
+        }))
 }

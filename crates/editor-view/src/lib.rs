@@ -11,6 +11,7 @@
 pub mod actions;
 mod element;
 mod features;
+mod find;
 mod geometry;
 mod input;
 mod lines;

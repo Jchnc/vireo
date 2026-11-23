@@ -79,9 +79,13 @@ impl EntityInputHandler for EditorView {
     ) {
         let range = range_utf16.map(|range| self.bytes_from_utf16(&range));
         let typing = range.is_none() && self.marked.is_none();
-        self.replace_selection_or_marked(range, text, window, cx);
         if typing {
+            // Keyboard typing closes brackets and quotes; composition and
+            // replacements of an explicit range stay literal.
+            self.apply(window, cx, |editor| editor.type_text(text));
             self.typed(text, cx);
+        } else {
+            self.replace_selection_or_marked(range, text, window, cx);
         }
     }
 
