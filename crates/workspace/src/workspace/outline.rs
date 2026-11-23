@@ -165,11 +165,8 @@ impl Workspace {
         self.project.as_ref().map(|project| project.root.as_path())
     }
 
-    /// The symbols around the cursor of the active file, outermost first.
-    pub(crate) fn symbols_at_cursor(&self, cx: &App) -> Vec<Entry> {
-        let Some(editor) = self.active_editor() else {
-            return Vec::new();
-        };
+    /// The symbols around the cursor of `editor`, outermost first.
+    pub(crate) fn symbols_at_cursor(&self, editor: &Entity<EditorView>, cx: &App) -> Vec<Entry> {
         let Some(cached) = self.outlines.cached.get(&editor.entity_id()) else {
             return Vec::new();
         };

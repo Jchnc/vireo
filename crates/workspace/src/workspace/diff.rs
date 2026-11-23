@@ -7,7 +7,7 @@ use vireo_editor_view::EditorView;
 use vireo_git::FileCommit;
 use vireo_ui::gpui::{App, AppContext as _, Context, Entity, Focusable as _, Window};
 
-use super::Workspace;
+use super::{TabKey, Workspace};
 use crate::actions::OpenChanges;
 use crate::diff_view::{DiffBase, DiffEvent, DiffTarget, DiffView};
 
@@ -140,23 +140,37 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The comparison showing, when it belongs to the active tab.
+    /// The comparison showing, when it belongs to the focused group's
+    /// active tab.
     pub(super) fn active_diff(&self, cx: &App) -> Option<&Entity<DiffView>> {
-        let editor = self.active_editor()?;
+        self.diff_of(self.active_editor()?, cx)
+    }
+
+    /// The comparison of `editor`, when one is open.
+    pub(crate) fn diff_of(
+        &self,
+        editor: &Entity<EditorView>,
+        cx: &App,
+    ) -> Option<&Entity<DiffView>> {
         self.diff
             .as_ref()
             .map(|(view, _)| view)
             .filter(|view| view.read(cx).source() == editor)
     }
 
-    /// Whether the active tab shows its changes.
-    pub(crate) fn diff_open(&self, cx: &App) -> bool {
-        self.active_diff(cx).is_some()
-    }
-
-    /// Drops the comparison once its tab is no longer the active one.
+    /// Drops the comparison once its tab shows in no group.
     pub(super) fn sync_diff(&mut self, cx: &App) {
-        if self.diff.is_some() && self.active_diff(cx).is_none() {
+        let Some((view, _)) = &self.diff else {
+            return;
+        };
+        let key = TabKey::Editor(view.read(cx).source().entity_id());
+        let showing = self
+            .area
+            .groups
+            .groups()
+            .iter()
+            .any(|group| group.active_tab() == Some(&key));
+        if !showing {
             self.diff = None;
         }
     }

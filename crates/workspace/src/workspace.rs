@@ -2,9 +2,12 @@ mod bottom;
 mod branches;
 mod commands;
 mod diff;
+mod dnd;
+mod editor_area;
 mod extension_requests;
 mod folds;
 mod git;
+mod groups;
 mod history;
 mod inlays;
 mod lsp;
@@ -32,10 +35,9 @@ use vireo_editor_view::{EditorEvent, EditorView};
 use vireo_ui::gpui::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action, AnyElement, AppContext as _, Context, CursorStyle, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
-    ParentElement as _, PathPromptOptions, Pixels, PromptLevel, Render, SharedString, Styled as _,
-    Subscription, Window, div, px, relative,
+    Action, AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, PathPromptOptions,
+    Pixels, PromptLevel, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use vireo_ui::ActiveVireoTheme as _;
@@ -43,6 +45,8 @@ use vireo_ui::form::FieldSize;
 use vireo_ui::list::LinkRow;
 
 use self::git::Git;
+use self::groups::EditorArea;
+pub(crate) use self::groups::TabKey;
 use self::lsp::Lsp;
 pub(crate) use self::lsp::LspSummary;
 use self::outline::Outlines;
@@ -54,15 +58,14 @@ use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
     OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview,
 };
-use crate::breadcrumbs;
 use crate::file_finder::{FileFinder, FileFinderEvent};
 use crate::keybindings::shortcut;
 use crate::markdown_preview::MarkdownPreview;
 use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
+use crate::status_bar;
 use crate::terminal_panel::TerminalPanel;
 use crate::view_state::PREVIEW_SHARE;
-use crate::{status_bar, tab_bar};
 
 const UNTITLED: &str = "Untitled";
 // Where the quick-open panel hangs from: just below the title bar.
@@ -80,10 +83,10 @@ struct Item {
 /// Root view of a Vireo window: an optional folder in the sidebar and open
 /// files as tabs, between the title and status bars.
 pub struct Workspace {
+    /// Every open editor, whichever group shows it.
     items: Vec<Item>,
-    active: usize,
-    /// Scroll of the tab strip, and the tab last scrolled into view.
-    pub(crate) tab_strip: tab_bar::TabStrip,
+    /// The groups of tabs the editors are shown in.
+    area: EditorArea,
     project: Option<Project>,
     lsp: Lsp,
     /// Symbols of the open files, for the breadcrumbs.
@@ -181,9 +184,8 @@ impl Workspace {
         let scm = (scm_panel, scm_events);
         let mut this = Self {
             items: Vec::new(),
-            active: 0,
+            area: EditorArea::default(),
             project: None,
-            tab_strip: tab_bar::TabStrip::default(),
             lsp: Lsp::default(),
             outlines: Outlines::default(),
             git: Git::default(),
@@ -232,16 +234,10 @@ impl Workspace {
 
     // --- Items -----------------------------------------------------------
 
-    /// The editor showing, none while the settings tab does.
+    /// The editor showing in the focused group, none while the settings
+    /// tab does.
     fn active_editor(&self) -> Option<&Entity<EditorView>> {
-        if self.settings_active() {
-            return None;
-        }
-        self.items.get(self.active).map(|item| &item.editor)
-    }
-
-    fn index_of(&self, editor: &Entity<EditorView>) -> Option<usize> {
-        self.items.iter().position(|item| &item.editor == editor)
+        self.group_editor(self.focused_group())
     }
 
     fn add_item(
@@ -252,7 +248,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_settings();
         let view = cx.new(|cx| {
             let mut view = EditorView::new(editor, window, cx);
             view.set_path(path, cx);
@@ -313,28 +308,27 @@ impl Workspace {
         Self::apply_editor_settings(&view, window, cx);
         self.restore_file_state(&view, cx);
         Self::emit_extension_event(&view, false, cx);
+        let key = TabKey::Editor(view.entity_id());
         let item = Item {
             editor: view,
             _events: events,
         };
 
         // A fresh untitled tab nobody typed in is replaced rather than kept.
-        if replace_pristine
-            && self
-                .active_editor()
-                .is_some_and(|editor| is_pristine(editor, cx))
-        {
-            let replaced = self.items[self.active].editor.clone();
-            self.lsp_close(&replaced);
-            self.items[self.active] = item;
-        } else {
-            let index = if self.items.is_empty() {
-                0
-            } else {
-                self.active + 1
-            };
-            self.items.insert(index, item);
-            self.active = index;
+        let pristine = self
+            .active_editor()
+            .filter(|editor| replace_pristine && is_pristine(editor, cx))
+            .cloned();
+        self.items.push(item);
+        match pristine {
+            Some(replaced) => {
+                self.lsp_close(&replaced);
+                self.items.retain(|item| item.editor != replaced);
+                self.area
+                    .groups
+                    .replace(&TabKey::Editor(replaced.entity_id()), key);
+            }
+            None => self.add_tab(key),
         }
         self.sync_preview(window, cx);
         self.reopen_preview(window, cx);
@@ -369,12 +363,8 @@ impl Workspace {
     }
 
     fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self
-            .items
-            .iter()
-            .position(|item| item.editor.read(cx).path() == Some(path.as_path()))
-        {
-            self.activate(index, window, cx);
+        if let Some(editor) = self.open_editor(&path, cx) {
+            self.activate_editor(&editor, window, cx);
             return;
         }
         if let Some(fs) = self.remote_fs(&path) {
@@ -405,12 +395,8 @@ impl Workspace {
             let bytes = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // Opened twice while the first read was in flight.
-                if let Some(index) = this
-                    .items
-                    .iter()
-                    .position(|item| item.editor.read(cx).path() == Some(path.as_path()))
-                {
-                    this.activate(index, window, cx);
+                if let Some(editor) = this.open_editor(&path, cx) {
+                    this.activate_editor(&editor, window, cx);
                     return;
                 }
                 let editor = match bytes {
@@ -432,16 +418,11 @@ impl Workspace {
         .detach();
     }
 
-    pub(crate) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.items.len() {
-            return;
-        }
-        self.leave_settings();
-        self.active = index;
-        self.sync_preview(window, cx);
-        self.focus_active(window, cx);
-        self.sync_window_title(window, cx);
-        cx.notify();
+    /// The editor of the file at `path`, when it is open.
+    fn open_editor(&self, path: &Path, cx: &Context<Self>) -> Option<Entity<EditorView>> {
+        self.tabs()
+            .find(|editor| editor.read(cx).path() == Some(path))
+            .cloned()
     }
 
     fn remove_item(
@@ -450,7 +431,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.index_of(editor) else {
+        let Some(index) = self.items.iter().position(|item| item.editor == *editor) else {
             return;
         };
         // Taken before the preview goes, which the state says was open.
@@ -461,6 +442,7 @@ impl Workspace {
         self.forget_git(editor);
         self.auto_saves.remove(&editor.entity_id());
         self.items.remove(index);
+        self.remove_tab(TabKey::Editor(editor.entity_id()));
         if self
             .preview
             .as_ref()
@@ -471,9 +453,7 @@ impl Workspace {
         self.sync_diff(cx);
         self.sync_settings_guard(cx);
         self.save_session(cx);
-        if index < self.active || self.active >= self.items.len() {
-            self.active = self.active.saturating_sub(1);
-        }
+        self.sync_preview(window, cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
         cx.notify();
@@ -514,8 +494,14 @@ impl Workspace {
         }
     }
 
+    /// Every open editor, group by group in the order of their tabs.
     pub(crate) fn tabs(&self) -> impl Iterator<Item = &Entity<EditorView>> {
-        self.items.iter().map(|item| &item.editor)
+        self.area
+            .groups
+            .groups()
+            .into_iter()
+            .flat_map(|group| group.tabs.iter())
+            .filter_map(|key| self.editor_for(*key))
     }
 
     /// Whether the Markdown preview is showing.
@@ -538,10 +524,6 @@ impl Workspace {
     /// Whether `path` lives on a remote host rather than this machine.
     pub(crate) fn is_remote_file(path: &Path) -> bool {
         vireo_remote::is_remote_path(path)
-    }
-
-    pub(crate) fn active_index(&self) -> usize {
-        self.active
     }
 
     /// Brings the window title, the edited marker and the file tree
@@ -684,14 +666,16 @@ impl Workspace {
             return;
         }
         if event.dragging() {
-            let left = if self.sidebar.visible {
-                self.sidebar.width
-            } else {
-                px(0.0)
-            };
-            let right = window.viewport_size().width;
-            let area = (right - left).as_f32().max(1.0);
-            self.preview_share = ((right - event.position.x).as_f32() / area)
+            // The preview takes a share of the group it sits in.
+            let body = self
+                .area
+                .measured
+                .get(&groups::Spot::Group(self.focused_group()));
+            let (right, area) = body.map_or_else(
+                || (window.viewport_size().width, window.viewport_size().width),
+                |body| (body.right(), body.size.width),
+            );
+            self.preview_share = ((right - event.position.x).as_f32() / area.as_f32().max(1.0))
                 .clamp(*PREVIEW_SHARE.start(), *PREVIEW_SHARE.end());
             if let Some(preview) = &self.preview {
                 preview.update(cx, MarkdownPreview::resync);
@@ -806,28 +790,20 @@ impl Workspace {
         self.step_tab(false, window, cx);
     }
 
-    /// Moves to the next or previous tab, wrapping around; the settings tab
-    /// comes last.
+    /// Moves to the next or previous tab of the focused group, wrapping
+    /// around.
     fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let len = self.items.len() + usize::from(self.settings.is_some());
+        let group = self.area.groups.focused_group();
+        let len = group.tabs.len();
         if len == 0 {
             return;
         }
-        let current = if self.settings_active() {
-            self.items.len()
-        } else {
-            self.active
-        };
         let next = if forward {
-            (current + 1) % len
+            (group.active + 1) % len
         } else {
-            (current + len - 1) % len
+            (group.active + len - 1) % len
         };
-        if next == self.items.len() {
-            self.show_settings(window, cx);
-        } else {
-            self.activate(next, window, cx);
-        }
+        self.activate_tab(group.id, next, window, cx);
     }
 
     // --- Saving and confirmation -----------------------------------------
@@ -947,9 +923,7 @@ impl Workspace {
             then(self, window, cx);
             return;
         }
-        if let Some(index) = self.index_of(editor) {
-            self.activate(index, window, cx);
-        }
+        self.activate_editor(editor, window, cx);
         let message = format!(
             "Do you want to save the changes you made to {}?",
             file_name(editor.read(cx).path())
@@ -989,9 +963,7 @@ impl Workspace {
             return;
         }
         let editor = editors.remove(0);
-        if let Some(index) = self.index_of(&editor) {
-            self.activate(index, window, cx);
-        }
+        self.activate_editor(&editor, window, cx);
         self.save_then(
             &editor,
             window,
@@ -1187,21 +1159,17 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// The editor area (tabs, editor, preview) and the status bar for the
-    /// active tab, or the empty state without one.
+    /// The editor area and the status bar for the focused group's tab, or
+    /// the empty state without one.
     fn render_main(&mut self, width: Pixels, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
-        if let Some(settings) = self.active_settings().cloned() {
-            let tabs = tab_bar::render(self, cx);
-            let main = v_flex()
-                .size_full()
-                .child(tabs)
-                .child(div().flex_1().min_h_0().child(settings))
-                .into_any_element();
-            return (main, self.empty_status(cx));
-        }
-        match self.active_editor().cloned() {
+        let editor_area = width.as_f32()
+            - if self.sidebar.visible {
+                self.sidebar.width.as_f32()
+            } else {
+                0.0
+            };
+        let status = match self.active_editor().cloned() {
             Some(editor) => {
-                let tabs = tab_bar::render(self, cx);
                 let view = editor.read(cx);
                 let language = view.language().map(|language| language.name());
                 let mut summary = self.lsp_summary();
@@ -1210,87 +1178,11 @@ impl Workspace {
                 if let Some(activity) = self.remote_activity() {
                     summary.activity = Some(activity.to_string());
                 }
-                let status =
-                    status_bar::render(view.editor(), language, &summary, cx).into_any_element();
-                let border = cx.theme().border;
-                let diff = self.active_diff(cx).cloned();
-                // The breadcrumbs sit above the editor, beside the preview.
-                let editor_width = (width.as_f32()
-                    - if self.sidebar.visible {
-                        self.sidebar.width.as_f32()
-                    } else {
-                        0.0
-                    })
-                    * if self.preview.is_some() {
-                        1.0 - self.preview_share
-                    } else {
-                        1.0
-                    };
-                let crumbs = diff
-                    .is_none()
-                    .then(|| breadcrumbs::render(self, editor_width, cx))
-                    .flatten();
-                let ring = cx.theme().ring;
-                let resizing = self.preview_resizing;
-                let share = self.preview_share;
-                let preview = self.preview.clone().map(|preview| {
-                    div()
-                        .relative()
-                        .flex_none()
-                        .w(relative(share))
-                        .min_w_0()
-                        .h_full()
-                        .border_l_1()
-                        .border_color(border)
-                        .child(preview)
-                        // A grab area wider than the border, centered on it.
-                        .child(
-                            div()
-                                .id("preview-resize")
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left(px(-3.0))
-                                .w(px(6.0))
-                                .cursor(CursorStyle::ResizeLeftRight)
-                                .when(resizing, |el| {
-                                    el.child(div().mx_auto().w(px(2.0)).h_full().bg(ring))
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.preview_resizing = true;
-                                        cx.stop_propagation();
-                                    }),
-                                ),
-                        )
-                });
-                let main = v_flex()
-                    .size_full()
-                    .child(tabs)
-                    .child(h_flex().flex_1().min_h_0().items_stretch().map(|el| {
-                        match diff {
-                            Some(diff) => el.child(div().flex_1().min_w_0().h_full().child(diff)),
-                            None => el
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h_full()
-                                        .children(crumbs)
-                                        .child(div().flex_1().min_h_0().child(editor)),
-                                )
-                                .children(preview),
-                        }
-                    }))
-                    .into_any_element();
-                (main, status)
+                status_bar::render(view.editor(), language, &summary, cx).into_any_element()
             }
-            None => (
-                self.render_empty(cx).into_any_element(),
-                self.empty_status(cx),
-            ),
-        }
+            None => self.empty_status(cx),
+        };
+        (self.render_area(editor_area, cx), status)
     }
 
     /// The status bar shown with no file in view.
@@ -1315,7 +1207,7 @@ impl Render for Workspace {
 
         let (main, status) = self.render_main(window.viewport_size().width, cx);
 
-        let root = Self::git_actions(v_flex(), cx);
+        let root = Self::group_actions(Self::git_actions(v_flex(), cx), cx);
         let theme = cx.theme();
         root.key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -1363,6 +1255,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_keybindings))
             .on_mouse_move(cx.listener(Self::resize_sidebar))
             .on_mouse_move(cx.listener(Self::resize_preview))
+            .on_mouse_move(cx.listener(Self::resize_groups))
             .relative()
             .size_full()
             .bg(theme.background)

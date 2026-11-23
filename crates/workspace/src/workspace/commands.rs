@@ -22,6 +22,10 @@ use crate::actions::{
     ShowSearch, ShowSourceControl, ToggleBreadcrumbs, ToggleInlayHints, TogglePreview,
     ToggleSidebar, ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
+use crate::group_actions::{
+    CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup, FocusPreviousGroup,
+    JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup, SplitDown, SplitRight,
+};
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -107,6 +111,20 @@ fn commands() -> Vec<Command> {
         command!("Tabs: Close All Tabs", CloseAllTabs),
         command!("Tabs: Next Tab", NextTab),
         command!("Tabs: Previous Tab", PreviousTab),
+        command!("View: Split Editor Right", SplitRight),
+        command!("View: Split Editor Down", SplitDown),
+        command!("View: Focus Next Editor Group", FocusNextGroup),
+        command!("View: Focus Previous Editor Group", FocusPreviousGroup),
+        command!("View: Focus First Editor Group", FocusGroup1),
+        command!("View: Focus Second Editor Group", FocusGroup2),
+        command!("View: Focus Third Editor Group", FocusGroup3),
+        command!("View: Move Editor into Next Group", MoveEditorToNextGroup),
+        command!(
+            "View: Move Editor into Previous Group",
+            MoveEditorToPreviousGroup
+        ),
+        command!("View: Close Editor Group", CloseGroup),
+        command!("View: Join All Editor Groups", JoinAllGroups),
         command!("Editor: Change Language Mode…", SelectLanguage),
         command!("Editor: Change Indentation…", SelectIndentation),
         command!("Editor: Change Line Endings…", SelectLineEnding),
@@ -498,7 +516,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let others = self.tabs().filter(|tab| *tab != keep).cloned().collect();
+        let group = self.group_of(keep).unwrap_or_else(|| self.focused_group());
+        let others = self
+            .group_editors(group)
+            .into_iter()
+            .filter(|tab| tab != keep)
+            .collect();
         self.close_many(others, window, cx);
     }
 
@@ -508,20 +531,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let group = self.group_of(from).unwrap_or_else(|| self.focused_group());
         let right = self
-            .tabs()
-            .skip_while(|tab| *tab != from)
+            .group_editors(group)
+            .into_iter()
+            .skip_while(|tab| tab != from)
             .skip(1)
-            .cloned()
             .collect();
         self.close_many(right, window, cx);
     }
 
     pub(crate) fn close_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let saved = self
-            .tabs()
+            .group_editors(self.focused_group())
+            .into_iter()
             .filter(|tab| !tab.read(cx).editor().is_dirty())
-            .cloned()
             .collect();
         self.close_many(saved, window, cx);
     }

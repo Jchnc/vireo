@@ -1,0 +1,454 @@
+//! The editor groups of the window: which tabs each holds and which has the
+//! focus, and the commands that split, move, focus and close them.
+//!
+//! A document lives in one group at a time, as an editor owns its text:
+//! splitting moves the active tab over to the new group rather than
+//! showing the same text twice, and opening a file that is open elsewhere
+//! brings that tab forward where it is.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use vireo_editor_view::EditorView;
+use vireo_ui::gpui::{
+    Bounds, Context, Div, Entity, EntityId, InteractiveElement as _, Pixels, Window,
+};
+
+use super::Workspace;
+use crate::group::{Group, GroupId, Groups, Side, Zone};
+use crate::group_actions::{
+    CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup, FocusPreviousGroup,
+    JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup, SplitDown, SplitRight,
+};
+use crate::tab_bar::TabStrip;
+
+/// A tab of a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TabKey {
+    Editor(EntityId),
+    Settings,
+}
+
+/// A place in the editor area whose size is measured as it is drawn.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Spot {
+    /// The branch at the end of a path of child indexes.
+    Split(Vec<usize>),
+    /// The body of a group, below its tabs.
+    Group(GroupId),
+}
+
+/// The sizes found while drawing, which dragging needs to turn pointer
+/// positions into shares.
+#[derive(Clone, Default)]
+pub(super) struct Measured(Rc<RefCell<HashMap<Spot, Bounds<Pixels>>>>);
+
+impl Measured {
+    pub(super) fn set(&self, spot: Spot, bounds: Bounds<Pixels>) {
+        self.0.borrow_mut().insert(spot, bounds);
+    }
+
+    pub(super) fn get(&self, spot: &Spot) -> Option<Bounds<Pixels>> {
+        self.0.borrow().get(spot).copied()
+    }
+}
+
+/// A divider being dragged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Divider {
+    /// The branch it belongs to.
+    pub(super) split: Vec<usize>,
+    /// Its place among the dividers of the branch.
+    pub(super) index: usize,
+    pub(super) horizontal: bool,
+}
+
+/// Where a drag would drop, while it is over a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DropTarget {
+    pub(super) group: GroupId,
+    pub(super) zone: Zone,
+}
+
+/// Everything the editor area keeps besides the tabs' editors.
+#[derive(Default)]
+pub(super) struct EditorArea {
+    pub(super) groups: Groups<TabKey>,
+    /// The scroll of each group's tab strip.
+    pub(super) strips: HashMap<GroupId, TabStrip>,
+    pub(super) divider: Option<Divider>,
+    pub(super) drop: Option<DropTarget>,
+    pub(super) measured: Measured,
+}
+
+impl EditorArea {
+    /// Keeps a tab strip for each group, and no others.
+    pub(super) fn sync_strips(&mut self) {
+        let ids = self.groups.ids();
+        self.strips.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.strips.entry(id).or_default();
+        }
+    }
+}
+
+impl Workspace {
+    pub(crate) fn focused_group(&self) -> GroupId {
+        self.area.groups.focused()
+    }
+
+    pub(crate) fn group(&self, id: GroupId) -> Option<&Group<TabKey>> {
+        self.area.groups.get(id)
+    }
+
+    /// The scroll of a group's tab strip.
+    pub(crate) fn tab_strip(&self, id: GroupId) -> Option<&TabStrip> {
+        self.area.strips.get(&id)
+    }
+
+    /// How many groups there are.
+    pub(crate) fn group_count(&self) -> usize {
+        self.area.groups.len()
+    }
+
+    /// The editor of a tab; `None` for the settings tab.
+    pub(crate) fn editor_for(&self, key: TabKey) -> Option<&Entity<EditorView>> {
+        let TabKey::Editor(id) = key else {
+            return None;
+        };
+        self.items
+            .iter()
+            .map(|item| &item.editor)
+            .find(|editor| editor.entity_id() == id)
+    }
+
+    /// The editor showing in `group`.
+    pub(crate) fn group_editor(&self, id: GroupId) -> Option<&Entity<EditorView>> {
+        self.editor_for(*self.group(id)?.active_tab()?)
+    }
+
+    /// The editors in the tabs of `group`, in order.
+    pub(crate) fn group_editors(&self, id: GroupId) -> Vec<Entity<EditorView>> {
+        self.group(id)
+            .into_iter()
+            .flat_map(|group| &group.tabs)
+            .filter_map(|key| self.editor_for(*key).cloned())
+            .collect()
+    }
+
+    /// The group whose tabs hold `editor`.
+    pub(crate) fn group_of(&self, editor: &Entity<EditorView>) -> Option<GroupId> {
+        let (group, _) = self
+            .area
+            .groups
+            .locate(&TabKey::Editor(editor.entity_id()))?;
+        Some(group)
+    }
+
+    // --- Tabs ------------------------------------------------------------
+
+    /// Shows tab `index` of `group` and gives the group the focus.
+    pub(crate) fn activate_tab(
+        &mut self,
+        group: GroupId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.area.groups.get_mut(group) else {
+            return;
+        };
+        let Some(&key) = target.tabs.get(index) else {
+            return;
+        };
+        target.active = index;
+        if key == TabKey::Settings {
+            self.show_settings(window, cx);
+        } else {
+            self.focus_group(group, window, cx);
+        }
+    }
+
+    /// Brings the tab of `editor` forward, wherever it is.
+    pub(crate) fn activate_editor(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = TabKey::Editor(editor.entity_id());
+        if let Some((group, index)) = self.area.groups.locate(&key) {
+            self.activate_tab(group, index, window, cx);
+        }
+    }
+
+    /// Gives `id` the focus, and the window to its active tab.
+    pub(crate) fn focus_group(&mut self, id: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.area.groups.focus(id) {
+            self.groups_changed(window, cx);
+        }
+    }
+
+    /// Brings everything that follows the focused group and its tab in
+    /// line: the preview, the title, the focus and the session.
+    pub(super) fn groups_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_preview(window, cx);
+        self.focus_active(window, cx);
+        self.sync_window_title(window, cx);
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// Gives a group the focus because the pointer went down in it: its
+    /// editor takes the keyboard, and nothing else moves.
+    pub(super) fn pointer_focus(
+        &mut self,
+        id: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.area.groups.focused() != id {
+            self.focus_group(id, window, cx);
+        }
+    }
+
+    /// Puts the tab of a new editor in the focused group, after the active
+    /// one.
+    pub(super) fn add_tab(&mut self, key: TabKey) {
+        let group = self.area.groups.focused_group();
+        let at = if group.tabs.is_empty() {
+            0
+        } else {
+            group.active + 1
+        };
+        let id = group.id;
+        self.area.groups.insert(id, at, key);
+    }
+
+    /// Takes a tab out of its group, which goes too when that was its last
+    /// tab and other groups remain.
+    pub(super) fn remove_tab(&mut self, key: TabKey) {
+        if let Some((group, _)) = self.area.groups.take(&key) {
+            self.close_group_if_empty(group);
+        }
+    }
+
+    /// Closes `group` when it has no tabs and is not the only one.
+    pub(super) fn close_group_if_empty(&mut self, id: GroupId) {
+        if self.group(id).is_some_and(|group| group.tabs.is_empty()) && self.area.groups.len() > 1 {
+            self.area.groups.remove(id);
+            self.area.strips.remove(&id);
+        }
+    }
+
+    /// Moves a tab to `to` at `index`, closing the group it leaves when it
+    /// is left empty, and gives `to` the focus.
+    pub(crate) fn move_tab(
+        &mut self,
+        key: TabKey,
+        to: GroupId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.area.groups.locate(&key).is_none() || self.group(to).is_none() {
+            return;
+        }
+        self.remove_tab_keeping(key, to);
+        self.area.groups.insert(to, index, key);
+        self.area.groups.focus(to);
+        self.groups_changed(window, cx);
+    }
+
+    /// Takes a tab out as [`Self::remove_tab`] does, unless it is the one
+    /// group about to receive something.
+    fn remove_tab_keeping(&mut self, key: TabKey, keep: GroupId) {
+        if let Some((group, _)) = self.area.groups.take(&key)
+            && group != keep
+        {
+            self.close_group_if_empty(group);
+        }
+    }
+
+    // --- Commands --------------------------------------------------------
+
+    /// Opens a group on `side` of the focused one and moves the active tab
+    /// into it, unless that is the only tab there: then the new group is
+    /// left empty for a file to be opened in.
+    pub(crate) fn split_editor(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.focused_group();
+        let Some(to) = self.area.groups.split(from, side) else {
+            return;
+        };
+        let group = self.area.groups.focused_group();
+        if group.tabs.len() > 1
+            && let Some(&key) = group.active_tab()
+        {
+            self.area.groups.take(&key);
+            self.area.groups.insert(to, 0, key);
+        }
+        self.area.groups.focus(to);
+        self.groups_changed(window, cx);
+    }
+
+    /// Registers the group commands on the workspace's root element.
+    pub(super) fn group_actions(root: Div, cx: &mut Context<Self>) -> Div {
+        root.on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::split_down))
+            .on_action(cx.listener(Self::focus_next_group))
+            .on_action(cx.listener(Self::focus_previous_group))
+            .on_action(cx.listener(Self::focus_group_1))
+            .on_action(cx.listener(Self::focus_group_2))
+            .on_action(cx.listener(Self::focus_group_3))
+            .on_action(cx.listener(Self::move_editor_to_next_group))
+            .on_action(cx.listener(Self::move_editor_to_previous_group))
+            .on_action(cx.listener(Self::close_group))
+            .on_action(cx.listener(Self::join_all_groups))
+    }
+
+    pub(super) fn split_right(
+        &mut self,
+        _: &SplitRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_editor(Side::Right, window, cx);
+    }
+
+    pub(super) fn split_down(
+        &mut self,
+        _: &SplitDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_editor(Side::Bottom, window, cx);
+    }
+
+    /// Focuses the group after or before the focused one, wrapping around.
+    fn step_group(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.area.groups.step(self.focused_group(), forward);
+        self.focus_group(next, window, cx);
+    }
+
+    pub(super) fn focus_next_group(
+        &mut self,
+        _: &FocusNextGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_group(true, window, cx);
+    }
+
+    pub(super) fn focus_previous_group(
+        &mut self,
+        _: &FocusPreviousGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_group(false, window, cx);
+    }
+
+    /// Focuses the `n`th group, counting from zero; nothing when there are
+    /// not that many.
+    fn focus_nth_group(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.area.groups.nth(n) {
+            self.focus_group(id, window, cx);
+        }
+    }
+
+    pub(super) fn focus_group_1(
+        &mut self,
+        _: &FocusGroup1,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_nth_group(0, window, cx);
+    }
+
+    pub(super) fn focus_group_2(
+        &mut self,
+        _: &FocusGroup2,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_nth_group(1, window, cx);
+    }
+
+    pub(super) fn focus_group_3(
+        &mut self,
+        _: &FocusGroup3,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_nth_group(2, window, cx);
+    }
+
+    /// Moves the active tab into the next or previous group, wrapping
+    /// around.
+    fn move_active_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.group_count() < 2 {
+            return;
+        }
+        let from = self.focused_group();
+        let Some(&key) = self.area.groups.focused_group().active_tab() else {
+            return;
+        };
+        let to = self.area.groups.step(from, forward);
+        self.move_tab(key, to, usize::MAX, window, cx);
+    }
+
+    pub(super) fn move_editor_to_next_group(
+        &mut self,
+        _: &MoveEditorToNextGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_active_tab(true, window, cx);
+    }
+
+    pub(super) fn move_editor_to_previous_group(
+        &mut self,
+        _: &MoveEditorToPreviousGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_active_tab(false, window, cx);
+    }
+
+    /// Closes the focused group's tabs, asking about unsaved ones, and the
+    /// group with them.
+    pub(super) fn close_group(
+        &mut self,
+        _: &CloseGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.focused_group();
+        if self
+            .group(id)
+            .is_some_and(|group| group.tabs.contains(&TabKey::Settings))
+        {
+            self.close_settings(window, cx);
+        }
+        self.close_group_if_empty(id);
+        let editors = self.group_editors(id);
+        if editors.is_empty() {
+            self.groups_changed(window, cx);
+        } else {
+            self.close_many(editors, window, cx);
+        }
+    }
+
+    pub(super) fn join_all_groups(
+        &mut self,
+        _: &JoinAllGroups,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.area.groups.join_all();
+        let groups = &self.area.groups;
+        self.area.strips.retain(|id, _| groups.get(*id).is_some());
+        self.groups_changed(window, cx);
+    }
+}

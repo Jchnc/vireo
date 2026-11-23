@@ -5,7 +5,7 @@ use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 
-use super::{Workspace, is_dirty};
+use super::{TabKey, Workspace, is_dirty};
 use crate::actions::OpenSettings;
 use crate::settings::{Settings, settings_path};
 use crate::settings_view::{SettingsEvent, SettingsView};
@@ -13,8 +13,6 @@ use crate::settings_view::{SettingsEvent, SettingsView};
 /// The open settings tab.
 pub(super) struct SettingsTab {
     view: Entity<SettingsView>,
-    /// Whether it is the tab showing.
-    showing: bool,
     _events: Subscription,
 }
 
@@ -28,15 +26,19 @@ impl Workspace {
         self.show_settings(window, cx);
     }
 
-    /// Shows the settings tab, opening it first when it is not open.
+    /// Shows the settings tab in its group, opening it first when it is not
+    /// open.
     pub(crate) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_settings(window, cx);
-        if let Some(tab) = &mut self.settings {
-            tab.showing = true;
-        }
         let Some(view) = self.settings.as_ref().map(|tab| tab.view.clone()) else {
             return;
         };
+        if let Some((group, index)) = self.area.groups.locate(&TabKey::Settings) {
+            if let Some(group) = self.area.groups.get_mut(group) {
+                group.active = index;
+            }
+            self.area.groups.focus(group);
+        }
         self.sync_settings_guard(cx);
         self.sync_diff(cx);
         self.focus_active(window, cx);
@@ -49,7 +51,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens the settings tab behind the others when it is not open yet.
+    /// Opens the settings tab behind the others of the focused group when it
+    /// is not open yet.
     pub(super) fn ensure_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             return;
@@ -65,23 +68,25 @@ impl Workspace {
         );
         self.settings = Some(SettingsTab {
             view,
-            showing: false,
             _events: events,
         });
+        self.area
+            .groups
+            .append(self.area.groups.focused(), TabKey::Settings);
         self.sync_settings_guard(cx);
         cx.notify();
     }
 
-    /// Closes the settings tab; the file tab before it shows again.
+    /// Closes the settings tab; the tab next to it shows again.
     pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(SettingsTab {
             view,
-            showing,
             _events: events,
         }) = self.settings.take()
         else {
             return;
         };
+        self.remove_tab(TabKey::Settings);
         // Changes still waiting for their pause are applied now, as the
         // view's own events can no longer reach the workspace.
         drop(events);
@@ -89,11 +94,7 @@ impl Workspace {
         if let Some(text) = written {
             self.settings_written(&text, window, cx);
         }
-        if showing {
-            self.focus_active(window, cx);
-        }
-        self.sync_window_title(window, cx);
-        cx.notify();
+        self.groups_changed(window, cx);
     }
 
     /// Whether the settings tab is open.
@@ -101,24 +102,19 @@ impl Workspace {
         self.settings.is_some()
     }
 
-    /// Whether the settings tab is the one showing.
+    /// Whether the settings tab is the one showing in the focused group.
     pub(crate) fn settings_active(&self) -> bool {
-        self.settings.as_ref().is_some_and(|tab| tab.showing)
+        self.area.groups.focused_group().active_tab() == Some(&TabKey::Settings)
     }
 
-    /// Hands the window to the files' tabs.
-    pub(super) fn leave_settings(&mut self) {
-        if let Some(tab) = &mut self.settings {
-            tab.showing = false;
-        }
+    /// The settings view, while the tab is open.
+    pub(super) fn settings_view(&self) -> Option<&Entity<SettingsView>> {
+        self.settings.as_ref().map(|tab| &tab.view)
     }
 
-    /// The settings tab, while it is the one showing.
+    /// The settings tab, while it is the one showing in the focused group.
     pub(super) fn active_settings(&self) -> Option<&Entity<SettingsView>> {
-        self.settings
-            .as_ref()
-            .filter(|tab| tab.showing)
-            .map(|tab| &tab.view)
+        self.settings_active().then(|| self.settings_view())?
     }
 
     /// Writes the changes the settings tab still holds back.

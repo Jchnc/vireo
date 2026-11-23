@@ -32,6 +32,8 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 
+use crate::drag::{DragChip, DraggedFile};
+
 use self::names::{
     NameProblem, Rules, check_name, differs_only_by_case, rebase, relative_path, rename_selection,
     target_dir,
@@ -1034,8 +1036,14 @@ impl ProjectPanel {
         let badge = git
             .filter(|_| !row.is_dir)
             .map(|state| git_badge(state, git_color.unwrap_or(theme.muted_foreground)));
+        let dragged = (!row.is_dir).then(|| DraggedFile { path: path.clone() });
         base.label(row.name)
             .when_some(badge, ListRow::trailing)
+            .when_some(dragged, |el, file| {
+                el.on_drag(file, |file, _, _, cx| {
+                    cx.new(|_| DragChip::new(file.name()))
+                })
+            })
             .on_click(cx.listener(move |this, event, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.click_row(index, event, cx);

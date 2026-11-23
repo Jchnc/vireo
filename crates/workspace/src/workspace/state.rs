@@ -90,7 +90,7 @@ impl Workspace {
     /// Takes the state of every open file, the active one last so it counts
     /// as the most recently used, and the layout of the window.
     fn remember_all(&mut self, cx: &mut Context<Self>) {
-        let active = self.items.get(self.active).map(|item| &item.editor);
+        let active = self.active_editor();
         let editors: Vec<_> = self
             .tabs()
             .filter(|editor| Some(*editor) != active)

@@ -326,13 +326,19 @@ impl Workspace {
         if self.restoring {
             return;
         }
+        let files: Vec<PathBuf> = self
+            .tabs()
+            .filter_map(|editor| editor.read(cx).path().map(Path::to_path_buf))
+            .collect();
+        let active = self
+            .active_editor()
+            .and_then(|editor| editor.read(cx).path())
+            .and_then(|path| files.iter().position(|file| file == path))
+            .unwrap_or(0);
         Session {
             folder: self.project.as_ref().map(|project| project.root.clone()),
-            files: self
-                .tabs()
-                .filter_map(|editor| editor.read(cx).path().map(Path::to_path_buf))
-                .collect(),
-            active: self.active_index(),
+            files,
+            active,
         }
         .save();
     }
@@ -359,7 +365,11 @@ impl Workspace {
         }
         self.restoring = false;
         if !session.files.is_empty() {
-            self.activate(session.active.min(session.files.len() - 1), window, cx);
+            let active = session.active.min(session.files.len() - 1);
+            let editor = self.tabs().nth(active).cloned();
+            if let Some(editor) = editor {
+                self.activate_editor(&editor, window, cx);
+            }
             self.reopen_preview(window, cx);
         }
     }
