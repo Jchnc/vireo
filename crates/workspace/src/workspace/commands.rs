@@ -1,0 +1,469 @@
+//! Commands reached from the palette, the status bar and tab menus:
+//! go to line, language and indentation pickers, closing tabs in bulk and
+//! the list of recent folders.
+
+use std::path::{Path, PathBuf};
+
+use vireo_editor_core::{LineEnding, Point};
+use vireo_editor_view::actions as editor;
+use vireo_editor_view::{EditorView, languages};
+use vireo_ui::gpui::{Action, Context, Entity, Window};
+
+use super::Workspace;
+use crate::actions::{
+    CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
+    GoToFile, GoToLine, NewFile, NextTab, Open, OpenFolder, PreviousTab, Save, SaveAs,
+    SelectIndentation, SelectLanguage, SelectLineEnding, ShowExplorer, ShowSearch, TogglePreview,
+    ToggleSidebar, shortcut_label,
+};
+use crate::quick_input::{QuickInputOptions, QuickItem};
+
+/// Folders kept in the recent list.
+const RECENT_LIMIT: usize = 10;
+const RECENT_FILE: &str = "recent-folders.json";
+
+struct Command {
+    label: &'static str,
+    /// Shortcut on the primary modifier, in `shortcut_label` form.
+    keys: Option<&'static str>,
+    /// Full shortcut text for keys outside the primary-modifier scheme.
+    literal: Option<&'static str>,
+    action: fn() -> Box<dyn Action>,
+}
+
+macro_rules! command {
+    ($label:literal, $action:expr) => {
+        Command {
+            label: $label,
+            keys: None,
+            literal: None,
+            action: || Box::new($action),
+        }
+    };
+    ($label:literal, $action:expr, keys $keys:literal) => {
+        Command {
+            label: $label,
+            keys: Some($keys),
+            literal: None,
+            action: || Box::new($action),
+        }
+    };
+    ($label:literal, $action:expr, literal $text:literal) => {
+        Command {
+            label: $label,
+            keys: None,
+            literal: Some($text),
+            action: || Box::new($action),
+        }
+    };
+}
+
+fn commands() -> Vec<Command> {
+    vec![
+        command!("File: New File", NewFile, keys "n"),
+        command!("File: Open File…", Open, keys "o"),
+        command!("File: Open Folder…", OpenFolder, keys "k o"),
+        command!("File: Save", Save, keys "s"),
+        command!("File: Save As…", SaveAs, keys "shift-s"),
+        command!("Go to File…", GoToFile, keys "p"),
+        command!("Go to Line…", GoToLine, literal "Ctrl+G"),
+        command!("Go to Definition", editor::GoToDefinition, literal "F12"),
+        command!("Remote: Connect to Host…", ConnectToHost, keys "k r"),
+        command!("Markdown: Toggle Preview", TogglePreview, keys "k v"),
+        command!("View: Toggle Sidebar", ToggleSidebar, keys "b"),
+        command!("View: Show Explorer", ShowExplorer, keys "shift-e"),
+        command!("View: Search in Folder", ShowSearch, keys "shift-f"),
+        command!("Tabs: Close Tab", CloseTab, keys "w"),
+        command!("Tabs: Close Other Tabs", CloseOtherTabs),
+        command!("Tabs: Close Tabs to the Right", CloseTabsToRight),
+        command!("Tabs: Close All Tabs", CloseAllTabs, keys "k w"),
+        command!("Tabs: Next Tab", NextTab, literal "Ctrl+Tab"),
+        command!("Tabs: Previous Tab", PreviousTab, literal "Ctrl+Shift+Tab"),
+        command!("Editor: Change Language Mode…", SelectLanguage),
+        command!("Editor: Change Indentation…", SelectIndentation),
+        command!("Editor: Change Line Endings…", SelectLineEnding),
+        command!("Editor: Toggle Line Comment", editor::ToggleComment, keys "/"),
+        command!("Editor: Trigger Suggestions", editor::ShowCompletions, literal "Ctrl+Space"),
+        command!("Editor: Select All", editor::SelectAll, keys "a"),
+        command!("Editor: Select Next Occurrence", editor::SelectNextOccurrence, keys "d"),
+        command!("Editor: Add Cursor Above", editor::AddCursorAbove, keys "alt-up"),
+        command!("Editor: Add Cursor Below", editor::AddCursorBelow, keys "alt-down"),
+        command!("Editor: Duplicate Lines", editor::DuplicateLines, keys "shift-d"),
+        command!("Editor: Delete Lines", editor::DeleteLines, keys "shift-k"),
+        command!("Editor: Move Lines Up", editor::MoveLinesUp, literal "Alt+Up"),
+        command!("Editor: Move Lines Down", editor::MoveLinesDown, literal "Alt+Down"),
+        command!("Editor: Undo", editor::Undo, keys "z"),
+        command!("Editor: Redo", editor::Redo, keys "y"),
+    ]
+}
+
+impl Workspace {
+    pub(super) fn command_palette(
+        &mut self,
+        _: &CommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let commands = commands();
+        let items = commands
+            .iter()
+            .map(|command| QuickItem {
+                label: command.label.into(),
+                detail: command
+                    .literal
+                    .map(str::to_owned)
+                    .or_else(|| command.keys.map(shortcut_label))
+                    .unwrap_or_default()
+                    .into(),
+            })
+            .collect();
+        let options = QuickInputOptions {
+            placeholder: "Type a command".into(),
+            items,
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            let Some(command) = item.and_then(|index| commands.get(index)) else {
+                return;
+            };
+            let action = (command.action)();
+            // The palette's input had focus; actions go to the editor or
+            // the workspace, so focus returns there first.
+            this.focus_active(window, cx);
+            window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+        });
+    }
+
+    pub(super) fn go_to_line(&mut self, _: &GoToLine, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        let lines = editor.read(cx).editor().buffer().line_count();
+        let current = editor.read(cx).editor().cursor_point();
+        let options = QuickInputOptions {
+            title: Some(format!("Go to line 1 to {lines}, or line:column").into()),
+            placeholder: format!("{}", current.row + 1).into(),
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, text, _, _, window, cx| {
+            let Some((row, column)) = parse_line(&text) else {
+                return;
+            };
+            editor.update(cx, |view, cx| {
+                let buffer = view.editor().buffer();
+                let row = row.min(buffer.line_count().saturating_sub(1));
+                let line = buffer.line(row).to_string();
+                // Columns count characters, as shown in the status bar.
+                let column = line
+                    .char_indices()
+                    .nth(column)
+                    .map_or(line.trim_end_matches('\n').len(), |(byte, _)| byte);
+                let offset = buffer.point_to_offset(Point { row, column });
+                view.select_range(offset..offset, window, cx);
+            });
+            this.focus_active(window, cx);
+        });
+    }
+
+    pub(super) fn select_language(
+        &mut self,
+        _: &SelectLanguage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        let registry = languages(cx);
+        let current = editor
+            .read(cx)
+            .language()
+            .map(|language| language.name().to_owned());
+        let mut names: Vec<String> = registry.names().map(str::to_owned).collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names.insert(0, "Plain Text".to_owned());
+        let items = names
+            .iter()
+            .map(|name| QuickItem {
+                label: name.clone().into(),
+                detail: if current.as_deref().unwrap_or("Plain Text") == name {
+                    "Current".into()
+                } else {
+                    "".into()
+                },
+            })
+            .collect();
+        let options = QuickInputOptions {
+            placeholder: "Select a language mode".into(),
+            items,
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            let Some(name) = item.and_then(|index| names.get(index)) else {
+                return;
+            };
+            let language = registry.by_name(name);
+            editor.update(cx, |view, cx| view.set_language(language, cx));
+            this.focus_active(window, cx);
+            cx.notify();
+        });
+    }
+
+    pub(super) fn select_indentation(
+        &mut self,
+        _: &SelectIndentation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        let choices: [(&str, bool, usize); 5] = [
+            ("Indent Using Spaces: 2", true, 2),
+            ("Indent Using Spaces: 4", true, 4),
+            ("Indent Using Spaces: 8", true, 8),
+            ("Indent Using Tabs: 4", false, 4),
+            ("Indent Using Tabs: 8", false, 8),
+        ];
+        let settings = editor.read(cx).editor().settings().clone();
+        let items = choices
+            .iter()
+            .map(|(label, spaces, width)| QuickItem {
+                label: (*label).into(),
+                detail: if settings.insert_spaces == *spaces && settings.tab_width == *width {
+                    "Current".into()
+                } else {
+                    "".into()
+                },
+            })
+            .collect();
+        let options = QuickInputOptions {
+            placeholder: "Select indentation".into(),
+            items,
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            let Some(&(_, spaces, width)) = item.and_then(|index| choices.get(index)) else {
+                return;
+            };
+            editor.update(cx, |view, cx| {
+                let settings = view.editor_mut(cx).settings_mut();
+                settings.insert_spaces = spaces;
+                settings.tab_width = width;
+            });
+            this.focus_active(window, cx);
+            cx.notify();
+        });
+    }
+
+    pub(super) fn select_line_ending(
+        &mut self,
+        _: &SelectLineEnding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        let current = editor.read(cx).editor().buffer().line_ending();
+        let choices = [("LF", LineEnding::Lf), ("CRLF", LineEnding::CrLf)];
+        let items = choices
+            .iter()
+            .map(|(label, ending)| QuickItem {
+                label: (*label).into(),
+                detail: if *ending == current {
+                    "Current".into()
+                } else {
+                    "".into()
+                },
+            })
+            .collect();
+        let options = QuickInputOptions {
+            placeholder: "Select the line ending used when saving".into(),
+            items,
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            let Some(&(_, ending)) = item.and_then(|index| choices.get(index)) else {
+                return;
+            };
+            editor.update(cx, |view, cx| {
+                view.editor_mut(cx).set_line_ending(ending);
+                cx.emit(vireo_editor_view::EditorEvent::Changed);
+            });
+            this.focus_active(window, cx);
+            cx.notify();
+        });
+    }
+
+    // --- Closing tabs in bulk -------------------------------------------
+
+    pub(super) fn close_other_tabs(
+        &mut self,
+        _: &CloseOtherTabs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(keep) = self.active_editor().cloned() {
+            self.close_others(&keep, window, cx);
+        }
+    }
+
+    pub(super) fn close_tabs_to_right(
+        &mut self,
+        _: &CloseTabsToRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(from) = self.active_editor().cloned() {
+            self.close_to_right(&from, window, cx);
+        }
+    }
+
+    pub(super) fn close_all_tabs(
+        &mut self,
+        _: &CloseAllTabs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let all = self.tabs().cloned().collect();
+        self.close_many(all, window, cx);
+    }
+
+    pub(crate) fn close_others(
+        &mut self,
+        keep: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let others = self.tabs().filter(|tab| *tab != keep).cloned().collect();
+        self.close_many(others, window, cx);
+    }
+
+    pub(crate) fn close_to_right(
+        &mut self,
+        from: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let right = self
+            .tabs()
+            .skip_while(|tab| *tab != from)
+            .skip(1)
+            .cloned()
+            .collect();
+        self.close_many(right, window, cx);
+    }
+
+    pub(crate) fn close_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self
+            .tabs()
+            .filter(|tab| !tab.read(cx).editor().is_dirty())
+            .cloned()
+            .collect();
+        self.close_many(saved, window, cx);
+    }
+
+    /// Closes the tabs one after another, asking about each unsaved one;
+    /// cancelling a question stops there.
+    pub(crate) fn close_many(
+        &mut self,
+        mut editors: Vec<Entity<EditorView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if editors.is_empty() {
+            return;
+        }
+        let editor = editors.remove(0);
+        let target = editor.clone();
+        self.confirm_discard(
+            &editor,
+            window,
+            cx,
+            Box::new(move |this, window, cx| {
+                this.remove_item(&target, window, cx);
+                this.close_many(editors, window, cx);
+            }),
+        );
+    }
+
+    // --- Recent folders -------------------------------------------------
+
+    /// Puts `root` first in the recent folders list on disk.
+    pub(super) fn remember_folder(root: &Path) {
+        let Some(file) = recent_file() else {
+            return;
+        };
+        let mut recent = recent_folders();
+        recent.retain(|folder| folder != root);
+        recent.insert(0, root.to_path_buf());
+        recent.truncate(RECENT_LIMIT);
+        let list: Vec<String> = recent
+            .iter()
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .collect();
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = file.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let text = serde_json::to_string_pretty(&list).map_err(std::io::Error::other)?;
+            std::fs::write(&file, text)
+        };
+        if let Err(err) = write() {
+            tracing::debug!("cannot save recent folders: {err}");
+        }
+    }
+}
+
+fn recent_file() -> Option<PathBuf> {
+    vireo_platform::config_dir().map(|dir| dir.join(RECENT_FILE))
+}
+
+/// Recently opened local folders that still exist, newest first.
+pub(super) fn recent_folders() -> Vec<PathBuf> {
+    let Some(text) = recent_file().and_then(|file| std::fs::read_to_string(file).ok()) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<String>>(&text)
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_dir())
+        .collect()
+}
+
+/// `"12"` or `"12:5"` (1-based) as a 0-based row and character column.
+fn parse_line(text: &str) -> Option<(usize, usize)> {
+    let mut parts = text.trim().splitn(2, [':', ',']);
+    let row = parts.next()?.trim().parse::<usize>().ok()?.checked_sub(1)?;
+    let column = match parts.next() {
+        Some(column) => column.trim().parse::<usize>().ok()?.saturating_sub(1),
+        None => 0,
+    };
+    Some((row, column))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_numbers_parse_one_based() {
+        assert_eq!(parse_line("12"), Some((11, 0)));
+        assert_eq!(parse_line(" 3:7 "), Some((2, 6)));
+        assert_eq!(parse_line("3,1"), Some((2, 0)));
+        assert_eq!(parse_line("0"), None);
+        assert_eq!(parse_line("x"), None);
+        assert_eq!(parse_line(""), None);
+    }
+
+    #[test]
+    fn every_command_has_a_distinct_label() {
+        let commands = commands();
+        let mut labels: Vec<_> = commands.iter().map(|command| command.label).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), commands.len());
+    }
+}

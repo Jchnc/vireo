@@ -3,9 +3,11 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div, px,
+    Action, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 
+use crate::actions::{GoToLine, SelectIndentation, SelectLanguage, SelectLineEnding};
 use crate::workspace::LspSummary;
 
 pub(crate) const HEIGHT: f32 = 24.0;
@@ -27,19 +29,48 @@ pub(crate) fn render(
         LineEnding::Lf => "LF",
         LineEnding::CrLf => "CRLF",
     };
-    let items: [SharedString; 5] = [
-        format!("Ln {}, Col {}", cursor.row + 1, cursor.column + 1).into(),
-        indentation.into(),
-        "UTF-8".into(),
-        line_ending.into(),
-        SharedString::from(language.unwrap_or("Plain Text").to_owned()),
+    // Columns count characters, as Go to Line takes them.
+    let column = editor
+        .buffer()
+        .line(cursor.row)
+        .byte_slice(..cursor.column)
+        .len_chars();
+    let items: [(SharedString, Option<Box<dyn Action>>); 5] = [
+        (
+            format!("Ln {}, Col {}", cursor.row + 1, column + 1).into(),
+            Some(Box::new(GoToLine)),
+        ),
+        (indentation.into(), Some(Box::new(SelectIndentation))),
+        ("UTF-8".into(), None),
+        (line_ending.into(), Some(Box::new(SelectLineEnding))),
+        (
+            SharedString::from(language.unwrap_or("Plain Text").to_owned()),
+            Some(Box::new(SelectLanguage)),
+        ),
     ];
-
-    bar(cx).child(left(summary, cx)).children(
-        items
-            .into_iter()
-            .map(|item| div().h_full().flex().items_center().px_2().child(item)),
-    )
+    let hover = cx.theme().list_hover;
+    bar(cx)
+        .child(left(summary, cx))
+        .children(
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(index, (label, action))| {
+                    div()
+                        .id(("status-item", index))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .child(label)
+                        .when_some(action, |el, action| {
+                            el.hover(move |style| style.bg(hover))
+                                .on_click(move |_, window, cx| {
+                                    window.dispatch_action(action.boxed_clone(), cx);
+                                })
+                        })
+                }),
+        )
 }
 
 pub(crate) fn render_empty(summary: &LspSummary, cx: &App) -> impl IntoElement + use<> {

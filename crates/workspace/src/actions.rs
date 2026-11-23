@@ -20,7 +20,15 @@ actions!(
         ShowSearch,
         GoToFile,
         ConnectToHost,
-        TogglePreview
+        TogglePreview,
+        CommandPalette,
+        GoToLine,
+        SelectLanguage,
+        SelectIndentation,
+        SelectLineEnding,
+        CloseOtherTabs,
+        CloseTabsToRight,
+        CloseAllTabs
     ]
 );
 
@@ -71,6 +79,18 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(secondary!("shift-f"), ShowSearch, context),
         KeyBinding::new(secondary!("p"), GoToFile, context),
         KeyBinding::new(secondary!("shift-v"), TogglePreview, context),
+        KeyBinding::new(secondary!("shift-p"), CommandPalette, context),
+        KeyBinding::new("f1", CommandPalette, context),
+        KeyBinding::new("ctrl-g", GoToLine, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-w"
+            } else {
+                "ctrl-k ctrl-w"
+            },
+            CloseAllTabs,
+            context,
+        ),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-k v"

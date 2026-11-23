@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+serde_json.workspace = true
 futures.workspace = true
 ropey.workspace = true
 tracing.workspace = true
@@ -17,6 +18,7 @@ vireo-editor-view.workspace = true
 vireo-fs.workspace = true
 vireo-lsp.workspace = true
 vireo-markdown.workspace = true
+vireo-platform.workspace = true
 vireo-project.workspace = true
 vireo-remote.workspace = true
 vireo-search.workspace = true

@@ -2,15 +2,19 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use vireo_editor_view::EditorView;
+use vireo_ui::gpui::assets::IconName as Lucide;
+use vireo_ui::gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled, div, px,
+    App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, WeakEntity, Window,
+    div, px,
 };
 
-use crate::workspace::{Workspace, file_name, is_dirty};
+use crate::actions::{TogglePreview, shortcut_label};
+use crate::workspace::{Workspace, file_name, is_dirty, is_markdown};
 
 pub(crate) const HEIGHT: f32 = 34.0;
 const GROUP: &str = "tab";
@@ -53,23 +57,89 @@ pub(crate) fn render(
         .map(|tab| render_tab(tab, &theme, cx))
         .collect();
 
+    let toolbar = toolbar(workspace, &theme, cx);
     h_flex()
-        .id("tab-bar")
         .h(px(HEIGHT))
         .flex_none()
         .w_full()
-        .overflow_x_scroll()
         .bg(theme.tab_bar)
         .text_size(px(12.5))
-        .children(tabs)
         .child(
-            div()
+            h_flex()
+                .id("tab-strip")
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w_0()
                 .h_full()
-                .border_b_1()
-                .border_color(theme.border),
+                .overflow_x_scroll()
+                .children(tabs)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
+                        .border_b_1()
+                        .border_color(theme.border),
+                ),
         )
+        .child(toolbar)
+}
+
+/// Buttons at the right end of the tab bar for the active file.
+fn toolbar(
+    workspace: &Workspace,
+    theme: &Theme,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement + use<> {
+    let markdown = workspace
+        .tabs()
+        .nth(workspace.active_index())
+        .is_some_and(|editor| is_markdown(editor, cx));
+    let showing = workspace.preview_open();
+    h_flex()
+        .flex_none()
+        .h_full()
+        .px_1()
+        .gap_0p5()
+        .border_b_1()
+        .border_color(theme.border)
+        .when(markdown, |el| {
+            let tip = if showing {
+                "Close Preview"
+            } else {
+                "Open Preview to the Side"
+            };
+            el.child(
+                tool_button("toggle-preview", Lucide::BookOpenText, showing, theme)
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(format!("{tip} ({})", shortcut_label("k v"))).build(window, cx)
+                    })
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePreview), cx)),
+            )
+        })
+}
+
+fn tool_button(
+    id: &'static str,
+    icon: Lucide,
+    active: bool,
+    theme: &Theme,
+) -> vireo_ui::gpui::Stateful<vireo_ui::gpui::Div> {
+    let (hover, foreground) = (theme.list_hover, theme.foreground);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(26.0))
+        .rounded(px(4.0))
+        .text_color(if active {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        })
+        .when(active, |el| el.bg(theme.list_active))
+        .hover(move |style| style.bg(hover).text_color(foreground))
+        .child(Icon::new(icon).with_size(px(15.0)))
 }
 
 fn render_tab(tab: Tab, theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
@@ -86,6 +156,11 @@ fn render_tab(tab: Tab, theme: &Theme, cx: &mut Context<Workspace>) -> impl Into
         .as_deref()
         .map_or_else(|| name.clone(), |path| path.display().to_string().into());
     let middle_editor = editor.clone();
+    let menu = TabMenu {
+        workspace: cx.entity().downgrade(),
+        editor: editor.clone(),
+        path: path.clone(),
+    };
 
     h_flex()
         .id(("tab", index))
@@ -127,6 +202,109 @@ fn render_tab(tab: Tab, theme: &Theme, cx: &mut Context<Workspace>) -> impl Into
             MouseButton::Middle,
             cx.listener(move |this, _, window, cx| this.close_item(&middle_editor, window, cx)),
         )
+        .context_menu(move |popup, window, cx| menu.build(popup, window, cx))
+}
+
+/// The right-click menu of one tab.
+#[derive(Clone)]
+struct TabMenu {
+    workspace: WeakEntity<Workspace>,
+    editor: Entity<EditorView>,
+    path: Option<PathBuf>,
+}
+
+impl TabMenu {
+    fn item(
+        &self,
+        label: &'static str,
+        run: impl Fn(&mut Workspace, &Entity<EditorView>, &mut Window, &mut Context<Workspace>)
+        + 'static,
+    ) -> PopupMenuItem {
+        let (workspace, editor) = (self.workspace.clone(), self.editor.clone());
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let _ = workspace.update(cx, |this, cx| run(this, &editor, window, cx));
+        })
+    }
+
+    fn build(&self, popup: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+        let local = self
+            .path
+            .as_ref()
+            .filter(|path| !Workspace::is_remote_file(path))
+            .cloned();
+        let relative = self.path.as_ref().and_then(|path| {
+            self.workspace
+                .upgrade()
+                .and_then(|workspace| workspace.read(cx).relative_to_project(path))
+        });
+        let markdown = is_markdown(&self.editor, cx);
+        let mut popup = popup
+            .item(self.item("Close", |this, editor, window, cx| {
+                this.close_item(editor, window, cx);
+            }))
+            .item(self.item("Close Others", |this, editor, window, cx| {
+                this.close_others(editor, window, cx);
+            }))
+            .item(self.item("Close to the Right", |this, editor, window, cx| {
+                this.close_to_right(editor, window, cx);
+            }))
+            .item(self.item("Close Saved", |this, _, window, cx| {
+                this.close_saved(window, cx);
+            }))
+            .item(self.item("Close All", |this, _, window, cx| {
+                let all = this.tabs().cloned().collect();
+                this.close_many(all, window, cx);
+            }))
+            .separator();
+        if let Some(path) = self.path.clone() {
+            popup = popup.item(PopupMenuItem::new("Copy Path").on_click(move |_, _, cx| {
+                copy(&path.display().to_string(), cx);
+            }));
+        }
+        if let Some(relative) = relative {
+            popup = popup.item(PopupMenuItem::new("Copy Relative Path").on_click(
+                move |_, _, cx| {
+                    copy(&relative, cx);
+                },
+            ));
+        }
+        if let Some(path) = local {
+            popup = popup
+                .item(PopupMenuItem::new(REVEAL).on_click(move |_, _, cx| cx.reveal_path(&path)));
+        }
+        if markdown {
+            let workspace = self.workspace.clone();
+            let editor = self.editor.clone();
+            popup = popup
+                .separator()
+                .item(
+                    PopupMenuItem::new("Open Preview").on_click(move |_, window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            let index = this.tabs().position(|tab| *tab == editor);
+                            if let Some(index) = index {
+                                this.activate(index, window, cx);
+                            }
+                            if !this.preview_open() {
+                                window.dispatch_action(Box::new(TogglePreview), cx);
+                            }
+                        });
+                    }),
+                );
+        }
+        popup
+    }
+}
+
+const REVEAL: &str = if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else if cfg!(windows) {
+    "Reveal in File Explorer"
+} else {
+    "Reveal in File Manager"
+};
+
+fn copy(text: &str, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
 }
 
 // The close button shows on the active and the hovered tab. A dirty tab

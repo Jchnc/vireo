@@ -1,3 +1,4 @@
+mod commands;
 mod lsp;
 mod project;
 mod remote;
@@ -14,9 +15,10 @@ use vireo_editor_view::{EditorEvent, EditorView};
 use vireo_ui::gpui::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    Action, AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptLevel,
-    Render, SharedString, Styled as _, Subscription, Window, div, px,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    px,
 };
 
 use vireo_ui::ActiveVireoTheme as _;
@@ -26,8 +28,8 @@ pub(crate) use self::lsp::LspSummary;
 use self::project::{Project, ProjectSource};
 use self::sidebar::Sidebar;
 use crate::actions::{
-    CloseTab, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open, PreviousTab, Save, SaveAs,
-    TogglePreview, shortcut_label,
+    CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
+    OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview, shortcut_label,
 };
 use crate::file_finder::{FileFinder, FileFinderEvent};
 use crate::markdown_preview::MarkdownPreview;
@@ -325,6 +327,28 @@ impl Workspace {
 
     pub(crate) fn tabs(&self) -> impl Iterator<Item = &Entity<EditorView>> {
         self.items.iter().map(|item| &item.editor)
+    }
+
+    /// Whether the Markdown preview is showing.
+    pub(crate) fn preview_open(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// `path` relative to the open folder, with `/` separators.
+    pub(crate) fn relative_to_project(&self, path: &Path) -> Option<String> {
+        let relative = path.strip_prefix(&self.project.as_ref()?.root).ok()?;
+        Some(
+            relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+        )
+    }
+
+    /// Whether `path` lives on a remote host rather than this machine.
+    pub(crate) fn is_remote_file(path: &Path) -> bool {
+        vireo_remote::is_remote_path(path)
     }
 
     pub(crate) fn active_index(&self) -> usize {
@@ -752,17 +776,99 @@ impl Workspace {
         )
     }
 
-    fn render_empty(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let mut rows = vec![
-            ("New File", "n"),
-            ("Open File", "o"),
-            ("Open Folder", "k o"),
-            ("Connect to Host", "k r"),
+    /// Actions offered on the welcome page, as label, shortcut and action.
+    fn start_actions(&self) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
+        let mut start: Vec<(&'static str, &'static str, Box<dyn Action>)> = vec![
+            ("New File", "n", Box::new(NewFile)),
+            ("Open File…", "o", Box::new(Open)),
+            ("Open Folder…", "k o", Box::new(OpenFolder)),
+            ("Connect to Host…", "k r", Box::new(ConnectToHost)),
         ];
         if self.project.is_some() {
-            rows.extend([("Go to File", "p"), ("Find in Folder", "shift-f")]);
+            start.extend([
+                ("Go to File…", "p", Box::new(GoToFile) as Box<dyn Action>),
+                ("Search in Folder", "shift-f", Box::new(ShowSearch)),
+            ]);
         }
+        start.push(("Show All Commands", "shift-p", Box::new(CommandPalette)));
+        start
+    }
+
+    /// The welcome page shown with no file open: common actions and the
+    /// folders opened recently.
+    fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let start = self.start_actions();
+
+        let heading = |text: &'static str| {
+            div()
+                .pb_1()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let hover = theme.list_hover;
+        let row = |id: SharedString, label: SharedString, detail: SharedString| {
+            h_flex()
+                .id(id)
+                .h(px(28.0))
+                .px_2()
+                .mx(px(-8.0))
+                .gap_4()
+                .rounded(px(4.0))
+                .justify_between()
+                .hover(move |style| style.bg(hover))
+                .child(
+                    div()
+                        .text_color(theme.link)
+                        .whitespace_nowrap()
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_color(theme.muted_foreground)
+                        .child(detail),
+                )
+        };
+
+        let start_rows = start
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, keys, action))| {
+                row(
+                    format!("start-{index}").into(),
+                    label.into(),
+                    shortcut_label(keys).into(),
+                )
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+            });
+        let recent = commands::recent_folders();
+        let recent_rows = recent
+            .into_iter()
+            .take(6)
+            .enumerate()
+            .map(|(index, folder)| {
+                let name = folder.file_name().map_or_else(
+                    || folder.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let parent = folder
+                    .parent()
+                    .map(|parent| parent.display().to_string())
+                    .unwrap_or_default();
+                row(format!("recent-{index}").into(), name.into(), parent.into()).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.set_project(folder.clone(), window, cx);
+                    }),
+                )
+            });
+        let recent_rows: Vec<_> = recent_rows.collect();
+
         div()
             .size_full()
             .flex()
@@ -771,20 +877,20 @@ impl Workspace {
             .bg(vireo_ui::color(cx.vireo_theme().colors.editor_background))
             .child(
                 v_flex()
-                    .gap_2()
+                    .w(px(420.0))
+                    .gap_6()
                     .text_size(px(13.0))
-                    .children(rows.into_iter().map(|(label, keys)| {
-                        h_flex()
-                            .w(px(260.0))
-                            .justify_between()
-                            .child(div().text_color(theme.muted_foreground).child(label))
-                            .child(
-                                div()
-                                    .text_color(theme.muted_foreground)
-                                    .opacity(0.7)
-                                    .child(shortcut_label(keys)),
-                            )
-                    })),
+                    .child(
+                        div()
+                            .text_size(px(24.0))
+                            .font_weight(FontWeight::LIGHT)
+                            .text_color(theme.muted_foreground)
+                            .child("Vireo"),
+                    )
+                    .child(v_flex().child(heading("START")).children(start_rows))
+                    .when(!recent_rows.is_empty(), |el| {
+                        el.child(v_flex().child(heading("RECENT")).children(recent_rows))
+                    }),
             )
     }
 }
@@ -868,6 +974,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::connect_to_host))
             .on_action(cx.listener(Self::toggle_preview))
+            .on_action(cx.listener(Self::command_palette))
+            .on_action(cx.listener(Self::go_to_line))
+            .on_action(cx.listener(Self::select_language))
+            .on_action(cx.listener(Self::select_indentation))
+            .on_action(cx.listener(Self::select_line_ending))
+            .on_action(cx.listener(Self::close_other_tabs))
+            .on_action(cx.listener(Self::close_tabs_to_right))
+            .on_action(cx.listener(Self::close_all_tabs))
             .on_mouse_move(cx.listener(Self::resize_sidebar))
             .relative()
             .size_full()
@@ -921,7 +1035,7 @@ pub(crate) fn is_dirty(editor: &Entity<EditorView>, cx: &vireo_ui::gpui::App) ->
     editor.read(cx).editor().is_dirty()
 }
 
-fn is_markdown(editor: &Entity<EditorView>, cx: &vireo_ui::gpui::App) -> bool {
+pub(crate) fn is_markdown(editor: &Entity<EditorView>, cx: &vireo_ui::gpui::App) -> bool {
     editor
         .read(cx)
         .language()

@@ -81,6 +81,7 @@ impl Workspace {
         let root = std::fs::canonicalize(&root)
             .map(strip_verbatim)
             .unwrap_or(root);
+        Self::remember_folder(&root);
         self.open_project(root, ProjectSource::Local, window, cx);
     }
 
@@ -134,6 +135,8 @@ impl Workspace {
                         window.focus(&handle, cx);
                     }
                 }
+                ProjectPanelEvent::Renamed { from, to } => this.follow_rename(from, to, window, cx),
+                ProjectPanelEvent::Deleted(path) => this.close_deleted(path, window, cx),
             });
 
         let scan = cx.spawn({
@@ -207,6 +210,51 @@ impl Workspace {
         self.sidebar.visible = true;
         self.sync_window_title(window, cx);
         cx.notify();
+    }
+
+    /// Moves open tabs along with a renamed file or folder.
+    fn follow_rename(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moved: Vec<_> = self
+            .items
+            .iter()
+            .filter_map(|item| {
+                let path = item.editor.read(cx).path()?;
+                let rest = path.strip_prefix(from).ok()?;
+                Some((item.editor.clone(), to.join(rest)))
+            })
+            .collect();
+        for (editor, path) in moved {
+            // The language server knew the file by its old name.
+            self.lsp_close(&editor);
+            editor.update(cx, |view, cx| view.set_path(Some(path), cx));
+            self.lsp_open(&editor, window, cx);
+        }
+        self.sync_window_title(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the tabs of deleted files. Tabs with unsaved edits stay open,
+    /// so the text can still be saved elsewhere.
+    fn close_deleted(&mut self, deleted: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let gone: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| item.editor.clone())
+            .filter(|editor| {
+                let view = editor.read(cx);
+                view.path().is_some_and(|path| path.starts_with(deleted))
+                    && !view.editor().is_dirty()
+            })
+            .collect();
+        for editor in gone {
+            self.remove_item(&editor, window, cx);
+        }
     }
 
     fn apply_changes(
