@@ -56,6 +56,10 @@ pub enum Whitespace {
 
 /// The choices that set how an editor looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each switch is a setting of its own"
+)]
 pub struct Appearance {
     /// How the cursor is drawn.
     pub cursor_shape: CursorShape,
@@ -69,6 +73,8 @@ pub struct Appearance {
     pub highlight_active_line: bool,
     /// Whether vertical guides mark the indentation levels.
     pub indent_guides: bool,
+    /// Whether blocks of code can be folded away.
+    pub folding: bool,
 }
 
 impl Default for Appearance {
@@ -80,6 +86,7 @@ impl Default for Appearance {
             render_whitespace: Whitespace::Off,
             highlight_active_line: true,
             indent_guides: true,
+            folding: true,
         }
     }
 }

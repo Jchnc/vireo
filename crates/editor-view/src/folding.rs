@@ -1,0 +1,361 @@
+//! Folding in the view: the ranges that can fold, the commands that fold
+//! and unfold them, and keeping the cursors out of folded lines.
+
+use std::ops::Range;
+use std::time::Duration;
+
+use ropey::Rope;
+use vireo_editor_core::{Buffer, Point, display_column, offset_at_display_column};
+use vireo_language::{FoldRange, Syntax, from_indentation};
+use vireo_ui::gpui::{
+    Bounds, Context, Div, InteractiveElement as _, Pixels, Point as ScreenPoint, Stateful, Task,
+    Window,
+};
+
+use crate::actions::{Fold, FoldAll, ToggleFold, Unfold, UnfoldAll};
+use crate::folds::{Folded, Folds};
+use crate::view::EditorView;
+
+/// Pause after the last edit before the ranges that can fold are worked
+/// out again.
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// How the ranges that can fold are worked out.
+enum Job {
+    /// From the nodes of a syntax tree.
+    Tree(Syntax),
+    /// From the indentation, with tabs this wide.
+    Indentation(usize),
+}
+
+impl Job {
+    fn run(self, rope: &Rope) -> Vec<FoldRange> {
+        match self {
+            Self::Tree(syntax) => syntax.fold_ranges(rope),
+            Self::Indentation(tab_width) => from_indentation(rope, tab_width),
+        }
+    }
+}
+
+/// What a view keeps of folding besides the folds: where to click, whether
+/// the gutter is hovered, and what to do once edits settle.
+pub(crate) struct FoldUi {
+    /// Where a click folds or unfolds, as of the last frame.
+    pub hits: Vec<(Bounds<Pixels>, usize)>,
+    /// Whether the pointer is over the gutter, which shows the chevrons.
+    pub hovered: bool,
+    /// The line to keep at the top of the view after the rows change.
+    pub anchor: Option<f32>,
+    /// Waits for edits to settle before the ranges that can fold are
+    /// worked out again.
+    pub task: Task<()>,
+}
+
+impl Default for FoldUi {
+    fn default() -> Self {
+        Self {
+            hits: Vec::new(),
+            hovered: false,
+            anchor: None,
+            task: Task::ready(()),
+        }
+    }
+}
+
+/// Whether `selection` covers all of `fold`, header line and hidden lines.
+fn takes_in(buffer: &Buffer, selection: &Range<usize>, fold: Folded) -> bool {
+    let last = fold.end.min(buffer.line_count().saturating_sub(1));
+    selection.start <= buffer.rope().line_to_byte(fold.start)
+        && selection.end
+            >= buffer.point_to_offset(Point {
+                row: last,
+                column: usize::MAX,
+            })
+}
+
+impl EditorView {
+    /// Whether code can fold.
+    pub fn folding(&self) -> bool {
+        self.appearance.folding
+    }
+
+    /// Takes `ranges` that a language server gave for the text at buffer
+    /// `version` as the ranges that can fold, in place of the ones worked
+    /// out from the text. Edits since `version` move them along.
+    pub fn set_fold_ranges(
+        &mut self,
+        version: u64,
+        ranges: Vec<FoldRange>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.appearance.folding {
+            return;
+        }
+        self.folds
+            .install(ranges, version, self.editor.buffer(), true);
+        cx.notify();
+    }
+
+    /// Goes back to ranges worked out from the text, as when the server that
+    /// gave the others is gone.
+    pub fn clear_fold_ranges(&mut self, cx: &mut Context<Self>) {
+        self.folds.clear_ranges();
+        self.schedule_fold_ranges(cx);
+        cx.notify();
+    }
+
+    /// Reacts to folding being turned on or off.
+    pub(crate) fn folding_changed(&mut self, cx: &mut Context<Self>) {
+        if self.appearance.folding {
+            self.schedule_fold_ranges(cx);
+        } else {
+            self.folds = Folds::default();
+            self.fold_ui.hits.clear();
+            self.fold_ui.task = Task::ready(());
+        }
+    }
+
+    /// Moves the folds along the edits made since the last call.
+    pub(crate) fn sync_folds(&mut self) {
+        self.folds.sync(self.editor.buffer());
+    }
+
+    /// Works out the ranges that can fold once edits have settled, unless a
+    /// language server provides them.
+    pub(crate) fn schedule_fold_ranges(&mut self, cx: &mut Context<Self>) {
+        if !self.appearance.folding || self.folds.has_server_ranges() {
+            self.fold_ui.task = Task::ready(());
+            return;
+        }
+        self.fold_ui.task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let Ok(Some((job, rope, version))) = this.update(cx, |this, _| this.fold_job()) else {
+                return;
+            };
+            let ranges = cx
+                .background_executor()
+                .spawn(async move { job.run(&rope) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.appearance.folding && !this.folds.has_server_ranges() {
+                    this.folds
+                        .install(ranges, version, this.editor.buffer(), false);
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    /// What to work the ranges out from: the syntax tree, or the
+    /// indentation when the text has none and none is on its way.
+    fn fold_job(&self) -> Option<(Job, Rope, u64)> {
+        if let Some((syntax, rope, version)) = self.syntax.snapshot() {
+            return Some((Job::Tree(syntax), rope, version));
+        }
+        if self.syntax.parsing() {
+            return None;
+        }
+        let buffer = self.editor.buffer();
+        Some((
+            Job::Indentation(self.editor.settings().tab_width),
+            buffer.rope().clone(),
+            buffer.version(),
+        ))
+    }
+
+    /// Unfolds what hides a cursor, except the folds a selection takes in
+    /// whole, so that selecting everything leaves them folded. Returns
+    /// whether any opened.
+    pub(crate) fn reveal_cursors(&mut self) -> bool {
+        if self.folds.hidden().is_empty() {
+            return false;
+        }
+        let buffer = self.editor.buffer();
+        let mut opened = false;
+        for selection in self.editor.selections() {
+            let line = buffer.offset_to_point(selection.head).row;
+            if self.folds.hidden().contains(line) {
+                let range = selection.range();
+                opened |= self
+                    .folds
+                    .reveal(line, |fold| takes_in(buffer, &range, fold));
+            }
+        }
+        opened
+    }
+
+    /// The lines of the cursors, in order and without repeats.
+    fn cursor_lines(&self) -> Vec<usize> {
+        let buffer = self.editor.buffer();
+        let mut lines: Vec<usize> = self
+            .editor
+            .selections()
+            .iter()
+            .map(|selection| buffer.offset_to_point(selection.head).row)
+            .collect();
+        lines.dedup();
+        lines
+    }
+
+    /// Changes the folds around the cursors with `change`, which says
+    /// whether it did anything. Cursors the change hides move to the line
+    /// that holds the fold, and the line at the top of the view stays there.
+    fn change_folds(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Folds, &[usize]) -> bool,
+    ) {
+        if !self.appearance.folding {
+            return;
+        }
+        self.sync_folds();
+        let lines = self.cursor_lines();
+        let top = self.top_line();
+        if change(&mut self.folds, &lines) {
+            self.fold_ui.anchor = Some(top);
+            self.leave_folds(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Moves the cursors that are in folded lines to the line of the fold.
+    fn leave_folds(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let buffer = self.editor.buffer();
+        let hidden = self.folds.hidden().clone();
+        let hides_one = self
+            .editor
+            .selections()
+            .iter()
+            .any(|selection| hidden.contains(buffer.offset_to_point(selection.head).row));
+        if !hides_one {
+            return;
+        }
+        let tab_width = self.editor.settings().tab_width;
+        self.apply(window, cx, |editor| {
+            editor.move_cursors_with(false, |rope, head, goal| {
+                let line = rope.byte_to_line(head);
+                let column = goal.unwrap_or_else(|| display_column(rope, head, tab_width));
+                if !hidden.contains(line) {
+                    return (head, column);
+                }
+                let header = hidden.prev_visible(line);
+                (
+                    offset_at_display_column(rope, header, column, tab_width),
+                    column,
+                )
+            });
+        });
+    }
+
+    pub(crate) fn fold(&mut self, _: &Fold, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_folds(window, cx, Folds::fold_lines);
+    }
+
+    pub(crate) fn unfold(&mut self, _: &Unfold, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_folds(window, cx, |folds, lines| {
+            lines
+                .iter()
+                .fold(false, |any, line| folds.unfold_at(*line) | any)
+        });
+    }
+
+    pub(crate) fn toggle_fold(
+        &mut self,
+        _: &ToggleFold,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_folds(window, cx, |folds, lines| {
+            lines
+                .iter()
+                .fold(false, |any, line| folds.toggle(*line) | any)
+        });
+    }
+
+    pub(crate) fn fold_all(&mut self, _: &FoldAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_folds(window, cx, |folds, _| folds.fold_all());
+    }
+
+    pub(crate) fn unfold_all(
+        &mut self,
+        _: &UnfoldAll,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_folds(window, cx, |folds, _| folds.unfold_all());
+    }
+
+    /// Folds the range that starts on `line`, or unfolds it.
+    pub(crate) fn toggle_fold_at(&mut self, line: usize, window: &Window, cx: &mut Context<Self>) {
+        self.change_folds(window, cx, |folds, _| folds.toggle(line));
+    }
+
+    /// The line whose chevron or pill is at `position`.
+    pub(crate) fn fold_hit(&self, position: ScreenPoint<Pixels>) -> Option<usize> {
+        self.fold_ui
+            .hits
+            .iter()
+            .find(|(bounds, _)| Bounds::contains(bounds, &position))
+            .map(|(_, line)| *line)
+    }
+
+    /// Remembers whether the pointer is over the gutter, where the chevrons
+    /// of lines that can fold show.
+    pub(crate) fn track_gutter_hover(
+        &mut self,
+        position: ScreenPoint<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let over = self.appearance.folding
+            && self.layout.is_some_and(|layout| {
+                let x = (position.x - layout.bounds.left()).as_f32();
+                (0.0..layout.gutter).contains(&x)
+            });
+        if over != self.fold_ui.hovered {
+            self.fold_ui.hovered = over;
+            cx.notify();
+        }
+    }
+}
+
+/// Registers the folding commands on the editor's root element.
+pub(crate) fn fold_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
+    root.on_action(cx.listener(EditorView::fold))
+        .on_action(cx.listener(EditorView::unfold))
+        .on_action(cx.listener(EditorView::toggle_fold))
+        .on_action(cx.listener(EditorView::fold_all))
+        .on_action(cx.listener(EditorView::unfold_all))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offset(buffer: &Buffer, row: usize, column: usize) -> usize {
+        buffer.point_to_offset(Point { row, column })
+    }
+
+    #[test]
+    fn a_selection_takes_in_a_fold_only_when_it_covers_every_line_of_it() {
+        let buffer = Buffer::new(
+            "a
+bb
+cc
+d
+",
+        );
+        let fold = Folded { start: 1, end: 2 };
+        let all = 0..buffer.len();
+        assert!(takes_in(&buffer, &all, fold));
+        // From the start of the header to the end of the last hidden line.
+        let exact = offset(&buffer, 1, 0)..offset(&buffer, 2, 2);
+        assert!(takes_in(&buffer, &exact, fold));
+        // Starting inside the header or stopping inside the hidden lines
+        // does not.
+        let inside = offset(&buffer, 1, 1)..buffer.len();
+        assert!(!takes_in(&buffer, &inside, fold));
+        let short = 0..offset(&buffer, 2, 1);
+        assert!(!takes_in(&buffer, &short, fold));
+    }
+}

@@ -29,6 +29,8 @@ use crate::actions::{
 use crate::appearance::Appearance;
 use crate::element::EditorElement;
 use crate::features::Features;
+use crate::folding::{FoldUi, fold_keys};
+use crate::folds::Folds;
 use crate::geometry::{
     Granularity, clamp_scroll, count_f32, drag_scroll_speed, floor_index, max_scroll_left,
     max_scroll_top, scroll_for_thumb, thumb,
@@ -36,8 +38,9 @@ use crate::geometry::{
 use crate::hover::hover_keys;
 use crate::inlays::{InlayHint, Inlays};
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
+use crate::rows::RowMap;
 use crate::syntax::SyntaxState;
-use crate::wrap::{WrapMap, move_visually};
+use crate::wrap::{Rows, move_visually};
 
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const DRAG_TICK: Duration = Duration::from_millis(16);
@@ -126,6 +129,8 @@ pub(crate) struct Layout {
     pub bounds: Bounds<Pixels>,
     pub line_height: f32,
     pub gutter: f32,
+    /// Width of the fold column inside the gutter.
+    pub folds: f32,
 }
 
 impl Layout {
@@ -158,7 +163,7 @@ enum Drag {
 
 /// A code editor view over an [`Editor`].
 pub struct EditorView {
-    editor: Editor,
+    pub(crate) editor: Editor,
     path: Option<PathBuf>,
     focus_handle: FocusHandle,
     pub(crate) lines: LineCache,
@@ -182,14 +187,18 @@ pub struct EditorView {
     pub(crate) soft_wrap: bool,
     /// Cursor, gutter and whitespace choices.
     pub(crate) appearance: Appearance,
-    pub(crate) wrap: WrapMap,
+    pub(crate) rows: RowMap,
+    /// What can fold, and what is folded.
+    pub(crate) folds: Folds,
+    /// What the view keeps of folding besides the folds themselves.
+    pub(crate) fold_ui: FoldUi,
     pub(crate) features: Features,
     /// Inlay hints shown inside the text.
     pub(crate) inlays: Inlays,
     pub(crate) find: Option<crate::find::FindBar>,
     /// Highlights of the rows painted this frame, as `(byte range, spans)`,
     /// so shaping them does not query the tree once per row.
-    pub(crate) frame_highlights: Option<(Range<usize>, Vec<HighlightSpan>)>,
+    pub(crate) frame_highlights: Vec<(Range<usize>, Vec<HighlightSpan>)>,
     drag: Option<Drag>,
     blink: Task<()>,
     drag_ticks: Task<()>,
@@ -240,11 +249,13 @@ impl EditorView {
             syntax: SyntaxState::default(),
             soft_wrap: false,
             appearance: Appearance::default(),
-            wrap: WrapMap::default(),
+            rows: RowMap::default(),
+            folds: Folds::default(),
+            fold_ui: FoldUi::default(),
             features: Features::default(),
             inlays: Inlays::default(),
             find: None,
-            frame_highlights: None,
+            frame_highlights: Vec::new(),
             drag: None,
             blink: Task::ready(()),
             drag_ticks: Task::ready(()),
@@ -259,8 +270,8 @@ impl EditorView {
             return 0.0;
         };
         let rows = self.scroll_top / layout.line_height;
-        let (line, row) = self.wrap.locate(floor_index(rows));
-        let span = self.wrap.rows_of(line).max(1);
+        let (line, row) = self.rows.locate(floor_index(rows));
+        let span = self.rows.rows_of(line).max(1);
         count_f32(line) + (count_f32(row) + rows.fract()) / count_f32(span)
     }
 
@@ -285,14 +296,20 @@ impl EditorView {
         let index = floor_index(line);
         let fraction = line - count_f32(index);
         let row =
-            count_f32(self.wrap.start_of(index)) + fraction * count_f32(self.wrap.rows_of(index));
+            count_f32(self.rows.start_of(index)) + fraction * count_f32(self.rows.rows_of(index));
         row * layout.line_height
     }
 
-    /// Measures the rows of lines changed since the last frame.
-    pub(crate) fn update_wrap(&mut self, columns: Option<usize>, tab_width: usize) {
-        self.wrap
-            .update(self.editor.buffer(), columns, tab_width, &self.inlays);
+    /// Measures the rows of lines changed since the last frame and leaves
+    /// out the lines that are folded.
+    pub(crate) fn update_rows(&mut self, columns: Option<usize>, tab_width: usize) {
+        self.rows.update(
+            self.editor.buffer(),
+            columns,
+            tab_width,
+            &self.inlays,
+            self.folds.hidden(),
+        );
     }
 
     /// Whether long lines wrap at the edge of the view.
@@ -327,9 +344,13 @@ impl EditorView {
             return;
         }
         let blink_changed = self.appearance.cursor_blinking != appearance.cursor_blinking;
+        let folding_changed = self.appearance.folding != appearance.folding;
         self.appearance = appearance;
         if blink_changed {
             self.restart_blink(window, cx);
+        }
+        if folding_changed {
+            self.folding_changed(cx);
         }
         cx.notify();
     }
@@ -502,6 +523,11 @@ impl EditorView {
         let changed = self.editor.buffer().version() != version;
         let moved = *self.editor.selections() != before;
         if changed || moved {
+            self.sync_folds();
+            self.reveal_cursors();
+            if changed {
+                self.schedule_fold_ranges(cx);
+            }
             if changed && self.find.is_some() {
                 self.refresh_find(false, cx);
             }
@@ -558,13 +584,13 @@ impl EditorView {
     fn scroll_limits(&self) -> Option<(f32, f32)> {
         let layout = self.layout?;
         let content = self.max_line_width + self.style.as_ref()?.digit_width;
-        let max_left = if self.wrap.columns().is_some() {
+        let max_left = if self.rows.columns().is_some() {
             0.0
         } else {
             max_scroll_left(content, layout.text_width())
         };
         Some((
-            max_scroll_top(self.wrap.total(), layout.line_height),
+            max_scroll_top(self.rows.total(), layout.line_height),
             max_left,
         ))
     }
@@ -705,7 +731,7 @@ impl EditorView {
         self.inlays.sync(buffer);
         let marked = marked_columns(buffer, self.marked.as_ref(), row);
         let (syntax, inlays) = (&self.syntax, &self.inlays);
-        let frame = self.frame_highlights.as_ref();
+        let frame = self.frame_highlights.as_slice();
         let source = || RowSource {
             highlights: row_highlights(buffer, syntax, frame, row),
             hints: inlays.line(buffer.rope(), row),
@@ -723,9 +749,9 @@ impl EditorView {
             .as_f32()
             .clamp(0.0, (layout.height() - 1.0).max(0.0));
         let last_line = self.editor.buffer().line_count().saturating_sub(1);
-        let last_row = self.wrap.total().saturating_sub(1);
+        let last_row = self.rows.total().saturating_sub(1);
         let display = floor_index((y + self.scroll_top) / layout.line_height).min(last_row);
-        let (row, sub_row) = self.wrap.locate(display);
+        let (row, sub_row) = self.rows.locate(display);
         let row = row.min(last_line);
         let x = (position.x - layout.bounds.left()).as_f32() - layout.gutter + self.scroll_left;
         let shaped = self.shaped_row(row, window)?;
@@ -744,7 +770,7 @@ impl EditorView {
         let shaped = self.shaped_row(at.row, window)?;
         let (row, x) = shaped.place(at.column);
         let x = layout.bounds.left() + px(layout.gutter) + x - px(self.scroll_left);
-        let row = self.wrap.start_of(at.row) + row;
+        let row = self.rows.start_of(at.row) + row;
         let y = layout.bounds.top() + px(count_f32(row) * layout.line_height - self.scroll_top);
         Some(point(x, y))
     }
@@ -784,6 +810,11 @@ impl EditorView {
             return;
         }
 
+        if let Some(line) = self.fold_hit(event.position) {
+            self.dismiss_popups(cx);
+            self.toggle_fold_at(line, window, cx);
+            return;
+        }
         let in_gutter = (event.position.x - layout.bounds.left()).as_f32() < layout.gutter;
         let granularity = if in_gutter {
             Granularity::Line
@@ -863,6 +894,7 @@ impl EditorView {
                     self.hover_bar = hover;
                     cx.notify();
                 }
+                self.track_gutter_hover(event.position, cx);
                 if hover.is_none() && event.pressed_button.is_none() {
                     self.hover_moved(event.position, window, cx);
                 }
@@ -977,23 +1009,40 @@ impl EditorView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let wrap = self
-            .wrap
-            .columns()
-            .map(|columns| (columns, self.editor.settings().tab_width));
+        self.sync_folds();
+        let columns = self.rows.columns();
+        let hidden = self.folds.hidden().clone();
+        let tab_width = self.editor.settings().tab_width;
         let inlays = self.inlays.clone();
         self.apply(window, cx, |editor| {
             for _ in 0..count {
-                match wrap {
-                    Some((columns, tab_width)) => {
-                        editor.move_cursors_with(extend, |rope, head, goal| {
-                            move_visually(rope, head, goal, up, tab_width, columns, &inlays)
-                        });
-                    }
-                    None => editor.move_cursors(if up { Motion::Up } else { Motion::Down }, extend),
+                if columns.is_none() && hidden.is_empty() {
+                    editor.move_cursors(if up { Motion::Up } else { Motion::Down }, extend);
+                    continue;
                 }
+                let rows = Rows {
+                    tab_width,
+                    columns,
+                    inlays: &inlays,
+                    hidden: &hidden,
+                };
+                editor.move_cursors_with(extend, |rope, head, goal| {
+                    move_visually(rope, head, goal, up, &rows)
+                });
             }
         });
+    }
+
+    fn toggle_comment(&mut self, _: &ToggleComment, window: &mut Window, cx: &mut Context<Self>) {
+        // Plain text and block-comment-only languages have no line comment to
+        // toggle.
+        let prefix = self
+            .language()
+            .and_then(|language| language.line_comment())
+            .map(str::to_owned);
+        if let Some(prefix) = prefix {
+            self.apply(window, cx, |e| e.toggle_line_comment(&prefix));
+        }
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -1093,23 +1142,26 @@ impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popups = self.render_popups(window, cx);
         let find_bar = self.render_find(cx);
-        let root = find_keys(hover_keys(completion_keys(div().id("editor"), cx), cx), cx)
-            .size_full()
-            .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus_handle)
-            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-                if !*hovered {
-                    this.hover_left(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
-                this.request_completions(None, cx);
-            }))
-            .on_action(cx.listener(|this, _: &GoToDefinition, _, cx| {
-                let offset = this.editor().selections().newest().head;
-                this.dismiss_popups(cx);
-                cx.emit(EditorEvent::DefinitionRequested { offset });
-            }));
+        let root = fold_keys(
+            find_keys(hover_keys(completion_keys(div().id("editor"), cx), cx), cx),
+            cx,
+        )
+        .size_full()
+        .key_context(KEY_CONTEXT)
+        .track_focus(&self.focus_handle)
+        .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+            if !*hovered {
+                this.hover_left(window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
+            this.request_completions(None, cx);
+        }))
+        .on_action(cx.listener(|this, _: &GoToDefinition, _, cx| {
+            let offset = this.editor().selections().newest().head;
+            this.dismiss_popups(cx);
+            cx.emit(EditorEvent::DefinitionRequested { offset });
+        }));
         let root = edit_actions!(root, cx, {
             MoveLeft => |e| e.move_cursors(Motion::Left, false),
             MoveRight => |e| e.move_cursors(Motion::Right, false),
@@ -1150,17 +1202,7 @@ impl Render for EditorView {
             },
         });
         let root = root
-            .on_action(cx.listener(|this, _: &ToggleComment, window, cx| {
-                // Plain text and block-comment-only languages have no line
-                // comment to toggle.
-                let prefix = this
-                    .language()
-                    .and_then(|language| language.line_comment())
-                    .map(str::to_owned);
-                if let Some(prefix) = prefix {
-                    this.apply(window, cx, |e| e.toggle_line_comment(&prefix));
-                }
-            }))
+            .on_action(cx.listener(Self::toggle_comment))
             .on_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 this.move_rows(true, false, 1, window, cx);
             }))
@@ -1201,13 +1243,16 @@ impl Render for EditorView {
 fn row_highlights(
     buffer: &Buffer,
     syntax: &SyntaxState,
-    frame: Option<&(Range<usize>, Vec<HighlightSpan>)>,
+    frame: &[(Range<usize>, Vec<HighlightSpan>)],
     row: usize,
 ) -> Vec<HighlightSpan> {
     let start = buffer.rope().line_to_byte(row);
     let end = start + buffer.line_len(row);
-    let spans = match frame {
-        Some((range, spans)) if range.start <= start && end <= range.end => {
+    let batch = frame
+        .iter()
+        .find(|(range, _)| range.start <= start && end <= range.end);
+    let spans = match batch {
+        Some((_, spans)) => {
             // Spans are sorted, so the row's ones form one contiguous run.
             let first = spans.partition_point(|span| span.range.end <= start);
             spans[first..]
@@ -1216,7 +1261,7 @@ fn row_highlights(
                 .cloned()
                 .collect()
         }
-        _ => syntax.highlights(buffer, start..end),
+        None => syntax.highlights(buffer, start..end),
     };
     spans
         .into_iter()

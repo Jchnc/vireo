@@ -14,6 +14,8 @@ pub(crate) const MAX_SHAPED_BYTES: usize = 16 * 1024;
 const MIN_GUTTER_DIGITS: usize = 3;
 pub(crate) const GUTTER_PADDING_LEFT: f32 = 16.0;
 pub(crate) const GUTTER_PADDING_RIGHT: f32 = 20.0;
+/// Width of the column of fold chevrons, between the numbers and the marks.
+pub(crate) const FOLD_COLUMN: f32 = 16.0;
 pub(crate) const MIN_THUMB_LENGTH: f32 = 28.0;
 
 /// Converts a row or column count to pixels; counts stay far below 2^24.
@@ -143,14 +145,20 @@ fn digit_count(mut n: usize) -> usize {
 /// Width of the gutter without line numbers: room for the change marks.
 const MARKS_GUTTER: f32 = GUTTER_PADDING_RIGHT;
 
-/// Width of the line number gutter including its padding, or of the narrow
-/// one that only holds change marks when `numbers` is off.
-pub(crate) fn gutter_width(line_count: usize, digit_width: f32, numbers: bool) -> f32 {
+/// Width of the fold column, which only exists while folding is on.
+pub(crate) fn fold_width(folding: bool) -> f32 {
+    if folding { FOLD_COLUMN } else { 0.0 }
+}
+
+/// Width of the line number gutter including its padding and a fold column
+/// of width `folds`, or of the narrow one that only holds change marks when
+/// `numbers` is off.
+pub(crate) fn gutter_width(line_count: usize, digit_width: f32, numbers: bool, folds: f32) -> f32 {
     if !numbers {
-        return MARKS_GUTTER;
+        return MARKS_GUTTER + folds;
     }
     let digits = digit_count(line_count).max(MIN_GUTTER_DIGITS);
-    GUTTER_PADDING_LEFT + count_f32(digits) * digit_width + GUTTER_PADDING_RIGHT
+    GUTTER_PADDING_LEFT + count_f32(digits) * digit_width + folds + GUTTER_PADDING_RIGHT
 }
 
 /// Display width of a line's leading spaces and tabs, or `None` for a
@@ -348,10 +356,13 @@ mod tests {
 
     #[test]
     fn gutter_has_a_three_digit_minimum_and_grows() {
-        assert_eq!(gutter_width(1, 10.0, true), gutter_width(999, 10.0, true));
-        assert!(gutter_width(1000, 10.0, true) > gutter_width(999, 10.0, true));
         assert_eq!(
-            gutter_width(100_000, 10.0, true),
+            gutter_width(1, 10.0, true, 0.0),
+            gutter_width(999, 10.0, true, 0.0)
+        );
+        assert!(gutter_width(1000, 10.0, true, 0.0) > gutter_width(999, 10.0, true, 0.0));
+        assert_eq!(
+            gutter_width(100_000, 10.0, true, 0.0),
             GUTTER_PADDING_LEFT + 60.0 + GUTTER_PADDING_RIGHT
         );
     }
@@ -359,10 +370,23 @@ mod tests {
     #[test]
     fn gutter_without_numbers_is_narrow_and_fixed() {
         assert_eq!(
-            gutter_width(5, 10.0, false),
-            gutter_width(500_000, 10.0, false)
+            gutter_width(5, 10.0, false, 0.0),
+            gutter_width(500_000, 10.0, false, 0.0)
         );
-        assert!(gutter_width(5, 10.0, false) < gutter_width(5, 10.0, true));
+        assert!(gutter_width(5, 10.0, false, 0.0) < gutter_width(5, 10.0, true, 0.0));
+    }
+
+    #[test]
+    fn the_fold_column_widens_the_gutter_only_while_folding() {
+        assert_eq!(fold_width(false), 0.0);
+        let folds = fold_width(true);
+        assert_eq!(folds, FOLD_COLUMN);
+        for numbers in [true, false] {
+            assert_eq!(
+                gutter_width(50, 10.0, numbers, folds),
+                gutter_width(50, 10.0, numbers, 0.0) + FOLD_COLUMN
+            );
+        }
     }
 
     #[test]

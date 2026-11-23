@@ -20,6 +20,7 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::hover::{Hover, HoverState};
+use crate::rows::Visible;
 use crate::syntax::{Languages, map_forward};
 use crate::view::{EditorEvent, EditorView};
 
@@ -328,7 +329,7 @@ impl EditorView {
     /// range, severity)`, most serious painted last.
     pub(crate) fn diagnostic_underlines(
         &self,
-        rows: &Range<usize>,
+        rows: &Visible,
     ) -> Vec<(usize, Range<usize>, Severity)> {
         let buffer = self.editor().buffer();
         let mut out = Vec::new();
@@ -337,7 +338,7 @@ impl EditorView {
         for diagnostic in diagnostics {
             let from = buffer.offset_to_point(diagnostic.range.start);
             let to = buffer.offset_to_point(diagnostic.range.end);
-            for row in from.row.max(rows.start)..=to.row.min(rows.end.saturating_sub(1)) {
+            for (_, row) in rows.within(from.row..=to.row) {
                 let start = if row == from.row { from.column } else { 0 };
                 let mut end = if row == to.row {
                     to.column

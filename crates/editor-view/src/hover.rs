@@ -123,6 +123,10 @@ impl EditorView {
 
     /// The pointer left the editor, perhaps for the popup.
     pub(crate) fn hover_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fold_ui.hovered {
+            self.fold_ui.hovered = false;
+            cx.notify();
+        }
         let pointer = if self.features.hover.over_popup(window.mouse_position()) {
             Pointer::Popup
         } else {

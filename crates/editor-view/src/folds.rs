@@ -1,0 +1,561 @@
+//! Folding: which stretches of lines can fold, which are folded, and how
+//! both follow the edits made to the text.
+
+use vireo_editor_core::{Buffer, TextChange};
+use vireo_language::{FoldRange, normalize};
+
+use crate::rows::HiddenLines;
+
+/// A folded stretch: the lines after `start` up to and including `end` are
+/// hidden. Anchored to lines, so it follows edits above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Folded {
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The ranges a document can fold and the ones folded.
+#[derive(Default)]
+pub(crate) struct Folds {
+    /// Sorted by start line, one range per line, properly nested.
+    ranges: Vec<FoldRange>,
+    /// Sorted by start line. A fold inside another is kept while the outer
+    /// one hides it, so unfolding the outer one shows it folded.
+    folded: Vec<Folded>,
+    hidden: HiddenLines,
+    /// The buffer version both lists are in step with.
+    version: u64,
+    /// Whether `ranges` came from a language server.
+    from_server: bool,
+}
+
+/// Where lines `start..=end` end up after `change`, or `None` when the
+/// line they start on is gone or nothing is left to hide.
+///
+/// Text inserted ahead of a line, at its very start, pushes the line down
+/// rather than becoming part of it.
+pub(crate) fn map_lines(start: usize, end: usize, change: &TextChange) -> Option<(usize, usize)> {
+    let first = change.start_point.row;
+    let old_last = change.old_end_point.row;
+    let new_last = change.new_end_point.row;
+    let pushes = change.start == change.old_end && change.start_point.column == 0;
+    let moved = |line: usize| line - old_last + new_last;
+    let (start, end) = if pushes && start >= first {
+        (moved(start), moved(end))
+    } else {
+        let start = match start {
+            line if line <= first => line,
+            line if line <= old_last => return None,
+            line => moved(line),
+        };
+        let end = match end {
+            line if line < first => line,
+            line if line < old_last => line.min(new_last),
+            line if line == old_last => new_last,
+            line => moved(line),
+        };
+        (start, end)
+    };
+    (end > start).then_some((start, end))
+}
+
+/// Maps `lines`, which are sorted by start, through `changes`; those that
+/// do not survive are dropped.
+fn map_all<T>(
+    items: &mut Vec<T>,
+    changes: &[TextChange],
+    lines: impl Fn(&T) -> (usize, usize),
+    with: impl Fn(&mut T, usize, usize),
+) {
+    for change in changes {
+        items.retain_mut(|item| {
+            let (start, end) = lines(item);
+            map_lines(start, end, change).is_some_and(|(start, end)| {
+                with(item, start, end);
+                true
+            })
+        });
+    }
+}
+
+/// Maps `ranges` through `changes`; those that do not survive are dropped.
+fn map_ranges(ranges: &mut Vec<FoldRange>, changes: &[TextChange]) {
+    map_all(
+        ranges,
+        changes,
+        |range| (range.start, range.end),
+        |range, start, end| {
+            range.start = start;
+            range.end = end;
+        },
+    );
+}
+
+impl Folds {
+    /// The lines folded away.
+    pub(crate) fn hidden(&self) -> &HiddenLines {
+        &self.hidden
+    }
+
+    /// Whether anything is folded.
+    pub(crate) fn any_folded(&self) -> bool {
+        !self.folded.is_empty()
+    }
+
+    /// The folded stretches, sorted by start.
+    #[cfg(test)]
+    pub(crate) fn folded(&self) -> &[Folded] {
+        &self.folded
+    }
+
+    /// Whether the ranges come from a language server.
+    pub(crate) fn has_server_ranges(&self) -> bool {
+        self.from_server
+    }
+
+    /// The range that starts on `line`.
+    pub(crate) fn range_at(&self, line: usize) -> Option<&FoldRange> {
+        let at = self
+            .ranges
+            .binary_search_by_key(&line, |range| range.start)
+            .ok()?;
+        self.ranges.get(at)
+    }
+
+    /// The stretch folded into `line`.
+    pub(crate) fn folded_at(&self, line: usize) -> Option<Folded> {
+        let at = self
+            .folded
+            .binary_search_by_key(&line, |fold| fold.start)
+            .ok()?;
+        self.folded.get(at).copied()
+    }
+
+    /// Brings ranges and folds along the edits made since the last call.
+    /// When the changes are no longer known, both start over.
+    pub(crate) fn sync(&mut self, buffer: &Buffer) {
+        let version = buffer.version();
+        if self.version == version {
+            return;
+        }
+        if let Some(changes) = buffer.changes_since(self.version) {
+            map_ranges(&mut self.ranges, &changes);
+            map_all(
+                &mut self.folded,
+                &changes,
+                |fold| (fold.start, fold.end),
+                |fold, start, end| *fold = Folded { start, end },
+            );
+        } else {
+            self.ranges.clear();
+            self.folded.clear();
+        }
+        self.version = version;
+        self.refresh_hidden();
+    }
+
+    /// Takes `ranges`, which were computed for buffer `version`, as the
+    /// ranges that can fold. Folds that start on the same line as a range
+    /// take its end, so they follow the structure of the code.
+    pub(crate) fn install(
+        &mut self,
+        mut ranges: Vec<FoldRange>,
+        version: u64,
+        buffer: &Buffer,
+        from_server: bool,
+    ) {
+        self.sync(buffer);
+        let Some(changes) = buffer.changes_since(version) else {
+            return;
+        };
+        map_ranges(&mut ranges, &changes);
+        let ranges = normalize(ranges, buffer.line_count(), |line| {
+            buffer.line(line).chars().all(char::is_whitespace)
+        });
+        for fold in &mut self.folded {
+            if let Ok(at) = ranges.binary_search_by_key(&fold.start, |range| range.start) {
+                fold.end = ranges[at].end;
+            }
+        }
+        self.ranges = ranges;
+        self.from_server = from_server;
+        self.refresh_hidden();
+    }
+
+    /// Forgets the ranges that can fold, keeping what is folded.
+    pub(crate) fn clear_ranges(&mut self) {
+        self.ranges.clear();
+        self.from_server = false;
+    }
+
+    /// The innermost range around `line` that is not folded yet.
+    fn target(&self, line: usize) -> Option<Folded> {
+        let above = self.ranges.partition_point(|range| range.start <= line);
+        self.ranges[..above]
+            .iter()
+            .rev()
+            .find(|range| range.end >= line && self.folded_at(range.start).is_none())
+            .map(|range| Folded {
+                start: range.start,
+                end: range.end,
+            })
+    }
+
+    /// Folds the innermost range around each of `lines` that is not folded
+    /// yet. Lines in one range fold it once. Returns whether anything was
+    /// folded.
+    pub(crate) fn fold_lines(&mut self, lines: &[usize]) -> bool {
+        let mut found: Vec<Folded> = lines.iter().filter_map(|line| self.target(*line)).collect();
+        found.sort_by_key(|fold| fold.start);
+        found.dedup();
+        self.folded.extend(found.iter().copied());
+        self.folded.sort_by_key(|fold| fold.start);
+        self.refresh_hidden();
+        !found.is_empty()
+    }
+
+    /// Unfolds the range folded into `line`.
+    pub(crate) fn unfold_at(&mut self, line: usize) -> bool {
+        let Ok(at) = self.folded.binary_search_by_key(&line, |fold| fold.start) else {
+            return false;
+        };
+        self.folded.remove(at);
+        self.refresh_hidden();
+        true
+    }
+
+    /// Folds the range at `line` or unfolds it, as the line asks.
+    pub(crate) fn toggle(&mut self, line: usize) -> bool {
+        self.unfold_at(line) || self.fold_lines(&[line])
+    }
+
+    /// Folds every range. Returns whether that changed anything.
+    pub(crate) fn fold_all(&mut self) -> bool {
+        let all: Vec<Folded> = self
+            .ranges
+            .iter()
+            .map(|range| Folded {
+                start: range.start,
+                end: range.end,
+            })
+            .collect();
+        let changed = all != self.folded;
+        self.folded = all;
+        self.refresh_hidden();
+        changed
+    }
+
+    /// Unfolds everything; returns whether anything was folded.
+    pub(crate) fn unfold_all(&mut self) -> bool {
+        let any = self.any_folded();
+        self.folded.clear();
+        self.refresh_hidden();
+        any
+    }
+
+    /// Unfolds the folds that hide `line` and that `keep` does not want
+    /// to stay. Returns whether any opened.
+    pub(crate) fn reveal(&mut self, line: usize, keep: impl Fn(Folded) -> bool) -> bool {
+        let before = self.folded.len();
+        self.folded
+            .retain(|fold| !(fold.start < line && line <= fold.end) || keep(*fold));
+        let opened = self.folded.len() != before;
+        if opened {
+            self.refresh_hidden();
+        }
+        opened
+    }
+
+    /// Recomputes the hidden lines: the stretches the outermost folds cover.
+    fn refresh_hidden(&mut self) {
+        self.folded.dedup_by_key(|fold| fold.start);
+        let mut hidden: Vec<std::ops::Range<usize>> = Vec::new();
+        for fold in &self.folded {
+            let lines = fold.start + 1..fold.end + 1;
+            match hidden.last_mut() {
+                Some(last) if lines.start <= last.end => last.end = last.end.max(lines.end),
+                _ => hidden.push(lines),
+            }
+        }
+        let hidden = HiddenLines::new(hidden);
+        if hidden != self.hidden {
+            self.hidden = hidden;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use vireo_editor_core::Edit;
+    use vireo_language::FoldKind;
+
+    use super::*;
+
+    fn range(start: usize, end: usize) -> FoldRange {
+        FoldRange {
+            start,
+            end,
+            kind: FoldKind::Other,
+        }
+    }
+
+    /// A buffer of `lines` numbered lines.
+    fn buffer(lines: usize) -> Buffer {
+        let mut text = String::new();
+        for n in 0..lines {
+            writeln!(text, "line {n}").expect("a string takes writes");
+        }
+        Buffer::new(&text)
+    }
+
+    fn folds(buffer: &Buffer, ranges: &[(usize, usize)]) -> Folds {
+        let mut folds = Folds::default();
+        folds.sync(buffer);
+        let ranges = ranges
+            .iter()
+            .map(|&(start, end)| range(start, end))
+            .collect();
+        folds.install(ranges, buffer.version(), buffer, false);
+        folds
+    }
+
+    fn hidden(folds: &Folds) -> Vec<usize> {
+        (0..40)
+            .filter(|line| folds.hidden().contains(*line))
+            .collect()
+    }
+
+    fn edit(buffer: &mut Buffer, from: usize, to: usize, text: &str) {
+        buffer
+            .edit(vec![Edit {
+                range: from..to,
+                text: text.to_owned(),
+            }])
+            .expect("valid edit");
+    }
+
+    /// The offset of the start of `line` in a buffer of numbered lines.
+    fn at(buffer: &Buffer, line: usize) -> usize {
+        buffer.rope().line_to_byte(line)
+    }
+
+    #[test]
+    fn folding_hides_the_lines_after_the_start_up_to_the_end() {
+        let buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(2, 9), (4, 6), (12, 14)]);
+        assert!(folds.fold_lines(&[5]));
+        assert_eq!(hidden(&folds), [5, 6]);
+        // The innermost range not folded yet is next: the one around it.
+        assert!(folds.fold_lines(&[5]));
+        assert_eq!(hidden(&folds), [3, 4, 5, 6, 7, 8, 9]);
+        assert!(!folds.fold_lines(&[5]));
+        assert!(folds.unfold_at(2));
+        assert_eq!(hidden(&folds), [5, 6]);
+        assert!(!folds.unfold_at(2));
+    }
+
+    #[test]
+    fn toggling_folds_a_range_and_unfolds_it() {
+        let buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(2, 9)]);
+        assert!(folds.toggle(2));
+        assert!(folds.hidden().contains(5));
+        assert!(folds.toggle(2));
+        assert!(folds.hidden().is_empty());
+        assert!(!folds.toggle(15));
+    }
+
+    #[test]
+    fn fold_all_and_unfold_all_cover_every_level() {
+        let buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(2, 9), (4, 6), (12, 14)]);
+        folds.fold_all();
+        assert_eq!(hidden(&folds), [3, 4, 5, 6, 7, 8, 9, 13, 14]);
+        assert_eq!(folds.folded().len(), 3);
+        // The inner fold survives the outer one being opened.
+        assert!(folds.unfold_at(2));
+        assert_eq!(hidden(&folds), [5, 6, 13, 14]);
+        assert!(folds.unfold_all());
+        assert!(!folds.unfold_all());
+        assert!(folds.hidden().is_empty());
+    }
+
+    #[test]
+    fn revealing_opens_the_folds_around_a_line_unless_kept() {
+        let buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(2, 9), (4, 6)]);
+        folds.fold_all();
+        // The inner fold is kept: only the outer one hides line 3.
+        assert!(folds.reveal(3, |fold| fold.start == 4));
+        assert_eq!(hidden(&folds), [5, 6]);
+        assert!(!folds.reveal(3, |_| false));
+        assert!(folds.reveal(5, |_| false));
+        assert!(folds.hidden().is_empty());
+    }
+
+    #[test]
+    fn edits_above_move_folds_and_ranges_along() {
+        let mut buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(5, 8), (12, 14)]);
+        folds.fold_lines(&[6]);
+        edit(&mut buffer, 0, 0, "new\n");
+        folds.sync(&buffer);
+        assert_eq!(hidden(&folds), [7, 8, 9]);
+        assert_eq!(folds.range_at(6).map(|range| range.end), Some(9));
+        assert_eq!(folds.range_at(13).map(|range| range.end), Some(15));
+        // Deleting lines above moves them back.
+        let end = at(&buffer, 3);
+        edit(&mut buffer, 0, end, "");
+        folds.sync(&buffer);
+        assert_eq!(hidden(&folds), [4, 5, 6]);
+    }
+
+    #[test]
+    fn editing_the_header_line_keeps_the_fold() {
+        let mut buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(5, 8)]);
+        folds.fold_lines(&[5]);
+        let end = at(&buffer, 5) + 4;
+        edit(&mut buffer, end, end, "!!");
+        folds.sync(&buffer);
+        assert_eq!(hidden(&folds), [6, 7, 8]);
+        // A line break at the end of the header goes in front of the hidden
+        // lines and becomes part of the fold.
+        let end = at(&buffer, 5) + 6 + 2;
+        edit(&mut buffer, end, end, "\n");
+        folds.sync(&buffer);
+        assert_eq!(folds.folded_at(5), Some(Folded { start: 5, end: 9 }));
+    }
+
+    #[test]
+    fn text_inserted_at_the_start_of_the_header_pushes_it_down() {
+        let mut buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(5, 8)]);
+        folds.fold_lines(&[5]);
+        let start = at(&buffer, 5);
+        edit(&mut buffer, start, start, "a\nb\n");
+        folds.sync(&buffer);
+        assert_eq!(folds.folded_at(7), Some(Folded { start: 7, end: 10 }));
+        assert!(folds.folded_at(5).is_none());
+    }
+
+    #[test]
+    fn deleting_the_header_drops_the_fold() {
+        let mut buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(5, 8), (12, 14)]);
+        folds.fold_all();
+        // Lines 4 to 5 go, header included.
+        let (from, to) = (at(&buffer, 4), at(&buffer, 6));
+        edit(&mut buffer, from, to, "");
+        folds.sync(&buffer);
+        assert!(folds.folded().iter().all(|fold| fold.start != 5));
+        // The other fold moved up two lines.
+        assert_eq!(folds.folded_at(10), Some(Folded { start: 10, end: 12 }));
+        assert_eq!(folds.range_at(10).map(|range| range.end), Some(12));
+        assert!(folds.range_at(5).is_none());
+    }
+
+    #[test]
+    fn deleting_what_a_fold_hides_closes_it() {
+        let mut buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(5, 8)]);
+        folds.fold_lines(&[5]);
+        // From the end of the header to the end of the last hidden line.
+        let from = at(&buffer, 5) + 6;
+        let to = at(&buffer, 9) - 1;
+        edit(&mut buffer, from, to, "");
+        folds.sync(&buffer);
+        assert!(!folds.any_folded());
+        assert!(folds.hidden().is_empty());
+    }
+
+    #[test]
+    fn installed_ranges_move_to_the_current_text_and_folds_follow_them() {
+        let mut buffer = buffer(20);
+        let mut folds = folds(&buffer, &[(5, 8)]);
+        folds.fold_lines(&[5]);
+        let stale = buffer.version();
+        edit(&mut buffer, 0, 0, "new\n");
+        // The ranges were computed before the edit.
+        folds.install(vec![range(5, 10), range(15, 18)], stale, &buffer, true);
+        assert!(folds.has_server_ranges());
+        assert_eq!(folds.range_at(6).map(|range| range.end), Some(11));
+        assert_eq!(folds.range_at(16).map(|range| range.end), Some(19));
+        // The fold took the end of the range it starts with.
+        assert_eq!(folds.folded_at(6), Some(Folded { start: 6, end: 11 }));
+        folds.clear_ranges();
+        assert!(!folds.has_server_ranges());
+        assert!(folds.range_at(6).is_none());
+        assert!(folds.any_folded());
+    }
+
+    #[test]
+    fn installed_ranges_are_put_in_shape() {
+        let buffer = buffer(20);
+        let mut folds = Folds::default();
+        folds.install(
+            vec![
+                range(9, 14),
+                range(2, 8),
+                range(5, 12),
+                range(1, 1),
+                range(18, 40),
+            ],
+            buffer.version(),
+            &buffer,
+            true,
+        );
+        // Sorted, without the one that crosses another, the empty one and
+        // the one that ends past the text.
+        let starts: Vec<_> = (0..20)
+            .filter_map(|line| folds.range_at(line))
+            .map(|r| (r.start, r.end))
+            .collect();
+        assert_eq!(starts, [(2, 8), (9, 14)]);
+    }
+
+    #[test]
+    fn ranges_for_a_text_that_is_gone_are_ignored() {
+        let mut buffer = buffer(5);
+        let mut folds = folds(&buffer, &[(1, 3)]);
+        let stale = buffer.version();
+        assert!(buffer.replace_with(Buffer::new("x\n")));
+        folds.install(vec![range(0, 2)], stale, &buffer, false);
+        assert!(folds.range_at(0).is_none());
+    }
+
+    #[test]
+    fn mapping_lines_through_a_change() {
+        let mut buffer = buffer(10);
+        let version = buffer.version();
+        // Replace the end of line 2 and the start of line 4 with "\n\n\n".
+        let (from, to) = (at(&buffer, 2) + 3, at(&buffer, 4) + 3);
+        edit(&mut buffer, from, to, "\n\n\n");
+        let change = buffer.changes_since(version).expect("logged")[0];
+        // Lines 2..=4 become 2..=5.
+        assert_eq!(map_lines(0, 1, &change), Some((0, 1)));
+        assert_eq!(map_lines(1, 7, &change), Some((1, 8)));
+        assert_eq!(map_lines(2, 6, &change), Some((2, 7)));
+        // A header inside the replaced lines is gone.
+        assert_eq!(map_lines(3, 6, &change), None);
+        assert_eq!(map_lines(6, 8, &change), Some((7, 9)));
+        // An end inside them lands inside the new text.
+        assert_eq!(map_lines(0, 3, &change), Some((0, 3)));
+        assert_eq!(map_lines(0, 4, &change), Some((0, 5)));
+        // Nothing left to hide.
+        assert_eq!(map_lines(2, 2, &change), None);
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_followed_clears_everything() {
+        let mut buffer = buffer(10);
+        let mut folds = folds(&buffer, &[(2, 5)]);
+        folds.fold_lines(&[2]);
+        assert!(buffer.replace_with(Buffer::new("a\nb\nc\n")));
+        folds.sync(&buffer);
+        assert!(!folds.any_folded());
+        assert!(folds.range_at(2).is_none());
+    }
+}
