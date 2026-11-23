@@ -12,7 +12,7 @@ use ignore::{WalkBuilder, WalkState};
 
 /// Longest line text delivered as is, in bytes. Longer lines (minified code,
 /// data dumps) are cut to a window so one hit cannot flood the UI.
-const MAX_LINE_BYTES: usize = 400;
+pub(crate) const MAX_LINE_BYTES: usize = 400;
 /// How much of a long line is kept before the first match.
 const WINDOW_LEAD_BYTES: usize = 80;
 

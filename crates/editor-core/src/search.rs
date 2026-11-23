@@ -53,6 +53,7 @@ impl From<regex::Error> for FindError {
     }
 }
 
+#[derive(Debug, Clone)]
 struct Matcher {
     regex: Regex,
     literal: bool,
@@ -90,6 +91,61 @@ impl FindQuery {
             regex,
             literal: !self.regex,
         }))
+    }
+}
+
+/// A query paired with its replacement, compiled once so that many texts
+/// can be matched without compiling the pattern again.
+///
+/// A regular expression replacement expands `$1` and `${name}` (`$$` is a
+/// dollar sign) and reads `\n`, `\t` and `\\`.
+#[derive(Debug, Clone)]
+pub struct Replacer {
+    matcher: Matcher,
+    template: String,
+}
+
+impl FindQuery {
+    /// Compiles the query with `replacement`. `None` for an empty query,
+    /// which matches nothing.
+    pub fn replacer(&self, replacement: &str) -> Result<Option<Replacer>, FindError> {
+        Ok(self.compile()?.map(|matcher| Replacer {
+            template: matcher.template(replacement).into_owned(),
+            matcher,
+        }))
+    }
+}
+
+impl Replacer {
+    /// One edit per non-empty match in `text`, in order.
+    #[must_use]
+    pub fn edits(&self, text: &str) -> Vec<Edit> {
+        self.matcher
+            .regex
+            .captures_iter(text)
+            .filter_map(|captures| {
+                let range = captures.get(0)?.range();
+                (!range.is_empty()).then(|| Edit {
+                    range,
+                    text: self.matcher.render(&captures, &self.template),
+                })
+            })
+            .collect()
+    }
+
+    /// The edit that replaces the match at exactly `range` of `text`, or
+    /// `None` when the query does not match there.
+    #[must_use]
+    pub fn edit_at(&self, text: &str, range: &Range<usize>) -> Option<Edit> {
+        if range.is_empty() || range.end > text.len() || !text.is_char_boundary(range.start) {
+            return None;
+        }
+        // Searching from the whole text keeps word boundaries and `^` aware of what precedes.
+        let captures = self.matcher.regex.captures_at(text, range.start)?;
+        (captures.get(0)?.range() == *range).then(|| Edit {
+            range: range.clone(),
+            text: self.matcher.render(&captures, &self.template),
+        })
     }
 }
 
@@ -163,26 +219,9 @@ pub(crate) fn replace_edit(
     range: &Range<usize>,
     replacement: &str,
 ) -> Result<Option<Edit>, FindError> {
-    let Some(matcher) = query.compile()? else {
-        return Ok(None);
-    };
-    let text = haystack(rope);
-    if range.is_empty() || range.end > text.len() || !text.is_char_boundary(range.start) {
-        return Ok(None);
-    }
-    // Searching from the whole text keeps `\b` and `^` aware of what precedes.
-    let Some(captures) = matcher.regex.captures_at(&text, range.start) else {
-        return Ok(None);
-    };
-    let found = captures.get(0).map(|m| m.range());
-    if found.as_ref() != Some(range) {
-        return Ok(None);
-    }
-    let template = matcher.template(replacement);
-    Ok(Some(Edit {
-        range: range.clone(),
-        text: matcher.render(&captures, &template),
-    }))
+    Ok(query
+        .replacer(replacement)?
+        .and_then(|replacer| replacer.edit_at(&haystack(rope), range)))
 }
 
 /// One edit per non-empty match, in order. Not capped, so a replacement is
@@ -192,20 +231,65 @@ pub(crate) fn replace_all_edits(
     query: &FindQuery,
     replacement: &str,
 ) -> Result<Vec<Edit>, FindError> {
-    let Some(matcher) = query.compile()? else {
-        return Ok(Vec::new());
-    };
-    let text = haystack(rope);
-    let template = matcher.template(replacement);
-    Ok(matcher
-        .regex
-        .captures_iter(&text)
-        .filter_map(|captures| {
-            let range = captures.get(0)?.range();
-            (!range.is_empty()).then(|| Edit {
-                range,
-                text: matcher.render(&captures, &template),
-            })
-        })
-        .collect())
+    Ok(query
+        .replacer(replacement)?
+        .map(|replacer| replacer.edits(&haystack(rope)))
+        .unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query(text: &str) -> FindQuery {
+        FindQuery {
+            text: text.to_owned(),
+            case_sensitive: true,
+            ..FindQuery::default()
+        }
+    }
+
+    fn apply(text: &str, edits: &[Edit]) -> String {
+        let mut out = text.to_owned();
+        for edit in edits.iter().rev() {
+            out.replace_range(edit.range.clone(), &edit.text);
+        }
+        out
+    }
+
+    #[test]
+    fn an_empty_query_has_no_replacer() {
+        assert!(query("").replacer("x").expect("valid").is_none());
+    }
+
+    #[test]
+    fn one_replacer_serves_many_texts() {
+        let replacer = query("a").replacer("b").expect("valid").expect("some");
+        assert_eq!(apply("banana", &replacer.edits("banana")), "bbnbnb");
+        assert_eq!(replacer.edits("xyz"), Vec::new());
+    }
+
+    #[test]
+    fn captures_expand_for_regular_expressions_only() {
+        let regex = FindQuery {
+            regex: true,
+            ..query(r"(\w+)=(\w+)")
+        };
+        let replacer = regex.replacer("$2=$1").expect("valid").expect("some");
+        assert_eq!(apply("a=b", &replacer.edits("a=b")), "b=a");
+
+        let literal = query("$1").replacer("$2").expect("valid").expect("some");
+        assert_eq!(apply("cost $1", &literal.edits("cost $1")), "cost $2");
+    }
+
+    #[test]
+    fn an_edit_at_needs_the_exact_match() {
+        let replacer = query("cat").replacer("dog").expect("valid").expect("some");
+        let text = "a cat";
+        let edit = replacer.edit_at(text, &(2..5)).expect("matches");
+        assert_eq!((edit.range, edit.text.as_str()), (2..5, "dog"));
+        assert!(replacer.edit_at(text, &(2..4)).is_none());
+        assert!(replacer.edit_at(text, &(0..3)).is_none());
+        assert!(replacer.edit_at(text, &(4..9)).is_none());
+    }
 }

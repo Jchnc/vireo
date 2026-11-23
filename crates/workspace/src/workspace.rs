@@ -8,6 +8,7 @@ mod preferences;
 mod project;
 mod refactor;
 mod remote;
+mod search_replace;
 mod sidebar;
 mod symbols;
 
@@ -125,6 +126,9 @@ impl Workspace {
             |this, _, event: &SearchPanelEvent, window, cx| match event {
                 SearchPanelEvent::Open { path, line, range } => {
                     this.open_at(path, *line, range.clone(), window, cx);
+                }
+                SearchPanelEvent::Replace(request) => {
+                    this.replace_in_files(request.clone(), window, cx);
                 }
             },
         );
@@ -1179,6 +1183,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::restart_language_servers))
             .on_action(cx.listener(Self::show_explorer))
             .on_action(cx.listener(Self::show_search))
+            .on_action(cx.listener(Self::show_replace))
             .on_action(cx.listener(Self::show_source_control))
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::connect_to_host))

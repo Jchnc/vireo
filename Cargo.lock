@@ -9872,9 +9872,11 @@ dependencies = [
  "grep-searcher",
  "ignore",
  "nucleo-matcher",
+ "ropey 1.6.1",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "vireo-editor-core",
 ]
 
 [[package]]

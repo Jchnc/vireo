@@ -4,7 +4,7 @@ Vireo is a fast, light desktop IDE written in Rust on top of GPUI. It targets Wi
 
 ## Status
 
-Early development, Phase 10: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal, git status and extensions. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Sixteen languages are highlighted with tree-sitter, installed language servers provide errors, completion, hover and go to definition, and extensions add themes, file associations, language servers and Luau commands.
+Early development, Phase 10: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal, git status and extensions. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search and replace across local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Sixteen languages are highlighted with tree-sitter, installed language servers provide errors, completion, hover and go to definition, and extensions add themes, file associations, language servers and Luau commands.
 
 ## Requirements
 
@@ -44,6 +44,7 @@ On macOS, Cmd replaces Ctrl.
 | Go to file | Ctrl+P |
 | Go to symbol in the file / in the workspace | Ctrl+Shift+O / Ctrl+T |
 | Search in folder | Ctrl+Shift+F (Alt+C case, Alt+W word, Alt+R regex) |
+| Replace in folder | Ctrl+Shift+H (Ctrl+Alt+Enter replaces all) |
 | Explorer / source control / toggle sidebar | Ctrl+Shift+E / Ctrl+Shift+G / Ctrl+B |
 | Close tab / next / previous | Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab |
 | Add cursor above / below | Ctrl+Alt+Up / Ctrl+Alt+Down |
