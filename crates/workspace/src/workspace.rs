@@ -59,6 +59,7 @@ use crate::markdown_preview::MarkdownPreview;
 use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::terminal_panel::TerminalPanel;
+use crate::view_state::PREVIEW_SHARE;
 use crate::{status_bar, tab_bar};
 
 const UNTITLED: &str = "Untitled";
@@ -685,7 +686,8 @@ impl Workspace {
             };
             let right = window.viewport_size().width;
             let area = (right - left).as_f32().max(1.0);
-            self.preview_share = ((right - event.position.x).as_f32() / area).clamp(0.2, 0.8);
+            self.preview_share = ((right - event.position.x).as_f32() / area)
+                .clamp(*PREVIEW_SHARE.start(), *PREVIEW_SHARE.end());
             if let Some(preview) = &self.preview {
                 preview.update(cx, MarkdownPreview::resync);
             }
@@ -1329,6 +1331,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch_layout(cx);
         let title = self.render_title(cx);
         let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
 

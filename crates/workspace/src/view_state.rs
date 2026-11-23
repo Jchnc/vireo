@@ -1,12 +1,14 @@
-//! What Vireo remembers between runs of each file it opened: where the
-//! cursors were, how far the text was scrolled and which lines were folded.
+//! What Vireo remembers between runs: how each file it opened was left
+//! (where the cursors were, how far the text was scrolled and which lines
+//! were folded) and how the window was laid out.
 //!
 //! Kept in `state.json` in the configuration folder, apart from the
-//! settings, as a list of files with the most recently used first. The list
+//! settings, with the files most recently used first. The list
 //! stays short, and a file that is missing, damaged or written by another
 //! version of the format is ignored rather than reported to the user.
 
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -241,10 +243,100 @@ impl Files {
     }
 }
 
+/// The widths the sidebar can have, in pixels.
+pub(crate) const SIDEBAR_WIDTH: RangeInclusive<f32> = 170.0..=640.0;
+
+/// The heights the bottom panel can have, in pixels.
+pub(crate) const BOTTOM_HEIGHT: RangeInclusive<f32> = 100.0..=900.0;
+
+/// The share of the editor area the Markdown preview can take.
+pub(crate) const PREVIEW_SHARE: RangeInclusive<f32> = 0.2..=0.8;
+
+/// The view the sidebar shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SidebarPane {
+    #[default]
+    Explorer,
+    Search,
+    SourceControl,
+}
+
+/// The view the bottom panel shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BottomPane {
+    Problems,
+    Terminal,
+}
+
+/// Whether the settings tab is open, and the one showing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SettingsTab {
+    #[default]
+    Closed,
+    Open,
+    Showing,
+}
+
+/// How the window is laid out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Layout {
+    pub sidebar_visible: bool,
+    pub sidebar_width: f32,
+    pub sidebar_pane: SidebarPane,
+    /// The view of the bottom panel while it is open.
+    pub bottom: Option<BottomPane>,
+    pub bottom_height: f32,
+    pub preview_share: f32,
+    pub settings: SettingsTab,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            sidebar_visible: false,
+            sidebar_width: 260.0,
+            sidebar_pane: SidebarPane::default(),
+            bottom: None,
+            bottom_height: 260.0,
+            preview_share: 0.5,
+            settings: SettingsTab::default(),
+        }
+    }
+}
+
+/// `value` within `range`, or `fallback` when it is not a number.
+fn clamped(value: f32, range: &RangeInclusive<f32>, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(*range.start(), *range.end())
+    } else {
+        fallback
+    }
+}
+
+impl Layout {
+    /// The layout with sizes that no longer make sense, such as those of a
+    /// file edited by hand, brought back into range.
+    pub(crate) fn sanitized(self) -> Self {
+        let fallback = Self::default();
+        Self {
+            sidebar_width: clamped(self.sidebar_width, &SIDEBAR_WIDTH, fallback.sidebar_width),
+            bottom_height: clamped(self.bottom_height, &BOTTOM_HEIGHT, fallback.bottom_height),
+            preview_share: clamped(self.preview_share, &PREVIEW_SHARE, fallback.preview_share),
+            ..self
+        }
+    }
+}
+
 /// Everything that is remembered.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct State {
     pub files: Files,
+    /// The layout of the window when it was last used, if ever.
+    pub layout: Option<Layout>,
 }
 
 #[derive(Deserialize)]
@@ -256,11 +348,15 @@ struct Header {
 struct Document {
     #[serde(default)]
     files: Files,
+    #[serde(default)]
+    layout: Option<Layout>,
 }
 
 #[derive(Serialize)]
 struct DocumentRef<'a> {
     version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layout: Option<&'a Layout>,
     files: &'a Files,
 }
 
@@ -303,12 +399,14 @@ impl State {
         document.files.entries.truncate(MAX_FILES);
         Ok(Self {
             files: document.files,
+            layout: document.layout.map(Layout::sanitized),
         })
     }
 
     pub(crate) fn to_json(&self) -> serde_json::Result<String> {
         serde_json::to_string(&DocumentRef {
             version: VERSION,
+            layout: self.layout.as_ref(),
             files: &self.files,
         })
     }
@@ -549,6 +647,65 @@ mod tests {
         let json = remembered.to_json().expect("serializes");
         assert!(json.starts_with(r#"{"version":1,"files":["#), "{json}");
         assert_eq!(State::parse(&json), Ok(remembered));
+    }
+
+    #[test]
+    fn the_layout_survives_a_round_trip() {
+        let layout = Layout {
+            sidebar_visible: true,
+            sidebar_width: 312.0,
+            sidebar_pane: SidebarPane::SourceControl,
+            bottom: Some(BottomPane::Terminal),
+            bottom_height: 340.0,
+            preview_share: 0.35,
+            settings: SettingsTab::Showing,
+        };
+        let remembered = State {
+            layout: Some(layout),
+            ..State::default()
+        };
+        let json = remembered.to_json().expect("serializes");
+        assert!(
+            json.contains(r#""sidebar_pane":"source_control""#),
+            "{json}"
+        );
+        assert!(json.contains(r#""settings":"showing""#), "{json}");
+        assert_eq!(State::parse(&json), Ok(remembered));
+        // Without one, nothing is said about it.
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("layout"), "{none}");
+    }
+
+    #[test]
+    fn a_partial_layout_takes_the_defaults_for_what_is_missing() {
+        let parsed = State::parse(r#"{"version":1,"layout":{"sidebar_visible":true}}"#)
+            .expect("a readable file");
+        assert_eq!(
+            parsed.layout,
+            Some(Layout {
+                sidebar_visible: true,
+                ..Layout::default()
+            })
+        );
+        assert_eq!(State::parse(r#"{"version":1}"#).map(|s| s.layout), Ok(None));
+    }
+
+    #[test]
+    fn sizes_that_make_no_sense_are_brought_into_range() {
+        let layout = Layout {
+            sidebar_width: 5000.0,
+            bottom_height: -3.0,
+            preview_share: f32::NAN,
+            ..Layout::default()
+        }
+        .sanitized();
+        assert!((layout.sidebar_width - 640.0).abs() < f32::EPSILON);
+        assert!((layout.bottom_height - 100.0).abs() < f32::EPSILON);
+        assert!((layout.preview_share - 0.5).abs() < f32::EPSILON);
+        assert_eq!(layout.clone().sanitized(), layout);
+        let parsed = State::parse(r#"{"version":1,"layout":{"sidebar_width":1.0}}"#)
+            .expect("a readable file");
+        assert_eq!(parsed.layout.map(|l| l.sidebar_width), Some(170.0));
     }
 
     #[test]
