@@ -1,14 +1,20 @@
-//! Changes against the last commit: the hunks the gutter marks, moving between them and putting
-//! one back.
+//! Changes against the last commit: the hunks the gutter marks, moving between them, putting one
+//! back and staging it.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
 use vireo_editor_core::{Buffer, Edit, Point};
-use vireo_ui::gpui::{Context, Div, InteractiveElement as _, Stateful, Window};
+use vireo_ui::gpui::{
+    Bounds, Context, Div, InteractiveElement as _, Pixels, Point as ScreenPoint, Stateful, Window,
+};
 
-use crate::actions::{NextChange, PreviousChange, RevertHunk};
+use crate::actions::{
+    CollapseSelections, NextChange, PreviousChange, RevertHunk, ShowHunk, StageHunk,
+    StageSelectedRanges,
+};
 use crate::features::LineChangeKind;
+use crate::peek::Peek;
 use crate::view::EditorView;
 
 /// A run of lines that differ from the last commit.
@@ -31,6 +37,12 @@ pub(crate) struct Changes {
     /// The committed text the hunks refer to.
     pub(crate) base: Arc<str>,
     pub(crate) hunks: Vec<Hunk>,
+    /// The bar or wedge under the pointer, by hunk.
+    pub(crate) hovered: Option<usize>,
+    /// Where a click on a bar or wedge opens the peek, as of the last frame, with the hunk.
+    pub(crate) hits: Vec<(Bounds<Pixels>, usize)>,
+    /// The peek over a hunk, while one is open.
+    pub(crate) peek: Option<Peek>,
 }
 
 impl EditorView {
@@ -50,6 +62,11 @@ impl EditorView {
         if !same {
             changes.base = base;
             changes.hunks = hunks;
+            changes.hovered = None;
+            // A peek whose lines are no longer a change has nothing left to show.
+            if self.peek_index().is_none() {
+                self.changes.peek = None;
+            }
             cx.notify();
         }
     }
@@ -61,13 +78,19 @@ impl EditorView {
     }
 
     /// The row of the newest cursor.
-    fn cursor_row(&self) -> u32 {
+    pub(crate) fn cursor_row(&self) -> u32 {
         let head = self.editor().selections().newest().head;
         u32::try_from(self.editor().buffer().offset_to_point(head).row).unwrap_or(u32::MAX)
     }
 
-    /// Moves the cursor to the start of the next or previous hunk, wrapping around the file.
-    fn go_to_change(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Moves the cursor to the start of the next or previous hunk, wrapping around the file, and
+    /// takes an open peek along.
+    pub(crate) fn go_to_change(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let row = self.cursor_row();
         let Some(index) = self
             .current_hunks()
@@ -76,6 +99,9 @@ impl EditorView {
             return;
         };
         self.reveal_hunk(index, window, cx);
+        if self.changes.peek.is_some() {
+            self.open_peek(index, cx);
+        }
     }
 
     /// Puts the cursor on the first line of hunk `index`.
@@ -94,29 +120,83 @@ impl EditorView {
         self.select_range(offset..offset, window, cx);
     }
 
-    /// Puts the lines of the hunk at the cursor back to what was committed, as one undo step. The
-    /// file on disk is left alone.
+    /// The hunk the commands act on: the one in the open peek, else the one at the cursor. `None`
+    /// while the hunks are out of date.
+    pub(crate) fn target_hunk(&self) -> Option<Hunk> {
+        let hunks = self.current_hunks()?;
+        match self.peek_index() {
+            Some(index) => hunks.get(index),
+            None => hunk_at(hunks, self.cursor_row()),
+        }
+        .cloned()
+    }
+
+    /// Puts the lines of the target hunk back to what was committed, as one undo step. The file
+    /// on disk is left alone.
     fn revert_hunk(&mut self, _: &RevertHunk, window: &mut Window, cx: &mut Context<Self>) {
-        let row = self.cursor_row();
-        let Some(hunk) = self
-            .current_hunks()
-            .and_then(|hunks| hunk_at(hunks, row))
-            .cloned()
-        else {
-            return;
-        };
-        self.revert(&hunk, window, cx);
+        if let Some(hunk) = self.target_hunk() {
+            self.revert(&hunk, window, cx);
+        }
     }
 
     /// Puts the lines of `hunk` back to what was committed.
     pub(crate) fn revert(&mut self, hunk: &Hunk, window: &mut Window, cx: &mut Context<Self>) {
         let edit = revert_edit(self.editor().buffer(), &self.changes.base, hunk);
         self.dismiss_popups(cx);
+        self.changes.peek = None;
         self.apply(window, cx, |editor| editor.apply_edits(vec![edit]));
+    }
+
+    fn stage_hunk(&mut self, _: &StageHunk, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(hunk) = self.target_hunk() {
+            self.stage_rows(vec![hunk.rows], cx);
+        }
+    }
+
+    /// Stages the hunks the selections touch, or the one at the cursor when nothing is selected.
+    fn stage_selected(&mut self, _: &StageSelectedRanges, _: &mut Window, cx: &mut Context<Self>) {
+        let buffer = self.editor().buffer();
+        let selected: Vec<RangeInclusive<u32>> = self
+            .editor()
+            .selections()
+            .iter()
+            .map(|selection| selected_rows(buffer, &selection.range()))
+            .collect();
+        let Some(hunks) = self.current_hunks() else {
+            return;
+        };
+        let rows = hunks
+            .iter()
+            .filter(|hunk| selected.iter().any(|rows| overlaps(rows, &hunk.rows)))
+            .map(|hunk| hunk.rows.clone())
+            .collect();
+        self.stage_rows(rows, cx);
+    }
+
+    /// The hunk whose bar or wedge is at `position`.
+    pub(crate) fn change_hit(&self, position: ScreenPoint<Pixels>) -> Option<usize> {
+        self.changes
+            .hits
+            .iter()
+            .find(|(bounds, _)| bounds.contains(&position))
+            .map(|(_, index)| *index)
+    }
+
+    /// Remembers which bar the pointer is over, which the gutter draws wider.
+    pub(crate) fn track_change_hover(
+        &mut self,
+        position: Option<ScreenPoint<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        let over = position.and_then(|position| self.change_hit(position));
+        if over != self.changes.hovered {
+            self.changes.hovered = over;
+            cx.notify();
+        }
     }
 }
 
-/// Registers the commands that move between changes and revert them.
+/// Registers the commands that move between changes, show, revert and stage them.
 pub(crate) fn change_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &NextChange, window, cx| {
         this.go_to_change(true, window, cx);
@@ -124,7 +204,37 @@ pub(crate) fn change_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> 
     .on_action(cx.listener(|this, _: &PreviousChange, window, cx| {
         this.go_to_change(false, window, cx);
     }))
+    .on_action(cx.listener(|this, _: &ShowHunk, window, cx| this.show_hunk(window, cx)))
     .on_action(cx.listener(EditorView::revert_hunk))
+    .on_action(cx.listener(EditorView::stage_hunk))
+    .on_action(cx.listener(EditorView::stage_selected))
+    // Escape closes the peek before it collapses the selections.
+    .capture_action(cx.listener(|this, _: &CollapseSelections, _, cx| {
+        if this.close_peek(cx) {
+            cx.stop_propagation();
+        }
+    }))
+}
+
+/// The rows a selection covers. One that ends at the start of a line leaves that line out.
+fn selected_rows(buffer: &Buffer, range: &Range<usize>) -> RangeInclusive<u32> {
+    let row = |offset: usize| u32::try_from(buffer.offset_to_point(offset).row).unwrap_or(u32::MAX);
+    let first = row(range.start);
+    let mut last = row(range.end);
+    if range.end > range.start && buffer.offset_to_point(range.end).column == 0 {
+        last = last.saturating_sub(1).max(first);
+    }
+    first..=last
+}
+
+/// Whether the selected rows `selected` take in a hunk's rows `hunk`; a removal counts when the
+/// row that follows it is selected.
+fn overlaps(selected: &RangeInclusive<u32>, hunk: &Range<u32>) -> bool {
+    if hunk.is_empty() {
+        selected.contains(&hunk.start)
+    } else {
+        *selected.start() < hunk.end && hunk.start <= *selected.end()
+    }
 }
 
 /// The hunk that holds `row`; a removal belongs to the row that follows it.
@@ -244,6 +354,43 @@ mod tests {
         assert_eq!(hunk_at(&hunks, 2), Some(&hunks[0]));
         assert_eq!(hunk_at(&hunks, 3), None);
         assert_eq!(hunk_at(&hunks, 6), Some(&hunks[1]));
+    }
+
+    #[test]
+    fn a_selection_takes_in_the_hunks_it_touches() {
+        let hunks = [
+            hunk(Modified, 1..3, 1..2),
+            hunk(Deleted, 6..6, 5..7),
+            hunk(Added, 9..10, 9..9),
+        ];
+        let hit = |selected: RangeInclusive<u32>| -> Vec<usize> {
+            (0..hunks.len())
+                .filter(|index| overlaps(&selected, &hunks[*index].rows))
+                .collect()
+        };
+        assert_eq!(hit(0..=0), Vec::<usize>::new());
+        assert_eq!(hit(0..=1), [0]);
+        assert_eq!(hit(2..=2), [0]);
+        assert_eq!(hit(3..=5), Vec::<usize>::new());
+        assert_eq!(hit(5..=6), [1]);
+        assert_eq!(hit(0..=20), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_selection_ending_at_a_line_start_leaves_that_line_out() {
+        let buffer = Buffer::new(
+            "one
+two
+three
+",
+        );
+        // From the start of line 0 to the start of line 2: lines 0 and 1.
+        assert_eq!(selected_rows(&buffer, &(0..8)), 0..=1);
+        // A cursor, and a selection that stays in one line.
+        assert_eq!(selected_rows(&buffer, &(5..5)), 1..=1);
+        assert_eq!(selected_rows(&buffer, &(5..7)), 1..=1);
+        // Ending inside the next line takes it in.
+        assert_eq!(selected_rows(&buffer, &(1..10)), 0..=2);
     }
 
     #[test]

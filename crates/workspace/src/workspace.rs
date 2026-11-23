@@ -10,6 +10,7 @@ mod folds;
 mod git;
 mod groups;
 mod history;
+mod hunks;
 mod inlays;
 mod lsp;
 mod operations;
@@ -309,6 +310,9 @@ impl Workspace {
             }
             EditorEvent::SignatureHelpRequested { offset } => {
                 this.lsp_signature_help(editor, offset, window, cx);
+            }
+            EditorEvent::StageHunks { version, rows } => {
+                this.stage_hunks(editor, version, rows, window, cx);
             }
         });
         self.lsp_open(&view, window, cx);

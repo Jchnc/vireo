@@ -23,6 +23,7 @@ mod inlays;
 mod input;
 mod lines;
 mod occurrences;
+mod peek;
 mod rows;
 mod sticky;
 mod syntax;
