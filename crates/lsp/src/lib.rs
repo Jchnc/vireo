@@ -1,7 +1,7 @@
 //! Language Server Protocol client.
 //!
 //! [`LanguageServer`] starts one server process, keeps its documents in sync and answers
-//! the editor's questions (hover, definition, completion, signature help). Results are
+//! the editor's questions (hover, definition, completion, signature help, symbols). Results are
 //! plain futures that any executor can drive; nothing here needs an async runtime.
 //! [`ServerRegistry`] knows which servers exist for each language and which are installed.
 //!
@@ -15,6 +15,7 @@ mod position;
 mod registry;
 mod server;
 mod snippet;
+mod symbols;
 mod transport;
 mod uri;
 
@@ -31,4 +32,5 @@ pub use server::{
     CompletionResult, FileEdits, LanguageServer, ServerConfig, ServerEvent, file_edits,
 };
 pub use snippet::expand_snippet;
+pub use symbols::Symbol;
 pub use uri::{path_from_uri, uri_from_path};

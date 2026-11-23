@@ -126,6 +126,15 @@ fn client_capabilities_are_valid_lsp() {
         text_document.definition.expect("definition").link_support,
         Some(true)
     );
+    let document_symbol = text_document.document_symbol.expect("document symbol");
+    assert_eq!(
+        document_symbol.hierarchical_document_symbol_support,
+        Some(true)
+    );
+    let kinds = |capability: Option<lsp_types::SymbolKindCapability>| {
+        capability.and_then(|c| c.value_set).map(|set| set.len())
+    };
+    assert_eq!(kinds(document_symbol.symbol_kind), Some(26));
     assert_eq!(
         text_document
             .publish_diagnostics
@@ -141,6 +150,8 @@ fn client_capabilities_are_valid_lsp() {
     assert_eq!(workspace.configuration, Some(true));
     assert_eq!(workspace.apply_edit, Some(true));
     assert_eq!(workspace.workspace_folders, Some(true));
+    let symbol = workspace.symbol.expect("workspace symbol");
+    assert_eq!(kinds(symbol.symbol_kind), Some(26));
 }
 
 #[test]
@@ -824,6 +835,82 @@ fn signature_help_returns_signatures() {
     .expect("some");
     assert_eq!(help.signatures[0].label, "fn f(a: u8)");
     harness.finish();
+}
+
+#[test]
+fn document_symbols_are_flattened_and_null_means_none() {
+    let range = |line: u32| json!({"start": {"line": line, "character": 0}, "end": {"line": line, "character": 9}});
+    let harness = start(
+        json!({}),
+        canned(vec![(
+            "textDocument/documentSymbol",
+            vec![
+                json!([{
+                    "name": "Shape", "kind": 23, "range": range(0), "selectionRange": range(0),
+                    "children": [{
+                        "name": "area", "kind": 6, "range": range(1), "selectionRange": range(1),
+                    }],
+                }]),
+                json!([{"name": "f", "kind": 12, "location": location("file:///C:/proj/a.rs", 4)}]),
+                Value::Null,
+            ],
+        )]),
+    );
+    let path = file("a.rs");
+    let nested = block_on(harness.server.document_symbols(&path)).expect("nested");
+    let names: Vec<_> = nested
+        .iter()
+        .map(|symbol| (symbol.name.as_str(), symbol.container.as_deref()))
+        .collect();
+    assert_eq!(names, [("Shape", None), ("area", Some("Shape"))]);
+    assert_eq!(nested[1].uri, uri_from_path(&path).expect("uri"));
+    let flat = block_on(harness.server.document_symbols(&path)).expect("flat");
+    assert_eq!(flat[0].range.start.line, 4);
+    assert_eq!(
+        block_on(harness.server.document_symbols(&path)),
+        Ok(Vec::<Symbol>::new())
+    );
+    let messages = harness.finish();
+    let request = messages
+        .iter()
+        .find(|m| m["method"] == "textDocument/documentSymbol")
+        .expect("request");
+    let uri = uri_from_path(&path).expect("uri");
+    assert_eq!(request["params"]["textDocument"]["uri"], uri.as_str());
+}
+
+#[test]
+fn workspace_symbols_send_the_query_and_keep_the_servers_order() {
+    let harness = start(
+        json!({}),
+        canned(vec![(
+            "workspace/symbol",
+            vec![
+                json!([
+                    {"name": "Parser", "kind": 23, "location": location("file:///C:/proj/p.rs", 9)},
+                    {"name": "parse", "kind": 12, "location": location("file:///C:/proj/q.rs", 2),
+                     "containerName": "Parser"},
+                ]),
+                Value::Null,
+            ],
+        )]),
+    );
+    let found = block_on(harness.server.workspace_symbols("pars")).expect("symbols");
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].name, "Parser");
+    assert_eq!(found[0].uri.as_str(), "file:///C:/proj/p.rs");
+    assert_eq!(found[1].container.as_deref(), Some("Parser"));
+    assert_eq!(
+        block_on(harness.server.workspace_symbols("zzz")),
+        Ok(Vec::<Symbol>::new())
+    );
+    let messages = harness.finish();
+    let queries: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "workspace/symbol")
+        .map(|m| &m["params"]["query"])
+        .collect();
+    assert_eq!(queries, ["pars", "zzz"]);
 }
 
 #[test]
