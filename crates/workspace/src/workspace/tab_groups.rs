@@ -1,12 +1,15 @@
 //! Tab groups from the window's side: picking several tabs, grouping and
 //! ungrouping them, naming a group and closing it.
 
+use std::path::PathBuf;
+
+use vireo_editor_view::EditorView;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
 
 use super::Workspace;
 use super::groups::TabKey;
-use crate::group::{GroupId, TabGroup, TabGroupColor, TabGroupId};
+use crate::group::{Change, GroupIcon, GroupId, Kept, TabGroup, TabGroupColor, TabGroupId};
 use crate::group_actions::{
     AddTabToNewGroup, CancelTabGroupRename, RemoveTabFromGroup, ToggleTabGroup,
 };
@@ -245,10 +248,44 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(kept) = self.tab_group(group, id).map(TabGroup::kept) else {
+            return;
+        };
+        let tabs = self
+            .group(group)
+            .map(|group| group.tab_group_tabs(id).to_vec())
+            .unwrap_or_default();
+        self.area
+            .history
+            .record(Change::Ungrouped { group, tabs, kept });
         if let Some(group) = self.area.groups.get_mut(group) {
             group.dissolve(id);
         }
         self.tab_groups_changed(window, cx);
+    }
+
+    /// Changes how tab group `id` looks, and remembers it for an undo.
+    /// Returns whether it looks different.
+    fn restyle(
+        &mut self,
+        group: GroupId,
+        id: TabGroupId,
+        change: impl FnOnce(&mut TabGroup),
+    ) -> bool {
+        let Some(tab_group) = self
+            .area
+            .groups
+            .get_mut(group)
+            .and_then(|group| group.tab_groups.get_mut(id))
+        else {
+            return false;
+        };
+        let before = tab_group.look();
+        change(tab_group);
+        let after = tab_group.look();
+        let changed = before != after;
+        self.area.history.restyled(group, id, before, &after);
+        changed
     }
 
     pub(crate) fn set_tab_group_color(
@@ -258,16 +295,143 @@ impl Workspace {
         color: TabGroupColor,
         cx: &mut Context<Self>,
     ) {
+        if self.restyle(group, id, |tab_group| tab_group.color = color) {
+            self.save_session(cx);
+            cx.notify();
+        }
+    }
+
+    /// Gives a tab group an icon, or none.
+    pub(crate) fn set_tab_group_icon(
+        &mut self,
+        group: GroupId,
+        id: TabGroupId,
+        icon: Option<GroupIcon>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.restyle(group, id, |tab_group| tab_group.icon = icon) {
+            self.save_session(cx);
+            cx.notify();
+        }
+    }
+
+    /// Locks a tab group, so the commands that close tabs in bulk leave its
+    /// tabs open, or unlocks it.
+    pub(crate) fn toggle_tab_group_lock(
+        &mut self,
+        group: GroupId,
+        id: TabGroupId,
+        cx: &mut Context<Self>,
+    ) {
         let tab_group = self
             .area
             .groups
             .get_mut(group)
             .and_then(|group| group.tab_groups.get_mut(id));
         if let Some(tab_group) = tab_group {
-            tab_group.color = color;
+            tab_group.locked = !tab_group.locked;
             self.save_session(cx);
             cx.notify();
         }
+    }
+
+    /// `editors` without those in locked tab groups, which bulk closing
+    /// leaves open.
+    pub(crate) fn without_locked(
+        &self,
+        editors: Vec<Entity<EditorView>>,
+    ) -> Vec<Entity<EditorView>> {
+        editors
+            .into_iter()
+            .filter(|editor| {
+                !self
+                    .area
+                    .groups
+                    .is_locked(&TabKey::Editor(editor.entity_id()))
+            })
+            .collect()
+    }
+
+    /// Whether there is a change to a tab group to take back.
+    pub(crate) fn can_undo_group_change(&self) -> bool {
+        self.area.history.can_undo()
+    }
+
+    /// Takes back the last change to a tab group: its look, its dissolving
+    /// or its closing, which opens its files again.
+    pub(crate) fn undo_group_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.area.history.take() {
+            Some(Change::Restyled { group, id, before }) => {
+                let tab_group = self
+                    .area
+                    .groups
+                    .get_mut(group)
+                    .and_then(|group| group.tab_groups.get_mut(id));
+                if let Some(tab_group) = tab_group {
+                    tab_group.dress(before);
+                }
+                self.save_session(cx);
+                cx.notify();
+            }
+            Some(Change::Ungrouped { tabs, kept, .. }) => {
+                let tabs: Vec<TabKey> = tabs
+                    .into_iter()
+                    .filter(|key| self.area.groups.locate(key).is_some())
+                    .collect();
+                self.group_again(&tabs, kept);
+                self.tab_groups_changed(window, cx);
+            }
+            Some(Change::Closed { group, files, kept }) => {
+                self.reopen_tab_group(group, &files, kept, window, cx);
+            }
+            None => {}
+        }
+    }
+
+    /// Puts `tabs` back in a tab group made as `kept` says.
+    fn group_again(&mut self, tabs: &[TabKey], kept: Kept) {
+        let Some((group, positions)) = self.positions_of(tabs) else {
+            return;
+        };
+        let Some(group) = self.area.groups.get_mut(group) else {
+            return;
+        };
+        if let Some(id) = group.group_tabs(&positions, None)
+            && let Some(tab_group) = group.tab_groups.get_mut(id)
+        {
+            tab_group.restore(kept);
+        }
+    }
+
+    /// Opens `files` in `group` (or the focused one when that is gone) and
+    /// groups their tabs as `kept` says.
+    pub(super) fn reopen_tab_group(
+        &mut self,
+        group: GroupId,
+        files: &[PathBuf],
+        kept: Kept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.group(group).is_some() {
+            self.area.groups.focus(group);
+        }
+        let target = self.focused_group();
+        for file in files {
+            self.open_path(file.clone(), window, cx);
+        }
+        let positions = self.positions_of_files(target, files, cx);
+        let tabs = self
+            .group(target)
+            .map(|group| group.tabs.clone())
+            .unwrap_or_default();
+        let keys: Vec<TabKey> = positions
+            .into_iter()
+            .flatten()
+            .filter_map(|at| tabs.get(at).copied())
+            .collect();
+        self.group_again(&keys, kept);
+        self.tab_groups_changed(window, cx);
     }
 
     /// Closes the tabs of a tab group, asking about unsaved changes first.
@@ -278,10 +442,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(tab_group) = self
+            .tab_group(group, id)
+            .filter(|tab_group| !tab_group.locked)
+        else {
+            return;
+        };
+        let kept = tab_group.kept();
         let keys: Vec<TabKey> = self
             .group(group)
             .map(|group| group.tab_group_tabs(id).to_vec())
             .unwrap_or_default();
+        let files: Vec<PathBuf> = keys
+            .iter()
+            .filter_map(|key| self.editor_for(*key))
+            .filter_map(|editor| editor.read(cx).path().map(ToOwned::to_owned))
+            .collect();
+        self.area
+            .history
+            .record(Change::Closed { group, files, kept });
         if keys.contains(&TabKey::Settings) {
             self.close_settings(window, cx);
         }
@@ -347,14 +526,7 @@ impl Workspace {
         };
         if keep {
             let name = rename.input.read(cx).value().trim().to_owned();
-            if let Some(tab_group) = self
-                .area
-                .groups
-                .get_mut(rename.group)
-                .and_then(|group| group.tab_groups.get_mut(rename.id))
-            {
-                tab_group.name = name;
-            }
+            self.restyle(rename.group, rename.id, |tab_group| tab_group.name = name);
         }
         self.groups_changed(window, cx);
     }

@@ -290,7 +290,9 @@ mod tests {
         TabGroupShape {
             name: name.to_owned(),
             color: TabGroupColor::Pink,
+            icon: None,
             collapsed: false,
+            locked: false,
             start,
             len,
         }

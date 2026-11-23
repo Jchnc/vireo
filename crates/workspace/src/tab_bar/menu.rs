@@ -8,9 +8,9 @@ use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{App, ClipboardItem, Entity, WeakEntity, Window};
 use vireo_ui::menu::{Menu, MenuItem, Swatch};
 
-use super::palette;
+use super::{icons, palette};
 use crate::actions::{CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, TogglePreview};
-use crate::group::{GroupId, Side, TabGroup, TabGroupColor, TabGroupId};
+use crate::group::{GroupIcon, GroupId, Side, TabGroup, TabGroupColor, TabGroupId};
 use crate::group_actions::{RemoveTabFromGroup, SplitDown, SplitRight};
 use crate::workspace::{TabKey, Workspace, is_markdown};
 
@@ -104,7 +104,7 @@ impl TabMenu {
                     let group = this
                         .group_of(editor)
                         .unwrap_or_else(|| this.focused_group());
-                    let all = this.group_editors(group);
+                    let all = this.without_locked(this.group_editors(group));
                     this.close_many(all, window, cx);
                 })
                 .hint(CloseAllTabs),
@@ -283,6 +283,32 @@ impl LabelMenu {
         } else {
             ("Collapse Group", Lucide::ChevronsDownUp)
         };
+        let (lock, lock_icon) = if tab_group.locked {
+            ("Unlock Group", Lucide::LockOpen)
+        } else {
+            ("Lock Group", Lucide::Lock)
+        };
+        let workspace_view = self.workspace.clone();
+        let icons_menu = MenuItem::submenu("Icon", move |menu| {
+            let none = MenuItem::new("None")
+                .checked(tab_group.icon.is_none())
+                .on_view(&workspace_view, move |this, _, cx| {
+                    this.set_tab_group_icon(group, id, None, cx);
+                });
+            GroupIcon::ALL
+                .into_iter()
+                .fold(menu.item(none), |menu, icon| {
+                    menu.item(
+                        MenuItem::new(icon.label())
+                            .icon(icons::lucide(icon))
+                            .on_view(&workspace_view, move |this, _, cx| {
+                                this.set_tab_group_icon(group, id, Some(icon), cx);
+                            }),
+                    )
+                })
+        })
+        .icon(Lucide::Palette);
+        let can_undo = workspace.read(cx).can_undo_group_change();
         Menu::new()
             .item(MenuItem::new("Rename Group").icon(Lucide::Pencil).on_view(
                 &self.workspace,
@@ -293,12 +319,27 @@ impl LabelMenu {
             .header("Color")
             .swatches(swatches)
             .separator()
+            .item(icons_menu)
+            .item(MenuItem::new(lock).icon(lock_icon).on_view(
+                &self.workspace,
+                move |this, _, cx| {
+                    this.toggle_tab_group_lock(group, id, cx);
+                },
+            ))
             .item(MenuItem::new(toggle).icon(icon).on_view(
                 &self.workspace,
                 move |this, window, cx| {
                     this.toggle_tab_group(group, id, window, cx);
                 },
             ))
+            .item(
+                MenuItem::new("Undo Last Group Change")
+                    .icon(Lucide::Undo2)
+                    .disabled(!can_undo)
+                    .on_view(&self.workspace, |this, window, cx| {
+                        this.undo_group_change(window, cx);
+                    }),
+            )
             .item(MenuItem::new("Ungroup").icon(Lucide::Ungroup).on_view(
                 &self.workspace,
                 move |this, window, cx| {
@@ -310,6 +351,7 @@ impl LabelMenu {
                 MenuItem::new("Close Group")
                     .icon(Lucide::X)
                     .danger()
+                    .disabled(tab_group.locked)
                     .on_view(&self.workspace, move |this, window, cx| {
                         this.close_tab_group(group, id, window, cx);
                     }),

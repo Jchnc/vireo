@@ -9,6 +9,7 @@ use vireo_editor_view::{EditorView, languages};
 use vireo_ui::gpui::{Action, App, Context, Entity, Window};
 
 use super::Workspace;
+use super::groups::TabKey;
 use super::remote::QuickInputHooks;
 use crate::actions::{
     CheckoutBranch, CloseAllTabs, CloseBottomPanel, CloseOtherTabs, CloseTab, CloseTabsToRight,
@@ -560,8 +561,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_settings(window, cx);
+        if !self.area.groups.is_locked(&TabKey::Settings) {
+            self.close_settings(window, cx);
+        }
         let all = self.tabs().cloned().collect();
+        let all = self.without_locked(all);
         self.close_many(all, window, cx);
     }
 
@@ -577,6 +581,7 @@ impl Workspace {
             .into_iter()
             .filter(|tab| tab != keep)
             .collect();
+        let others = self.without_locked(others);
         self.close_many(others, window, cx);
     }
 
@@ -593,6 +598,7 @@ impl Workspace {
             .skip_while(|tab| tab != from)
             .skip(1)
             .collect();
+        let right = self.without_locked(right);
         self.close_many(right, window, cx);
     }
 
@@ -602,6 +608,7 @@ impl Workspace {
             .into_iter()
             .filter(|tab| !tab.read(cx).editor().is_dirty())
             .collect();
+        let saved = self.without_locked(saved);
         self.close_many(saved, window, cx);
     }
 

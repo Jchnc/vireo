@@ -64,15 +64,154 @@ impl TabGroupColor {
     }
 }
 
+/// The icons a tab group can wear before its name; how each is drawn is up
+/// to the tab bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GroupIcon {
+    Code,
+    Folder,
+    File,
+    Terminal,
+    Test,
+    Bug,
+    Wrench,
+    Database,
+    Globe,
+    Server,
+    Cloud,
+    Package,
+    Lock,
+    Star,
+    Bookmark,
+    Rocket,
+    Lightbulb,
+    Settings,
+    Branch,
+    Book,
+}
+
+impl GroupIcon {
+    /// Every icon, in the order they are offered.
+    pub(crate) const ALL: [Self; 20] = [
+        Self::Code,
+        Self::Folder,
+        Self::File,
+        Self::Terminal,
+        Self::Test,
+        Self::Bug,
+        Self::Wrench,
+        Self::Database,
+        Self::Globe,
+        Self::Server,
+        Self::Cloud,
+        Self::Package,
+        Self::Lock,
+        Self::Star,
+        Self::Bookmark,
+        Self::Rocket,
+        Self::Lightbulb,
+        Self::Settings,
+        Self::Branch,
+        Self::Book,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Code => "Code",
+            Self::Folder => "Folder",
+            Self::File => "File",
+            Self::Terminal => "Terminal",
+            Self::Test => "Tests",
+            Self::Bug => "Bug",
+            Self::Wrench => "Tools",
+            Self::Database => "Database",
+            Self::Globe => "Web",
+            Self::Server => "Server",
+            Self::Cloud => "Cloud",
+            Self::Package => "Package",
+            Self::Lock => "Lock",
+            Self::Star => "Star",
+            Self::Bookmark => "Bookmark",
+            Self::Rocket => "Rocket",
+            Self::Lightbulb => "Idea",
+            Self::Settings => "Settings",
+            Self::Branch => "Branch",
+            Self::Book => "Docs",
+        }
+    }
+}
+
 /// What a tab group is, apart from which tabs are in it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TabGroup {
     pub id: TabGroupId,
-    /// May be empty: the group is then drawn as a color dot.
+    /// May be empty: the group is then drawn as a color dot, or as its icon.
     pub name: String,
     pub color: TabGroupColor,
+    pub icon: Option<GroupIcon>,
     /// Whether its tabs are hidden, leaving only its label.
     pub collapsed: bool,
+    /// Whether the commands that close tabs in bulk leave its tabs open.
+    pub locked: bool,
+}
+
+/// How a tab group is named and dressed, which a change to it can bring
+/// back.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Look {
+    pub name: String,
+    pub color: TabGroupColor,
+    pub icon: Option<GroupIcon>,
+}
+
+/// Everything about a tab group but its tabs, for one that is made again.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Kept {
+    pub look: Look,
+    pub collapsed: bool,
+    pub locked: bool,
+}
+
+impl TabGroup {
+    pub(crate) fn look(&self) -> Look {
+        Look {
+            name: self.name.clone(),
+            color: self.color,
+            icon: self.icon,
+        }
+    }
+
+    pub(crate) fn kept(&self) -> Kept {
+        Kept {
+            look: self.look(),
+            collapsed: self.collapsed,
+            locked: self.locked,
+        }
+    }
+
+    /// Gives the group the name, color and icon of `look`.
+    pub(crate) fn dress(&mut self, look: Look) {
+        self.name = look.name;
+        self.color = look.color;
+        self.icon = look.icon;
+    }
+
+    /// Gives the group everything of `kept`.
+    pub(crate) fn restore(&mut self, kept: Kept) {
+        self.collapsed = kept.collapsed;
+        self.locked = kept.locked;
+        self.dress(kept.look);
+    }
+}
+
+/// For `skip_serializing_if`, which hands over a reference.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde asks for"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// A tab group as it is written to disk: its looks and the tabs it spans,
@@ -83,8 +222,12 @@ pub(crate) struct TabGroupShape {
     pub name: String,
     #[serde(default)]
     pub color: TabGroupColor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<GroupIcon>,
     #[serde(default)]
     pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
     pub start: usize,
     pub len: usize,
 }
@@ -162,7 +305,9 @@ impl TabGroups {
             if let Some(group) = built.get_mut(id) {
                 group.name.clone_from(&shape.name);
                 group.color = shape.color;
+                group.icon = shape.icon;
                 group.collapsed = shape.collapsed;
+                group.locked = shape.locked;
             }
             for at in members {
                 built.slots[at] = Some(id);
@@ -180,7 +325,9 @@ impl TabGroups {
                 Some(TabGroupShape {
                     name: group.name.clone(),
                     color: group.color,
+                    icon: group.icon,
                     collapsed: group.collapsed,
+                    locked: group.locked,
                     start: span.start,
                     len: span.len(),
                 })
@@ -211,6 +358,13 @@ impl TabGroups {
         self.of(index)
             .and_then(|id| self.get(id))
             .is_some_and(|group| group.collapsed)
+    }
+
+    /// Whether the tab at `index` is in a locked group.
+    pub(crate) fn is_locked(&self, index: usize) -> bool {
+        self.of(index)
+            .and_then(|id| self.get(id))
+            .is_some_and(|group| group.locked)
     }
 
     /// The positions of the tabs of group `id`.
@@ -460,7 +614,9 @@ impl TabGroups {
             id,
             name: String::new(),
             color,
+            icon: None,
             collapsed: false,
+            locked: false,
         });
         id
     }
@@ -912,7 +1068,9 @@ mod tests {
         TabGroupShape {
             name: name.to_owned(),
             color: TabGroupColor::Green,
+            icon: None,
             collapsed: false,
+            locked: false,
             start,
             len,
         }
@@ -936,7 +1094,85 @@ mod tests {
             serde_json::from_str(r#"{ "start": 2, "len": 3 }"#).expect("parses");
         assert_eq!(shape.name, "");
         assert_eq!(shape.color, TabGroupColor::Blue);
+        assert_eq!(shape.icon, None);
         assert!(!shape.collapsed);
+        assert!(!shape.locked);
+    }
+
+    #[test]
+    fn icons_and_locks_are_written_only_when_set() {
+        let plain = serde_json::to_string(&shape("a", 0, 1)).expect("serializes");
+        assert!(
+            !plain.contains("icon") && !plain.contains("locked"),
+            "{plain}"
+        );
+        let mut set = shape("a", 0, 1);
+        set.icon = Some(GroupIcon::Rocket);
+        set.locked = true;
+        let text = serde_json::to_string(&set).expect("serializes");
+        assert!(text.contains(r#""icon":"rocket""#), "{text}");
+        assert!(text.contains(r#""locked":true"#), "{text}");
+        assert_eq!(
+            serde_json::from_str::<TabGroupShape>(&text).expect("parses"),
+            set
+        );
+        let g = TabGroups::from_shapes(2, &[set.clone()]);
+        assert_eq!(g.shapes(), [set]);
+    }
+
+    #[test]
+    fn every_icon_has_its_own_name_in_the_file_and_in_the_menu() {
+        let mut files = std::collections::HashSet::new();
+        let mut labels = std::collections::HashSet::new();
+        for icon in GroupIcon::ALL {
+            let text = serde_json::to_string(&icon).expect("serializes");
+            let back: GroupIcon = serde_json::from_str(&text).expect("parses");
+            assert_eq!(back, icon);
+            assert!(files.insert(text));
+            assert!(labels.insert(icon.label()));
+        }
+        assert_eq!(
+            serde_json::to_string(&GroupIcon::Lightbulb).unwrap(),
+            r#""lightbulb""#
+        );
+        assert!(serde_json::from_str::<GroupIcon>(r#""unknown""#).is_err());
+    }
+
+    #[test]
+    fn only_tabs_of_a_locked_group_are_locked() {
+        let mut g = groups(&[0, 1, 1, 2]);
+        let (first, second) = (id(&g, 1), id(&g, 2));
+        assert!((0..4).all(|at| !g.is_locked(at)));
+        g.get_mut(first).expect("a group").locked = true;
+        assert_eq!(
+            (0..5).map(|at| g.is_locked(at)).collect::<Vec<_>>(),
+            [false, true, true, false, false]
+        );
+        g.get_mut(second).expect("a group").locked = true;
+        assert!(g.is_locked(3));
+    }
+
+    #[test]
+    fn a_look_is_put_back_without_touching_the_rest() {
+        let mut g = groups(&[1, 1]);
+        let first = id(&g, 1);
+        let group = g.get_mut(first).expect("a group");
+        group.collapsed = true;
+        let before = group.look();
+        group.dress(Look {
+            name: "api".to_owned(),
+            color: TabGroupColor::Red,
+            icon: Some(GroupIcon::Bug),
+        });
+        assert_ne!(group.look(), before);
+        group.dress(before.clone());
+        assert_eq!(group.look(), before);
+        assert!(group.collapsed);
+        let kept = group.kept();
+        group.locked = true;
+        group.collapsed = false;
+        group.restore(kept);
+        assert!(group.collapsed && !group.locked);
     }
 
     #[test]

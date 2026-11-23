@@ -4,8 +4,9 @@
 //! capsule that holds them.
 
 use vireo_ui::form::{FieldSize, TextField};
-use vireo_ui::gpui::component::ActiveTheme as _;
+use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::input::InputState;
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, Hsla,
@@ -30,6 +31,10 @@ const LINE: f32 = 2.0;
 /// Width of the box the name is typed in.
 const FIELD_WIDTH: f32 = 128.0;
 
+/// Side of the icon a group wears, and of the lock that marks it.
+const ICON: f32 = 12.0;
+const LOCK: f32 = 10.0;
+
 /// What a label shows.
 pub(super) struct Label {
     pub group: GroupId,
@@ -41,6 +46,9 @@ pub(super) struct Label {
     pub collapsed: bool,
     /// How many tabs the group has, which a collapsed group shows.
     pub count: usize,
+    pub icon: Option<Lucide>,
+    /// Whether the group's tabs are kept open by bulk closing.
+    pub locked: bool,
     /// The input the name is being typed in, if it is.
     pub input: Option<Entity<InputState>>,
     pub width: Option<Pixels>,
@@ -50,12 +58,13 @@ pub(super) struct Label {
 
 impl Label {
     /// A group with no name is drawn as a dot until it is collapsed, when
-    /// its count needs a chip.
+    /// its count needs a chip, or has an icon or a lock to show.
     fn is_dot(&self) -> bool {
-        self.name.is_empty() && !self.collapsed
+        self.name.is_empty() && !self.collapsed && self.icon.is_none() && !self.locked
     }
 
-    /// The chip: the name and, collapsed, how many tabs it hides.
+    /// The chip: the icon, the name, a lock and, collapsed, how many tabs it
+    /// hides.
     fn chip(&self) -> impl IntoElement + use<> {
         let ink = self.ink;
         let metrics = &self.metrics;
@@ -74,8 +83,20 @@ impl Label {
             .text_size(px(11.5))
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|style| style.opacity(0.88))
+            .children(
+                self.icon
+                    .map(|icon| Icon::new(icon).with_size(px(ICON)).flex_none()),
+            )
             .when(!self.name.is_empty(), |el| {
                 el.child(div().whitespace_nowrap().child(self.name.clone()))
+            })
+            .when(self.locked, |el| {
+                el.child(
+                    Icon::new(Lucide::Lock)
+                        .with_size(px(LOCK))
+                        .flex_none()
+                        .opacity(0.8),
+                )
             })
             .when(self.collapsed, |el| {
                 el.child(

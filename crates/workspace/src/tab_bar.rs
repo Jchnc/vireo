@@ -1,6 +1,7 @@
 //! The tab strip of an editor group: its tabs, the labels of its tab groups,
 //! and the buttons for the active tab.
 
+mod icons;
 mod insertion;
 mod label;
 mod menu;
@@ -191,6 +192,8 @@ fn label_child(
         ink: palette::ink_on(color),
         collapsed: tab_group.collapsed,
         count: span.len(),
+        icon: tab_group.icon.map(icons::lucide),
+        locked: tab_group.locked,
         input: workspace.tab_group_input(group, id).cloned(),
         width: workspace
             .tab_strip(group)
