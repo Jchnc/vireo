@@ -17,6 +17,7 @@ fn main() -> Result<()> {
     let started = Instant::now();
 
     init_tracing();
+    record_crashes();
 
     let Args {
         print_startup_only,
@@ -85,6 +86,26 @@ fn system_appearance(cx: &App) -> Appearance {
         WindowAppearance::Light | WindowAppearance::VibrantLight => Appearance::Light,
         WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
     }
+}
+
+/// Writes the message and backtrace of a crash to `crash.log` in the
+/// configuration directory, which a window-only program would otherwise
+/// lose, then lets the default handler run.
+fn record_crashes() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let report = format!(
+            "Vireo {} crashed\n{info}\n\n{backtrace}\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        error!("{info}");
+        if let Some(dir) = vireo_platform::config_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("crash.log"), report);
+        }
+        default(info);
+    }));
 }
 
 fn init_tracing() {
