@@ -104,6 +104,9 @@ pub struct Completion {
     /// Byte range of the text the entry replaces when accepted, from its
     /// start up to the cursor at the time of the request.
     pub replace: Range<usize>,
+    /// What to select in `insert_text` afterwards, such as a snippet's
+    /// first placeholder; `None` leaves the cursor after the text.
+    pub select: Option<Range<usize>>,
 }
 
 struct CompletionMenu {
@@ -476,6 +479,10 @@ impl EditorView {
             editor.set_cursor(start, false);
             editor.set_cursor(end, true);
             editor.insert(&item.insert_text);
+            if let Some(select) = item.select.clone() {
+                editor.set_cursor(start + select.start, false);
+                editor.set_cursor(start + select.end, true);
+            }
         });
     }
 
@@ -1003,6 +1010,7 @@ mod tests {
             filter_text: label.to_owned(),
             insert_text: label.to_owned(),
             replace: 0..0,
+            select: None,
         }
     }
 

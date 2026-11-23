@@ -44,6 +44,7 @@ impl Workspace {
     pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.git_root() else {
             self.git = Git::default();
+            self.scm.0.update(cx, |panel, cx| panel.set_root(None, cx));
             return;
         };
         self.git.status_task = Some(cx.spawn(async move |this, cx| {
@@ -61,6 +62,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 let (branch, status) = read.unwrap_or((None, None));
                 this.git.branch = branch;
+                this.scm.0.update(cx, crate::scm_panel::ScmPanel::refresh);
                 if let Some(project) = &this.project {
                     project
                         .panel

@@ -118,7 +118,8 @@ fn client_capabilities_are_valid_lsp() {
         .expect("completion")
         .completion_item
         .expect("item");
-    assert_eq!(item.snippet_support, Some(false));
+    assert_eq!(item.snippet_support, Some(true));
+    assert!(text_document.code_action.is_some());
     assert_eq!(item.label_details_support, Some(true));
     assert_eq!(item.insert_replace_support, Some(false));
     assert_eq!(

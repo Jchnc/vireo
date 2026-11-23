@@ -14,8 +14,8 @@ use crate::actions::{
     CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
     GoToFile, GoToLine, NewFile, NextTab, Open, OpenExtensionsFolder, OpenFolder, OpenSettings,
     PreviousTab, ReloadExtensions, Save, SaveAs, SelectIndentation, SelectLanguage,
-    SelectLineEnding, SelectTheme, ShowExplorer, ShowSearch, TogglePreview, ToggleSidebar,
-    ToggleTerminal, shortcut_label,
+    SelectLineEnding, SelectTheme, ShowExplorer, ShowSearch, ShowSourceControl, TogglePreview,
+    ToggleSidebar, ToggleTerminal, shortcut_label,
 };
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -76,6 +76,7 @@ fn commands() -> Vec<Command> {
         command!("Rename Symbol", editor::RenameSymbol, literal "F2"),
         command!("Find All References", editor::FindReferences, literal "Shift+F12"),
         command!("Format Document", editor::FormatDocument, literal "Shift+Alt+F"),
+        command!("Quick Fix…", editor::CodeActions, keys "."),
         command!("Find…", editor::Find, keys "f"),
         command!("Replace…", editor::FindReplace, keys "h"),
         command!("Remote: Connect to Host…", ConnectToHost, keys "k r"),
@@ -83,6 +84,7 @@ fn commands() -> Vec<Command> {
         command!("View: Toggle Sidebar", ToggleSidebar, keys "b"),
         command!("View: Show Explorer", ShowExplorer, keys "shift-e"),
         command!("View: Search in Folder", ShowSearch, keys "shift-f"),
+        command!("View: Source Control", ShowSourceControl, keys "shift-g"),
         command!("View: Toggle Terminal", ToggleTerminal, literal "Ctrl+`"),
         command!("Preferences: Color Theme…", SelectTheme, keys "k t"),
         command!("Preferences: Open Settings", OpenSettings, keys ","),

@@ -80,6 +80,7 @@ pub struct Workspace {
     /// Which view the bottom panel shows, when it is open.
     bottom: Option<crate::bottom_tabs::Tab>,
     problems: (Entity<crate::problems_panel::ProblemsPanel>, Subscription),
+    scm: (Entity<crate::scm_panel::ScmPanel>, Subscription),
     terminal_height: Pixels,
     preview: Option<Entity<MarkdownPreview>>,
     remote_status: Option<String>,
@@ -121,6 +122,19 @@ impl Workspace {
         );
 
         let problems = Self::new_problems_panel(window, cx);
+        let scm_panel = cx.new(|cx| crate::scm_panel::ScmPanel::new(window, cx));
+        let scm_events =
+            cx.subscribe_in(
+                &scm_panel,
+                window,
+                |this, _, event, window, cx| match event {
+                    crate::scm_panel::ScmEvent::OpenFile(path) => {
+                        this.open_path(path.clone(), window, cx);
+                    }
+                    crate::scm_panel::ScmEvent::Changed => this.refresh_git(cx),
+                },
+            );
+        let scm = (scm_panel, scm_events);
         let mut this = Self {
             items: Vec::new(),
             active: 0,
@@ -138,6 +152,7 @@ impl Workspace {
             terminal: None,
             bottom: None,
             problems,
+            scm,
             terminal_height: px(260.0),
             preview: None,
             remote_status: None,
@@ -221,6 +236,9 @@ impl Workspace {
                     this.lsp_references(editor, offset, window, cx);
                 }
                 EditorEvent::FormatRequested => this.lsp_format(editor, window, cx, None),
+                EditorEvent::CodeActionsRequested { start, end } => {
+                    this.lsp_code_actions(editor, start..end, window, cx);
+                }
                 EditorEvent::SignatureHelpRequested { offset } => {
                     this.lsp_signature_help(editor, offset, window, cx);
                 }
@@ -1071,6 +1089,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::show_explorer))
             .on_action(cx.listener(Self::show_search))
+            .on_action(cx.listener(Self::show_source_control))
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::connect_to_host))
             .on_action(cx.listener(Self::toggle_preview))
