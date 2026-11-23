@@ -9774,6 +9774,7 @@ dependencies = [
 name = "vireo-git"
 version = "0.0.0"
 dependencies = [
+ "criterion",
  "gix",
  "imara-diff",
  "tempfile",
@@ -9839,6 +9840,7 @@ version = "0.0.0"
 name = "vireo-project"
 version = "0.0.0"
 dependencies = [
+ "criterion",
  "futures",
  "ignore",
  "notify 9.0.0",
