@@ -79,6 +79,8 @@ pub(crate) struct ProblemsPanel {
     rows: Vec<Row>,
     scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
+    /// Whether the panel fills the window's body, for the header's button.
+    maximized: bool,
 }
 
 impl EventEmitter<ProblemsEvent> for ProblemsPanel {}
@@ -96,6 +98,15 @@ impl ProblemsPanel {
             rows: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            maximized: false,
+        }
+    }
+
+    /// Whether the panel fills the body, which the header's button shows.
+    pub(crate) fn set_maximized(&mut self, maximized: bool, cx: &mut Context<Self>) {
+        if self.maximized != maximized {
+            self.maximized = maximized;
+            cx.notify();
         }
     }
 
@@ -218,6 +229,7 @@ impl Render for ProblemsPanel {
                 bottom_tabs::Tab::Problems,
                 total,
                 None,
+                self.maximized,
                 cx,
             ))
             .child(div().flex_1().min_h_0().p_1().child(body))

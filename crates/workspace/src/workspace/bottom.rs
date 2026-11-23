@@ -8,7 +8,9 @@ use vireo_ui::gpui::{
 };
 
 use super::Workspace;
-use crate::actions::{CloseBottomPanel, NewTerminal, ToggleProblems, ToggleTerminal};
+use crate::actions::{
+    CloseBottomPanel, NewTerminal, ToggleMaximizedPanel, ToggleProblems, ToggleTerminal,
+};
 use crate::bottom_tabs::Tab;
 use crate::problems_panel::{Problem, ProblemsEvent, ProblemsPanel};
 use crate::terminal_panel::{TerminalPanel, TerminalPanelEvent};
@@ -24,7 +26,10 @@ impl Workspace {
                 path,
                 range,
                 encoding,
-            } => this.open_lsp_location(path, *range, *encoding, window, cx),
+            } => {
+                this.panel.set_maximized(false, None);
+                this.open_lsp_location(path, *range, *encoding, window, cx);
+            }
         });
         (panel, events)
     }
@@ -41,9 +46,7 @@ impl Workspace {
             && self.bottom == Some(Tab::Terminal)
             && terminal.focus_handle(cx).contains_focused(window, cx)
         {
-            self.bottom = None;
-            self.focus_active(window, cx);
-            cx.notify();
+            self.hide_bottom_panel(window, cx);
             return;
         }
         self.ensure_terminal(window, cx);
@@ -93,12 +96,14 @@ impl Workspace {
                     TerminalPanelEvent::Close => {
                         this.terminal = None;
                         if this.bottom == Some(Tab::Terminal) {
-                            this.bottom = None;
+                            this.hide_bottom_panel(window, cx);
+                        } else {
+                            this.focus_active(window, cx);
+                            cx.notify();
                         }
-                        this.focus_active(window, cx);
-                        cx.notify();
                     }
                     TerminalPanelEvent::OpenFile { path, line, column } => {
+                        this.panel.set_maximized(false, None);
                         this.open_terminal_file(path, *line, *column, window, cx);
                     }
                 },
@@ -146,7 +151,7 @@ impl Workspace {
         });
     }
 
-    fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.bottom = Some(Tab::Terminal);
         if let Some((terminal, _)) = &self.terminal {
             let handle = terminal.focus_handle(cx);
@@ -161,12 +166,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.bottom == Some(Tab::Problems) {
-            self.bottom = None;
-            self.focus_active(window, cx);
+        if self.bottom == Some(Tab::Problems)
+            && self
+                .problems
+                .0
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+        {
+            self.hide_bottom_panel(window, cx);
         } else {
-            self.bottom = Some(Tab::Problems);
+            self.show_problems(window, cx);
         }
+    }
+
+    /// Shows the problems and moves the focus into them.
+    pub(super) fn show_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bottom = Some(Tab::Problems);
+        self.focus_bottom(window, cx);
         cx.notify();
     }
 
@@ -176,9 +192,42 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.hide_bottom_panel(window, cx);
+    }
+
+    /// Closes the panel, which comes back as it was before it was maximized,
+    /// and hands the focus to the editor.
+    fn hide_bottom_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.bottom = None;
+        self.panel.set_maximized(false, None);
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// Makes the open panel fill the body, or brings it back; a closed
+    /// panel opens maximized, on the problems.
+    pub(super) fn toggle_maximized_panel(
+        &mut self,
+        _: &ToggleMaximizedPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.editor_id();
+        self.panel.toggle_maximized(self.bottom.is_some(), editor);
+        self.bottom.get_or_insert(Tab::Problems);
+        // The editor is gone from the window while maximized, and so is
+        // the focus in it.
+        if self.panel.maximized {
+            self.focus_bottom(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Moves the focus into the view the panel shows.
+    pub(super) fn focus_bottom(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.bottom_handle(cx) {
+            window.focus(&handle, cx);
+        }
     }
 
     /// The bottom panel's content, when it is open.

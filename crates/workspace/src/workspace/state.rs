@@ -122,7 +122,8 @@ impl Workspace {
                 Tab::Problems => BottomPane::Problems,
                 Tab::Terminal => BottomPane::Terminal,
             }),
-            bottom_height: self.terminal_height.as_f32(),
+            bottom_height: self.panel.height,
+            bottom_maximized: self.bottom.is_some() && self.panel.maximized,
             preview_share: self.preview_share,
             settings: if self.settings_active() {
                 SettingsTab::Showing
@@ -161,7 +162,7 @@ impl Workspace {
             SidebarPane::SourceControl => SidebarView::SourceControl,
         };
         self.preview_share = layout.preview_share;
-        self.terminal_height = px(layout.bottom_height);
+        self.panel.height = layout.bottom_height;
         // Only the panel comes back: the shell in it starts afresh.
         match layout.bottom {
             Some(BottomPane::Terminal) => {
@@ -171,6 +172,9 @@ impl Workspace {
             Some(BottomPane::Problems) => self.bottom = Some(Tab::Problems),
             None => {}
         }
+        let editor = self.editor_id();
+        self.panel
+            .set_maximized(self.bottom.is_some() && layout.bottom_maximized, editor);
         match layout.settings {
             SettingsTab::Closed => {}
             // With no file left to show, the tab is all there is.

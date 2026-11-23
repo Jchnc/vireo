@@ -11,6 +11,7 @@ pub mod form;
 mod keys;
 pub mod list;
 pub mod menu;
+mod resize_handle;
 mod selectable_text;
 mod theme;
 mod theme_state;
@@ -18,6 +19,7 @@ mod theme_state;
 pub use assets::Assets;
 pub use gpui_kit as gpui;
 pub use keys::{KeySize, Shortcut, shortcut_tooltip, tooltip};
+pub use resize_handle::{Edge, Press, ResizeHandle};
 pub use selectable_text::{OnLink, SelectableText};
 pub use theme::{ActiveVireoTheme, FontOverrides, apply_theme, color, window_background};
 pub use theme_state::{

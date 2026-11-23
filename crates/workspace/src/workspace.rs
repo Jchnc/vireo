@@ -3,6 +3,7 @@ mod branches;
 mod commands;
 mod diff;
 mod extension_requests;
+mod focus;
 mod folds;
 mod git;
 mod history;
@@ -10,6 +11,7 @@ mod inlays;
 mod lsp;
 mod operations;
 mod outline;
+mod panel;
 mod preferences;
 mod project;
 mod refactor;
@@ -39,6 +41,7 @@ use vireo_ui::gpui::{
 };
 
 use vireo_ui::ActiveVireoTheme as _;
+use vireo_ui::ResizeHandle;
 use vireo_ui::form::FieldSize;
 use vireo_ui::list::LinkRow;
 
@@ -111,7 +114,7 @@ pub struct Workspace {
     bottom: Option<crate::bottom_tabs::Tab>,
     problems: (Entity<crate::problems_panel::ProblemsPanel>, Subscription),
     scm: (Entity<crate::scm_panel::ScmPanel>, Subscription),
-    terminal_height: Pixels,
+    panel: panel::Panel,
     preview: Option<Entity<MarkdownPreview>>,
     /// Share of the editor area the preview takes, and whether its edge is
     /// being dragged.
@@ -187,7 +190,7 @@ impl Workspace {
             lsp: Lsp::default(),
             outlines: Outlines::default(),
             git: Git::default(),
-            sidebar: Sidebar::default(),
+            sidebar: Sidebar::new(cx),
             search_panel,
             finder: None,
             quick_input: None,
@@ -202,7 +205,7 @@ impl Workspace {
             bottom: None,
             problems,
             scm,
-            terminal_height: px(260.0),
+            panel: panel::Panel::default(),
             preview: None,
             preview_share: 0.5,
             preview_resizing: false,
@@ -1309,13 +1312,20 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_panel(cx);
         self.watch_layout(cx);
         let title = self.render_title(cx);
         let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
 
         let (main, status) = self.render_main(window.viewport_size().width, cx);
+        let (body, _) = panel::body_of(window.viewport_size().height.as_f32());
+        let bottom = self
+            .bottom_view()
+            .map(|view| self.render_panel(view, body, cx));
+        let dragging = self.dragged_edge();
+        let fills = self.panel_fills();
 
-        let root = Self::git_actions(v_flex(), cx);
+        let root = Self::layout_actions(Self::git_actions(v_flex(), cx), cx);
         let theme = cx.theme();
         root.key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -1340,7 +1350,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::connect_to_host))
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::open_changes))
-            .on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::go_to_symbol_in_file))
@@ -1351,9 +1360,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_other_tabs))
             .on_action(cx.listener(Self::close_tabs_to_right))
             .on_action(cx.listener(Self::close_all_tabs))
-            .on_action(cx.listener(Self::toggle_terminal))
-            .on_action(cx.listener(Self::toggle_problems))
-            .on_action(cx.listener(Self::close_bottom_panel))
             .on_action(cx.listener(Self::select_theme))
             .on_action(cx.listener(Self::open_extensions_folder))
             .on_action(cx.listener(Self::reload_extensions))
@@ -1361,7 +1367,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_settings_json))
             .on_action(cx.listener(Self::open_keybindings_file))
             .on_action(cx.listener(Self::show_keybindings))
-            .on_mouse_move(cx.listener(Self::resize_sidebar))
             .on_mouse_move(cx.listener(Self::resize_preview))
             .relative()
             .size_full()
@@ -1379,13 +1384,12 @@ impl Render for Workspace {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(div().flex_1().min_h_0().child(main))
-                            .when_some(self.bottom_view(), |el, view| {
-                                el.child(div().flex_none().h(self.terminal_height).child(view))
-                            }),
+                            .when(!fills, |el| el.child(div().flex_1().min_h_0().child(main)))
+                            .children(bottom),
                     ),
             )
             .child(status)
+            .when_some(dragging, |el, edge| el.child(ResizeHandle::overlay(edge)))
             .when_some(self.quick_input.as_ref(), |el, (input, _)| {
                 el.child(
                     div()

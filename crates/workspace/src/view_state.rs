@@ -246,8 +246,15 @@ impl Files {
 /// The widths the sidebar can have, in pixels.
 pub(crate) const SIDEBAR_WIDTH: RangeInclusive<f32> = 170.0..=640.0;
 
-/// The heights the bottom panel can have, in pixels.
-pub(crate) const BOTTOM_HEIGHT: RangeInclusive<f32> = 100.0..=900.0;
+/// The width the sidebar starts with and returns to when reset.
+pub(crate) const SIDEBAR_WIDTH_DEFAULT: f32 = 260.0;
+
+/// The heights the bottom panel can have, in pixels. The upper bound only
+/// guards against a damaged file: the window limits the panel sooner.
+pub(crate) const BOTTOM_HEIGHT: RangeInclusive<f32> = 100.0..=4096.0;
+
+/// The height the bottom panel starts with and returns to when reset.
+pub(crate) const BOTTOM_HEIGHT_DEFAULT: f32 = 260.0;
 
 /// The share of the editor area the Markdown preview can take.
 pub(crate) const PREVIEW_SHARE: RangeInclusive<f32> = 0.2..=0.8;
@@ -290,6 +297,8 @@ pub(crate) struct Layout {
     /// The view of the bottom panel while it is open.
     pub bottom: Option<BottomPane>,
     pub bottom_height: f32,
+    /// Whether the open bottom panel hides the editor area.
+    pub bottom_maximized: bool,
     pub preview_share: f32,
     pub settings: SettingsTab,
 }
@@ -298,10 +307,11 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             sidebar_visible: false,
-            sidebar_width: 260.0,
+            sidebar_width: SIDEBAR_WIDTH_DEFAULT,
             sidebar_pane: SidebarPane::default(),
             bottom: None,
-            bottom_height: 260.0,
+            bottom_height: BOTTOM_HEIGHT_DEFAULT,
+            bottom_maximized: false,
             preview_share: 0.5,
             settings: SettingsTab::default(),
         }
@@ -657,6 +667,7 @@ mod tests {
             sidebar_pane: SidebarPane::SourceControl,
             bottom: Some(BottomPane::Terminal),
             bottom_height: 340.0,
+            bottom_maximized: true,
             preview_share: 0.35,
             settings: SettingsTab::Showing,
         };
@@ -670,6 +681,7 @@ mod tests {
             "{json}"
         );
         assert!(json.contains(r#""settings":"showing""#), "{json}");
+        assert!(json.contains(r#""bottom_maximized":true"#), "{json}");
         assert_eq!(State::parse(&json), Ok(remembered));
         // Without one, nothing is said about it.
         let none = State::default().to_json().expect("serializes");
@@ -688,6 +700,14 @@ mod tests {
             })
         );
         assert_eq!(State::parse(r#"{"version":1}"#).map(|s| s.layout), Ok(None));
+    }
+
+    #[test]
+    fn a_layout_from_before_the_panel_could_maximize_opens_restored() {
+        let parsed =
+            State::parse(r#"{"version":1,"layout":{"bottom":"terminal","bottom_height":300.0}}"#)
+                .expect("a readable file");
+        assert_eq!(parsed.layout.map(|l| l.bottom_maximized), Some(false));
     }
 
     #[test]

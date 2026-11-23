@@ -13,14 +13,16 @@ use vireo_ui::gpui::{Action, App, Context, Entity, Window};
 use super::Workspace;
 use super::remote::QuickInputHooks;
 use crate::actions::{
-    CheckoutBranch, CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette,
-    ConnectToHost, GitFetch, GitPublish, GitPull, GitPush, GitSync, GoToFile, GoToLine,
-    GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab, Open, OpenChanges,
-    OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings, OpenSettingsJson,
-    PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs, SelectIndentation,
-    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowReplace,
-    ShowSearch, ShowSourceControl, ToggleBreadcrumbs, ToggleInlayHints, TogglePreview,
-    ToggleSidebar, ToggleTerminal, ToggleWordWrap, ViewFileHistory,
+    CheckoutBranch, CloseAllTabs, CloseBottomPanel, CloseOtherTabs, CloseTab, CloseTabsToRight,
+    CommandPalette, ConnectToHost, FocusActiveEditor, FocusNextPart, FocusPreviousPart,
+    FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull, GitPush, GitSync, GoToFile,
+    GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab, Open,
+    OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings,
+    OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs,
+    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer,
+    ShowKeybindings, ShowReplace, ShowSearch, ShowSourceControl, ToggleBreadcrumbs,
+    ToggleInlayHints, ToggleMaximizedPanel, TogglePreview, ToggleProblems, ToggleSidebar,
+    ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -90,6 +92,14 @@ fn commands() -> Vec<Command> {
         command!("Git: Sync", GitSync),
         command!("Git: View File History", ViewFileHistory),
         command!("View: Toggle Terminal", ToggleTerminal),
+        command!("View: Toggle Maximized Panel", ToggleMaximizedPanel),
+        command!("View: Toggle Problems", ToggleProblems),
+        command!("View: Close Panel", CloseBottomPanel),
+        command!("View: Focus Active Editor", FocusActiveEditor),
+        command!("View: Focus Terminal", FocusTerminal),
+        command!("View: Focus Problems", FocusProblems),
+        command!("View: Focus Next Part", FocusNextPart),
+        command!("View: Focus Previous Part", FocusPreviousPart),
         command!("Terminal: New Terminal", NewTerminal),
         command!("Preferences: Color Theme…", SelectTheme),
         command!("Preferences: Settings", OpenSettings),

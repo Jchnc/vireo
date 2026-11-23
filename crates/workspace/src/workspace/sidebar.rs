@@ -1,14 +1,14 @@
 //! The left sidebar: the file tree and project search, one at a time.
 
 use vireo_ui::gpui::component::{ActiveTheme as _, IconName, Theme, h_flex, v_flex};
-use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action, AnyElement, Context, CursorStyle, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels,
-    SharedString, Styled as _, Window, div, px,
+    Action, AnyElement, App, Context, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Pixels, SharedString,
+    Styled as _, Window, div, px,
 };
 
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
+use vireo_ui::{Edge, Press, ResizeHandle};
 
 use super::Workspace;
 use crate::actions::{
@@ -18,7 +18,7 @@ use crate::keybindings::with_shortcut;
 use crate::scm_panel::ScmPanel;
 use crate::search_panel::SearchPanel;
 use crate::tab_bar;
-use crate::view_state::SIDEBAR_WIDTH;
+use crate::view_state::{SIDEBAR_WIDTH, SIDEBAR_WIDTH_DEFAULT};
 use vireo_ui::gpui::assets::IconName as Lucide;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,15 +33,18 @@ pub(super) struct Sidebar {
     pub(super) view: SidebarView,
     pub(super) width: Pixels,
     pub(super) resizing: bool,
+    /// Tracks whether the focus is anywhere inside the sidebar.
+    pub(super) focus: FocusHandle,
 }
 
-impl Default for Sidebar {
-    fn default() -> Self {
+impl Sidebar {
+    pub(super) fn new(cx: &mut App) -> Self {
         Self {
             visible: false,
             view: SidebarView::Explorer,
-            width: px(260.0),
+            width: px(SIDEBAR_WIDTH_DEFAULT),
             resizing: false,
+            focus: cx.focus_handle(),
         }
     }
 }
@@ -104,7 +107,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.sidebar.view {
             SidebarView::Explorer => {
                 if let Some(project) = &self.project {
@@ -121,9 +124,14 @@ impl Workspace {
         }
     }
 
-    fn start_resize(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar.resizing = true;
-        cx.stop_propagation();
+    /// Reacts to a press on the sidebar's edge: a drag starts, a double
+    /// click restores the default width.
+    fn press_edge(&mut self, press: Press, cx: &mut Context<Self>) {
+        match press {
+            Press::Drag => self.sidebar.resizing = true,
+            Press::Reset => self.sidebar.width = px(SIDEBAR_WIDTH_DEFAULT),
+        }
+        cx.notify();
     }
 
     /// Follows the pointer while the sidebar edge is dragged. Registered on
@@ -197,6 +205,7 @@ impl Workspace {
 
         div()
             .relative()
+            .track_focus(&self.sidebar.focus)
             .flex_none()
             .h_full()
             .w(self.sidebar.width)
@@ -210,20 +219,12 @@ impl Workspace {
                     .child(header)
                     .child(div().flex_1().min_h_0().child(body)),
             )
-            // A grab area wider than the visible border, centered on it.
             .child(
-                div()
-                    .id("sidebar-resize")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(px(-3.0))
-                    .w(px(6.0))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .when(self.sidebar.resizing, |el| {
-                        el.child(div().mx_auto().w(px(2.0)).h_full().bg(theme.ring))
-                    })
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::start_resize)),
+                ResizeHandle::new("sidebar-resize", Edge::Right)
+                    .active(self.sidebar.resizing)
+                    .on_press(
+                        cx.listener(|this, press: &Press, _, cx| this.press_edge(*press, cx)),
+                    ),
             )
             .into_any_element()
     }
