@@ -21,11 +21,82 @@ pub(crate) struct Found {
     select: bool,
     /// A step that waits for the matches it needs; `true` goes forward.
     step: Option<bool>,
+    /// The matches of the search before the last edit, followed through it,
+    /// which stand in for the ones not found yet.
+    stale: Vec<Range<usize>>,
+    /// The current match among `stale`.
+    stale_current: Option<usize>,
+    /// Where the part of `stale` past the matches found so far begins.
+    stale_from: usize,
 }
 
 impl Found {
     pub(crate) fn matches(&self) -> &[Range<usize>] {
         &self.matches
+    }
+
+    /// The matches to draw that end at `first` or later and start at `last`
+    /// or earlier, each with whether it is current: those found, then those
+    /// of the search before the edit that the new one has not reached yet.
+    pub(crate) fn within(
+        &self,
+        first: usize,
+        last: usize,
+    ) -> impl Iterator<Item = (&Range<usize>, bool)> {
+        let current = self.current;
+        let found = Self::visible(&self.matches, first, last)
+            .map(move |(at, range)| (range, Some(at) == current));
+        // The match that was current stays so until the new one is chosen.
+        let waiting = self
+            .stale_current
+            .filter(|_| self.current.is_none_or(|at| at >= self.matches.len()));
+        let kept = &self.stale[self.stale_from.min(self.stale.len())..];
+        let kept = Self::visible(kept, first, last)
+            .map(move |(at, range)| (range, Some(self.stale_from + at) == waiting));
+        found.chain(kept)
+    }
+
+    fn visible(
+        matches: &[Range<usize>],
+        from: usize,
+        to: usize,
+    ) -> impl Iterator<Item = (usize, &Range<usize>)> {
+        let start = matches.partition_point(|found| found.end < from);
+        matches
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take_while(move |(_, found)| found.start <= to)
+    }
+
+    /// Sets the matches aside to be drawn, moved by `follow`, until the
+    /// search that starts next has found its own. Ranges `follow` drops, as
+    /// the edit replaced them, are gone.
+    pub(crate) fn retire(&mut self, follow: impl Fn(&Range<usize>) -> Option<Range<usize>>) {
+        let tail = self.stale.get(self.stale_from..).unwrap_or_default();
+        let current = self.current;
+        let waiting = self
+            .stale_current
+            .and_then(|at| at.checked_sub(self.stale_from));
+        let shown = self.matches.iter().chain(tail);
+        let mut kept = Vec::with_capacity(self.matches.len() + tail.len());
+        let mut stale_current = None;
+        for (at, range) in shown.enumerate() {
+            let is_current = if at < self.matches.len() {
+                Some(at) == current
+            } else {
+                Some(at - self.matches.len()) == waiting
+            };
+            if let Some(moved) = follow(range).filter(|moved| moved.start < moved.end) {
+                if is_current {
+                    stale_current = Some(kept.len());
+                }
+                kept.push(moved);
+            }
+        }
+        self.stale = kept;
+        self.stale_current = stale_current;
+        self.stale_from = 0;
     }
 
     pub(crate) fn current(&self) -> Option<usize> {
@@ -57,10 +128,23 @@ impl Found {
         *self = Self::default();
     }
 
+    /// Drops the matches that stood in for the ones not found yet.
+    fn forget_stale(&mut self) {
+        self.stale.clear();
+        self.stale_current = None;
+        self.stale_from = 0;
+    }
+
     /// Takes a group of matches that follow the ones so far. Returns the
     /// range to select, when there is one.
     pub(crate) fn extend(&mut self, group: Vec<Range<usize>>) -> Option<Range<usize>> {
         self.matches.extend(group);
+        if let Some(reached) = self.matches.last().map(|found| found.end) {
+            self.stale_from = self
+                .stale
+                .partition_point(|found| found.start < reached)
+                .max(self.stale_from);
+        }
         self.settle()
     }
 
@@ -68,6 +152,7 @@ impl Found {
     /// there is one.
     pub(crate) fn finish(&mut self) -> Option<Range<usize>> {
         self.searching = false;
+        self.forget_stale();
         if self
             .current
             .is_some_and(|current| current >= self.matches.len())
@@ -168,6 +253,62 @@ mod tests {
         let mut found = Found::default();
         found.begin(head, follow, select);
         found
+    }
+
+    /// The offsets of the matches `found` would draw over the whole text.
+    fn drawn(found: &Found) -> Vec<(usize, bool)> {
+        found
+            .within(0, usize::MAX)
+            .map(|(range, current)| (range.start, current))
+            .collect()
+    }
+
+    #[test]
+    fn matches_before_an_edit_stand_in_until_the_new_search_reaches_them() {
+        let mut found = found(0, true, false);
+        found.extend(matches(&[10, 20, 30]));
+        found.finish();
+        assert_eq!(drawn(&found), [(10, true), (20, false), (30, false)]);
+
+        // Typing at the start moved everything by two and ended a match.
+        found.retire(|range| (range.start != 20).then(|| range.start + 2..range.end + 2));
+        found.begin(0, false, false);
+        assert_eq!(drawn(&found), [(12, true), (32, false)]);
+
+        // The new search finds the first match; those it passed are its own.
+        found.extend(matches(&[12]));
+        assert_eq!(drawn(&found), [(12, true), (32, false)]);
+        found.extend(matches(&[22, 33]));
+        assert_eq!(drawn(&found), [(12, true), (22, false), (33, false)]);
+        assert_eq!(found.matches().len(), 3);
+
+        found.finish();
+        assert_eq!(drawn(&found), [(12, true), (22, false), (33, false)]);
+    }
+
+    #[test]
+    fn a_search_that_ends_leaves_none_of_the_old_matches() {
+        let mut found = found(0, true, false);
+        found.extend(matches(&[10, 20]));
+        found.finish();
+        found.retire(|range| Some(range.clone()));
+        found.begin(0, false, false);
+        found.finish();
+        assert_eq!(drawn(&found), []);
+    }
+
+    #[test]
+    fn an_edit_during_a_search_keeps_what_was_found_and_what_stood_in() {
+        let mut found = found(0, true, false);
+        found.extend(matches(&[10, 20, 30]));
+        found.finish();
+        found.retire(|range| Some(range.clone()));
+        found.begin(0, false, false);
+        found.extend(matches(&[10]));
+        // Another edit before the search ended: both kinds move on.
+        found.retire(|range| Some(range.start + 1..range.end + 1));
+        found.begin(0, false, false);
+        assert_eq!(drawn(&found), [(11, true), (21, false), (31, false)]);
     }
 
     #[test]

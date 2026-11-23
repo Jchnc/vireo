@@ -22,7 +22,9 @@ use crate::actions::{
     CloseFind, FindNext, FindPrevious, ReplaceAll, ReplaceNext, ToggleFindCase, ToggleFindRegex,
     ToggleFindWord,
 };
+use crate::edit_map::{Run as EditRun, Span};
 use crate::found::Found;
+use crate::inlays::map_offset;
 use crate::view::EditorView;
 
 pub(crate) const FIND_CONTEXT: &str = "FindBar";
@@ -46,6 +48,8 @@ pub(crate) struct FindBar {
     options: FindQuery,
     show_replace: bool,
     found: Found,
+    /// The version of the text the matches in `found` describe.
+    version: u64,
     error: Option<String>,
     /// The search in the background, while there is one.
     run: Option<Run>,
@@ -72,8 +76,8 @@ enum Message {
 
 impl FindBar {
     /// The matches to draw and which one is current.
-    pub(crate) fn highlights(&self) -> (&[Range<usize>], Option<usize>) {
-        (self.found.matches(), self.found.current())
+    pub(crate) fn found(&self) -> &Found {
+        &self.found
     }
 
     /// Whether a search is in progress.
@@ -142,6 +146,7 @@ impl EditorView {
                 options: FindQuery::default(),
                 show_replace: replace,
                 found: Found::default(),
+                version: 0,
                 error: None,
                 run: None,
                 _subscriptions: [query_events, replace_events],
@@ -201,7 +206,15 @@ impl EditorView {
             return;
         };
         let finder = options.finder();
-        let rope = self.editor().buffer().rope().clone();
+        let buffer = self.editor().buffer();
+        let rope = buffer.rope().clone();
+        let version = buffer.version();
+        // The matches of before the edit, to draw until the new ones come.
+        let edits = self
+            .find
+            .as_ref()
+            .filter(|_| !follow && rope.len_bytes() > SYNC_SEARCH_BYTES)
+            .and_then(|bar| buffer.changes_since(bar.version));
         let Some(bar) = self.find.as_mut() else {
             return;
         };
@@ -210,6 +223,17 @@ impl EditorView {
         bar.error = None;
         match finder {
             Ok(Some(finder)) => {
+                if let Some(edits) = &edits {
+                    let runs = EditRun::split(edits, Span::bytes);
+                    bar.found.retire(|found| {
+                        let (start, end) = (
+                            map_offset(found.start, &runs)?,
+                            map_offset(found.end, &runs)?,
+                        );
+                        Some(start..end)
+                    });
+                }
+                bar.version = version;
                 bar.found.begin(head, follow, select);
                 if rope.len_bytes() > SYNC_SEARCH_BYTES {
                     self.search_in_background(finder, rope, window, cx);

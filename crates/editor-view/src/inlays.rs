@@ -201,7 +201,7 @@ fn clean_label(label: &str) -> String {
 
 /// Where a hint at `offset` is after the changes of `runs`, or `None` when
 /// an edit replaced the text it sat inside.
-fn map_offset(offset: usize, runs: &[Run<'_>]) -> Option<usize> {
+pub(crate) fn map_offset(offset: usize, runs: &[Run<'_>]) -> Option<usize> {
     runs.iter()
         .try_fold(offset, |offset, run| map_through(run, offset))
 }

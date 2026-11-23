@@ -862,7 +862,7 @@ impl EditorView {
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
     ) -> Vec<(Bounds<Pixels>, bool)> {
-        let Some((matches, current)) = self.find.as_ref().map(FindBar::highlights) else {
+        let Some(found) = self.find.as_ref().map(FindBar::found) else {
             return Vec::new();
         };
         let Some((first_line, last_line)) = rows.bounds() else {
@@ -874,12 +874,8 @@ impl EditorView {
             row: last_line,
             column: usize::MAX,
         });
-        let start = matches.partition_point(|m| m.end < first);
         let mut out = Vec::new();
-        for (index, found) in matches.iter().enumerate().skip(start) {
-            if found.start > last {
-                break;
-            }
+        for (found, is_current) in found.within(first, last) {
             let from = buffer.offset_to_point(found.start);
             let to = buffer.offset_to_point(found.end);
             for (at, row) in rows.within(from.row..=to.row) {
@@ -889,7 +885,6 @@ impl EditorView {
                 } else {
                     buffer.line_len(row)
                 };
-                let is_current = Some(index) == current;
                 out.extend(
                     grid.span_boxes(row, &shaped[at], start..end)
                         .map(|bounds| (bounds, is_current)),
