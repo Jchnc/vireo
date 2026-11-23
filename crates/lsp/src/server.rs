@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 use futures::channel::oneshot;
 use lsp_types::{
     CodeAction, CodeActionOrCommand, CompletionItem, CompletionResponse, Diagnostic,
-    DocumentChangeOperation, DocumentChanges, GotoDefinitionResponse, Hover, Location,
-    LogMessageParams, MessageType, NumberOrString, OneOf, Position, ProgressParams,
-    ProgressParamsValue, PublishDiagnosticsParams, ServerCapabilities, ShowMessageParams,
-    SignatureHelp, TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncSaveOptions,
-    TextEdit, Uri, WorkDoneProgress, WorkspaceEdit,
+    DocumentChangeOperation, DocumentChanges, DocumentSymbolResponse, GotoDefinitionResponse,
+    Hover, Location, LogMessageParams, MessageType, NumberOrString, OneOf, Position,
+    ProgressParams, ProgressParamsValue, PublishDiagnosticsParams, ServerCapabilities,
+    ShowMessageParams, SignatureHelp, TextDocumentSyncCapability, TextDocumentSyncKind,
+    TextDocumentSyncSaveOptions, TextEdit, Uri, WorkDoneProgress, WorkspaceEdit,
+    WorkspaceSymbolResponse,
 };
 use ropey::Rope;
 use serde::de::DeserializeOwned;
@@ -24,6 +25,7 @@ use vireo_editor_core::{Point, TextChange};
 
 use crate::LspError;
 use crate::position::{PositionEncoding, lsp_position, lsp_range};
+use crate::symbols::{self, Symbol};
 use crate::transport::{Callback, Handler, Transport};
 use crate::uri::uri_from_path;
 
@@ -553,6 +555,46 @@ impl LanguageServer {
         async move { Ok(answer.await?.map(file_edits).unwrap_or_default()) }
     }
 
+    /// The symbols of a document in the order they appear; nested ones follow the symbol that
+    /// holds them.
+    pub fn document_symbols(
+        &self,
+        path: &Path,
+    ) -> impl Future<Output = Result<Vec<Symbol>, LspError>> + Send + use<> {
+        let uri = uri_from_path(path);
+        let params = uri
+            .clone()
+            .map(|uri| json!({"textDocument": {"uri": uri.as_str()}}));
+        let answer = self.request::<Option<DocumentSymbolResponse>, _>(
+            "textDocument/documentSymbol",
+            move |_| params,
+        );
+        async move {
+            let Some(response) = answer.await? else {
+                return Ok(Vec::new());
+            };
+            Ok(symbols::document_symbols(&uri?, response))
+        }
+    }
+
+    /// The symbols across the workspace whose names match `query`, best matches first.
+    pub fn workspace_symbols(
+        &self,
+        query: &str,
+    ) -> impl Future<Output = Result<Vec<Symbol>, LspError>> + Send + use<> {
+        let query = query.to_owned();
+        let answer = self
+            .request::<Option<WorkspaceSymbolResponse>, _>("workspace/symbol", move |_| {
+                Ok(json!({"query": query}))
+            });
+        async move {
+            Ok(answer
+                .await?
+                .map(symbols::workspace_symbols)
+                .unwrap_or_default())
+        }
+    }
+
     /// Edits that format the whole document with the given indentation.
     pub fn formatting(
         &self,
@@ -736,7 +778,11 @@ fn finish_handshake(core: &Core, answer: impl Future<Output = Result<Value, LspE
     }
 }
 
+// Every `SymbolKind` of the protocol, so servers need not fall back to the older ones.
+const SYMBOL_KINDS: std::ops::RangeInclusive<u32> = 1..=26;
+
 fn client_capabilities() -> Value {
+    let symbol_kinds = json!({"valueSet": SYMBOL_KINDS.collect::<Vec<u32>>()});
     json!({
         "general": {"positionEncodings": ["utf-8", "utf-16"]},
         "textDocument": {
@@ -765,6 +811,11 @@ fn client_capabilities() -> Value {
             "references": {"dynamicRegistration": false},
             "rename": {"dynamicRegistration": false, "prepareSupport": false},
             "formatting": {"dynamicRegistration": false},
+            "documentSymbol": {
+                "dynamicRegistration": false,
+                "hierarchicalDocumentSymbolSupport": true,
+                "symbolKind": symbol_kinds,
+            },
             "codeAction": {
                 "dynamicRegistration": false,
                 "isPreferredSupport": true,
@@ -789,6 +840,7 @@ fn client_capabilities() -> Value {
             "configuration": true,
             "workspaceFolders": true,
             "workspaceEdit": {"documentChanges": true},
+            "symbol": {"dynamicRegistration": false, "symbolKind": symbol_kinds},
         },
     })
 }

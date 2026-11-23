@@ -42,6 +42,7 @@ On macOS, Cmd replaces Ctrl.
 | Rename / delete in the file tree | F2 / Delete |
 | Save / save as | Ctrl+S / Ctrl+Shift+S |
 | Go to file | Ctrl+P |
+| Go to symbol in the file / in the workspace | Ctrl+Shift+O / Ctrl+T |
 | Search in folder | Ctrl+Shift+F (Alt+C case, Alt+W word, Alt+R regex) |
 | Explorer / source control / toggle sidebar | Ctrl+Shift+E / Ctrl+Shift+G / Ctrl+B |
 | Close tab / next / previous | Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab |
@@ -58,7 +59,7 @@ On macOS, Cmd replaces Ctrl.
 ## Everyday use
 
 - Ctrl+F finds in the file and Ctrl+H replaces, with case, whole word and regular expression options (Alt+C, Alt+W, Alt+R); regex replacements accept `$1` and `${name}`. Matches are highlighted in the text and Replace All is a single undo step.
-- With a language server: F2 renames a symbol across files (open files change in place, others on disk), Shift+F12 lists its references, Shift+Alt+F formats the document, Ctrl+. offers the server's quick fixes and refactorings (including those that run a server command which then edits files), and typing `(` or `,` shows the signature of the call with the current parameter highlighted. The Problems panel (Ctrl+Shift+M, or click the counts in the status bar) lists every error and warning by file; click one to jump to it.
+- With a language server: F2 renames a symbol across files (open files change in place, others on disk), Shift+F12 lists its references, Shift+Alt+F formats the document, Ctrl+. offers the server's quick fixes and refactorings (including those that run a server command which then edits files), and Ctrl+Shift+O lists the symbols of the file (functions, types, fields, nested ones under their parent) and scrolls to each as you move through the list, with Escape going back, Ctrl+T searches the symbols of the whole workspace as you type and opens the one you pick, and typing `(` or `,` shows the signature of the call with the current parameter highlighted. The Problems panel (Ctrl+Shift+M, or click the counts in the status bar) lists every error and warning by file; click one to jump to it.
 - Snippet completions (a `for` loop, a function call) select their first placeholder and outline the others; Tab and Shift+Tab move between placeholders and Escape leaves the snippet. If a language server stops, a notification says why, such as a Rust toolchain without the rust-analyzer component, and the status bar keeps a warning whose tooltip repeats the reason; click it, or run Language Servers: Restart, to start the servers again. Opening another folder restarts them for that folder.
 - Word wrap (Alt+Z) breaks long lines between words at the edge of the editor; the arrow keys move through the wrapped rows, and the line keeps its place at the top when the width changes.
 - Faint guides mark each indentation level, continuing through blank lines.
