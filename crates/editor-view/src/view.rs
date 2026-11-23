@@ -34,6 +34,7 @@ use crate::geometry::{
 };
 use crate::lines::{LineCache, ShapedRow, TextStyle};
 use crate::syntax::SyntaxState;
+use crate::wrap::{WrapMap, move_visually};
 
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const DRAG_TICK: Duration = Duration::from_millis(16);
@@ -168,6 +169,9 @@ pub struct EditorView {
     pub(crate) hover_bar: Option<Axis>,
     pub(crate) dragging_bar: Option<Axis>,
     pub(crate) syntax: SyntaxState,
+    /// Whether long lines wrap at the edge of the view.
+    pub(crate) soft_wrap: bool,
+    pub(crate) wrap: WrapMap,
     pub(crate) features: Features,
     pub(crate) find: Option<crate::find::FindBar>,
     /// Highlights of the rows painted this frame, as `(byte range, spans)`,
@@ -221,6 +225,8 @@ impl EditorView {
             hover_bar: None,
             dragging_bar: None,
             syntax: SyntaxState::default(),
+            soft_wrap: false,
+            wrap: WrapMap::default(),
             features: Features::default(),
             find: None,
             frame_highlights: None,
@@ -234,16 +240,56 @@ impl EditorView {
     /// The line at the top of the view, with the fraction of it scrolled
     /// past; 0 before the first layout.
     pub fn top_line(&self) -> f32 {
-        self.layout
-            .map_or(0.0, |layout| self.scroll_top / layout.line_height)
+        let Some(layout) = self.layout else {
+            return 0.0;
+        };
+        let rows = self.scroll_top / layout.line_height;
+        let (line, row) = self.wrap.locate(floor_index(rows));
+        let span = self.wrap.rows_of(line).max(1);
+        count_f32(line) + (count_f32(row) + rows.fract()) / count_f32(span)
     }
 
     /// Scrolls so that `line`, which may be fractional, is at the top.
     pub fn scroll_to_line(&mut self, line: f32, cx: &mut Context<Self>) {
-        let Some(layout) = self.layout else { return };
-        if self.set_scroll(line * layout.line_height, self.scroll_left) {
+        if self.layout.is_none() {
+            return;
+        }
+        if self.set_scroll(self.scroll_for_line(line), self.scroll_left) {
             // Asked for, so not announced back.
             self.reported_scroll = self.scroll_top;
+            cx.notify();
+        }
+    }
+
+    /// The vertical scroll that puts `line`, which may be fractional, at
+    /// the top.
+    pub(crate) fn scroll_for_line(&self, line: f32) -> f32 {
+        let Some(layout) = self.layout else {
+            return 0.0;
+        };
+        let index = floor_index(line);
+        let fraction = line - count_f32(index);
+        let row =
+            count_f32(self.wrap.start_of(index)) + fraction * count_f32(self.wrap.rows_of(index));
+        row * layout.line_height
+    }
+
+    /// Measures the rows of lines changed since the last frame.
+    pub(crate) fn update_wrap(&mut self, columns: Option<usize>, tab_width: usize) {
+        self.wrap.update(self.editor.buffer(), columns, tab_width);
+    }
+
+    /// Whether long lines wrap at the edge of the view.
+    pub fn soft_wrap(&self) -> bool {
+        self.soft_wrap
+    }
+
+    /// Wraps long lines at the edge of the view instead of scrolling
+    /// sideways, or stops.
+    pub fn set_soft_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        if self.soft_wrap != wrap {
+            self.soft_wrap = wrap;
+            self.scroll_left = 0.0;
             cx.notify();
         }
     }
@@ -454,9 +500,14 @@ impl EditorView {
     fn scroll_limits(&self) -> Option<(f32, f32)> {
         let layout = self.layout?;
         let content = self.max_line_width + self.style.as_ref()?.digit_width;
+        let max_left = if self.wrap.columns().is_some() {
+            0.0
+        } else {
+            max_scroll_left(content, layout.text_width())
+        };
         Some((
-            max_scroll_top(self.editor.buffer().line_count(), layout.line_height),
-            max_scroll_left(content, layout.text_width()),
+            max_scroll_top(self.wrap.total(), layout.line_height),
+            max_left,
         ))
     }
 
@@ -609,11 +660,14 @@ impl EditorView {
         let y = (position.y - layout.bounds.top())
             .as_f32()
             .clamp(0.0, (layout.height() - 1.0).max(0.0));
-        let last_row = self.editor.buffer().line_count().saturating_sub(1);
-        let row = floor_index((y + self.scroll_top) / layout.line_height).min(last_row);
+        let last_line = self.editor.buffer().line_count().saturating_sub(1);
+        let last_row = self.wrap.total().saturating_sub(1);
+        let display = floor_index((y + self.scroll_top) / layout.line_height).min(last_row);
+        let (row, sub_row) = self.wrap.locate(display);
+        let row = row.min(last_line);
         let x = (position.x - layout.bounds.left()).as_f32() - layout.gutter + self.scroll_left;
         let shaped = self.shaped_row(row, window)?;
-        let column = shaped.column_for_x(px(x.max(0.0)));
+        let column = shaped.column_at(sub_row, px(x.max(0.0)));
         Some(
             self.editor
                 .buffer()
@@ -626,9 +680,10 @@ impl EditorView {
         let layout = self.layout?;
         let at = self.editor.buffer().offset_to_point(offset);
         let shaped = self.shaped_row(at.row, window)?;
-        let x = layout.bounds.left() + px(layout.gutter) + shaped.x_for_column(at.column)
-            - px(self.scroll_left);
-        let y = layout.bounds.top() + px(count_f32(at.row) * layout.line_height - self.scroll_top);
+        let (row, x) = shaped.place(at.column);
+        let x = layout.bounds.left() + px(layout.gutter) + x - px(self.scroll_left);
+        let row = self.wrap.start_of(at.row) + row;
+        let y = layout.bounds.top() + px(count_f32(row) * layout.line_height - self.scroll_top);
         Some(point(x, y))
     }
 
@@ -840,7 +895,6 @@ impl EditorView {
                 layout.line_height,
             )
         });
-        let motion = if down { Motion::Down } else { Motion::Up };
         let distance = count_f32(rows) * line_height;
         let top = if down {
             self.scroll_top + distance
@@ -848,9 +902,33 @@ impl EditorView {
             self.scroll_top - distance
         };
         self.set_scroll(top, self.scroll_left);
+        self.move_rows(!down, extend, rows, window, cx);
+    }
+
+    /// Moves the cursors `count` rows up or down: through wrapped rows when
+    /// wrapping, by lines otherwise.
+    fn move_rows(
+        &mut self,
+        up: bool,
+        extend: bool,
+        count: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wrap = self
+            .wrap
+            .columns()
+            .map(|columns| (columns, self.editor.settings().tab_width));
         self.apply(window, cx, |editor| {
-            for _ in 0..rows {
-                editor.move_cursors(motion, extend);
+            for _ in 0..count {
+                match wrap {
+                    Some((columns, tab_width)) => {
+                        editor.move_cursors_with(extend, |rope, head, goal| {
+                            move_visually(rope, head, goal, up, tab_width, columns)
+                        });
+                    }
+                    None => editor.move_cursors(if up { Motion::Up } else { Motion::Down }, extend),
+                }
             }
         });
     }
@@ -972,12 +1050,8 @@ impl Render for EditorView {
         let root = edit_actions!(root, cx, {
             MoveLeft => |e| e.move_cursors(Motion::Left, false),
             MoveRight => |e| e.move_cursors(Motion::Right, false),
-            MoveUp => |e| e.move_cursors(Motion::Up, false),
-            MoveDown => |e| e.move_cursors(Motion::Down, false),
             SelectLeft => |e| e.move_cursors(Motion::Left, true),
             SelectRight => |e| e.move_cursors(Motion::Right, true),
-            SelectUp => |e| e.move_cursors(Motion::Up, true),
-            SelectDown => |e| e.move_cursors(Motion::Down, true),
             MoveWordLeft => |e| e.move_cursors(Motion::WordLeft, false),
             MoveWordRight => |e| e.move_cursors(Motion::WordRight, false),
             SelectWordLeft => |e| e.move_cursors(Motion::WordLeft, true),
@@ -1023,6 +1097,18 @@ impl Render for EditorView {
                 if let Some(prefix) = prefix {
                     this.apply(window, cx, |e| e.toggle_line_comment(&prefix));
                 }
+            }))
+            .on_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                this.move_rows(true, false, 1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                this.move_rows(false, false, 1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectUp, window, cx| {
+                this.move_rows(true, true, 1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectDown, window, cx| {
+                this.move_rows(false, true, 1, window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &PageUp, window, cx| this.page(false, false, window, cx)),

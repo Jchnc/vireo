@@ -17,6 +17,7 @@ mod input;
 mod lines;
 mod syntax;
 mod view;
+mod wrap;
 
 pub use features::{
     Completion, CompletionKind, Diagnostic, LineChangeKind, Severity, code_highlights,
