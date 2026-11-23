@@ -175,6 +175,17 @@ impl Repository {
     /// Text of the object `git show` names with `object`, CRLF turned into `\n`. `None` when it
     /// does not exist, or is binary or not valid UTF-8.
     pub(crate) fn object_text(&self, object: OsString) -> Result<Option<String>, GitError> {
+        Ok(self.object_raw(object)?.map(|text| {
+            if text.contains('\r') {
+                text.replace("\r\n", "\n")
+            } else {
+                text
+            }
+        }))
+    }
+
+    /// Like [`Repository::object_text`], keeping the line endings the object has.
+    pub(crate) fn object_raw(&self, object: OsString) -> Result<Option<String>, GitError> {
         let out = run(
             self.workdir(),
             &[OsString::from("show"), object],
@@ -187,14 +198,7 @@ impl Repository {
         let Ok(text) = String::from_utf8(out.stdout) else {
             return Ok(None);
         };
-        if text.contains('\0') {
-            return Ok(None);
-        }
-        Ok(Some(if text.contains('\r') {
-            text.replace("\r\n", "\n")
-        } else {
-            text
-        }))
+        Ok((!text.contains('\0')).then_some(text))
     }
 
     /// Full message of `HEAD`, for pre-filling an amend. `None` before the first commit.

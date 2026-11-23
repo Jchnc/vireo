@@ -23,14 +23,38 @@ pub struct LineChange {
     pub rows: Range<u32>,
 }
 
-/// Compares `base` with `current` line by line and returns the changed row ranges of `current`.
+/// A run of lines that differ between a base text and the current one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hunk {
+    /// Kind of change.
+    pub kind: ChangeKind,
+    /// The lines of the base text the hunk replaces, 0-based. Empty for [`ChangeKind::Added`].
+    pub base_rows: Range<u32>,
+    /// The lines of the current text it holds, 0-based. Empty for [`ChangeKind::Deleted`], where
+    /// `start` is the row that now follows the removed lines.
+    pub rows: Range<u32>,
+}
+
+/// The changed row ranges of `current` against `base`; see [`hunks`].
+#[must_use]
+pub fn line_changes(base: &str, current: &str) -> Vec<LineChange> {
+    hunks(base, current)
+        .into_iter()
+        .map(|hunk| LineChange {
+            kind: hunk.kind,
+            rows: hunk.rows,
+        })
+        .collect()
+}
+
+/// Compares `base` with `current` line by line and returns the hunks between them, in order.
 ///
 /// Both texts are expected to use `\n` line endings. Line terminators take part in the comparison,
 /// so adding or dropping the final newline marks the last line as modified, like `git diff` does.
-/// A hunk that removes and adds lines is reported as one [`ChangeKind::Modified`] range; a removal
-/// at the very end is anchored to the last row of the text.
+/// A hunk that removes and adds lines is one [`ChangeKind::Modified`] hunk; a removal at the very
+/// end is anchored to the last row of the text.
 #[must_use]
-pub fn line_changes(base: &str, current: &str) -> Vec<LineChange> {
+pub fn hunks(base: &str, current: &str) -> Vec<Hunk> {
     if base == current {
         return Vec::new();
     }
@@ -53,7 +77,11 @@ pub fn line_changes(base: &str, current: &str) -> Vec<LineChange> {
             } else {
                 (ChangeKind::Modified, hunk.after)
             };
-            LineChange { kind, rows }
+            Hunk {
+                kind,
+                base_rows: hunk.before,
+                rows,
+            }
         })
         .collect()
 }
@@ -74,6 +102,24 @@ mod tests {
     fn identical_texts_have_no_changes() {
         assert_eq!(line_changes("a\nb\n", "a\nb\n"), vec![]);
         assert_eq!(line_changes("", ""), vec![]);
+    }
+
+    #[test]
+    fn hunks_name_the_base_lines_they_replace() {
+        let got = hunks("a\nb\nc\nd\ne\n", "a\nB\nB2\nc\ne\nf\n");
+        let hunk = |kind, base_rows, rows| Hunk {
+            kind,
+            base_rows,
+            rows,
+        };
+        assert_eq!(
+            got,
+            vec![
+                hunk(Modified, 1..2, 1..3),
+                hunk(Deleted, 3..4, 4..4),
+                hunk(Added, 5..5, 5..6),
+            ]
+        );
     }
 
     #[test]

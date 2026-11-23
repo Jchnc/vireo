@@ -18,6 +18,9 @@ mod error;
 mod history;
 #[cfg(test)]
 mod history_tests;
+mod hunks;
+#[cfg(test)]
+mod hunks_tests;
 mod ops;
 mod repository;
 #[cfg(test)]
@@ -35,7 +38,7 @@ mod testutil;
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use branch::{Branch, BranchKind};
 pub use changes::{Change, Changes, FileChange};
-pub use diff::{ChangeKind, LineChange, line_changes};
+pub use diff::{ChangeKind, Hunk, LineChange, hunks, line_changes};
 pub use error::GitError;
 pub use history::FileCommit;
 pub use repository::Repository;
