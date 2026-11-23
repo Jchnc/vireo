@@ -180,6 +180,35 @@ fn fuzzy_match(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
     Some((score, ranges))
 }
 
+/// [`fuzzy_match`] of the whole query, or failing that of each of its
+/// words on its own, in any order, so "restart server" also finds
+/// "Server: Restart". Out-of-order matches score lower.
+fn match_text(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
+    if let Some(found) = fuzzy_match(query, text) {
+        return Some(found);
+    }
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.len() < 2 {
+        return None;
+    }
+    let mut score = -10;
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for word in words {
+        let (word_score, word_ranges) = fuzzy_match(word, text)?;
+        score += word_score;
+        ranges.extend(word_ranges);
+    }
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    Some((score, merged))
+}
+
 /// Choices matching `query`, best first; ties keep the given order.
 fn filter(items: &[QuickItem], query: &str) -> Vec<(usize, Vec<Range<usize>>)> {
     if query.trim().is_empty() {
@@ -189,11 +218,11 @@ fn filter(items: &[QuickItem], query: &str) -> Vec<(usize, Vec<Range<usize>>)> {
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
-            if let Some((score, ranges)) = fuzzy_match(query, &item.label) {
+            if let Some((score, ranges)) = match_text(query, &item.label) {
                 Some((score, index, ranges))
             } else {
                 // The detail can still find a choice, without highlights.
-                fuzzy_match(query, &item.detail).map(|(score, _)| (score - 20, index, Vec::new()))
+                match_text(query, &item.detail).map(|(score, _)| (score - 20, index, Vec::new()))
             }
         })
         .collect();
@@ -603,6 +632,10 @@ mod tests {
         let (_, ranges) = fuzzy_match("save", "File: Save As").expect("matches");
         assert_eq!(ranges, vec![6..10]);
         assert!(fuzzy_match("xyz", "File: Save").is_none());
+        let (_, ranges) =
+            match_text("restart lang", "Language Servers: Restart").expect("words match");
+        assert_eq!(ranges, vec![0..4, 18..25]);
+        assert!(match_text("restart xyz", "Language Servers: Restart").is_none());
     }
 
     #[test]
