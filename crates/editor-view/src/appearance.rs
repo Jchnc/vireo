@@ -75,6 +75,10 @@ pub struct Appearance {
     pub indent_guides: bool,
     /// Whether blocks of code can be folded away.
     pub folding: bool,
+    /// Whether the headers of the scopes around the top line stay in view.
+    pub sticky_scroll: bool,
+    /// How many of those headers show at most.
+    pub sticky_max_lines: usize,
 }
 
 impl Default for Appearance {
@@ -87,6 +91,8 @@ impl Default for Appearance {
             highlight_active_line: true,
             indent_guides: true,
             folding: true,
+            sticky_scroll: true,
+            sticky_max_lines: 5,
         }
     }
 }

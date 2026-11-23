@@ -239,6 +239,26 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "editor.sticky_scroll",
+        section: Section::Editor,
+        group: "Display",
+        title: "Sticky Scroll",
+        description: "Keep the headers of the blocks around the top line pinned while scrolling.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "editor.sticky_scroll_max_lines",
+        section: Section::Editor,
+        group: "Display",
+        title: "Sticky Scroll Lines",
+        description: "Most headers that stay pinned at once.",
+        kind: Kind::Number {
+            min: 1.0,
+            max: 10.0,
+            step: 1.0,
+        },
+    },
+    SettingSpec {
         key: "editor.breadcrumbs",
         section: Section::Editor,
         group: "Display",
