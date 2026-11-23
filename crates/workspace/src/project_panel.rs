@@ -360,22 +360,50 @@ impl ProjectPanel {
     /// Re-lists the loaded directories that the changes touched.
     pub(crate) fn apply_changes(&mut self, changes: &[PathChange], cx: &mut Context<Self>) {
         let mut dirs = HashSet::new();
+        let mut listed = Vec::new();
         for change in changes {
             if let Some(parent) = change.path.parent()
                 && self.children.contains_key(parent)
             {
                 dirs.insert(parent.to_path_buf());
             }
-            // A directory that disappeared takes its cached listing with it.
-            if !change.path.exists() {
-                self.children
-                    .retain(|dir, _| !dir.starts_with(&change.path));
-                self.expanded.retain(|dir| !dir.starts_with(&change.path));
+            if self.children.contains_key(&change.path) || self.expanded.contains(&change.path) {
+                listed.push(change.path.clone());
             }
         }
         for dir in dirs {
             self.load(dir, cx);
         }
+        if !listed.is_empty() {
+            Self::forget_missing(listed, cx);
+        }
+    }
+
+    /// Drops what is cached of the folders among `paths` that no longer
+    /// exist, and of everything inside them. Looks at the disk in the
+    /// background, since a burst of changes can name thousands of paths.
+    fn forget_missing(paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let missing = cx.background_spawn(async move {
+            paths
+                .into_iter()
+                .filter(|path| !path.exists())
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let missing = missing.await;
+            if missing.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                for path in &missing {
+                    this.children.retain(|dir, _| !dir.starts_with(path));
+                    this.expanded.retain(|dir| !dir.starts_with(path));
+                }
+                this.rebuild_rows();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn selected_index(&self) -> Option<usize> {

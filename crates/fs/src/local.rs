@@ -112,7 +112,7 @@ fn remove_any(path: &Path) -> io::Result<()> {
 
 /// Replaces `path` through a temporary file in the same directory, so a
 /// failure never leaves a truncated target.
-fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     // Writing through a link must update its target, not replace the link.
     let target = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         fs::canonicalize(path)?

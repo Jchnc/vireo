@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use vireo_editor_core::{Buffer, Point, Selections};
 
+use crate::persist;
+
 const STATE_FILE: &str = "state.json";
 
 /// The version of the format written; files of another version are ignored.
@@ -421,27 +423,18 @@ impl State {
         })
     }
 
-    /// Writes the state to the configuration folder; failures are logged.
-    pub(crate) fn save(&self) {
+    /// Writes the state to the configuration folder in the background.
+    pub(crate) fn save(self) {
         let Some(path) = state_path() else {
             return;
         };
-        if let Err(err) = self.write(&path) {
-            tracing::warn!(path = %path.display(), "cannot save the view state: {err}");
-        }
+        persist::write(path, move || self.render());
     }
 
-    /// Writes to a temporary file first, so a crash leaves the old state.
-    fn write(&self, path: &Path) -> io::Result<()> {
-        let json = self.to_json().map_err(io::Error::other)?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, json)?;
-        std::fs::rename(&temporary, path).inspect_err(|_| {
-            let _ = std::fs::remove_file(&temporary);
-        })
+    fn render(&self) -> io::Result<Vec<u8>> {
+        self.to_json()
+            .map(String::into_bytes)
+            .map_err(io::Error::other)
     }
 }
 
@@ -763,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn writing_replaces_the_file_and_leaves_no_temporary_one() {
+    fn the_state_is_written_through_the_writer_each_time() {
         let dir = tempfile::tempdir().expect("a temporary folder");
         let target = dir.path().join("nested").join(STATE_FILE);
         let buffer = Buffer::new(&text(5));
@@ -771,12 +764,18 @@ mod tests {
         remembered
             .files
             .record(&path("a.rs"), state_at(&buffer, 14));
-        remembered.write(&target).expect("written");
+        let writer = persist::Writer::new();
+        let write = |state: &State| {
+            let state = state.clone();
+            writer.write(target.clone(), move || state.render());
+            writer.flush();
+        };
+        write(&remembered);
         assert_eq!(State::read(&target), remembered);
         remembered
             .files
             .record(&path("b.rs"), state_at(&buffer, 15));
-        remembered.write(&target).expect("written again");
+        write(&remembered);
         assert_eq!(State::read(&target), remembered);
         let names: Vec<_> = std::fs::read_dir(target.parent().expect("a folder"))
             .expect("listing")

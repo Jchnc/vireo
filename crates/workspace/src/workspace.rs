@@ -17,6 +17,7 @@ mod outline;
 mod panel;
 mod preferences;
 mod project;
+mod recent;
 mod refactor;
 mod remote;
 mod search_replace;
@@ -1153,7 +1154,7 @@ impl Workspace {
                         window.dispatch_action(action.boxed_clone(), cx);
                     })
             });
-        let recent_rows: Vec<_> = commands::recent_folders()
+        let recent_rows: Vec<_> = recent::recent_folders()
             .into_iter()
             .take(6)
             .enumerate()

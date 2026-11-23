@@ -85,7 +85,7 @@ impl Workspace {
         let root = std::fs::canonicalize(&root)
             .map(strip_verbatim)
             .unwrap_or(root);
-        Self::remember_folder(&root);
+        super::recent::remember_folder(&root);
         self.open_project(root, ProjectSource::Local, window, cx);
     }
 
