@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 vireo-editor-core = { path = "crates/editor-core" }
 vireo-editor-view = { path = "crates/editor-view" }
+vireo-extensions = { path = "crates/extensions" }
 vireo-fs = { path = "crates/fs" }
 vireo-git = { path = "crates/git" }
 vireo-language = { path = "crates/language" }
@@ -49,6 +50,7 @@ grep-matcher = "0.1.9"
 grep-regex = "0.1.14"
 grep-searcher = "0.1.17"
 lsp-types = "0.97.0"
+mlua = { version = "0.12.3", features = ["luau", "send", "vendored"] }
 alacritty_terminal = "0.26.0"
 gix = { version = "0.91.0", default-features = false, features = ["sha1", "status", "blob-diff", "revision", "max-performance", "parallel"] }
 imara-diff = "0.2.0"

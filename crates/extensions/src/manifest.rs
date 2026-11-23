@@ -1,0 +1,392 @@
+use std::collections::HashSet;
+use std::fmt;
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::error::ExtensionError;
+
+/// File name of the manifest inside an extension folder.
+pub const MANIFEST_FILE: &str = "extension.toml";
+
+const MAX_ID_LEN: usize = 128;
+
+/// Parsed and validated `extension.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    /// Unique id: lowercase `[a-z0-9-]` segments separated by `.`.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// `major.minor.patch` with an optional `-pre` suffix.
+    pub version: String,
+    /// One-line description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Author names.
+    #[serde(default)]
+    pub authors: Vec<String>,
+    /// Luau entry script, relative to the extension folder.
+    #[serde(default)]
+    pub main: Option<String>,
+    /// Contributed theme files.
+    #[serde(default)]
+    pub themes: Vec<ThemeContribution>,
+    /// Contributed language associations.
+    #[serde(default)]
+    pub languages: Vec<LanguageContribution>,
+    /// Contributed language servers.
+    #[serde(default)]
+    pub language_servers: Vec<ServerContribution>,
+    /// Commands the script may register.
+    #[serde(default)]
+    pub commands: Vec<CommandContribution>,
+    /// Events that start the script. After parsing it is never empty when the
+    /// extension declares commands: an unset or empty list means
+    /// [`Activation::OnCommand`] for every declared command.
+    #[serde(default)]
+    pub activation: Vec<Activation>,
+}
+
+/// A theme file shipped by an extension.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeContribution {
+    /// Path of the `.toml` theme, relative to the extension folder.
+    pub path: String,
+}
+
+/// File associations for a language Vireo already highlights.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LanguageContribution {
+    /// Language name as Vireo shows it.
+    pub name: String,
+    /// File extensions without the leading dot.
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    /// Exact file names, such as `Justfile`.
+    #[serde(default)]
+    pub file_names: Vec<String>,
+    /// Overrides the line comment marker.
+    #[serde(default)]
+    pub line_comment: Option<String>,
+}
+
+/// A language server the extension asks Vireo to run.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerContribution {
+    /// Language the server handles.
+    pub language: String,
+    /// Display name of the server.
+    pub name: String,
+    /// Executable to start.
+    pub command: String,
+    /// Arguments passed to the executable.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// A command shown in the palette and implemented by the script.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandContribution {
+    /// Command id; starts with the extension id followed by `.`.
+    pub id: String,
+    /// Title shown after the extension name in the palette.
+    pub title: String,
+}
+
+/// An event that starts an extension's script.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub enum Activation {
+    /// When Vireo starts.
+    OnStartup,
+    /// When the command with this id runs.
+    OnCommand(String),
+    /// When a file in this language (compared ignoring case) is opened or saved.
+    OnLanguage(String),
+    /// When any file is saved.
+    OnSave,
+}
+
+impl TryFrom<String> for Activation {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "onStartup" => Ok(Self::OnStartup),
+            "onSave" => Ok(Self::OnSave),
+            other => match other.split_once(':') {
+                Some(("onCommand", id)) if !id.is_empty() => Ok(Self::OnCommand(id.to_owned())),
+                Some(("onLanguage", name)) if !name.is_empty() => {
+                    Ok(Self::OnLanguage(name.to_owned()))
+                }
+                _ => Err(format!(
+                    "unknown activation event `{other}`; expected `onStartup`, `onSave`, \
+                     `onCommand:<id>` or `onLanguage:<name>`"
+                )),
+            },
+        }
+    }
+}
+
+impl fmt::Display for Activation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OnStartup => f.write_str("onStartup"),
+            Self::OnSave => f.write_str("onSave"),
+            Self::OnCommand(id) => write!(f, "onCommand:{id}"),
+            Self::OnLanguage(name) => write!(f, "onLanguage:{name}"),
+        }
+    }
+}
+
+impl Manifest {
+    /// Parses and validates manifest text. `path` only labels errors.
+    ///
+    /// Checks everything that does not touch the disk; file existence is
+    /// checked by [`Extension::load`](crate::Extension::load).
+    pub fn parse(source: &str, path: &Path) -> Result<Self, ExtensionError> {
+        let mut manifest: Self =
+            toml::from_str(source).map_err(|error| ExtensionError::Manifest {
+                path: path.to_owned(),
+                line: error.span().map(|span| line_at(source, span.start)),
+                message: error.message().to_owned(),
+            })?;
+        manifest.validate(source, path)?;
+        Ok(manifest)
+    }
+
+    /// Palette label of a command: `<extension name>: <title>`.
+    pub fn palette_title(&self, command: &CommandContribution) -> String {
+        format!("{}: {}", self.name, command.title)
+    }
+
+    fn validate(&mut self, source: &str, path: &Path) -> Result<(), ExtensionError> {
+        let fail = |needle: &str, message: String| ExtensionError::Manifest {
+            path: path.to_owned(),
+            line: line_of(source, needle),
+            message,
+        };
+
+        check_id(&self.id, "id").map_err(|message| fail(&self.id, message))?;
+        if self.name.trim().is_empty() {
+            return Err(fail("name =", "`name` must not be empty".into()));
+        }
+        check_version(&self.version).map_err(|message| fail(&self.version, message))?;
+
+        if let Some(main) = &self.main {
+            check_relative(main, "main").map_err(|message| fail(main, message))?;
+        }
+        for theme in &self.themes {
+            check_relative(&theme.path, "theme path")
+                .map_err(|message| fail(&theme.path, message))?;
+            if !has_extension(&theme.path, "toml") {
+                return Err(fail(
+                    &theme.path,
+                    format!("theme `{}` must be a `.toml` file", theme.path),
+                ));
+            }
+        }
+        for language in &self.languages {
+            check_language(language).map_err(|message| fail(&language.name, message))?;
+        }
+        for server in &self.language_servers {
+            for (field, value) in [
+                ("language", &server.language),
+                ("name", &server.name),
+                ("command", &server.command),
+            ] {
+                if value.trim().is_empty() {
+                    return Err(fail(
+                        &server.name,
+                        format!("language server `{field}` must not be empty"),
+                    ));
+                }
+            }
+        }
+        self.validate_commands(&fail)?;
+        self.validate_activation(&fail)
+    }
+
+    fn validate_commands(
+        &self,
+        fail: &impl Fn(&str, String) -> ExtensionError,
+    ) -> Result<(), ExtensionError> {
+        let prefix = format!("{}.", self.id);
+        let mut seen = HashSet::new();
+        for command in &self.commands {
+            let id = command.id.as_str();
+            let suffix = id.strip_prefix(&prefix).unwrap_or_default();
+            if suffix.is_empty() {
+                return Err(fail(
+                    id,
+                    format!("command id `{id}` must start with `{prefix}` and continue after it"),
+                ));
+            }
+            check_id(id, "command id").map_err(|message| fail(id, message))?;
+            if command.title.trim().is_empty() {
+                return Err(fail(
+                    id,
+                    format!("command `{id}` needs a non-empty `title`"),
+                ));
+            }
+            if !seen.insert(id) {
+                return Err(fail(id, format!("command `{id}` is declared twice")));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_activation(
+        &mut self,
+        fail: &impl Fn(&str, String) -> ExtensionError,
+    ) -> Result<(), ExtensionError> {
+        for event in &self.activation {
+            if let Activation::OnCommand(id) = event
+                && !self.commands.iter().any(|command| &command.id == id)
+            {
+                return Err(fail(
+                    id,
+                    format!("activation `{event}` refers to a command that is not declared"),
+                ));
+            }
+        }
+        if self.activation.is_empty() {
+            self.activation = self
+                .commands
+                .iter()
+                .map(|command| Activation::OnCommand(command.id.clone()))
+                .collect();
+        }
+        Ok(())
+    }
+}
+
+fn check_id(id: &str, what: &str) -> Result<(), String> {
+    let valid = !id.is_empty()
+        && id.len() <= MAX_ID_LEN
+        && id.split('.').all(|segment| {
+            !segment.is_empty()
+                && !segment.starts_with('-')
+                && !segment.ends_with('-')
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} `{id}` is invalid: use lowercase letters, digits and `-` in non-empty \
+             segments separated by `.` (at most {MAX_ID_LEN} characters)"
+        ))
+    }
+}
+
+fn check_version(version: &str) -> Result<(), String> {
+    let (core, pre) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    let numeric = parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
+    let pre_ok = pre.is_none_or(|pre| {
+        !pre.is_empty()
+            && pre
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+    });
+    if numeric && pre_ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "version `{version}` is invalid: expected `major.minor.patch` with an optional `-pre` suffix"
+        ))
+    }
+}
+
+/// Lexical check: no absolute paths, no `..`, `/` as the only separator.
+fn check_relative(path: &str, what: &str) -> Result<(), String> {
+    let escapes = path.is_empty()
+        || path.starts_with('/')
+        || path.contains(['\\', ':'])
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..");
+    if escapes {
+        Err(format!(
+            "{what} `{path}` must be a relative path with `/` separators that stays inside the \
+             extension folder"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn check_language(language: &LanguageContribution) -> Result<(), String> {
+    let name = &language.name;
+    if name.trim().is_empty() {
+        return Err("language `name` must not be empty".into());
+    }
+    if language.extensions.is_empty()
+        && language.file_names.is_empty()
+        && language.line_comment.is_none()
+    {
+        return Err(format!(
+            "language `{name}` declares nothing: set `extensions`, `file_names` or `line_comment`"
+        ));
+    }
+    for extension in &language.extensions {
+        if extension.is_empty() || extension.starts_with('.') || extension.contains(['/', '\\']) {
+            return Err(format!(
+                "extension `{extension}` of language `{name}` must be non-empty, without a leading dot"
+            ));
+        }
+    }
+    for file_name in &language.file_names {
+        if file_name.is_empty() || file_name.contains(['/', '\\']) {
+            return Err(format!(
+                "file name `{file_name}` of language `{name}` must be a plain, non-empty name"
+            ));
+        }
+    }
+    if language.line_comment.as_deref().is_some_and(str::is_empty) {
+        return Err(format!(
+            "`line_comment` of language `{name}` must not be empty"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn has_extension(path: &str, extension: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|found| found.eq_ignore_ascii_case(extension))
+}
+
+fn line_at(source: &str, offset: usize) -> usize {
+    let end = offset.min(source.len());
+    source.as_bytes()[..end]
+        .split(|&byte| byte == b'\n')
+        .count()
+}
+
+/// First line mentioning `needle`; validation errors come from values, so
+/// this is the closest cheap pointer to them.
+pub(crate) fn line_of(source: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return None;
+    }
+    source
+        .lines()
+        .position(|line| line.contains(needle))
+        .map(|index| index + 1)
+}

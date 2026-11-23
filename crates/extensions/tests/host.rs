@@ -1,0 +1,982 @@
+// Helpers unwrap freely: a panic is the failure report in a test.
+#![allow(clippy::unwrap_used)]
+
+use std::fmt::Debug;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event as TraceEvent, Metadata, Subscriber};
+use vireo_extensions::{
+    CommandContext, Event, Extension, ExtensionError, Host, Level, Limits, MAX_TEXT_BYTES, Request,
+};
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// Requests received from extension threads, with the thread that sent each.
+#[derive(Default)]
+struct Collector {
+    seen: Mutex<Vec<(Request, Option<String>)>>,
+    changed: Condvar,
+}
+
+impl Collector {
+    fn push(&self, request: Request) {
+        let thread = thread::current().name().map(str::to_owned);
+        self.seen.lock().unwrap().push((request, thread));
+        self.changed.notify_all();
+    }
+
+    fn requests(&self) -> Vec<Request> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(request, _)| request.clone())
+            .collect()
+    }
+
+    /// Blocks until `count` requests satisfying `keep` have arrived.
+    fn wait_for(&self, count: usize, keep: impl Fn(&Request) -> bool) -> Vec<Request> {
+        let deadline = Instant::now() + WAIT;
+        let mut seen = self.seen.lock().unwrap();
+        loop {
+            let matching: Vec<Request> = seen
+                .iter()
+                .map(|(request, _)| request)
+                .filter(|request| keep(request))
+                .cloned()
+                .collect();
+            if matching.len() >= count {
+                return matching;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "timed out waiting for {count} requests; got {:?}",
+                seen.iter().map(|(request, _)| request).collect::<Vec<_>>()
+            );
+            seen = self.changed.wait_timeout(seen, left).unwrap().0;
+        }
+    }
+
+    fn wait_messages(&self, count: usize) -> Vec<String> {
+        self.wait_for(count, |request| {
+            matches!(request, Request::ShowMessage { .. })
+        })
+        .into_iter()
+        .map(|request| match request {
+            Request::ShowMessage { text, .. } => text,
+            _ => unreachable!(),
+        })
+        .collect()
+    }
+
+    fn wait_error(&self) -> String {
+        match self
+            .wait_for(1, |request| matches!(request, Request::ScriptError { .. }))
+            .remove(0)
+        {
+            Request::ScriptError { message, .. } => message,
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn host(limits: Limits) -> (Host, Arc<Collector>) {
+    let collector = Arc::new(Collector::default());
+    let sink = Arc::clone(&collector);
+    (
+        Host::with_limits(move |request| sink.push(request), limits),
+        collector,
+    )
+}
+
+fn quick_limits() -> Limits {
+    Limits {
+        time_budget: Duration::from_millis(300),
+        ..Limits::default()
+    }
+}
+
+/// Writes `<root>/<folder>/extension.toml` and `init.luau` and loads it.
+fn make(root: &Path, id: &str, manifest_extra: &str, script: &str) -> Extension {
+    let dir = root.join(id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("extension.toml"),
+        format!(
+            "id = \"{id}\"\nname = \"Test {id}\"\nversion = \"1.0.0\"\nmain = \"init.luau\"\n{manifest_extra}"
+        ),
+    )
+    .unwrap();
+    fs::write(dir.join("init.luau"), script).unwrap();
+    Extension::load(&dir).unwrap()
+}
+
+fn command_manifest(id: &str, name: &str) -> String {
+    format!("[[commands]]\nid = \"{id}.{name}\"\ntitle = \"{name}\"\n")
+}
+
+fn messages(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn activation_runs_main_once_in_a_named_thread() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.hello",
+        "",
+        "vireo.window.show_message(vireo.extension.id .. ' ' .. vireo.extension.name .. ' ' .. vireo.extension.version, 'warning')",
+    );
+    host.activate(&ext).unwrap();
+    host.activate(&ext).unwrap();
+    assert!(host.is_active("acme.hello"));
+
+    let requests = collector.wait_for(1, |_| true);
+    assert_eq!(
+        requests[0],
+        Request::ShowMessage {
+            extension: "acme.hello".into(),
+            level: Level::Warning,
+            text: "acme.hello Test acme.hello 1.0.0".into(),
+        }
+    );
+    // A third, synchronized activation proves the script did not run twice.
+    host.activate(&ext).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(collector.requests().len(), 1);
+    assert_eq!(
+        collector.seen.lock().unwrap()[0].1.as_deref(),
+        Some("ext-acme.hello")
+    );
+}
+
+#[test]
+fn commands_receive_context_and_issue_requests() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.words",
+        &command_manifest("acme.words", "count"),
+        r#"
+        vireo.commands.register("acme.words.count", function(ctx)
+            local words = 0
+            for _ in string.gmatch(ctx.text or "", "%S+") do words += 1 end
+            vireo.window.set_status("words", words .. " words")
+            vireo.window.set_status("gone", nil)
+            vireo.window.show_message(`{ctx.file}|{ctx.language}|{ctx.selection}|{ctx.text == nil}`)
+            vireo.editor.insert("ins")
+            vireo.editor.replace_selection("rep")
+            vireo.workspace.open("src/main.rs")
+        end)
+        "#,
+    );
+    host.register(std::slice::from_ref(&ext));
+    assert!(!host.is_active("acme.words"), "activation is lazy");
+
+    host.run_command(
+        "acme.words.count",
+        CommandContext {
+            file: Some("a.rs".into()),
+            language: Some("Rust".into()),
+            selection: "sel".into(),
+            text: Some("one two  three".into()),
+        },
+    )
+    .unwrap();
+    assert!(host.is_active("acme.words"));
+
+    let got = collector.wait_for(6, |_| true);
+    let id = || "acme.words".to_owned();
+    assert_eq!(
+        got,
+        vec![
+            Request::SetStatus {
+                extension: id(),
+                key: "words".into(),
+                text: Some("3 words".into())
+            },
+            Request::SetStatus {
+                extension: id(),
+                key: "gone".into(),
+                text: None
+            },
+            Request::ShowMessage {
+                extension: id(),
+                level: Level::Info,
+                text: "a.rs|Rust|sel|false".into()
+            },
+            Request::InsertText("ins".into()),
+            Request::ReplaceSelection("rep".into()),
+            Request::OpenFile("src/main.rs".into()),
+        ]
+    );
+}
+
+#[test]
+fn absent_context_fields_are_nil_and_big_documents_are_dropped() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.ctx",
+        &command_manifest("acme.ctx", "show"),
+        r#"
+        vireo.commands.register("acme.ctx.show", function(ctx)
+            vireo.window.show_message(`{ctx.file == nil} {ctx.language == nil} {#ctx.selection} {ctx.text == nil}`)
+        end)
+        "#,
+    );
+    host.register(std::slice::from_ref(&ext));
+    host.run_command("acme.ctx.show", CommandContext::default())
+        .unwrap();
+    host.run_command(
+        "acme.ctx.show",
+        CommandContext {
+            text: Some("x".repeat(MAX_TEXT_BYTES)),
+            ..CommandContext::default()
+        },
+    )
+    .unwrap();
+    host.run_command(
+        "acme.ctx.show",
+        CommandContext {
+            text: Some("x".repeat(MAX_TEXT_BYTES + 1)),
+            ..CommandContext::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        collector.wait_messages(3),
+        messages(&["true true 0 true", "true true 0 false", "true true 0 true"])
+    );
+}
+
+#[test]
+fn unknown_and_non_lazy_commands_are_rejected() {
+    let root = TempDir::new().unwrap();
+    let (host, _collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.eager",
+        &format!(
+            "activation = [\"onStartup\"]\n{}",
+            command_manifest("acme.eager", "go")
+        ),
+        "",
+    );
+    host.register(std::slice::from_ref(&ext));
+
+    assert!(matches!(
+        host.run_command("acme.nothing", CommandContext::default()),
+        Err(ExtensionError::UnknownCommand(_))
+    ));
+    let error = host
+        .run_command("acme.eager.go", CommandContext::default())
+        .unwrap_err();
+    assert!(
+        matches!(error, ExtensionError::NotActivated { .. }),
+        "{error}"
+    );
+
+    host.activate_on_startup();
+    assert!(host.is_active("acme.eager"));
+    host.run_command("acme.eager.go", CommandContext::default())
+        .unwrap();
+}
+
+#[test]
+fn registering_an_undeclared_command_raises_in_the_script() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.undeclared",
+        "",
+        r#"
+        local ok, err = pcall(vireo.commands.register, "acme.undeclared.ghost", function() end)
+        vireo.window.show_message(tostring(ok) .. ": " .. tostring(err))
+        vireo.commands.register("acme.undeclared.other", function() end)
+        "#,
+    );
+    host.activate(&ext).unwrap();
+    let texts = collector.wait_messages(1);
+    assert!(texts[0].starts_with("false: "), "{texts:?}");
+    assert!(
+        texts[0].contains("not declared in extension.toml"),
+        "{texts:?}"
+    );
+    let message = collector.wait_error();
+    assert!(message.contains("main script failed"), "{message}");
+    assert!(
+        message.contains("`acme.undeclared.other` is not declared"),
+        "{message}"
+    );
+    assert!(!message.contains("stack traceback"), "{message}");
+}
+
+#[test]
+fn a_command_the_script_forgot_to_register_is_an_error() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.forgot",
+        &command_manifest("acme.forgot", "run"),
+        "",
+    );
+    host.register(std::slice::from_ref(&ext));
+    host.run_command("acme.forgot.run", CommandContext::default())
+        .unwrap();
+    assert!(collector.wait_error().contains("did not register"));
+}
+
+#[test]
+fn script_errors_are_reported_and_the_extension_survives() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.errors",
+        &format!(
+            "{}{}",
+            command_manifest("acme.errors", "boom"),
+            command_manifest("acme.errors", "fine")
+        ),
+        r#"
+        vireo.commands.register("acme.errors.boom", function() error("kaboom") end)
+        vireo.commands.register("acme.errors.fine", function() vireo.window.show_message("fine") end)
+        "#,
+    );
+    host.register(std::slice::from_ref(&ext));
+    host.run_command("acme.errors.boom", CommandContext::default())
+        .unwrap();
+    let message = collector.wait_error();
+    assert!(
+        message.contains("command `acme.errors.boom` failed"),
+        "{message}"
+    );
+    assert!(message.contains("kaboom"), "{message}");
+    assert!(message.contains("init.luau"), "{message}");
+
+    host.run_command("acme.errors.fine", CommandContext::default())
+        .unwrap();
+    assert_eq!(collector.wait_messages(1), messages(&["fine"]));
+}
+
+#[test]
+fn a_syntax_error_in_main_is_reported() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(root.path(), "acme.syntax", "", "local = = 1");
+    host.activate(&ext).unwrap();
+    let message = collector.wait_error();
+    assert!(message.contains("main script failed"), "{message}");
+    assert!(message.contains("syntax error"), "{message}");
+}
+
+#[test]
+fn events_reach_only_subscribers_and_onsave_activates_lazily() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let saver = make(
+        root.path(),
+        "acme.saver",
+        "activation = [\"onSave\"]\n",
+        r#"
+        vireo.on("save", function(e) vireo.window.show_message(`saved {e.file} {e.language}`) end)
+        vireo.on("save", function(e) vireo.window.show_message("second handler") end)
+        "#,
+    );
+    let opener = make(
+        root.path(),
+        "acme.opener",
+        "activation = [\"onStartup\"]\n",
+        r#"vireo.on("open", function(e) vireo.window.show_message(`opened {e.file} {e.language == nil}`) end)"#,
+    );
+    host.register(&[saver, opener]);
+    host.activate_on_startup();
+    assert!(host.is_active("acme.opener") && !host.is_active("acme.saver"));
+
+    host.emit(Event::Saved {
+        file: "a.rs".into(),
+        language: Some("Rust".into()),
+    });
+    assert!(host.is_active("acme.saver"), "onSave starts the extension");
+    assert_eq!(
+        collector.wait_messages(2),
+        messages(&["saved a.rs Rust", "second handler"])
+    );
+
+    host.emit(Event::Opened {
+        file: "b.txt".into(),
+        language: None,
+    });
+    assert_eq!(
+        collector.wait_messages(3)[2],
+        "opened b.txt true",
+        "the save-only subscriber must not see open events and vice versa"
+    );
+    assert_eq!(collector.requests().len(), 3);
+}
+
+#[test]
+fn onlanguage_activates_on_open_ignoring_case() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.lang",
+        "activation = [\"onLanguage:Rust\"]\n",
+        r#"vireo.on("open", function(e) vireo.window.show_message(e.file) end)"#,
+    );
+    host.register(&[ext]);
+
+    host.emit(Event::Opened {
+        file: "a.py".into(),
+        language: Some("Python".into()),
+    });
+    host.emit(Event::Saved {
+        file: "a.py".into(),
+        language: None,
+    });
+    assert!(!host.is_active("acme.lang"));
+
+    host.emit(Event::Opened {
+        file: "main.rs".into(),
+        language: Some("rust".into()),
+    });
+    assert_eq!(collector.wait_messages(1), messages(&["main.rs"]));
+}
+
+#[test]
+fn unknown_events_and_levels_are_script_errors() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.badargs",
+        "",
+        r#"
+        local _, e1 = pcall(vireo.on, "close", function() end)
+        local _, e2 = pcall(vireo.window.show_message, "x", "fatal")
+        local ok3 = pcall(vireo.window.show_message)
+        vireo.window.show_message(tostring(e1) .. " | " .. tostring(e2) .. " | " .. tostring(ok3))
+        "#,
+    );
+    host.activate(&ext).unwrap();
+    let text = &collector.wait_messages(1)[0];
+    assert!(text.contains("unknown event `close`"), "{text}");
+    assert!(text.contains("invalid level `fatal`"), "{text}");
+    assert!(text.ends_with("| false"), "{text}");
+}
+
+#[test]
+fn an_infinite_loop_is_interrupted_and_the_extension_stays_usable() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.loop",
+        &format!(
+            "{}{}{}",
+            command_manifest("acme.loop", "spin"),
+            command_manifest("acme.loop", "stubborn"),
+            command_manifest("acme.loop", "ok")
+        ),
+        r#"
+        vireo.commands.register("acme.loop.spin", function() while true do end end)
+        vireo.commands.register("acme.loop.stubborn", function()
+            while true do pcall(function() while true do end end) end
+        end)
+        vireo.commands.register("acme.loop.ok", function() vireo.window.show_message("alive") end)
+        "#,
+    );
+    host.register(std::slice::from_ref(&ext));
+
+    for command in ["acme.loop.spin", "acme.loop.stubborn"] {
+        let started = Instant::now();
+        host.run_command(command, CommandContext::default())
+            .unwrap();
+        let before = collector.requests().len();
+        let message = collector.wait_error_after(before);
+        let took = started.elapsed();
+        assert!(message.contains("time budget of 2s"), "{message}");
+        assert!(took >= Duration::from_secs(2), "stopped early: {took:?}");
+        assert!(took < Duration::from_secs(5), "too slow: {took:?}");
+    }
+
+    host.run_command("acme.loop.ok", CommandContext::default())
+        .unwrap();
+    assert_eq!(collector.wait_messages(1), messages(&["alive"]));
+}
+
+impl Collector {
+    /// Waits for a script error that arrived after the first `skip` requests.
+    fn wait_error_after(&self, skip: usize) -> String {
+        let deadline = Instant::now() + WAIT;
+        let mut seen = self.seen.lock().unwrap();
+        loop {
+            if let Some(message) = seen
+                .iter()
+                .skip(skip)
+                .find_map(|(request, _)| match request {
+                    Request::ScriptError { message, .. } => Some(message.clone()),
+                    _ => None,
+                })
+            {
+                return message;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out waiting for a script error");
+            seen = self.changed.wait_timeout(seen, left).unwrap().0;
+        }
+    }
+}
+
+#[test]
+fn a_slow_main_script_does_not_block_the_caller() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits {
+        time_budget: Duration::from_secs(1),
+        ..Limits::default()
+    });
+    let ext = make(root.path(), "acme.slowmain", "", "while true do end");
+    let started = Instant::now();
+    host.activate(&ext).unwrap();
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert!(collector.wait_error().contains("main script failed"));
+}
+
+#[test]
+fn each_handler_gets_its_own_time_budget() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(quick_limits());
+    let ext = make(
+        root.path(),
+        "acme.handlers",
+        "activation = [\"onSave\"]\n",
+        r#"
+        vireo.on("save", function() while true do end end)
+        vireo.on("save", function() vireo.window.show_message("second ran") end)
+        "#,
+    );
+    host.register(&[ext]);
+    host.emit(Event::Saved {
+        file: "a".into(),
+        language: None,
+    });
+    assert_eq!(collector.wait_messages(1), messages(&["second ran"]));
+    assert!(collector.wait_error().contains("`save` handler failed"));
+}
+
+#[test]
+fn a_memory_bomb_is_stopped_and_the_vm_recovers() {
+    let root = TempDir::new().unwrap();
+    // A long time budget proves the memory limit, not the clock, ends the script.
+    let (host, collector) = host(Limits {
+        time_budget: Duration::from_secs(30),
+        ..Limits::default()
+    });
+    let ext = make(
+        root.path(),
+        "acme.bomb",
+        &format!(
+            "{}{}",
+            command_manifest("acme.bomb", "bomb"),
+            command_manifest("acme.bomb", "ok")
+        ),
+        r#"
+        vireo.commands.register("acme.bomb.bomb", function()
+            local hoard = {}
+            while true do hoard[#hoard + 1] = string.rep("x", 1024 * 1024) .. #hoard end
+        end)
+        vireo.commands.register("acme.bomb.ok", function()
+            local s = string.rep("y", 1024 * 1024)
+            vireo.window.show_message("fine " .. #s)
+        end)
+        "#,
+    );
+    host.register(std::slice::from_ref(&ext));
+    let started = Instant::now();
+    host.run_command("acme.bomb.bomb", CommandContext::default())
+        .unwrap();
+    let message = collector.wait_error();
+    assert!(message.contains("out of memory"), "{message}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+
+    host.run_command("acme.bomb.ok", CommandContext::default())
+        .unwrap();
+    assert_eq!(collector.wait_messages(1), messages(&["fine 1048576"]));
+}
+
+#[test]
+fn the_default_limits_are_two_seconds_and_64_mib() {
+    let limits = Limits::default();
+    assert_eq!(limits.time_budget, Duration::from_secs(2));
+    assert_eq!(limits.memory_bytes, 64 * 1024 * 1024);
+}
+
+#[test]
+fn the_sandbox_hides_the_system_and_freezes_the_api() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.sandbox",
+        "",
+        r#"
+        local report = {}
+        for _, name in
+            { "io", "debug", "package", "loadstring", "load", "dofile", "loadfile" }
+        do
+            report[#report + 1] = name .. "=" .. type(_G[name])
+        end
+        report[#report + 1] = "os.execute=" .. type(os.execute)
+        report[#report + 1] = "os.getenv=" .. type(os.getenv)
+        report[#report + 1] = "os.remove=" .. type(os.remove)
+        report[#report + 1] = "os.time=" .. type(os.time)
+        report[#report + 1] = "frozen_string=" .. tostring(not pcall(function() string.rep = nil end))
+        report[#report + 1] = "frozen_vireo=" .. tostring(not pcall(function() vireo.window = nil end))
+        report[#report + 1] = "frozen_print=" .. tostring(not pcall(function() vireo.window.set_status = nil end))
+        vireo.window.show_message(table.concat(report, ","))
+        "#,
+    );
+    host.activate(&ext).unwrap();
+    let text = collector.wait_messages(1).remove(0);
+    let report: Vec<&str> = text.split(',').collect();
+    for name in [
+        "io",
+        "debug",
+        "package",
+        "loadstring",
+        "load",
+        "dofile",
+        "loadfile",
+    ] {
+        assert!(
+            report.contains(&format!("{name}=nil").as_str()),
+            "{name}: {text}"
+        );
+    }
+    for name in ["os.execute", "os.getenv", "os.remove"] {
+        assert!(
+            report.contains(&format!("{name}=nil").as_str()),
+            "{name}: {text}"
+        );
+    }
+    assert!(report.contains(&"os.time=function"), "{text}");
+    for check in ["frozen_string", "frozen_vireo", "frozen_print"] {
+        assert!(
+            report.contains(&format!("{check}=true").as_str()),
+            "{check}: {text}"
+        );
+    }
+}
+
+#[test]
+fn scripts_cannot_see_each_others_globals() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let writer = make(root.path(), "acme.writer", "", "shared = 'leak'");
+    let reader = make(
+        root.path(),
+        "acme.reader",
+        "",
+        "vireo.window.show_message(tostring(shared))",
+    );
+    host.activate(&writer).unwrap();
+    host.activate(&reader).unwrap();
+    assert_eq!(collector.wait_messages(1), messages(&["nil"]));
+}
+
+#[test]
+fn require_loads_modules_from_the_extension_folder_only() {
+    let root = TempDir::new().unwrap();
+    fs::write(root.path().join("outside.luau"), "return 'outside'").unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.require",
+        "",
+        r#"
+        local util = require("lib/util")
+        local again = require("./lib/util.luau")
+        local pkg = require("pkg")
+        vireo.window.show_message(`{util.greet("x")} same={util == again} count={util.loads} pkg={pkg}`)
+        for _, name in { "../outside", "lib/../../outside", "/etc/passwd", "C:/x", "lib\\util", "", "missing", "pkg/" } do
+            local ok, err = pcall(require, name)
+            vireo.window.show_message(`{name} -> {tostring(ok)}: {tostring(err):gsub("\n.*", "")}`)
+        end
+        "#,
+    );
+    fs::create_dir_all(ext.dir.join("lib")).unwrap();
+    fs::create_dir_all(ext.dir.join("pkg")).unwrap();
+    fs::write(
+        ext.dir.join("lib/util.luau"),
+        "loads = (loads or 0) + 1\nreturn { greet = function(n) return 'hi ' .. n end, loads = loads }",
+    )
+    .unwrap();
+    fs::write(ext.dir.join("pkg/init.luau"), "return 'pkg-init'").unwrap();
+
+    host.activate(&ext).unwrap();
+    let texts = collector.wait_messages(9);
+    assert_eq!(texts[0], "hi x same=true count=1 pkg=pkg-init");
+    for line in &texts[1..] {
+        assert!(line.contains("-> false"), "{line}");
+    }
+    assert!(
+        texts[1].contains("inside the extension folder"),
+        "{}",
+        texts[1]
+    );
+    assert!(
+        texts[2].contains("inside the extension folder"),
+        "{}",
+        texts[2]
+    );
+    assert!(texts[7].contains("missing"), "{}", texts[7]);
+}
+
+#[test]
+fn require_detects_cycles_and_reports_module_errors() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.cycle",
+        "",
+        r#"
+        local ok1, e1 = pcall(require, "a")
+        local ok2, e2 = pcall(require, "broken")
+        vireo.window.show_message(tostring(ok1) .. tostring(e1):gsub("\n.*", ""))
+        vireo.window.show_message(tostring(ok2) .. tostring(e2):gsub("\n.*", ""))
+        "#,
+    );
+    fs::write(ext.dir.join("a.luau"), "return require('b')").unwrap();
+    fs::write(ext.dir.join("b.luau"), "return require('a')").unwrap();
+    fs::write(ext.dir.join("broken.luau"), "error('module failed')").unwrap();
+    host.activate(&ext).unwrap();
+    let texts = collector.wait_messages(2);
+    assert!(texts[0].contains("cyclic require"), "{texts:?}");
+    assert!(texts[1].contains("module failed"), "{texts:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn require_does_not_follow_symlinks_out_of_the_folder() {
+    let root = TempDir::new().unwrap();
+    fs::write(root.path().join("secret.luau"), "return 'secret'").unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.link",
+        "",
+        r#"
+        local ok, err = pcall(require, "escape")
+        vireo.window.show_message(tostring(ok) .. ": " .. tostring(err):gsub("\n.*", ""))
+        "#,
+    );
+    std::os::unix::fs::symlink(root.path().join("secret.luau"), ext.dir.join("escape.luau"))
+        .unwrap();
+    host.activate(&ext).unwrap();
+    let text = &collector.wait_messages(1)[0];
+    assert!(
+        text.starts_with("false") && text.contains("outside the extension folder"),
+        "{text}"
+    );
+}
+
+#[derive(Default)]
+struct Captured(Mutex<Vec<String>>);
+
+struct LogSubscriber {
+    next_id: AtomicU64,
+}
+
+struct MessageOf(String);
+
+impl Visit for MessageOf {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+fn captured() -> &'static Captured {
+    static LOG: OnceLock<Captured> = OnceLock::new();
+    LOG.get_or_init(Captured::default)
+}
+
+impl Subscriber for LogSubscriber {
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(self.next_id.fetch_add(1, Ordering::Relaxed))
+    }
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn event(&self, event: &TraceEvent<'_>) {
+        let mut message = MessageOf(String::new());
+        event.record(&mut message);
+        captured().0.lock().unwrap().push(message.0);
+    }
+    fn enter(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {}
+}
+
+#[test]
+fn print_and_log_go_to_tracing_with_the_extension_id() {
+    // Global because the script runs on its own thread.
+    tracing::subscriber::set_global_default(LogSubscriber {
+        next_id: AtomicU64::new(1),
+    })
+    .expect("this test binary installs the only subscriber");
+
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.logger",
+        "",
+        r#"
+        print("printed", 42, nil, true)
+        vireo.log("logged", { 1 })
+        vireo.window.show_message("done")
+        "#,
+    );
+    host.activate(&ext).unwrap();
+    collector.wait_messages(1);
+    let lines = captured().0.lock().unwrap().clone();
+    assert!(
+        lines.contains(&"[acme.logger] printed 42 nil true".to_owned()),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("[acme.logger] logged table: ")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn extensions_run_independently() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits {
+        time_budget: Duration::from_secs(3),
+        ..Limits::default()
+    });
+    let slow = make(
+        root.path(),
+        "acme.slow",
+        &command_manifest("acme.slow", "spin"),
+        r#"vireo.commands.register("acme.slow.spin", function() while true do end end)"#,
+    );
+    let quick = make(
+        root.path(),
+        "acme.quick",
+        &command_manifest("acme.quick", "ping"),
+        r#"vireo.commands.register("acme.quick.ping", function() vireo.window.show_message("pong") end)"#,
+    );
+    host.register(&[slow, quick]);
+
+    host.run_command("acme.slow.spin", CommandContext::default())
+        .unwrap();
+    let started = Instant::now();
+    host.run_command("acme.quick.ping", CommandContext::default())
+        .unwrap();
+    assert_eq!(collector.wait_messages(1), messages(&["pong"]));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(
+        !collector
+            .requests()
+            .iter()
+            .any(|request| matches!(request, Request::ScriptError { .. })),
+        "the slow extension is still running"
+    );
+    let seen = collector.seen.lock().unwrap();
+    assert_eq!(seen[0].1.as_deref(), Some("ext-acme.quick"));
+    drop(seen);
+    assert!(collector.wait_error().contains("time budget"));
+}
+
+#[test]
+fn deactivate_all_interrupts_running_scripts_and_allows_reactivation() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits {
+        time_budget: Duration::from_secs(60),
+        ..Limits::default()
+    });
+    let ext = make(
+        root.path(),
+        "acme.stop",
+        &command_manifest("acme.stop", "spin"),
+        r#"
+        vireo.commands.register("acme.stop.spin", function() while true do end end)
+        vireo.window.show_message("started")
+        "#,
+    );
+    host.register(std::slice::from_ref(&ext));
+    host.run_command("acme.stop.spin", CommandContext::default())
+        .unwrap();
+    collector.wait_messages(1);
+
+    let started = Instant::now();
+    host.deactivate_all();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(!host.is_active("acme.stop"));
+    assert!(
+        !collector
+            .requests()
+            .iter()
+            .any(|request| matches!(request, Request::ScriptError { .. })),
+        "shutdown is not an error"
+    );
+
+    host.activate(&ext).unwrap();
+    assert_eq!(collector.wait_messages(2).len(), 2);
+}
+
+#[test]
+fn dropping_the_host_stops_its_threads() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits {
+        time_budget: Duration::from_secs(60),
+        ..Limits::default()
+    });
+    let ext = make(
+        root.path(),
+        "acme.drop",
+        "",
+        "vireo.window.show_message('up') while true do end",
+    );
+    host.activate(&ext).unwrap();
+    collector.wait_messages(1);
+    let started = Instant::now();
+    drop(host);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_missing_main_file_is_reported_not_fatal() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(root.path(), "acme.gone", "", "");
+    fs::remove_file(ext.dir.join("init.luau")).unwrap();
+    host.activate(&ext).unwrap();
+    assert!(collector.wait_error().contains("main script failed"));
+}

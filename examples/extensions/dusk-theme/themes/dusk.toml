@@ -1,0 +1,24 @@
+name = "Dusk"
+extends = "Vireo Dark"
+
+[colors]
+background = "#1f1b24"
+surface = "#262130"
+elevated_surface = "#2e2839"
+border = "#3a3346"
+accent = "#e6a15a"
+accent_foreground = "#1f1b24"
+border_focused = "#e6a15a"
+selection = "#e6a15a40"
+titlebar_background = "#19161e"
+statusbar_background = "#19161e"
+sidebar_background = "#1c1822"
+tab_active_background = "#221d29"
+tab_inactive_background = "#1c1822"
+editor_background = "#221d29"
+cursor = "#f0b878"
+
+[syntax]
+keyword = "#e6a15a"
+function = "#8fb4ff"
+string = "#a8cc8c"

@@ -1,0 +1,7 @@
+id = "vireo.dusk-theme"
+name = "Dusk Theme"
+version = "1.0.0"
+description = "A warmer dark theme built on Vireo Dark."
+
+[[themes]]
+path = "themes/dusk.toml"

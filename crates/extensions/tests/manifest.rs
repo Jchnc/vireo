@@ -1,0 +1,421 @@
+// Helpers unwrap freely: a panic is the failure report in a test.
+#![allow(clippy::unwrap_used)]
+
+use std::fs;
+use std::path::Path;
+
+use tempfile::TempDir;
+use vireo_extensions::{Activation, Extension, ExtensionError, Manifest, load_dir};
+
+const FULL: &str = r#"
+id = "acme.word-count"
+name = "Word Count"
+version = "1.0.0-beta.1"
+description = "Counts words"
+authors = ["Ada"]
+main = "init.luau"
+activation = ["onStartup", "onCommand:acme.word-count.count", "onLanguage:Rust", "onSave"]
+
+[[themes]]
+path = "themes/dusk.toml"
+
+[[languages]]
+name = "Rust"
+extensions = ["rsx"]
+file_names = ["Justfile"]
+line_comment = "//"
+
+[[language_servers]]
+language = "Python"
+name = "ruff"
+command = "ruff"
+args = ["server"]
+
+[[commands]]
+id = "acme.word-count.count"
+title = "Count Words"
+"#;
+
+const MINIMAL: &str = "id = \"acme.min\"\nname = \"Min\"\nversion = \"0.1.0\"\n";
+
+fn parse(source: &str) -> Result<Manifest, ExtensionError> {
+    Manifest::parse(source, Path::new("extension.toml"))
+}
+
+fn error_text(source: &str) -> String {
+    parse(source)
+        .expect_err("the manifest must be rejected")
+        .to_string()
+}
+
+#[test]
+fn parses_a_full_manifest() {
+    let manifest = parse(FULL).unwrap();
+    assert_eq!(manifest.id, "acme.word-count");
+    assert_eq!(manifest.version, "1.0.0-beta.1");
+    assert_eq!(manifest.authors, ["Ada"]);
+    assert_eq!(manifest.main.as_deref(), Some("init.luau"));
+    assert_eq!(manifest.themes[0].path, "themes/dusk.toml");
+    assert_eq!(manifest.languages[0].extensions, ["rsx"]);
+    assert_eq!(manifest.languages[0].file_names, ["Justfile"]);
+    assert_eq!(manifest.languages[0].line_comment.as_deref(), Some("//"));
+    assert_eq!(manifest.language_servers[0].args, ["server"]);
+    assert_eq!(
+        manifest.activation,
+        [
+            Activation::OnStartup,
+            Activation::OnCommand("acme.word-count.count".into()),
+            Activation::OnLanguage("Rust".into()),
+            Activation::OnSave,
+        ]
+    );
+    assert_eq!(
+        manifest.palette_title(&manifest.commands[0]),
+        "Word Count: Count Words"
+    );
+}
+
+#[test]
+fn minimal_manifest_has_empty_defaults() {
+    let manifest = parse(MINIMAL).unwrap();
+    assert!(manifest.main.is_none());
+    assert!(manifest.themes.is_empty() && manifest.commands.is_empty());
+    assert_eq!(manifest.activation, []);
+}
+
+#[test]
+fn activation_defaults_to_every_declared_command() {
+    let manifest = parse(&format!(
+        "{MINIMAL}[[commands]]\nid = \"acme.min.a\"\ntitle = \"A\"\n\
+         [[commands]]\nid = \"acme.min.b\"\ntitle = \"B\"\n"
+    ))
+    .unwrap();
+    assert_eq!(
+        manifest.activation,
+        [
+            Activation::OnCommand("acme.min.a".into()),
+            Activation::OnCommand("acme.min.b".into()),
+        ]
+    );
+}
+
+#[test]
+fn explicit_activation_is_kept() {
+    let manifest = parse(&format!(
+        "activation = [\"onSave\"]\n{MINIMAL}[[commands]]\nid = \"acme.min.a\"\ntitle = \"A\"\n"
+    ))
+    .unwrap();
+    assert_eq!(manifest.activation, [Activation::OnSave]);
+}
+
+#[test]
+fn rejects_missing_required_fields() {
+    for field in ["id", "name", "version"] {
+        let source = MINIMAL
+            .lines()
+            .filter(|line| !line.starts_with(field))
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        let text = error_text(&source);
+        assert!(text.contains(&format!("missing field `{field}`")), "{text}");
+    }
+}
+
+#[test]
+fn rejects_unknown_fields_with_a_line() {
+    let text = error_text(&format!("{MINIMAL}colour = \"red\"\n"));
+    assert!(text.starts_with("extension.toml:4"), "{text}");
+    assert!(text.contains("unknown field `colour`"), "{text}");
+
+    let text = error_text(&format!(
+        "{MINIMAL}[[themes]]\npath = \"a.toml\"\nextra = 1\n"
+    ));
+    assert!(text.contains("unknown field `extra`"), "{text}");
+}
+
+#[test]
+fn reports_syntax_errors_with_a_line() {
+    let text = error_text("id = \"a\"\nname = \n");
+    assert!(text.starts_with("extension.toml:2"), "{text}");
+}
+
+#[test]
+fn rejects_invalid_ids() {
+    for id in [
+        "",
+        "Acme.Count",
+        "acme..count",
+        ".acme",
+        "acme.",
+        "acme_count",
+        "-a",
+        "a-.b",
+        "ac me",
+    ] {
+        let text = error_text(&MINIMAL.replace("acme.min", id));
+        assert!(text.contains("is invalid"), "`{id}`: {text}");
+        assert!(text.contains("extension.toml:"), "`{id}`: {text}");
+    }
+    assert!(parse(&MINIMAL.replace("acme.min", "solo")).is_ok());
+    assert!(parse(&MINIMAL.replace("acme.min", "a1.b-2.c")).is_ok());
+}
+
+#[test]
+fn rejects_invalid_versions() {
+    for version in [
+        "1",
+        "1.0",
+        "1.0.0.0",
+        "v1.0.0",
+        "1.x.0",
+        "1.0.0-",
+        "1.0.0-a b",
+        "",
+    ] {
+        let text = error_text(&MINIMAL.replace("0.1.0", version));
+        assert!(
+            text.contains("version") && text.contains("invalid"),
+            "`{version}`: {text}"
+        );
+    }
+    assert!(parse(&MINIMAL.replace("0.1.0", "10.20.30-rc.1")).is_ok());
+}
+
+#[test]
+fn rejects_an_empty_name() {
+    let text = error_text(&MINIMAL.replace("\"Min\"", "\"  \""));
+    assert!(text.contains("`name` must not be empty"), "{text}");
+}
+
+#[test]
+fn rejects_paths_that_leave_the_extension() {
+    for path in [
+        "../x.luau",
+        "/abs.luau",
+        "a/../../x.luau",
+        "C:/x.luau",
+        "a\\\\b.luau",
+        "./x.luau",
+        "",
+        "a//b.luau",
+    ] {
+        let text = error_text(&format!("main = \"{path}\"\n{MINIMAL}"));
+        assert!(text.contains("relative path"), "`{path}`: {text}");
+    }
+    let text = error_text(&format!("{MINIMAL}[[themes]]\npath = \"../dusk.toml\"\n"));
+    assert!(text.contains("relative path"), "{text}");
+}
+
+#[test]
+fn rejects_themes_that_are_not_toml() {
+    let text = error_text(&format!("{MINIMAL}[[themes]]\npath = \"dusk.json\"\n"));
+    assert!(text.contains("must be a `.toml` file"), "{text}");
+}
+
+#[test]
+fn rejects_bad_language_entries() {
+    let cases = [
+        (
+            "name = \"\"\nextensions = [\"a\"]",
+            "`name` must not be empty",
+        ),
+        ("name = \"Rust\"", "declares nothing"),
+        (
+            "name = \"Rust\"\nextensions = [\".rs\"]",
+            "without a leading dot",
+        ),
+        (
+            "name = \"Rust\"\nextensions = [\"\"]",
+            "without a leading dot",
+        ),
+        (
+            "name = \"Rust\"\nfile_names = [\"a/b\"]",
+            "plain, non-empty name",
+        ),
+        ("name = \"Rust\"\nline_comment = \"\"", "`line_comment`"),
+    ];
+    for (body, expected) in cases {
+        let text = error_text(&format!("{MINIMAL}[[languages]]\n{body}\n"));
+        assert!(text.contains(expected), "{body}: {text}");
+    }
+}
+
+#[test]
+fn rejects_incomplete_language_servers() {
+    let text = error_text(&format!(
+        "{MINIMAL}[[language_servers]]\nlanguage = \"Python\"\nname = \"ruff\"\ncommand = \"\"\n"
+    ));
+    assert!(text.contains("`command` must not be empty"), "{text}");
+}
+
+#[test]
+fn rejects_bad_commands() {
+    let cases = [
+        (
+            "id = \"other.run\"\ntitle = \"Run\"",
+            "must start with `acme.min.`",
+        ),
+        (
+            "id = \"acme.min.\"\ntitle = \"Run\"",
+            "must start with `acme.min.`",
+        ),
+        (
+            "id = \"acme.min.Run\"\ntitle = \"Run\"",
+            "command id `acme.min.Run` is invalid",
+        ),
+        ("id = \"acme.min.run\"\ntitle = \" \"", "non-empty `title`"),
+    ];
+    for (body, expected) in cases {
+        let text = error_text(&format!("{MINIMAL}[[commands]]\n{body}\n"));
+        assert!(text.contains(expected), "{body}: {text}");
+        assert!(text.contains("extension.toml:"), "{text}");
+    }
+    let text = error_text(&format!(
+        "{MINIMAL}[[commands]]\nid = \"acme.min.run\"\ntitle = \"A\"\n\
+         [[commands]]\nid = \"acme.min.run\"\ntitle = \"B\"\n"
+    ));
+    assert!(text.contains("declared twice"), "{text}");
+}
+
+#[test]
+fn rejects_bad_activation_events() {
+    for event in [
+        "onFocus",
+        "onCommand:",
+        "onLanguage:",
+        "onCommand",
+        "startup",
+    ] {
+        let text = error_text(&format!("activation = [\"{event}\"]\n{MINIMAL}"));
+        assert!(
+            text.contains("unknown activation event"),
+            "`{event}`: {text}"
+        );
+    }
+    let text = error_text(&format!(
+        "activation = [\"onCommand:acme.min.ghost\"]\n{MINIMAL}"
+    ));
+    assert!(text.contains("not declared"), "{text}");
+}
+
+fn write_extension(root: &Path, folder: &str, manifest: &str) {
+    let dir = root.join(folder);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("extension.toml"), manifest).unwrap();
+}
+
+fn manifest_with(id: &str, extra: &str) -> String {
+    format!("{extra}id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\n")
+}
+
+#[test]
+fn load_checks_that_referenced_files_exist() {
+    let root = TempDir::new().unwrap();
+    let main = "main = \"init.luau\"\n";
+    write_extension(root.path(), "a", &manifest_with("a", main));
+    let error = Extension::load(&root.path().join("a"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("main script `init.luau` does not exist"),
+        "{error}"
+    );
+    assert!(error.contains("extension.toml:1"), "{error}");
+
+    fs::write(root.path().join("a/init.luau"), "").unwrap();
+    let extension = Extension::load(&root.path().join("a")).unwrap();
+    assert_eq!(
+        extension.main_path(),
+        Some(root.path().join("a").join("init.luau"))
+    );
+
+    let themed = format!(
+        "{}[[themes]]\npath = \"themes/dusk.toml\"\n",
+        manifest_with("b", "")
+    );
+    write_extension(root.path(), "b", &themed);
+    let error = Extension::load(&root.path().join("b"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("theme `themes/dusk.toml` does not exist"),
+        "{error}"
+    );
+    fs::create_dir_all(root.path().join("b/themes")).unwrap();
+    fs::write(root.path().join("b/themes/dusk.toml"), "").unwrap();
+    let extension = Extension::load(&root.path().join("b")).unwrap();
+    assert_eq!(
+        extension.theme_paths(),
+        [root.path().join("b").join("themes/dusk.toml")]
+    );
+}
+
+#[test]
+fn load_rejects_a_directory_named_like_a_file() {
+    let root = TempDir::new().unwrap();
+    write_extension(
+        root.path(),
+        "a",
+        &manifest_with("a", "main = \"init.luau\"\n"),
+    );
+    fs::create_dir(root.path().join("a/init.luau")).unwrap();
+    let error = Extension::load(&root.path().join("a"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("is not a file"), "{error}");
+}
+
+#[test]
+fn load_dir_separates_good_from_bad() {
+    let root = TempDir::new().unwrap();
+    write_extension(root.path(), "zeta", &manifest_with("zeta", ""));
+    write_extension(root.path(), "alpha", &manifest_with("alpha", ""));
+    write_extension(root.path(), "broken", "id = [");
+    write_extension(
+        root.path(),
+        "bad-field",
+        &manifest_with("bad-field", "bogus = 1\n"),
+    );
+    fs::create_dir(root.path().join("no-manifest")).unwrap();
+    fs::write(root.path().join("stray-file.txt"), "x").unwrap();
+
+    let (extensions, errors) = load_dir(root.path());
+    let ids: Vec<&str> = extensions.iter().map(|e| e.manifest.id.as_str()).collect();
+    assert_eq!(ids, ["alpha", "zeta"]);
+    assert_eq!(errors.len(), 2);
+    let text: Vec<String> = errors.iter().map(ToString::to_string).collect();
+    assert!(
+        text.iter()
+            .any(|e| e.contains("bad-field") && e.contains("bogus")),
+        "{text:?}"
+    );
+    assert!(text.iter().any(|e| e.contains("broken")), "{text:?}");
+}
+
+#[test]
+fn load_dir_rejects_the_later_duplicate_id() {
+    let root = TempDir::new().unwrap();
+    write_extension(root.path(), "b-copy", &manifest_with("same", ""));
+    write_extension(root.path(), "a-original", &manifest_with("same", ""));
+
+    let (extensions, errors) = load_dir(root.path());
+    assert_eq!(extensions.len(), 1);
+    assert!(extensions[0].dir.ends_with("a-original"));
+    assert_eq!(errors.len(), 1);
+    assert!(matches!(&errors[0], ExtensionError::Duplicate { id, .. } if id == "same"));
+    let text = errors[0].to_string();
+    assert!(
+        text.contains("b-copy") && text.contains("a-original"),
+        "{text}"
+    );
+}
+
+#[test]
+fn load_dir_tolerates_a_missing_directory() {
+    let root = TempDir::new().unwrap();
+    let (extensions, errors) = load_dir(&root.path().join("nope"));
+    assert!(extensions.is_empty() && errors.is_empty());
+}
