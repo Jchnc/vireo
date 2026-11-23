@@ -1,25 +1,28 @@
-//! A run of preview text that takes part in the window's text selection
-//! and opens the links it holds when clicked.
+//! A run of text that takes part in the window's text selection and opens
+//! the links it holds when clicked.
 
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use vireo_ui::gpui::base::{TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
-use vireo_ui::gpui::{
+use gpui_kit::base::{TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
+use gpui_kit::{
     App, BorderStyle, Bounds, Corners, CursorStyle, DispatchPhase, Edges, Element, ElementId,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
-    MouseButton, MouseDownEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, StyledText,
-    Subscription, TextLayout, TextRun, Window, transparent_black,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    SharedString, StyledText, Subscription, TextLayout, TextRun, Window, point, px, size,
+    transparent_black,
 };
 
 /// Opens the target of a clicked link.
-pub(super) type OnLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub type OnLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// A pointer that moved less than this between press and release clicked.
 const CLICK_SLOP: f32 = 4.0;
 
-pub(super) struct PreviewText {
+/// Styled text that can be selected with the mouse, together with the other
+/// selectable text of the window, and whose links open on click.
+pub struct SelectableText {
     id: ElementId,
     order: u64,
     text: SharedString,
@@ -27,10 +30,15 @@ pub(super) struct PreviewText {
     links: Rc<[(Range<usize>, SharedString)]>,
     on_link: OnLink,
     selection: Hsla,
+    link_underline: Option<Hsla>,
 }
 
-impl PreviewText {
-    pub(super) fn new(
+impl SelectableText {
+    /// Text drawn with one run per styled stretch (`runs` must cover all of
+    /// `text`). `order` is its place in reading order among the selectable
+    /// text of the window, `links` the byte ranges that open their target
+    /// through `on_link`, and `selection` the color of the selected part.
+    pub fn new(
         id: impl Into<ElementId>,
         order: u64,
         text: SharedString,
@@ -47,23 +55,28 @@ impl PreviewText {
             links: links.into(),
             on_link,
             selection,
+            link_underline: None,
         }
+    }
+
+    /// Underlines a link in `color` while the pointer is over it.
+    #[must_use]
+    pub fn underline_links_on_hover(mut self, color: Hsla) -> Self {
+        self.link_underline = Some(color);
+        self
     }
 
     fn link_at(
         links: &[(Range<usize>, SharedString)],
         layout: &TextLayout,
         position: Point<Pixels>,
-    ) -> Option<SharedString> {
+    ) -> Option<usize> {
         let index = layout.index_for_position(position).ok()?;
-        links
-            .iter()
-            .find(|(range, _)| range.contains(&index))
-            .map(|(_, url)| url.clone())
+        links.iter().position(|(range, _)| range.contains(&index))
     }
 }
 
-impl IntoElement for PreviewText {
+impl IntoElement for SelectableText {
     type Element = Self;
 
     fn into_element(self) -> Self::Element {
@@ -79,7 +92,16 @@ struct Participant {
     _refresh: Subscription,
 }
 
-impl Element for PreviewText {
+/// What the pointer is doing over a piece of text, kept between frames.
+#[derive(Default)]
+struct Pointer {
+    /// Where the left button went down over a link.
+    pressed: Cell<Option<Point<Pixels>>>,
+    /// Index of the link under the pointer.
+    hovered: Cell<Option<usize>>,
+}
+
+impl Element for SelectableText {
     type RequestLayoutState = TextSelectionHandle;
     type PrepaintState = Hitbox;
 
@@ -99,7 +121,7 @@ impl Element for PreviewText {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let handle = window.with_element_state(
-            id.expect("preview text has an id"),
+            id.expect("selectable text has an id"),
             |state: Option<Participant>, window| {
                 let state = state.unwrap_or_else(|| {
                     let handle = TextSelectionHandle::new(self.text.to_string(), cx);
@@ -164,93 +186,146 @@ impl Element for PreviewText {
             self.selection
         };
         for range in projection.ranges().iter().flatten().cloned() {
-            paint_selection(&layout, range, tint, window);
+            for line in range_boxes(&layout, range) {
+                window.paint_quad(fill(line, tint));
+            }
         }
 
         if self.links.is_empty() {
             return;
         }
-        if hitbox.is_hovered(window)
-            && Self::link_at(&self.links, &layout, window.mouse_position()).is_some()
-        {
-            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
-        }
-        // A press and release in the same spot on a link opens it; a drag
-        // selects text as everywhere else.
-        let Some(id) = id else { return };
-        let pressed =
-            window.with_element_state(id, |state: Option<Rc<Cell<Option<Point<Pixels>>>>>, _| {
+        let pointer = id.map_or_else(Rc::default, |id| {
+            window.with_element_state(id, |state: Option<Rc<Pointer>>, _| {
                 let state = state.unwrap_or_default();
                 (Rc::clone(&state), state)
-            });
+            })
+        });
+        let over = if hitbox.is_hovered(window) {
+            Self::link_at(&self.links, &layout, window.mouse_position())
+        } else {
+            None
+        };
+        if over.is_some() {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        }
+        if let Some((color, index)) = self.link_underline.zip(over) {
+            for line in range_boxes(&layout, self.links[index].0.clone()) {
+                let strip = Bounds::new(
+                    point(line.left(), line.bottom() - px(2.0)),
+                    size(line.size.width, px(1.0)),
+                );
+                window.paint_quad(fill(strip, color));
+            }
+        }
+        self.listen(&pointer, hitbox, layout, window);
+    }
+}
+
+impl SelectableText {
+    /// A press and release in the same spot on a link opens it; a drag
+    /// selects text as everywhere else. A pointer that moves onto or off a
+    /// link repaints, for the hover underline.
+    fn listen(
+        &self,
+        pointer: &Rc<Pointer>,
+        hitbox: &Hitbox,
+        layout: TextLayout,
+        window: &mut Window,
+    ) {
         let down_hitbox = hitbox.clone();
-        let down = Rc::clone(&pressed);
+        let down = Rc::clone(pointer);
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
             if phase == DispatchPhase::Capture
                 && event.button == MouseButton::Left
                 && down_hitbox.is_hovered(window)
             {
-                down.set(Some(event.position));
+                down.pressed.set(Some(event.position));
             }
         });
         let up_hitbox = hitbox.clone();
         let links = Rc::clone(&self.links);
         let on_link = Rc::clone(&self.on_link);
+        let up = Rc::clone(pointer);
+        let up_layout = layout.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                 return;
             }
-            let Some(start) = pressed.take() else { return };
+            let Some(start) = up.pressed.take() else {
+                return;
+            };
             let moved = (event.position.x - start.x).abs().as_f32()
                 + (event.position.y - start.y).abs().as_f32();
             if moved <= CLICK_SLOP
                 && up_hitbox.is_hovered(window)
-                && let Some(url) = Self::link_at(&links, &layout, event.position)
+                && let Some(index) = Self::link_at(&links, &up_layout, event.position)
             {
-                on_link(&url, window, cx);
+                on_link(&links[index].1, window, cx);
+            }
+        });
+        if self.link_underline.is_none() {
+            return;
+        }
+        let move_hitbox = hitbox.clone();
+        let links = Rc::clone(&self.links);
+        let moved = Rc::clone(pointer);
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            let over = if move_hitbox.is_hovered(window) {
+                Self::link_at(&links, &layout, event.position)
+            } else {
+                None
+            };
+            if moved.hovered.replace(over) != over {
+                window.refresh();
             }
         });
     }
 }
 
-/// Fills the selected part of `layout`, one box per wrapped line.
-fn paint_selection(layout: &TextLayout, range: Range<usize>, color: Hsla, window: &mut Window) {
-    let (Some(start), Some(end)) = (
-        layout.position_for_index(range.start),
-        layout.position_for_index(range.end),
-    ) else {
-        return;
-    };
-    let line_height = layout.line_height();
-    let bounds = layout.bounds();
-    let quad = |bounds: Bounds<Pixels>| PaintQuad {
+fn fill(bounds: Bounds<Pixels>, color: Hsla) -> PaintQuad {
+    PaintQuad {
         bounds,
         background: color.into(),
         corner_radii: Corners::default(),
         border_widths: Edges::default(),
         border_color: transparent_black(),
         border_style: BorderStyle::default(),
+    }
+}
+
+/// The boxes covering `range` of `layout`, one per wrapped line.
+fn range_boxes(layout: &TextLayout, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+    let (Some(start), Some(end)) = (
+        layout.position_for_index(range.start),
+        layout.position_for_index(range.end),
+    ) else {
+        return Vec::new();
     };
+    let line_height = layout.line_height();
+    let bounds = layout.bounds();
     if start.y == end.y {
-        window.paint_quad(quad(Bounds::from_corners(
+        return vec![Bounds::from_corners(
             start,
             Point::new(end.x, end.y + line_height),
-        )));
-        return;
+        )];
     }
     // First line to the right edge, full middle lines, last line to the end.
-    window.paint_quad(quad(Bounds::from_corners(
+    let mut boxes = vec![Bounds::from_corners(
         start,
         Point::new(bounds.right(), start.y + line_height),
-    )));
+    )];
     if end.y > start.y + line_height {
-        window.paint_quad(quad(Bounds::from_corners(
+        boxes.push(Bounds::from_corners(
             Point::new(bounds.left(), start.y + line_height),
             Point::new(bounds.right(), end.y),
-        )));
+        ));
     }
-    window.paint_quad(quad(Bounds::from_corners(
+    boxes.push(Bounds::from_corners(
         Point::new(bounds.left(), end.y),
         Point::new(end.x, end.y + line_height),
-    )));
+    ));
+    boxes
 }
