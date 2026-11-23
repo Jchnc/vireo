@@ -330,6 +330,9 @@ pub(crate) const BOTTOM_HEIGHT_DEFAULT: f32 = 260.0;
 /// The share of the editor area the Markdown preview can take.
 pub(crate) const PREVIEW_SHARE: RangeInclusive<f32> = 0.2..=0.8;
 
+/// The share the preview starts with and returns to when reset.
+pub(crate) const PREVIEW_SHARE_DEFAULT: f32 = 0.5;
+
 /// The view the sidebar shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -383,7 +386,7 @@ impl Default for Layout {
             bottom: None,
             bottom_height: BOTTOM_HEIGHT_DEFAULT,
             bottom_maximized: false,
-            preview_share: 0.5,
+            preview_share: PREVIEW_SHARE_DEFAULT,
             settings: SettingsTab::default(),
         }
     }

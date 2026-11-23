@@ -50,9 +50,9 @@ use vireo_ui::gpui::{
 };
 
 use vireo_ui::ActiveVireoTheme as _;
-use vireo_ui::ResizeHandle;
 use vireo_ui::form::FieldSize;
 use vireo_ui::list::LinkRow;
+use vireo_ui::{Press, ResizeHandle};
 
 use self::git::Git;
 use self::groups::EditorArea;
@@ -78,7 +78,7 @@ use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::status_bar;
 use crate::terminal_panel::TerminalPanel;
-use crate::view_state::PREVIEW_SHARE;
+use crate::view_state::{PREVIEW_SHARE, PREVIEW_SHARE_DEFAULT};
 
 const UNTITLED: &str = "Untitled";
 // Where the quick-open panel hangs from: just below the title bar.
@@ -225,7 +225,7 @@ impl Workspace {
             scm,
             panel: panel::Panel::default(),
             preview: None,
-            preview_share: 0.5,
+            preview_share: PREVIEW_SHARE_DEFAULT,
             preview_resizing: false,
             diff: None,
             settings: None,
@@ -732,6 +732,21 @@ impl Workspace {
         .detach();
         self.preview = Some(preview);
         self.remember_soon(cx);
+        cx.notify();
+    }
+
+    /// Reacts to a press on the preview's edge: a drag starts, a double
+    /// click restores the default share.
+    fn press_preview_edge(&mut self, press: Press, cx: &mut Context<Self>) {
+        match press {
+            Press::Drag => self.preview_resizing = true,
+            Press::Reset => {
+                self.preview_share = PREVIEW_SHARE_DEFAULT;
+                if let Some(preview) = &self.preview {
+                    preview.update(cx, MarkdownPreview::resync);
+                }
+            }
+        }
         cx.notify();
     }
 

@@ -158,6 +158,8 @@ impl Workspace {
             Some(Edge::Right)
         } else if self.panel.resizing {
             Some(Edge::Top)
+        } else if self.preview_resizing {
+            Some(Edge::Left)
         } else {
             None
         }
@@ -168,6 +170,7 @@ impl Workspace {
         if self.dragged_edge().is_some() {
             self.sidebar.resizing = false;
             self.panel.resizing = false;
+            self.preview_resizing = false;
             cx.notify();
         }
     }
