@@ -26,6 +26,8 @@ pub struct Settings {
     pub window: WindowSettings,
     /// The integrated terminal.
     pub terminal: TerminalSettings,
+    /// Build, test and script tasks.
+    pub tasks: TaskSettings,
     /// Version control.
     pub git: GitSettings,
 }
@@ -213,6 +215,26 @@ pub struct TerminalSettings {
     pub copy_on_select: bool,
     /// `block`, `bar` or `underline`.
     pub cursor_style: TerminalCursorStyle,
+}
+
+/// Build, test and script tasks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TaskSettings {
+    /// List the tasks the project's manifests describe (Cargo, npm,
+    /// Makefile, justfile) beside the ones in `.vireo/tasks.json`.
+    pub auto_detect: bool,
+    /// Empty a task's terminal before the task runs again.
+    pub clear_terminal: bool,
+}
+
+impl Default for TaskSettings {
+    fn default() -> Self {
+        Self {
+            auto_detect: true,
+            clear_terminal: false,
+        }
+    }
 }
 
 /// Version control.
@@ -560,6 +582,20 @@ mod tests {
             TerminalCursorStyle::Underline.shape(),
             CursorShape::Underline
         );
+    }
+
+    #[test]
+    fn tasks_are_detected_and_keep_their_output_unless_told_otherwise() {
+        let defaults = Settings::default().tasks;
+        assert!(defaults.auto_detect);
+        assert!(!defaults.clear_terminal);
+        let text = r#"{ "tasks": { "auto_detect": false, "clear_terminal": true } }"#;
+        let tasks = Settings::parse(text).expect("valid").tasks;
+        assert!(!tasks.auto_detect);
+        assert!(tasks.clear_terminal);
+        let partial = Settings::parse(r#"{ "tasks": { "clear_terminal": true } }"#).expect("valid");
+        assert!(partial.tasks.auto_detect);
+        assert!(Settings::parse(r#"{ "tasks": { "autodetect": true } }"#).is_err());
     }
 
     #[test]

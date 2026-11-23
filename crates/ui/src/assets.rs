@@ -44,6 +44,7 @@ icon_assets!(
         FolderPlus,
         GitBranch,
         GitCompare,
+        Hammer,
         Hash,
         Info,
         Keyboard,

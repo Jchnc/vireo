@@ -12,6 +12,8 @@ pub enum Section {
     Files,
     /// How the integrated terminal starts and looks.
     Terminal,
+    /// Which build and test tasks are offered and how they run.
+    Tasks,
     /// How git talks to remotes.
     Git,
     /// How the window starts.
@@ -26,6 +28,7 @@ impl Section {
             Self::Editor => "editor",
             Self::Files => "files",
             Self::Terminal => "terminal",
+            Self::Tasks => "tasks",
             Self::Git => "git",
             Self::Window => "window",
         }
@@ -37,6 +40,7 @@ impl Section {
             Self::Editor => "Editor",
             Self::Files => "Files",
             Self::Terminal => "Terminal",
+            Self::Tasks => "Tasks",
             Self::Git => "Git",
             Self::Window => "Window",
         }
@@ -48,6 +52,7 @@ impl Section {
             Self::Editor => "How text is shown, indented and edited.",
             Self::Files => "What happens when files are saved.",
             Self::Terminal => "How the integrated terminal starts and looks.",
+            Self::Tasks => "Which build and test tasks are offered and how they run.",
             Self::Git => "How git talks to remotes.",
             Self::Window => "How the window starts.",
         }
@@ -393,6 +398,22 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "tasks.auto_detect",
+        section: Section::Tasks,
+        group: "Detection",
+        title: "Detect Tasks",
+        description: "List the tasks of Cargo, npm, Makefile and justfile projects beside those in .vireo/tasks.json.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "tasks.clear_terminal",
+        section: Section::Tasks,
+        group: "Running",
+        title: "Clear Terminal",
+        description: "Empty a task's terminal before the task runs again.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "git.autofetch",
         section: Section::Git,
         group: "Remotes",
@@ -502,6 +523,7 @@ mod tests {
             Section::Editor,
             Section::Files,
             Section::Terminal,
+            Section::Tasks,
             Section::Git,
             Section::Window,
         ] {
