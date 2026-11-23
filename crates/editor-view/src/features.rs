@@ -13,7 +13,7 @@ use vireo_language::Syntax;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
+    AnyElement, App, Context, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Point, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Task, UniformListScrollHandle,
     Window, anchored, deferred, div, font, point, px, uniform_list,
@@ -795,7 +795,14 @@ fn strip_inline_markers(text: &str) -> String {
     out
 }
 
-fn render_code(language: &str, code: &str, cx: &Context<EditorView>) -> AnyElement {
+/// Syntax highlights for a code snippet in `language` (a name or a common
+/// short form such as `rs` or `py`), styled with the active theme. Empty
+/// for unknown languages.
+pub fn code_highlights(
+    language: &str,
+    code: &str,
+    cx: &App,
+) -> Vec<(Range<usize>, HighlightStyle)> {
     let theme = cx.vireo_theme().clone();
     let registry = &cx.global::<Languages>().0;
     let name = match language {
@@ -803,10 +810,13 @@ fn render_code(language: &str, code: &str, cx: &Context<EditorView>) -> AnyEleme
         "ts" => "typescript",
         "js" => "javascript",
         "py" => "python",
-        "sh" | "shell" => "bash",
+        "sh" | "shell" | "zsh" => "bash",
+        "yml" => "yaml",
+        "md" => "markdown",
+        "c++" | "cc" | "hpp" => "cpp",
         other => other,
     };
-    let highlights: Vec<(Range<usize>, HighlightStyle)> = registry
+    registry
         .by_name(name)
         .and_then(|language| {
             let rope = ropey::Rope::from_str(code);
@@ -830,7 +840,12 @@ fn render_code(language: &str, code: &str, cx: &Context<EditorView>) -> AnyEleme
                     .collect(),
             )
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn render_code(language: &str, code: &str, cx: &Context<EditorView>) -> AnyElement {
+    let theme = cx.vireo_theme().clone();
+    let highlights = code_highlights(language, code, cx);
     let mono = cx.theme().mono_font_family.clone();
     div()
         .font(font(mono))
