@@ -1,5 +1,6 @@
 //! Dropping tabs and files on the editor groups: onto a group's body to
-//! open there or split at an edge, onto its tab strip to reorder.
+//! open there or split at an edge. Dropping on a tab strip is in
+//! [`tab_drag`](super::tab_drag).
 
 use std::path::PathBuf;
 
@@ -10,35 +11,61 @@ use super::groups::{DropTarget, TabKey};
 use crate::drag::DraggedTab;
 use crate::group::{GroupId, Zone};
 
+/// What is dragged over the body of a group.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Payload {
+    /// A tab, from the same group when `own`. `splittable` is false when
+    /// splitting would leave it alone in a group of its own, which is what
+    /// it already is.
+    Tab { own: bool, splittable: bool },
+    /// Files, from the file tree or the system.
+    Files,
+}
+
 impl Workspace {
     /// Notes where a drag is over the body of group `id`, which is `bounds`
-    /// big, so the zone it would drop in lights up. `splittable` is false
-    /// when splitting would leave the dragged item alone in a group of its
-    /// own, which is what it already is.
+    /// big, so the zone it would drop in lights up. A tab dragged over its
+    /// own group's middle would stay where it is, so nothing lights up.
     pub(super) fn drag_over_group(
         &mut self,
         id: GroupId,
         bounds: Bounds<Pixels>,
         position: Point<Pixels>,
-        splittable: bool,
+        payload: Payload,
         cx: &mut Context<Self>,
     ) {
-        let target = bounds.contains(&position).then(|| {
-            let zone = Zone::at(
-                (position.x - bounds.origin.x).as_f32(),
-                (position.y - bounds.origin.y).as_f32(),
-                bounds.size.width.as_f32(),
-                bounds.size.height.as_f32(),
-            );
-            DropTarget {
-                group: id,
-                zone: if splittable { zone } else { Zone::Center },
-            }
-        });
+        let (own, splittable, files) = match payload {
+            Payload::Tab { own, splittable } => (own, splittable, false),
+            Payload::Files => (false, true, true),
+        };
+        let target = bounds
+            .contains(&position)
+            .then(|| {
+                let zone = Zone::at(
+                    (position.x - bounds.origin.x).as_f32(),
+                    (position.y - bounds.origin.y).as_f32(),
+                    bounds.size.width.as_f32(),
+                    bounds.size.height.as_f32(),
+                );
+                DropTarget {
+                    group: id,
+                    zone: if splittable { zone } else { Zone::Center },
+                    files,
+                }
+            })
+            .filter(|target| !(own && target.zone == Zone::Center));
         let ours = self.area.drop.is_some_and(|drop| drop.group == id);
         if target.is_some() && self.area.drop != target || target.is_none() && ours {
             self.area.drop = target;
             cx.notify();
+        }
+    }
+
+    /// What a tab dragged over the body of `group` would do there.
+    pub(super) fn tab_payload(&self, tab: &DraggedTab, group: GroupId) -> Payload {
+        Payload::Tab {
+            own: tab.group == group,
+            splittable: self.splits_for(tab, group),
         }
     }
 
@@ -65,7 +92,8 @@ impl Workspace {
         }
     }
 
-    /// A tab dropped on the body of `group`.
+    /// A tab dropped on the body of `group`. In its own group's middle it
+    /// stays where it is.
     pub(crate) fn drop_tab_on_group(
         &mut self,
         tab: &DraggedTab,
@@ -82,22 +110,12 @@ impl Workspace {
         } else {
             Zone::Center
         };
+        if tab.group == group && zone == Zone::Center {
+            return;
+        }
         if let Some(target) = self.drop_group(group, zone) {
             self.move_tab(tab.key, target, usize::MAX, window, cx);
         }
-    }
-
-    /// A tab dropped on the strip of `group`, at `index` or at the end.
-    pub(crate) fn drop_tab_on_strip(
-        &mut self,
-        tab: &DraggedTab,
-        group: GroupId,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.area.drop = None;
-        self.move_tab(tab.key, group, index, window, cx);
     }
 
     /// Files dropped on the body of `group`.

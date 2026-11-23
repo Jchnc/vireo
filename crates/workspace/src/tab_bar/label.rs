@@ -1,0 +1,185 @@
+//! The label that heads a tab group in a strip: a colored chip with the
+//! group's name, or a dot while it has none, over a line that runs under
+//! the group's tabs.
+
+use vireo_ui::form::{FieldSize, TextField};
+use vireo_ui::gpui::component::ActiveTheme as _;
+use vireo_ui::gpui::component::input::InputState;
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, px,
+};
+use vireo_ui::menu::ContextMenuExt as _;
+
+use super::HEIGHT;
+use super::menu::LabelMenu;
+use crate::drag::{DraggedTabGroup, GroupChip};
+use crate::group::{GroupId, TabGroupId};
+use crate::workspace::{RENAME_CONTEXT, Workspace};
+
+/// Height of the chip.
+const CHIP_HEIGHT: f32 = 22.0;
+
+/// Thickness of the line under the group.
+const LINE: f32 = 2.0;
+
+/// Width of the box the name is typed in.
+const FIELD_WIDTH: f32 = 128.0;
+
+/// What a label shows.
+pub(super) struct Label {
+    pub group: GroupId,
+    pub id: TabGroupId,
+    pub name: SharedString,
+    pub color: Hsla,
+    /// What the name is written in over `color`.
+    pub ink: Hsla,
+    pub collapsed: bool,
+    /// How many tabs the group has, which a collapsed group shows.
+    pub count: usize,
+    /// The input the name is being typed in, if it is.
+    pub input: Option<Entity<InputState>>,
+    pub width: Option<Pixels>,
+}
+
+impl Label {
+    /// A group with no name is drawn as a dot until it is collapsed, when
+    /// its count needs a chip.
+    fn is_dot(&self) -> bool {
+        self.name.is_empty() && !self.collapsed
+    }
+
+    /// The chip: the name and, collapsed, how many tabs it hides.
+    fn chip(&self) -> impl IntoElement + use<> {
+        let ink = self.ink;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(CHIP_HEIGHT))
+            .min_w(px(CHIP_HEIGHT))
+            .px(px(8.0))
+            .rounded(px(6.0))
+            .bg(self.color)
+            .text_color(ink)
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(|style| style.opacity(0.88))
+            .when(!self.name.is_empty(), |el| {
+                el.child(div().whitespace_nowrap().child(self.name.clone()))
+            })
+            .when(self.collapsed, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .min_w(px(16.0))
+                        .h(px(16.0))
+                        .px(px(4.0))
+                        .rounded_full()
+                        .bg(ink.opacity(0.2))
+                        .text_size(px(10.5))
+                        .child(self.count.to_string()),
+                )
+            })
+    }
+
+    /// The dot that stands in for a group with no name.
+    fn dot(&self) -> impl IntoElement + use<> {
+        div()
+            .flex_none()
+            .size(px(12.0))
+            .rounded_full()
+            .bg(self.color)
+            .hover(|style| style.opacity(0.8))
+    }
+
+    /// The box the name is typed in.
+    fn field(input: &Entity<InputState>, id: TabGroupId) -> impl IntoElement + use<> {
+        div()
+            .key_context(RENAME_CONTEXT)
+            .flex_none()
+            .w(px(FIELD_WIDTH))
+            .h(px(FieldSize::Small.height()))
+            .child(
+                TextField::new(("tab-group-name", id.get() as usize), input)
+                    .size(FieldSize::Small)
+                    .text_size(px(12.0))
+                    .h_full(),
+            )
+    }
+
+    pub(super) fn render(self, cx: &mut Context<Workspace>) -> AnyElement {
+        let theme = cx.theme();
+        let (border, line) = (theme.border, self.color);
+        let (group, id) = (self.group, self.id);
+        let menu = LabelMenu {
+            workspace: cx.entity().downgrade(),
+            group,
+            id,
+        };
+        let dragged = DraggedTabGroup {
+            group,
+            id,
+            name: self.name.clone(),
+            color: self.color,
+            ink: self.ink,
+            width: self.width,
+        };
+        let content = match &self.input {
+            Some(input) => Self::field(input, id).into_any_element(),
+            None if self.is_dot() => self.dot().into_any_element(),
+            None => self.chip().into_any_element(),
+        };
+        let editing = self.input.is_some();
+        let key = (
+            SharedString::from(format!("tab-group-{}", group.get())),
+            id.get() as usize,
+        );
+        let base = div()
+            .id(key)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(HEIGHT))
+            .px(px(if self.is_dot() && !editing { 9.0 } else { 5.0 }))
+            .border_b_1()
+            .border_color(border)
+            .child(content)
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(LINE))
+                    .bg(line),
+            );
+        if editing {
+            return base.into_any_element();
+        }
+        base.cursor_pointer()
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if !event.standard_click() {
+                    return;
+                }
+                this.toggle_tab_group(group, id, window, cx);
+                // A double click names the group; the first of its clicks
+                // toggled it, so the second puts it back.
+                if event.click_count() >= 2 {
+                    this.toggle_tab_group(group, id, window, cx);
+                    this.begin_rename_tab_group(group, id, window, cx);
+                }
+            }))
+            .on_drag(dragged, |dragged, _, _, cx| {
+                cx.new(|_| GroupChip::new(dragged))
+            })
+            .context_menu(move |_, cx| menu.build(cx))
+            .into_any_element()
+    }
+}

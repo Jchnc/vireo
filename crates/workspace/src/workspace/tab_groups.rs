@@ -1,0 +1,417 @@
+//! Tab groups from the window's side: picking several tabs, grouping and
+//! ungrouping them, naming a group and closing it.
+
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
+use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
+
+use super::Workspace;
+use super::groups::TabKey;
+use crate::group::{GroupId, TabGroup, TabGroupColor, TabGroupId};
+use crate::group_actions::{
+    AddTabToNewGroup, CancelTabGroupRename, RemoveTabFromGroup, ToggleTabGroup,
+};
+
+/// The key context while a tab group's name is typed.
+pub(crate) const RENAME_CONTEXT: &str = "TabGroupRename";
+
+/// The inline editor of a tab group's name.
+pub(super) struct TabGroupRename {
+    pub(super) group: GroupId,
+    pub(super) id: TabGroupId,
+    pub(super) input: Entity<InputState>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl Workspace {
+    /// The tab group `id` of editor group `group`.
+    pub(crate) fn tab_group(&self, group: GroupId, id: TabGroupId) -> Option<&TabGroup> {
+        self.group(group)?.tab_groups.get(id)
+    }
+
+    /// The input a tab group's name is being typed in, if it is.
+    pub(crate) fn tab_group_input(
+        &self,
+        group: GroupId,
+        id: TabGroupId,
+    ) -> Option<&Entity<InputState>> {
+        self.area
+            .rename
+            .as_ref()
+            .filter(|rename| rename.group == group && rename.id == id)
+            .map(|rename| &rename.input)
+    }
+
+    // --- Picking tabs ------------------------------------------------------
+
+    /// Whether `key` is one of the tabs picked together.
+    pub(crate) fn is_marked(&self, key: TabKey) -> bool {
+        self.area.marked.contains(&key)
+    }
+
+    /// The tabs a command from the tab `key` applies to: the ones picked
+    /// together if it is one of them, else only it.
+    pub(crate) fn tabs_for(&self, key: TabKey) -> Vec<TabKey> {
+        if self.is_marked(key) {
+            self.area.marked.clone()
+        } else {
+            vec![key]
+        }
+    }
+
+    /// Adds `key` to the tabs picked together, or takes it out. Picking
+    /// starts from the tab showing, and is limited to one group's tabs.
+    pub(crate) fn toggle_mark(&mut self, group: GroupId, key: TabKey, cx: &mut Context<Self>) {
+        let same_group = self
+            .area
+            .marked
+            .first()
+            .and_then(|first| self.area.groups.locate(first))
+            .is_some_and(|(marked, _)| marked == group);
+        if !same_group {
+            self.area.marked.clear();
+            let showing = self.group(group).and_then(|group| group.active_tab());
+            self.area.marked.extend(showing.copied());
+        }
+        if let Some(at) = self.area.marked.iter().position(|marked| *marked == key) {
+            self.area.marked.remove(at);
+        } else {
+            self.area.marked.push(key);
+        }
+        if self.area.marked.len() < 2 {
+            self.area.marked.clear();
+        }
+        cx.notify();
+    }
+
+    /// Puts the tabs back to being picked one at a time.
+    pub(crate) fn clear_marks(&mut self, cx: &mut Context<Self>) {
+        if !self.area.marked.is_empty() {
+            self.area.marked.clear();
+            cx.notify();
+        }
+    }
+
+    // --- Grouping ----------------------------------------------------------
+
+    /// The group whose tabs `keys` are in and their positions there; tabs
+    /// of other groups are left out.
+    fn positions_of(&self, keys: &[TabKey]) -> Option<(GroupId, Vec<usize>)> {
+        let (group, _) = self.area.groups.locate(keys.first()?)?;
+        let positions = keys
+            .iter()
+            .filter_map(|key| match self.area.groups.locate(key) {
+                Some((other, at)) if other == group => Some(at),
+                _ => None,
+            })
+            .collect();
+        Some((group, positions))
+    }
+
+    /// Brings what follows the tabs in line after they changed.
+    fn tab_groups_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.area.marked.clear();
+        self.groups_changed(window, cx);
+    }
+
+    /// The tab groups of the group `keys` are in, for a menu to offer, with
+    /// the tabs of `keys` that are not already in them.
+    pub(crate) fn tab_groups_for(&self, keys: &[TabKey]) -> Vec<TabGroup> {
+        let Some((group, positions)) = self.positions_of(keys) else {
+            return Vec::new();
+        };
+        let Some(group) = self.group(group) else {
+            return Vec::new();
+        };
+        group
+            .tab_groups
+            .spans()
+            .into_iter()
+            .filter(|(id, _)| {
+                positions
+                    .iter()
+                    .any(|at| group.tab_groups.of(*at) != Some(*id))
+            })
+            .filter_map(|(id, _)| group.tab_groups.get(id).cloned())
+            .collect()
+    }
+
+    /// Whether any of `keys` is in a tab group.
+    pub(crate) fn any_in_tab_group(&self, keys: &[TabKey]) -> bool {
+        let Some((group, positions)) = self.positions_of(keys) else {
+            return false;
+        };
+        self.group(group).is_some_and(|group| {
+            positions
+                .iter()
+                .any(|at| group.tab_groups.of(*at).is_some())
+        })
+    }
+
+    /// Puts `keys` in a tab group of their own, and asks for its name.
+    pub(crate) fn add_to_new_tab_group(
+        &mut self,
+        keys: &[TabKey],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((group, positions)) = self.positions_of(keys) else {
+            return;
+        };
+        let id = self
+            .area
+            .groups
+            .get_mut(group)
+            .and_then(|group| group.group_tabs(&positions, None));
+        self.tab_groups_changed(window, cx);
+        if let Some(id) = id {
+            self.begin_rename_tab_group(group, id, window, cx);
+        }
+    }
+
+    /// Puts `keys` in the tab group `id`.
+    pub(crate) fn add_to_tab_group(
+        &mut self,
+        keys: &[TabKey],
+        id: TabGroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((group, positions)) = self.positions_of(keys) else {
+            return;
+        };
+        if let Some(group) = self.area.groups.get_mut(group) {
+            group.group_tabs(&positions, Some(id));
+        }
+        self.tab_groups_changed(window, cx);
+    }
+
+    /// Takes `keys` out of their tab groups.
+    pub(crate) fn remove_from_tab_group(
+        &mut self,
+        keys: &[TabKey],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((group, positions)) = self.positions_of(keys) else {
+            return;
+        };
+        if let Some(group) = self.area.groups.get_mut(group) {
+            group.ungroup_tabs(&positions);
+        }
+        self.tab_groups_changed(window, cx);
+    }
+
+    /// Hides the tabs of a tab group, or shows them.
+    pub(crate) fn toggle_tab_group(
+        &mut self,
+        group: GroupId,
+        id: TabGroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(collapsed) = self
+            .tab_group(group, id)
+            .map(|tab_group| tab_group.collapsed)
+        else {
+            return;
+        };
+        if let Some(group) = self.area.groups.get_mut(group) {
+            group.set_collapsed(id, !collapsed);
+        }
+        self.tab_groups_changed(window, cx);
+    }
+
+    /// Makes a tab group an ordinary run of tabs again.
+    pub(crate) fn ungroup_tab_group(
+        &mut self,
+        group: GroupId,
+        id: TabGroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(group) = self.area.groups.get_mut(group) {
+            group.dissolve(id);
+        }
+        self.tab_groups_changed(window, cx);
+    }
+
+    pub(crate) fn set_tab_group_color(
+        &mut self,
+        group: GroupId,
+        id: TabGroupId,
+        color: TabGroupColor,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_group = self
+            .area
+            .groups
+            .get_mut(group)
+            .and_then(|group| group.tab_groups.get_mut(id));
+        if let Some(tab_group) = tab_group {
+            tab_group.color = color;
+            self.save_session(cx);
+            cx.notify();
+        }
+    }
+
+    /// Closes the tabs of a tab group, asking about unsaved changes first.
+    pub(crate) fn close_tab_group(
+        &mut self,
+        group: GroupId,
+        id: TabGroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keys: Vec<TabKey> = self
+            .group(group)
+            .map(|group| group.tab_group_tabs(id).to_vec())
+            .unwrap_or_default();
+        if keys.contains(&TabKey::Settings) {
+            self.close_settings(window, cx);
+        }
+        let editors: Vec<_> = keys
+            .iter()
+            .filter_map(|key| self.editor_for(*key).cloned())
+            .collect();
+        if editors.is_empty() {
+            self.tab_groups_changed(window, cx);
+        } else {
+            self.close_many(editors, window, cx);
+        }
+    }
+
+    // --- Naming ------------------------------------------------------------
+
+    /// Starts typing the name of a tab group in its label.
+    pub(crate) fn begin_rename_tab_group(
+        &mut self,
+        group: GroupId,
+        id: TabGroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self
+            .tab_group(group, id)
+            .map(|tab_group| tab_group.name.clone())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(name.clone(), window, cx);
+            state.set_selected_range(0..name.len(), cx);
+            state
+        });
+        let typed = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.end_rename(true, window, cx);
+            }
+        });
+        let blurred = cx.on_focus_out(&input.focus_handle(cx), window, |this, _, window, cx| {
+            this.end_rename(true, window, cx);
+        });
+        self.area.rename = Some(TabGroupRename {
+            group,
+            id,
+            input: input.clone(),
+            _subscriptions: [typed, blurred],
+        });
+        // After the menu that started this has given the focus back, or the
+        // input would lose it right away.
+        window.defer(cx, move |window, cx| {
+            input.update(cx, |state, cx| state.focus(window, cx));
+        });
+        cx.notify();
+    }
+
+    /// Stops typing the name, keeping what was typed when `keep`.
+    fn end_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.area.rename.take() else {
+            return;
+        };
+        if keep {
+            let name = rename.input.read(cx).value().trim().to_owned();
+            if let Some(tab_group) = self
+                .area
+                .groups
+                .get_mut(rename.group)
+                .and_then(|group| group.tab_groups.get_mut(rename.id))
+            {
+                tab_group.name = name;
+            }
+        }
+        self.groups_changed(window, cx);
+    }
+
+    // --- Commands ----------------------------------------------------------
+
+    /// The tabs a command applies to: those picked together, or the tab
+    /// showing in the focused group.
+    fn command_tabs(&self) -> Vec<TabKey> {
+        self.area
+            .groups
+            .focused_group()
+            .active_tab()
+            .map(|key| self.tabs_for(*key))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn add_tab_to_new_group(
+        &mut self,
+        _: &AddTabToNewGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keys = self.command_tabs();
+        self.add_to_new_tab_group(&keys, window, cx);
+    }
+
+    pub(super) fn remove_tab_from_group(
+        &mut self,
+        _: &RemoveTabFromGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keys = self.command_tabs();
+        self.remove_from_tab_group(&keys, window, cx);
+    }
+
+    /// Collapses the tab group of the tab showing. With none, opens the
+    /// collapsed tab groups of the focused group, which is how a group
+    /// collapsed over the tab showing is brought back from the keyboard.
+    pub(super) fn toggle_tab_group_command(
+        &mut self,
+        _: &ToggleTabGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let group = self.area.groups.focused_group();
+        let (focused, in_group) = (group.id, group.tab_groups.of(group.active));
+        if let Some(id) = in_group {
+            self.toggle_tab_group(focused, id, window, cx);
+            return;
+        }
+        let collapsed: Vec<TabGroupId> = group
+            .tab_groups
+            .spans()
+            .into_iter()
+            .filter(|(id, _)| group.tab_groups.get(*id).is_some_and(|tab| tab.collapsed))
+            .map(|(id, _)| id)
+            .collect();
+        if let Some(group) = self.area.groups.get_mut(focused) {
+            for id in collapsed {
+                group.set_collapsed(id, false);
+            }
+        }
+        self.tab_groups_changed(window, cx);
+    }
+
+    pub(super) fn cancel_tab_group_rename(
+        &mut self,
+        _: &CancelTabGroupRename,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_rename(false, window, cx);
+    }
+}

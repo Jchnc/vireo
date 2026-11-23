@@ -19,7 +19,11 @@ actions!(
         MoveEditorToNextGroup,
         MoveEditorToPreviousGroup,
         CloseGroup,
-        JoinAllGroups
+        JoinAllGroups,
+        AddTabToNewGroup,
+        RemoveTabFromGroup,
+        ToggleTabGroup,
+        CancelTabGroupRename
     ]
 );
 
@@ -58,5 +62,10 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(secondary!("3"), FocusGroup3, context),
         KeyBinding::new(secondary!("alt-right"), MoveEditorToNextGroup, context),
         KeyBinding::new(secondary!("alt-left"), MoveEditorToPreviousGroup, context),
+        KeyBinding::new(
+            "escape",
+            CancelTabGroupRename,
+            Some(crate::workspace::RENAME_CONTEXT),
+        ),
     ]);
 }

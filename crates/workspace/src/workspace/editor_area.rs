@@ -6,16 +6,17 @@ use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, CursorStyle, DragMoveEvent, Entity, ExternalPaths,
+    AnyElement, Context, CursorStyle, DragMoveEvent, Entity, ExternalPaths, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement as _, SharedString, Styled, Window, canvas, div, px, relative,
 };
 
 use super::Workspace;
-use super::groups::{Divider, Spot, TabKey};
+use super::dnd::Payload;
+use super::groups::{Divider, DropTarget, Spot, TabKey};
 use crate::actions::GoToFile;
 use crate::drag::{DraggedFile, DraggedTab};
-use crate::group::{Axis, Group, Node, Split, Zone};
+use crate::group::{Axis, Group, Node, Side, Split, Zone};
 use crate::keybindings::shortcut;
 use crate::{breadcrumbs, tab_bar};
 
@@ -23,7 +24,7 @@ impl Workspace {
     /// The editor area, `width` pixels wide.
     pub(super) fn render_area(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         if !cx.has_active_drag() {
-            self.area.drop = None;
+            self.area.end_drag();
         }
         self.area.sync_strips();
         let this = &*self;
@@ -264,7 +265,7 @@ fn render_body(
         .area
         .drop
         .filter(|drop| drop.group == id && cx.has_active_drag())
-        .map(|drop| render_drop_zone(drop.zone, &theme));
+        .map(|drop| render_drop_zone(drop, &theme));
     div()
         .id(("group-body", id.get()))
         .relative()
@@ -283,18 +284,20 @@ fn render_body(
         .children(overlay)
         .on_drag_move::<DraggedTab>(cx.listener(
             move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
-                let splittable = this.splits_for(event.drag(cx), id);
-                this.drag_over_group(id, event.bounds, event.event.position, splittable, cx);
+                let payload = this.tab_payload(event.drag(cx), id);
+                this.drag_over_group(id, event.bounds, event.event.position, payload, cx);
             },
         ))
         .on_drag_move::<DraggedFile>(cx.listener(
             move |this, event: &DragMoveEvent<DraggedFile>, _, cx| {
-                this.drag_over_group(id, event.bounds, event.event.position, true, cx);
+                let position = event.event.position;
+                this.drag_over_group(id, event.bounds, position, Payload::Files, cx);
             },
         ))
         .on_drag_move::<ExternalPaths>(cx.listener(
             move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                this.drag_over_group(id, event.bounds, event.event.position, true, cx);
+                let position = event.event.position;
+                this.drag_over_group(id, event.bounds, position, Payload::Files, cx);
             },
         ))
         .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| {
@@ -410,17 +413,70 @@ fn render_placeholder(cx: &mut Context<Workspace>) -> AnyElement {
         .into_any_element()
 }
 
-/// The highlight over the part of a group a drop would fill.
-fn render_drop_zone(zone: Zone, theme: &Theme) -> AnyElement {
-    let (x, y, width, height) = zone.bounds(1.0, 1.0);
+/// What a drop in `zone` does, as the label of its highlight.
+fn zone_label(zone: Zone, files: bool) -> &'static str {
+    match zone {
+        Zone::Center if files => "Open Here",
+        Zone::Center => "Move Here",
+        Zone::Edge(Side::Left) => "Split Left",
+        Zone::Edge(Side::Right) => "Split Right",
+        Zone::Edge(Side::Top) => "Split Up",
+        Zone::Edge(Side::Bottom) => "Split Down",
+    }
+}
+
+/// How far the highlight of a drop is inset from the edges of what it fills.
+const ZONE_INSET: f32 = 8.0;
+
+/// The highlight over the part of a group a drop would fill, with a label
+/// that says what the drop would do.
+fn render_drop_zone(drop: DropTarget, theme: &Theme) -> AnyElement {
+    let (x, y, width, height) = drop.zone.bounds(1.0, 1.0);
+    let accent = theme.primary;
     div()
         .absolute()
         .left(relative(x))
         .top(relative(y))
         .w(relative(width))
         .h(relative(height))
-        .bg(theme.primary.opacity(0.18))
-        .border_1()
-        .border_color(theme.primary.opacity(0.6))
+        .child(
+            div()
+                .absolute()
+                .inset(px(ZONE_INSET))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(ZONE_INSET))
+                .bg(accent.opacity(0.14))
+                .border_1()
+                .border_color(accent.opacity(0.85))
+                .child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .bg(accent)
+                        .text_color(theme.primary_foreground)
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .shadow_md()
+                        .child(zone_label(drop.zone, drop.files)),
+                ),
+        )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zone_says_what_dropping_in_it_does() {
+        assert_eq!(zone_label(Zone::Center, false), "Move Here");
+        assert_eq!(zone_label(Zone::Center, true), "Open Here");
+        assert_eq!(zone_label(Zone::Edge(Side::Right), false), "Split Right");
+        assert_eq!(zone_label(Zone::Edge(Side::Bottom), true), "Split Down");
+        assert_eq!(zone_label(Zone::Edge(Side::Left), false), "Split Left");
+        assert_eq!(zone_label(Zone::Edge(Side::Top), false), "Split Up");
+    }
 }
