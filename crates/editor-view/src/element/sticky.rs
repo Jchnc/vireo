@@ -318,17 +318,21 @@ impl EditorView {
             .syntax
             .language()
             .is_some_and(|language| language.name() == "Markdown");
-        self.folds
-            .scopes()
-            .stack(&self.rows, scroll, limit, |range| {
-                pins_by_kind(range)
-                    && (!markdown
-                        || buffer
-                            .line(range.start)
-                            .chars()
-                            .find(|ch| !ch.is_whitespace())
-                            == Some('#'))
-            })
+        let first_char = |line: usize| buffer.line(line).chars().find(|ch| !ch.is_whitespace());
+        let scopes = self.folds.scopes();
+        let mut stack = scopes.stack(&self.rows, scroll, limit, |range| {
+            pins_by_kind(range) && (!markdown || first_char(range.start) == Some('#'))
+        });
+        // A body opened by `) {` after a signature on several lines is shown
+        // by the line that names it, as the line itself says nothing.
+        for line in &mut stack.lines {
+            if matches!(first_char(*line), Some(')' | ']'))
+                && let Some(start) = scopes.opened_before(*line)
+            {
+                *line = start;
+            }
+        }
+        stack
     }
 
     /// Everything one pinned header draws, with its slot at `top`.

@@ -21,6 +21,9 @@ pub(crate) trait LineRows {
 }
 
 /// For each of the sorted, nested `ranges`, the one it is directly inside.
+/// Ranges looked at, going back from a header, for the signature it closes.
+const SIGNATURE_SEARCH: usize = 64;
+
 pub(crate) fn parents(ranges: &[FoldRange]) -> Vec<Option<usize>> {
     let mut out = Vec::with_capacity(ranges.len());
     let mut open: Vec<usize> = Vec::new();
@@ -108,6 +111,22 @@ impl<'a> Scopes<'a> {
         }
     }
 
+    /// The first line of the scope that ends just above `header`, when there
+    /// is one: for a header that only closes a signature spread over several
+    /// lines, such as `) {`, that is the line the signature starts on.
+    pub(crate) fn opened_before(&self, header: usize) -> Option<usize> {
+        let end = header.checked_sub(1)?;
+        let below = self.ranges.partition_point(|range| range.start < header);
+        // Ranges nested in the signature sit between it and the header, so
+        // only a few are passed on the way back.
+        self.ranges[..below]
+            .iter()
+            .rev()
+            .take(SIGNATURE_SEARCH)
+            .find(|range| range.end == end)
+            .map(|range| range.start)
+    }
+
     /// Fills `chain` with the scopes that cover row position `y` and start
     /// above it, outermost first, leaving out those `pins` rejects.
     fn chain_at(
@@ -178,6 +197,17 @@ mod tests {
     /// 40..=60.
     fn nested() -> Vec<FoldRange> {
         vec![range(0, 99), range(10, 30), range(12, 20), range(40, 60)]
+    }
+
+    #[test]
+    fn a_header_closing_a_signature_finds_where_it_opened() {
+        // `fn f(` on 10 with its arguments to 13, `) {` on 14 opening the body.
+        let ranges = vec![range(10, 13), range(11, 12), range(14, 30)];
+        let parents = parents(&ranges);
+        let scopes = Scopes::new(&ranges, &parents);
+        assert_eq!(scopes.opened_before(14), Some(10));
+        assert_eq!(scopes.opened_before(10), None);
+        assert_eq!(scopes.opened_before(0), None);
     }
 
     #[test]
