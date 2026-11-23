@@ -16,6 +16,7 @@ mod search_replace;
 mod settings_tab;
 mod sidebar;
 mod symbols;
+mod sync;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -1181,7 +1182,7 @@ impl Workspace {
                 let language = view.language().map(|language| language.name());
                 let mut summary = self.lsp_summary();
                 summary.extra = self.extension_status.values().cloned().collect();
-                summary.branch.clone_from(&self.git.branch);
+                summary.branch = self.branch_summary();
                 if let Some(activity) = self.remote_activity() {
                     summary.activity = Some(activity.to_string());
                 }
@@ -1273,7 +1274,7 @@ impl Workspace {
         status_bar::render_empty(
             &LspSummary {
                 activity: self.remote_activity().map(|activity| activity.to_string()),
-                branch: self.git.branch.clone(),
+                branch: self.branch_summary(),
                 ..self.lsp_summary()
             },
             cx,
@@ -1289,9 +1290,9 @@ impl Render for Workspace {
 
         let (main, status) = self.render_main(window.viewport_size().width, cx);
 
+        let root = Self::git_actions(v_flex(), cx);
         let theme = cx.theme();
-        v_flex()
-            .key_context(KEY_CONTEXT)
+        root.key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::open))
@@ -1314,7 +1315,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::connect_to_host))
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::open_changes))
-            .on_action(cx.listener(Self::checkout_branch))
             .on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::go_to_line))

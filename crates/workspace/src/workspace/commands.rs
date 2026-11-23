@@ -14,12 +14,13 @@ use super::Workspace;
 use super::remote::QuickInputHooks;
 use crate::actions::{
     CheckoutBranch, CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette,
-    ConnectToHost, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile,
-    NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile,
-    OpenSettings, OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers, Save,
-    SaveAs, SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer,
-    ShowKeybindings, ShowReplace, ShowSearch, ShowSourceControl, ToggleBreadcrumbs,
-    ToggleInlayHints, TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap,
+    ConnectToHost, GitFetch, GitPublish, GitPull, GitPush, GitSync, GoToFile, GoToLine,
+    GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab, Open, OpenChanges,
+    OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings, OpenSettingsJson,
+    PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs, SelectIndentation,
+    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowReplace,
+    ShowSearch, ShowSourceControl, ToggleBreadcrumbs, ToggleInlayHints, TogglePreview,
+    ToggleSidebar, ToggleTerminal, ToggleWordWrap,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -77,6 +78,11 @@ fn commands() -> Vec<Command> {
         command!("View: Source Control", ShowSourceControl),
         command!("Git: Open Changes", OpenChanges),
         command!("Git: Checkout to…", CheckoutBranch),
+        command!("Git: Fetch", GitFetch),
+        command!("Git: Pull", GitPull),
+        command!("Git: Push", GitPush),
+        command!("Git: Publish Branch", GitPublish),
+        command!("Git: Sync", GitSync),
         command!("View: Toggle Terminal", ToggleTerminal),
         command!("Terminal: New Terminal", NewTerminal),
         command!("Preferences: Color Theme…", SelectTheme),

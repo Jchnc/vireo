@@ -11,11 +11,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vireo_editor_view::{EditorView, LineChangeKind};
-use vireo_git::{ChangeKind, Repository, line_changes};
+use vireo_git::{ChangeKind, Repository, SyncStatus, line_changes};
 use vireo_ui::gpui::{AppContext as _, Context, Entity, EntityId, Task};
 
 use super::Workspace;
 use super::operations::Operation;
+use crate::branch_summary::BranchSummary;
 
 /// Pause after typing before the gutter is diffed again.
 const DIFF_DELAY: Duration = Duration::from_millis(150);
@@ -26,6 +27,8 @@ const STATUS_DELAY: Duration = Duration::from_millis(300);
 #[derive(Default)]
 pub(super) struct Git {
     pub(super) branch: Option<String>,
+    /// Where the branch stands against its upstream, as of the last read.
+    pub(super) sync: SyncStatus,
     /// The operation running in the background, which others wait for.
     pub(super) running: Option<Operation>,
     pub(super) operation_task: Option<Task<()>>,
@@ -60,12 +63,13 @@ impl Workspace {
                         .status()
                         .map_err(|err| tracing::debug!("git status failed: {err}"))
                         .ok();
-                    Some((repo.branch(), status))
+                    Some((repo.branch(), repo.sync_status(), status))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let (branch, status) = read.unwrap_or((None, None));
+                let (branch, sync, status) = read.unwrap_or((None, SyncStatus::default(), None));
                 this.git.branch = branch;
+                this.git.sync = sync;
                 this.scm.0.update(cx, crate::scm_panel::ScmPanel::refresh);
                 if let Some(project) = &this.project {
                     project
@@ -81,6 +85,25 @@ impl Workspace {
                 cx.notify();
             });
         }));
+    }
+
+    /// The branch for the status bar: how it stands against its upstream, and whether an
+    /// operation on the remote is running.
+    pub(super) fn branch_summary(&self) -> Option<BranchSummary> {
+        let sync = &self.git.sync;
+        Some(BranchSummary {
+            name: self.git.branch.clone()?,
+            upstream: sync.upstream.clone(),
+            ahead: sync.ahead,
+            behind: sync.behind,
+            // A detached head has no branch to pull into.
+            can_sync: sync.has_remote && sync.branch.is_some(),
+            busy: self
+                .git
+                .running
+                .filter(|operation| operation.is_remote())
+                .map(Operation::progress),
+        })
     }
 
     /// Fetches the committed text of `editor`'s file, then diffs it.

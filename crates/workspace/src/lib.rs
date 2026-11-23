@@ -5,6 +5,7 @@
 
 mod actions;
 mod bottom_tabs;
+mod branch_summary;
 mod breadcrumbs;
 mod diff_view;
 mod extensions;

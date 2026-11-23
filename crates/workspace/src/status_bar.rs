@@ -8,7 +8,11 @@ use vireo_ui::gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 
-use crate::actions::{GoToLine, SelectIndentation, SelectLanguage, SelectLineEnding};
+use crate::actions::{
+    CheckoutBranch, GitPublish, GitSync, GoToLine, SelectIndentation, SelectLanguage,
+    SelectLineEnding,
+};
+use crate::branch_summary::{self, BranchSummary};
 use crate::workspace::LspSummary;
 
 pub(crate) const HEIGHT: f32 = 24.0;
@@ -87,7 +91,7 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
             .child(Icon::new(icon).with_size(px(13.0)).text_color(color))
             .child(count.to_string())
     };
-    let branch = summary.branch.clone().map(|branch| {
+    let branch = summary.branch.as_ref().map(|branch| {
         h_flex()
             .id("branch")
             .h_full()
@@ -100,17 +104,23 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
                     .with_size(px(13.0))
                     .text_color(theme.muted_foreground),
             )
-            .child(branch)
+            .child(branch.name.clone())
             .tooltip(vireo_ui::tooltip("Checkout to…"))
             .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(crate::actions::CheckoutBranch), cx);
+                window.dispatch_action(Box::new(CheckoutBranch), cx);
             })
     });
+    let sync = summary
+        .branch
+        .as_ref()
+        .filter(|branch| branch.can_sync)
+        .map(|branch| sync_button(branch, cx));
     h_flex()
         .flex_1()
         .min_w_0()
         .h_full()
         .children(branch)
+        .children(sync)
         .child(
             h_flex()
                 .id("problem-counts")
@@ -161,6 +171,36 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
             )
         })
         .into_any_element()
+}
+
+/// The sync button: the branch's commits to pull and push, and a click that synchronizes, or
+/// publishes a branch that has no upstream yet.
+fn sync_button(branch: &BranchSummary, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let hover = theme.list_hover;
+    let publish = branch.upstream.is_none();
+    h_flex()
+        .id("sync")
+        .h_full()
+        .px_1p5()
+        .gap_1()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .child(branch_summary::sync_icon(
+            branch,
+            px(13.0),
+            theme.muted_foreground,
+        ))
+        .children(branch_summary::counts(branch, theme.muted_foreground))
+        .tooltip(vireo_ui::tooltip(branch.tooltip()))
+        .on_click(move |_, window, cx| {
+            let action: Box<dyn Action> = if publish {
+                Box::new(GitPublish)
+            } else {
+                Box::new(GitSync)
+            };
+            window.dispatch_action(action, cx);
+        })
 }
 
 /// A language server that stopped: why, on hover, and a restart on click.

@@ -18,6 +18,11 @@ pub(super) type Outcome = Result<Option<String>, GitError>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
     Checkout,
+    Fetch,
+    Pull,
+    Push,
+    Publish,
+    Sync,
 }
 
 impl Operation {
@@ -25,13 +30,28 @@ impl Operation {
     pub(crate) fn progress(self) -> &'static str {
         match self {
             Self::Checkout => "Switching branch…",
+            Self::Fetch => "Fetching…",
+            Self::Pull => "Pulling…",
+            Self::Push => "Pushing…",
+            Self::Publish => "Publishing branch…",
+            Self::Sync => "Synchronizing…",
         }
+    }
+
+    /// Whether it talks to the remote, which the sync buttons show.
+    pub(crate) fn is_remote(self) -> bool {
+        self != Self::Checkout
     }
 
     /// The title of the notification when it fails.
     fn failure(self) -> &'static str {
         match self {
             Self::Checkout => "Cannot switch branch",
+            Self::Fetch => "Fetch failed",
+            Self::Pull => "Pull failed",
+            Self::Push => "Push failed",
+            Self::Publish => "Cannot publish branch",
+            Self::Sync => "Sync failed",
         }
     }
 }
