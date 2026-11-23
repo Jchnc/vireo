@@ -38,7 +38,8 @@ actions!(
         CloseBottomPanel,
         ShowSourceControl,
         OpenChanges,
-        NewTerminal
+        NewTerminal,
+        ToggleWordWrap
     ]
 );
 
@@ -100,6 +101,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-~", NewTerminal, context),
         KeyBinding::new("ctrl-shift-~", NewTerminal, context),
         KeyBinding::new(secondary!("shift-m"), ToggleProblems, context),
+        KeyBinding::new("alt-z", ToggleWordWrap, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-k cmd-t"

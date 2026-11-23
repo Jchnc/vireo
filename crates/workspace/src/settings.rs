@@ -40,6 +40,27 @@ pub struct EditorSettings {
     pub detect_indentation: bool,
     /// Type closing brackets and quotes along with opening ones.
     pub auto_close_brackets: bool,
+    /// `on` wraps long lines at the edge of the editor instead of
+    /// scrolling sideways.
+    pub word_wrap: WordWrap,
+}
+
+/// Whether long lines wrap.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordWrap {
+    /// Long lines scroll sideways.
+    #[default]
+    Off,
+    /// Long lines wrap at the edge of the editor.
+    On,
+}
+
+impl WordWrap {
+    /// Whether lines wrap.
+    pub fn is_on(self) -> bool {
+        self == Self::On
+    }
 }
 
 /// What happens when files are saved.
@@ -87,6 +108,7 @@ impl Default for EditorSettings {
             insert_spaces: true,
             detect_indentation: true,
             auto_close_brackets: true,
+            word_wrap: WordWrap::Off,
         }
     }
 }
@@ -214,6 +236,8 @@ mod tests {
         let err = Settings::parse(r#"{ "editor": { "tab_sise": 2 } }"#).expect_err("typo");
         assert!(err.contains("tab_sise"), "{err}");
         assert!(Settings::parse(r#"{ "files": { "auto_save": "after_delay" } }"#).is_ok());
+        let wrapped = Settings::parse(r#"{ "editor": { "word_wrap": "on" } }"#).expect("valid");
+        assert!(wrapped.editor.word_wrap.is_on());
     }
 
     #[test]

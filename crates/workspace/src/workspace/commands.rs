@@ -15,7 +15,7 @@ use crate::actions::{
     GoToFile, GoToLine, NewFile, NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder,
     OpenFolder, OpenSettings, PreviousTab, ReloadExtensions, Save, SaveAs, SelectIndentation,
     SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowSearch, ShowSourceControl,
-    TogglePreview, ToggleSidebar, ToggleTerminal, shortcut_label,
+    TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap, shortcut_label,
 };
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -82,6 +82,7 @@ fn commands() -> Vec<Command> {
         command!("Remote: Connect to Host…", ConnectToHost, keys "k r"),
         command!("Markdown: Toggle Preview", TogglePreview, keys "k v"),
         command!("View: Toggle Sidebar", ToggleSidebar, keys "b"),
+        command!("View: Toggle Word Wrap", ToggleWordWrap, literal "Alt+Z"),
         command!("View: Show Explorer", ShowExplorer, keys "shift-e"),
         command!("View: Search in Folder", ShowSearch, keys "shift-f"),
         command!("View: Source Control", ShowSourceControl, keys "shift-g"),
