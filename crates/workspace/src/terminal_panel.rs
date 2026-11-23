@@ -111,6 +111,8 @@ pub(crate) struct TerminalPanel {
     size: (u16, u16),
     selecting: bool,
     problem_count: usize,
+    /// Whether the panel fills the window's body, for the header's button.
+    maximized: bool,
     /// Where the pointer was last seen over the panel.
     pointer: Option<vireo_ui::gpui::Point<Pixels>>,
     /// The link under the pointer while the open key is held.
@@ -148,6 +150,7 @@ impl TerminalPanel {
             size: (0, 0),
             selecting: false,
             problem_count: 0,
+            maximized: false,
             pointer: None,
             hover: None,
             find: None,
@@ -584,8 +587,17 @@ impl TerminalPanel {
             bottom_tabs::Tab::Terminal,
             self.problem_count,
             Some(extra),
+            self.maximized,
             cx,
         )
+    }
+
+    /// Whether the panel fills the body, which the header's button shows.
+    pub(crate) fn set_maximized(&mut self, maximized: bool, cx: &mut Context<Self>) {
+        if self.maximized != maximized {
+            self.maximized = maximized;
+            cx.notify();
+        }
     }
 
     /// The number shown on the Problems tab.

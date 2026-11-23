@@ -1,5 +1,5 @@
-//! The header of the bottom panel, switching between problems and the
-//! terminal.
+//! The header of the bottom panel: tabs switching between problems and the
+//! terminal, and the buttons that maximize and close it.
 
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
@@ -10,7 +10,8 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{TabItem, TabShape};
 
-use crate::actions::{CloseBottomPanel, ToggleProblems, ToggleTerminal};
+use crate::actions::{CloseBottomPanel, ToggleMaximizedPanel, ToggleProblems, ToggleTerminal};
+use crate::keybindings::with_shortcut;
 
 pub(crate) const HEIGHT: f32 = 30.0;
 
@@ -21,11 +22,14 @@ pub(crate) enum Tab {
     Terminal,
 }
 
-/// Tabs on the left, `extra` buttons and a close button on the right.
+/// Tabs on the left, `extra` buttons, a maximize or restore button and a
+/// close button on the right. `maximized` is whether the panel fills the
+/// window's body.
 pub(crate) fn header(
     active: Tab,
     problems: usize,
     extra: Option<AnyElement>,
+    maximized: bool,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
@@ -58,9 +62,43 @@ pub(crate) fn header(
         .child(div().flex_1())
         .children(extra)
         .child(
-            IconButton::new("bottom-close", IconName::X)
-                .size(FieldSize::Small)
-                .tooltip("Close Panel")
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(CloseBottomPanel), cx)),
+            h_flex()
+                .gap_0p5()
+                .child(
+                    IconButton::new("bottom-maximize", maximize_icon(maximized))
+                        .size(FieldSize::Small)
+                        .tooltip(with_shortcut(
+                            maximize_tip(maximized),
+                            &ToggleMaximizedPanel,
+                            cx,
+                        ))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(ToggleMaximizedPanel), cx);
+                        }),
+                )
+                .child(
+                    IconButton::new("bottom-close", IconName::X)
+                        .size(FieldSize::Small)
+                        .tooltip("Close Panel")
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(CloseBottomPanel), cx);
+                        }),
+                ),
         )
+}
+
+fn maximize_icon(maximized: bool) -> IconName {
+    if maximized {
+        IconName::Minimize2
+    } else {
+        IconName::Maximize2
+    }
+}
+
+fn maximize_tip(maximized: bool) -> &'static str {
+    if maximized {
+        "Restore Panel Size"
+    } else {
+        "Maximize Panel"
+    }
 }

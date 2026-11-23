@@ -42,6 +42,7 @@ actions!(
         ShowKeybindings,
         ToggleProblems,
         CloseBottomPanel,
+        ToggleMaximizedPanel,
         ShowSourceControl,
         OpenChanges,
         CheckoutBranch,

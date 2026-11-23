@@ -47,6 +47,8 @@ icon_assets!(
         Info,
         Keyboard,
         ListX,
+        Maximize2,
+        Minimize2,
         Minus,
         Package,
         Palette,

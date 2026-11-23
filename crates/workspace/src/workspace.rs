@@ -1311,6 +1311,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_panel(cx);
         self.watch_layout(cx);
         let title = self.render_title(cx);
         let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
@@ -1321,6 +1322,7 @@ impl Render for Workspace {
             .bottom_view()
             .map(|view| self.render_panel(view, body, cx));
         let dragging = self.dragged_edge();
+        let fills = self.panel_fills();
 
         let root = Self::layout_actions(Self::git_actions(v_flex(), cx), cx);
         let theme = cx.theme();
@@ -1381,7 +1383,7 @@ impl Render for Workspace {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(div().flex_1().min_h_0().child(main))
+                            .when(!fills, |el| el.child(div().flex_1().min_h_0().child(main)))
                             .children(bottom),
                     ),
             )

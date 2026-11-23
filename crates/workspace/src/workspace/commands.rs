@@ -19,8 +19,8 @@ use crate::actions::{
     OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings, OpenSettingsJson,
     PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs, SelectIndentation,
     SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowReplace,
-    ShowSearch, ShowSourceControl, ToggleBreadcrumbs, ToggleInlayHints, TogglePreview,
-    ToggleSidebar, ToggleTerminal, ToggleWordWrap, ViewFileHistory,
+    ShowSearch, ShowSourceControl, ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel,
+    TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -90,6 +90,7 @@ fn commands() -> Vec<Command> {
         command!("Git: Sync", GitSync),
         command!("Git: View File History", ViewFileHistory),
         command!("View: Toggle Terminal", ToggleTerminal),
+        command!("View: Toggle Maximized Panel", ToggleMaximizedPanel),
         command!("Terminal: New Terminal", NewTerminal),
         command!("Preferences: Color Theme…", SelectTheme),
         command!("Preferences: Settings", OpenSettings),
