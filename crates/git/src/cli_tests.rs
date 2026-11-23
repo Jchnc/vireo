@@ -6,96 +6,12 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use tempfile::TempDir;
-
-use crate::cli::{self, tests_env};
-use crate::{Change, Changes, FileChange, GitError, Repository};
-
-struct Sandbox {
-    _root: TempDir,
-    repo: Repository,
-}
-
-fn git_available() -> bool {
-    Command::new("git").arg("--version").output().is_ok()
-}
+use crate::cli;
+use crate::sandbox::Sandbox;
+use crate::{Change, Changes, FileChange, GitError};
 
 impl Sandbox {
-    /// An empty repository on branch `trunk`, or `None` without git. With `identity` unset,
-    /// committing fails for want of a configured name and address.
-    fn new(identity: bool) -> Option<Self> {
-        if !git_available() {
-            eprintln!("git is not installed; skipping");
-            return None;
-        }
-        let root = tempfile::tempdir().expect("temp dir");
-        let work = root.path().join("work tree");
-        let home = root.path().join("home");
-        std::fs::create_dir_all(&work).expect("work");
-        std::fs::create_dir_all(&home).expect("home");
-        let global = home.join("gitconfig");
-        std::fs::write(&global, "").expect("global config");
-        let var = |k: &str, v: &Path| (k.to_owned(), v.to_string_lossy().into_owned());
-        tests_env::set(vec![
-            var("HOME", &home),
-            var("USERPROFILE", &home),
-            var("XDG_CONFIG_HOME", &home),
-            var("GIT_CONFIG_GLOBAL", &global),
-            ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
-        ]);
-        let git = |args: &[&str]| {
-            cli::run_checked(&work, args, None, false).expect("git setup");
-        };
-        git(&["init", "-q", "-b", "trunk"]);
-        git(&["config", "core.autocrlf", "false"]);
-        git(&["config", "commit.gpgsign", "false"]);
-        git(&["config", "user.useConfigOnly", "true"]);
-        if identity {
-            git(&["config", "user.name", "Test"]);
-            git(&["config", "user.email", "test@example.com"]);
-        }
-        let repo = Repository::discover(&work)
-            .expect("discover")
-            .expect("repository");
-        Some(Self { _root: root, repo })
-    }
-
-    fn at(&self, rela: &str) -> PathBuf {
-        let mut path = self.repo.workdir().to_path_buf();
-        path.extend(rela.split('/'));
-        path
-    }
-
-    fn write(&self, rela: &str, content: &str) {
-        let path = self.at(rela);
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-        std::fs::write(path, content).expect("write");
-    }
-
-    fn read(&self, rela: &str) -> String {
-        std::fs::read_to_string(self.at(rela)).expect("read")
-    }
-
-    /// Runs git as the tests' author, the way the task's `-c user.*` setup does.
-    fn git(&self, args: &[&str]) -> String {
-        let mut full = vec!["-c", "user.name=Test", "-c", "user.email=test@example.com"];
-        full.extend_from_slice(args);
-        cli::run_checked(self.repo.workdir(), &full, None, false)
-            .expect("git")
-            .stdout_text()
-    }
-
-    /// Writes `files`, stages everything and commits.
-    fn commit_files(&self, files: &[(&str, &str)]) {
-        for (rela, content) in files {
-            self.write(rela, content);
-        }
-        self.git(&["add", "-A"]);
-        self.git(&["commit", "-q", "-m", "base"]);
-    }
-
     fn changes(&self) -> Changes {
         self.repo.changes().expect("changes")
     }
