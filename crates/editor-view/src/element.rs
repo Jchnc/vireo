@@ -1,5 +1,6 @@
 //! Custom element that lays out and paints visible lines directly.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,11 +16,13 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::features::{LineChangeKind, severity_color};
+use crate::find::FindBar;
 use crate::geometry::{
-    GUTTER_PADDING_RIGHT, count_f32, gutter_width, indent_columns, reveal, visible_rows,
-    wrap_columns,
+    GUTTER_PADDING_RIGHT, MAX_SHAPED_BYTES, count_f32, gutter_width, indent_columns, reveal,
+    visible_rows, wrap_columns,
 };
 use crate::lines::{ShapedRow, TextStyle};
+use crate::occurrences;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
 const CURSOR_WIDTH: f32 = 2.0;
@@ -148,6 +151,12 @@ impl Element for EditorElement {
                 bounds: frame.text_bounds,
             }),
             |window| {
+                for bounds in &frame.annotations.occurrences {
+                    window.paint_quad(
+                        fill(*bounds, frame.annotations.occurrence_color)
+                            .corner_radii(px(SELECTION_RADIUS)),
+                    );
+                }
                 for (bounds, current) in &frame.annotations.matches {
                     let quad = fill(*bounds, frame.annotations.match_color).corner_radii(px(2.0));
                     window.paint_quad(if *current {
@@ -515,6 +524,7 @@ impl EditorView {
         Annotations {
             underlines: self.squiggles(rows, shaped, grid, digit_width, cx),
             markers: self.change_markers(rows, grid, gutter, cx),
+            occurrences: self.occurrence_boxes(rows, shaped, grid),
             matches: self.match_boxes(rows, shaped, grid),
             brackets: self.bracket_boxes(rows, shaped, grid),
             guides: self.indent_guides(rows, grid, digit_width),
@@ -523,6 +533,7 @@ impl EditorView {
                 .into_iter()
                 .flat_map(|range| self.range_boxes(range, rows, shaped, grid))
                 .collect(),
+            occurrence_color: Hsla::from(color(colors.text_muted)).opacity(0.18),
             match_color: Hsla::from(color(colors.accent)).opacity(0.22),
             placeholder_color: Hsla::from(color(colors.accent)),
             guide_color: Hsla::from(color(colors.text_muted)).opacity(0.16),
@@ -600,6 +611,49 @@ impl EditorView {
         out
     }
 
+    /// Boxes of the other occurrences on the visible rows of the word at the
+    /// cursor, or of the selected text. Find matches take over while
+    /// searching.
+    fn occurrence_boxes(
+        &self,
+        rows: &Range<usize>,
+        shaped: &[Rc<ShapedRow>],
+        grid: &Grid,
+    ) -> Vec<Bounds<Pixels>> {
+        let editor = self.editor();
+        let selections = editor.selections();
+        if selections.len() != 1 || self.find.as_ref().is_some_and(FindBar::is_searching) {
+            return Vec::new();
+        }
+        let buffer = editor.buffer();
+        let range = selections.newest().range();
+        let (from, to) = (
+            buffer.offset_to_point(range.start),
+            buffer.offset_to_point(range.end),
+        );
+        if from.row != to.row || buffer.line_len(from.row) > MAX_SHAPED_BYTES {
+            return Vec::new();
+        }
+        let Some(target) =
+            occurrences::target(&Cow::from(buffer.line(from.row)), from.column..to.column)
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (row, shaped_row) in rows.clone().zip(shaped) {
+            if buffer.line_len(row) > MAX_SHAPED_BYTES {
+                continue;
+            }
+            let line = Cow::from(buffer.line(row));
+            for columns in target.find_in(&line) {
+                if row != from.row || !target.is_selected(&columns) {
+                    out.extend(grid.span_boxes(row, shaped_row, columns));
+                }
+            }
+        }
+        out
+    }
+
     /// Boxes of the find matches on the visible rows, with whether each is
     /// the current match.
     fn match_boxes(
@@ -608,8 +662,7 @@ impl EditorView {
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
     ) -> Vec<(Bounds<Pixels>, bool)> {
-        let Some((matches, current)) = self.find.as_ref().map(crate::find::FindBar::highlights)
-        else {
+        let Some((matches, current)) = self.find.as_ref().map(FindBar::highlights) else {
             return Vec::new();
         };
         if rows.is_empty() {
@@ -915,6 +968,8 @@ struct Annotations {
     underlines: Vec<(Point<Pixels>, Pixels, Hsla)>,
     /// Version control markers in the gutter.
     markers: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Other occurrences of the word at the cursor, drawn under the text.
+    occurrences: Vec<Bounds<Pixels>>,
     /// Find matches, drawn under the text; the current one is outlined.
     matches: Vec<(Bounds<Pixels>, bool)>,
     /// The bracket at the cursor and its partner.
@@ -923,6 +978,7 @@ struct Annotations {
     guides: Vec<Bounds<Pixels>>,
     /// Snippet placeholders still to fill in.
     placeholders: Vec<Bounds<Pixels>>,
+    occurrence_color: Hsla,
     match_color: Hsla,
     placeholder_color: Hsla,
     bracket_color: Hsla,

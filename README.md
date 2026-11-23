@@ -62,6 +62,7 @@ On macOS, Cmd replaces Ctrl.
 - Snippet completions (a `for` loop, a function call) select their first placeholder and outline the others; Tab and Shift+Tab move between placeholders and Escape leaves the snippet. If a language server stops, a notification says why, such as a Rust toolchain without the rust-analyzer component, and the status bar keeps a warning whose tooltip repeats the reason; click it, or run Language Servers: Restart, to start the servers again. Opening another folder restarts them for that folder.
 - Word wrap (Alt+Z) breaks long lines between words at the edge of the editor; the arrow keys move through the wrapped rows, and the line keeps its place at the top when the width changes.
 - Faint guides mark each indentation level, continuing through blank lines.
+- With the cursor on a word, its other occurrences in view get a soft background; selecting a short piece of text on one line highlights its other occurrences instead. Find matches take over while a search is open.
 - Brackets and quotes close themselves as you type, typing a closer steps over the existing one, a selection is wrapped, and Backspace removes an empty pair. Enter between `{}` opens an indented line; the bracket pair at the cursor is outlined.
 
 - Every command is in the command palette (Ctrl+Shift+P), with its shortcut; typed words can come in any order.

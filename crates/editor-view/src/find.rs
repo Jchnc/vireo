@@ -41,6 +41,11 @@ impl FindBar {
     pub(crate) fn highlights(&self) -> (&[Range<usize>], Option<usize>) {
         (&self.matches, self.current)
     }
+
+    /// Whether a search is in progress.
+    pub(crate) fn is_searching(&self) -> bool {
+        !self.options.text.is_empty()
+    }
 }
 
 /// "3 of 12", or what is wrong.
