@@ -51,7 +51,6 @@ impl HiddenLines {
 pub(crate) struct Visible(Vec<usize>);
 
 impl Visible {
-    #[cfg(test)]
     pub(crate) fn new(lines: Vec<usize>) -> Self {
         Self(lines)
     }

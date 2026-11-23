@@ -297,6 +297,11 @@ impl LineCache {
         style_changed
     }
 
+    /// Whether `row` is shaped already, so asking for it costs nothing.
+    pub(crate) fn contains(&self, row: usize) -> bool {
+        self.rows.contains_key(&row)
+    }
+
     /// The shaped row, from the cache when `marked` does not touch it.
     ///
     /// `marked` is the composing range in columns of this row; rows with
