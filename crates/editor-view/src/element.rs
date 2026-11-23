@@ -30,9 +30,11 @@ use crate::occurrences;
 use crate::rows::Visible;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
+mod ghost;
 mod marks;
 mod sticky;
 
+use ghost::Ghost;
 use marks::FoldMarks;
 use sticky::Sticky;
 pub(crate) use sticky::StickyUi;
@@ -117,6 +119,8 @@ pub(crate) struct Frame {
     sticky: Option<Sticky>,
     /// Where a click on a version control bar opens its peek, for the pointer.
     change_hitboxes: Vec<Hitbox>,
+    /// The blame after the cursor's line.
+    ghost: Option<Ghost>,
 }
 
 impl Element for EditorElement {
@@ -275,6 +279,9 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
         );
     }
     frame.folds.paint_pills(line_height, window, cx);
+    if let Some(ghost) = &frame.ghost {
+        paint_line(&ghost.line, ghost.origin, line_height, window, cx);
+    }
     for cursor in &frame.cursors {
         window.paint_quad(if frame.hollow_cursors {
             fill(*cursor, Hsla::transparent_black())
@@ -445,6 +452,7 @@ impl EditorView {
         let annotations = self.annotations(&rows, &shaped, &grid, layout, style.digit_width, cx);
         let marks = self.fold_marks(&rows, &shaped, &grid, &style, window, cx);
         self.fold_ui.hits.clone_from(&marks.hits);
+        let ghost = self.blame_ghost(&rows, &shaped, &grid, &style, (window, cx));
         self.changes.hits.clone_from(&annotations.markers.hits);
 
         let background = to_hsla(colors.editor_background);
@@ -517,6 +525,7 @@ impl EditorView {
             annotations,
             folds: marks,
             sticky: sticky.map(|headers| headers.into_sticky(window)),
+            ghost,
         }
     }
 

@@ -27,6 +27,7 @@ use crate::actions::{
     SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
 };
 use crate::appearance::Appearance;
+use crate::blame::{BlameCommit, InlineBlame, blame_keys};
 use crate::changes::{Changes, change_keys};
 use crate::element::{EditorElement, StickyUi};
 use crate::features::Features;
@@ -118,6 +119,19 @@ pub enum EditorEvent {
         /// Byte offset of the cursor.
         offset: usize,
     },
+    /// Who last changed each line is wanted; answer with [`EditorView::set_blame`].
+    BlameRequested,
+    /// The full message of commit `id` is wanted for the blame card; answer with
+    /// [`EditorView::set_commit_details`].
+    CommitDetailsRequested {
+        /// Full object id of the commit.
+        id: String,
+    },
+    /// The user asked to see what `commit` changed in this file.
+    CommitChangesRequested {
+        /// The commit, as the blame knows it.
+        commit: BlameCommit,
+    },
     /// The user asked to stage the changes in `rows` of the text at buffer `version`; the
     /// workspace stages them in the index and tells nothing back unless it fails.
     StageHunks {
@@ -208,6 +222,8 @@ pub struct EditorView {
     pub(crate) features: Features,
     /// How the text differs from the last commit.
     pub(crate) changes: Changes,
+    /// Who last changed the line at the cursor.
+    pub(crate) blame: InlineBlame,
     /// Inlay hints shown inside the text.
     pub(crate) inlays: Inlays,
     pub(crate) find: Option<crate::find::FindBar>,
@@ -270,6 +286,7 @@ impl EditorView {
             sticky: StickyUi::default(),
             features: Features::default(),
             changes: Changes::default(),
+            blame: InlineBlame::default(),
             inlays: Inlays::default(),
             find: None,
             frame_highlights: Vec::new(),
@@ -554,6 +571,7 @@ impl EditorView {
                 self.refresh_find(false, cx);
             }
             self.features_after_edit(changed);
+            self.blame_moved(cx);
             self.marked = None;
             self.reveal_pending |= reveal;
             self.restart_blink(window, cx);
@@ -923,6 +941,7 @@ impl EditorView {
                 }
                 self.track_gutter_hover(event.position, cx);
                 self.track_change_hover(Some(event.position), cx);
+                self.blame_pointer(event.position, cx);
                 if hover.is_none() && event.pressed_button.is_none() {
                     self.hover_moved(event.position, window, cx);
                 }
@@ -1171,6 +1190,7 @@ impl Render for EditorView {
         let popups = self.render_popups(window, cx);
         let find_bar = self.render_find(cx);
         let peek = self.render_peek(cx);
+        let blame_card = self.render_blame_card(cx);
         let root = feature_keys(div().id("editor"), cx)
             .size_full()
             .key_context(KEY_CONTEXT)
@@ -1179,6 +1199,7 @@ impl Render for EditorView {
                 if !*hovered {
                     this.hover_left(window, cx);
                     this.track_change_hover(None, cx);
+                    this.blame_pointer_left(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
@@ -1266,6 +1287,7 @@ impl Render for EditorView {
             .size_full()
             .child(root)
             .children(peek)
+            .children(blame_card)
             .children(find_bar)
     }
 }
@@ -1306,8 +1328,11 @@ fn row_highlights(
 
 /// The commands of the features drawn over the text: completion, hover, find, folding and changes.
 fn feature_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
-    change_keys(
-        fold_keys(find_keys(hover_keys(completion_keys(root, cx), cx), cx), cx),
+    blame_keys(
+        change_keys(
+            fold_keys(find_keys(hover_keys(completion_keys(root, cx), cx), cx), cx),
+            cx,
+        ),
         cx,
     )
 }

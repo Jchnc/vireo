@@ -39,6 +39,10 @@ pub(super) struct Git {
     /// Each open file's text at the last commit; `None` when it has none.
     bases: HashMap<EntityId, Option<Arc<str>>>,
     diff_tasks: HashMap<EntityId, Task<()>>,
+    /// The blame being read for each editor.
+    pub(super) blame_tasks: HashMap<EntityId, Task<()>>,
+    /// The commit `HEAD` pointed at as of the last read.
+    head: Option<String>,
 }
 
 impl Workspace {
@@ -67,13 +71,19 @@ impl Workspace {
                         .status()
                         .map_err(|err| tracing::debug!("git status failed: {err}"))
                         .ok();
-                    Some((repo.branch(), repo.sync_status(), status))
+                    Some((repo.branch(), repo.sync_status(), status, repo.head_id()))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let (branch, sync, status) = read.unwrap_or((None, SyncStatus::default(), None));
+                let (branch, sync, status, head) =
+                    read.unwrap_or((None, SyncStatus::default(), None, None));
                 this.git.branch = branch;
                 this.git.sync = sync;
+                // A commit or a checkout makes the blame out of date.
+                if this.git.head != head {
+                    this.git.head = head;
+                    this.reload_blame(cx);
+                }
                 this.update_branch_summary(cx);
                 this.scm.0.update(cx, crate::scm_panel::ScmPanel::refresh);
                 if let Some(project) = &this.project {
@@ -189,10 +199,16 @@ impl Workspace {
         self.git.bases.contains_key(&editor.entity_id())
     }
 
+    /// Whether `editor`'s file is known to be new to the repository, with no committed text.
+    pub(super) fn is_new_to_git(&self, editor: &Entity<EditorView>) -> bool {
+        matches!(self.git.bases.get(&editor.entity_id()), Some(None))
+    }
+
     /// Forgets a closed editor's diff state.
     pub(super) fn forget_git(&mut self, editor: &Entity<EditorView>) {
         self.git.bases.remove(&editor.entity_id());
         self.git.diff_tasks.remove(&editor.entity_id());
+        self.git.blame_tasks.remove(&editor.entity_id());
     }
 }
 

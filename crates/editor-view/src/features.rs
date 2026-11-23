@@ -396,7 +396,8 @@ impl EditorView {
     pub fn dismiss_popups(&mut self, cx: &mut Context<Self>) {
         let had = self.features.menu.take().is_some()
             | self.features.hover.dismiss()
-            | self.features.signature.take().is_some();
+            | self.features.signature.take().is_some()
+            | self.dismiss_blame_card();
         if had {
             cx.notify();
         }
