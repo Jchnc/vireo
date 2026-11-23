@@ -1,0 +1,261 @@
+//! Remembering how files were left: the state of the open editors is kept
+//! while they change, written off the interface thread a moment after
+//! things settle, and given back when a file opens again, in a later run or
+//! after its tab was closed.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use vireo_editor_view::EditorView;
+use vireo_ui::gpui::{AppContext as _, Context, Entity, Task, Window, px};
+
+use super::sidebar::SidebarView;
+use super::{Workspace, is_markdown};
+use crate::bottom_tabs::Tab;
+use crate::view_state::{BottomPane, FileState, Layout, SettingsTab, SidebarPane, State};
+
+/// Pause after the first change before the state is written.
+const SAVE_DELAY: Duration = Duration::from_secs(2);
+
+/// What a window keeps of how files were left.
+#[derive(Default)]
+pub(super) struct Remembered {
+    /// Read from the disk when first needed.
+    state: Option<State>,
+    /// Whether `state` holds changes that are not written yet.
+    unsaved: bool,
+    /// The layout last seen while drawing, to tell when it changes.
+    watched: Option<Layout>,
+    /// Counts down to the next write while changes are waiting.
+    timer: Option<Task<()>>,
+}
+
+impl Workspace {
+    fn remembered_state(&mut self) -> &mut State {
+        self.remembered.state.get_or_insert_with(State::load)
+    }
+
+    /// Notes that something worth remembering changed. The state is taken
+    /// and written once [`SAVE_DELAY`] has passed, whatever changes meanwhile.
+    pub(super) fn remember_soon(&mut self, cx: &mut Context<Self>) {
+        if self.remembered.timer.is_some() || self.restoring {
+            return;
+        }
+        self.remembered.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.remembered.timer = None;
+                this.remember_all(cx);
+                this.write_remembered(cx);
+            });
+        }));
+    }
+
+    /// How `editor` is left, with the path it is kept under; `None` for a
+    /// document that has no file.
+    fn file_state(
+        &self,
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) -> Option<(PathBuf, FileState)> {
+        let path = editor.read(cx).path()?.to_path_buf();
+        let preview = self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.read(cx).source() == editor);
+        let state = editor.update(cx, |view, _| {
+            let mut state = FileState::of(view.editor().buffer(), view.editor().selections());
+            state.top_line = view.top_line();
+            state.folds = view.folded_lines();
+            state.preview = preview;
+            state
+        });
+        Some((path, state))
+    }
+
+    /// Takes the state of `editor`; whether it differs from what was kept.
+    pub(super) fn remember_file(
+        &mut self,
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((path, state)) = self.file_state(editor, cx) else {
+            return false;
+        };
+        let changed = self.remembered_state().files.record(&path, state);
+        self.remembered.unsaved |= changed;
+        changed
+    }
+
+    /// Takes the state of every open file, the active one last so it counts
+    /// as the most recently used, and the layout of the window.
+    fn remember_all(&mut self, cx: &mut Context<Self>) {
+        let active = self.items.get(self.active).map(|item| &item.editor);
+        let editors: Vec<_> = self
+            .tabs()
+            .filter(|editor| Some(*editor) != active)
+            .chain(active)
+            .cloned()
+            .collect();
+        for editor in &editors {
+            self.remember_file(editor, cx);
+        }
+        let layout = self.layout();
+        let state = self.remembered_state();
+        if state.layout.as_ref() != Some(&layout) {
+            state.layout = Some(layout);
+            self.remembered.unsaved = true;
+        }
+    }
+
+    /// How the window is laid out now.
+    fn layout(&self) -> Layout {
+        Layout {
+            sidebar_visible: self.sidebar.visible,
+            sidebar_width: self.sidebar.width.as_f32(),
+            sidebar_pane: match self.sidebar.view {
+                SidebarView::Explorer => SidebarPane::Explorer,
+                SidebarView::Search => SidebarPane::Search,
+                SidebarView::SourceControl => SidebarPane::SourceControl,
+            },
+            bottom: self.bottom.map(|tab| match tab {
+                Tab::Problems => BottomPane::Problems,
+                Tab::Terminal => BottomPane::Terminal,
+            }),
+            bottom_height: self.terminal_height.as_f32(),
+            preview_share: self.preview_share,
+            settings: if self.settings_active() {
+                SettingsTab::Showing
+            } else if self.settings_open() {
+                SettingsTab::Open
+            } else {
+                SettingsTab::Closed
+            },
+        }
+    }
+
+    /// Schedules a write when the layout is not the one seen last. Called as
+    /// the window is drawn, which is cheaper than telling every place that
+    /// changes the layout.
+    pub(super) fn watch_layout(&mut self, cx: &mut Context<Self>) {
+        let layout = self.layout();
+        if self.remembered.watched.as_ref() == Some(&layout) {
+            return;
+        }
+        // What the window opened with was either restored or the default.
+        if self.remembered.watched.replace(layout).is_some() {
+            self.remember_soon(cx);
+        }
+    }
+
+    /// Lays the window out as it was when it was last used.
+    pub(super) fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(layout) = self.remembered_state().layout.clone() else {
+            return;
+        };
+        self.sidebar.visible = layout.sidebar_visible;
+        self.sidebar.width = px(layout.sidebar_width);
+        self.sidebar.view = match layout.sidebar_pane {
+            SidebarPane::Explorer => SidebarView::Explorer,
+            SidebarPane::Search => SidebarView::Search,
+            SidebarPane::SourceControl => SidebarView::SourceControl,
+        };
+        self.preview_share = layout.preview_share;
+        self.terminal_height = px(layout.bottom_height);
+        // Only the panel comes back: the shell in it starts afresh.
+        match layout.bottom {
+            Some(BottomPane::Terminal) => {
+                self.ensure_terminal(window, cx);
+                self.bottom = Some(Tab::Terminal);
+            }
+            Some(BottomPane::Problems) => self.bottom = Some(Tab::Problems),
+            None => {}
+        }
+        match layout.settings {
+            SettingsTab::Closed => {}
+            // With no file left to show, the tab is all there is.
+            SettingsTab::Open if !self.items.is_empty() => self.ensure_settings(window, cx),
+            SettingsTab::Open | SettingsTab::Showing => self.show_settings(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Writes what changed, on a background thread.
+    fn write_remembered(&mut self, cx: &mut Context<Self>) {
+        if !self.remembered.unsaved {
+            return;
+        }
+        let Some(state) = self.remembered.state.clone() else {
+            return;
+        };
+        self.remembered.unsaved = false;
+        cx.background_spawn(async move { state.save() }).detach();
+    }
+
+    /// Takes and writes everything now, as the window closes and nothing
+    /// is left to write it later.
+    pub(super) fn remember_before_close(&mut self, cx: &mut Context<Self>) {
+        if self.restoring {
+            return;
+        }
+        self.remember_all(cx);
+        if self.remembered.unsaved
+            && let Some(state) = &self.remembered.state
+        {
+            state.save();
+            self.remembered.unsaved = false;
+        }
+    }
+
+    /// Puts back how `editor`'s file was left, once it is open. The
+    /// settings must be applied to it already, as turning folding off
+    /// leaves nothing to restore.
+    pub(super) fn restore_file_state(
+        &mut self,
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
+            return;
+        };
+        let Some(saved) = self.remembered_state().files.get(&path) else {
+            return;
+        };
+        let restored = saved.fit(editor.read(cx).editor().buffer());
+        editor.update(cx, |view, cx| {
+            view.restore_folds(&restored.folds, cx);
+            if !restored.selections.is_empty() {
+                view.restore_selections(&restored.selections, restored.newest, cx);
+            }
+            if let Some(line) = restored.top_line {
+                view.restore_scroll(line, cx);
+            }
+        });
+    }
+
+    /// Shows the Markdown preview beside the active file when it was open
+    /// there when the file was last closed.
+    pub(super) fn reopen_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.restoring || self.preview.is_some() {
+            return;
+        }
+        let Some(editor) = self
+            .active_editor()
+            .cloned()
+            .filter(|editor| is_markdown(editor, cx))
+        else {
+            return;
+        };
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
+            return;
+        };
+        let wanted = self
+            .remembered_state()
+            .files
+            .get(&path)
+            .is_some_and(|state| state.preview);
+        if wanted {
+            self.open_preview(&editor, window, cx);
+        }
+    }
+}

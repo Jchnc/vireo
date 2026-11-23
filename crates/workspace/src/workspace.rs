@@ -17,6 +17,7 @@ mod remote;
 mod search_replace;
 mod settings_tab;
 mod sidebar;
+mod state;
 mod symbols;
 mod sync;
 
@@ -46,6 +47,7 @@ use self::outline::Outlines;
 use self::project::{Project, ProjectSource};
 use self::settings_tab::SettingsTab;
 use self::sidebar::Sidebar;
+use self::state::Remembered;
 use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
     OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview,
@@ -57,6 +59,7 @@ use crate::markdown_preview::MarkdownPreview;
 use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::terminal_panel::TerminalPanel;
+use crate::view_state::PREVIEW_SHARE;
 use crate::{status_bar, tab_bar};
 
 const UNTITLED: &str = "Untitled";
@@ -95,6 +98,8 @@ pub struct Workspace {
     fold_tasks: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
     /// Set while a session is reopened, so it is not saved half done.
     restoring: bool,
+    /// How files were left, kept for the next time they open.
+    remembered: Remembered,
     /// Status bar texts set by extensions, by extension and key.
     extension_status: std::collections::BTreeMap<(String, String), String>,
     terminal: Option<(Entity<TerminalPanel>, Subscription)>,
@@ -186,6 +191,7 @@ impl Workspace {
             inlay_tasks: std::collections::HashMap::new(),
             fold_tasks: std::collections::HashMap::new(),
             restoring: false,
+            remembered: Remembered::default(),
             extension_status: std::collections::BTreeMap::new(),
             terminal: None,
             bottom: None,
@@ -261,25 +267,15 @@ impl Workspace {
                 this.sync_window_title(window, cx);
                 cx.notify();
             }
-            EditorEvent::Saved => {
-                if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
-                    if Self::settings_saved(&path, window, cx) {
-                        this.sync_outlines(window, cx);
-                        this.settings_file_saved(window, cx);
-                        this.apply_terminal_settings(cx);
-                    }
-                    Self::keybindings_saved(&path, window, cx);
-                    this.apply_view_settings(window, cx);
-                    this.apply_saved_inlay_setting(&path, window, cx);
-                }
-                Self::emit_extension_event(editor, true, cx);
-                this.lsp_saved(editor, window, cx);
-                this.refresh_git(cx);
-                this.sync_window_title(window, cx);
+            EditorEvent::Saved => this.editor_saved(editor, window, cx),
+            EditorEvent::SelectionsChanged | EditorEvent::FoldsChanged => {
+                this.remember_soon(cx);
                 cx.notify();
             }
-            EditorEvent::SelectionsChanged => cx.notify(),
-            EditorEvent::Scrolled => this.inlay_viewport_moved(editor, window, cx),
+            EditorEvent::Scrolled => {
+                this.remember_soon(cx);
+                this.inlay_viewport_moved(editor, window, cx);
+            }
             EditorEvent::CompletionRequested { offset, trigger } => {
                 this.lsp_complete(editor, offset, trigger, window, cx);
             }
@@ -310,6 +306,7 @@ impl Workspace {
         self.schedule_outline(&view, window, cx);
         self.load_git_base(&view, cx);
         Self::apply_editor_settings(&view, window, cx);
+        self.restore_file_state(&view, cx);
         Self::emit_extension_event(&view, false, cx);
         let item = Item {
             editor: view,
@@ -335,9 +332,34 @@ impl Workspace {
             self.active = index;
         }
         self.sync_preview(window, cx);
+        self.reopen_preview(window, cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
         self.save_session(cx);
+        cx.notify();
+    }
+
+    /// Brings the rest of the window in line with a file just written.
+    fn editor_saved(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
+            if Self::settings_saved(&path, window, cx) {
+                self.sync_outlines(window, cx);
+                self.settings_file_saved(window, cx);
+                self.apply_terminal_settings(cx);
+            }
+            Self::keybindings_saved(&path, window, cx);
+            self.apply_view_settings(window, cx);
+            self.apply_saved_inlay_setting(&path, window, cx);
+        }
+        Self::emit_extension_event(editor, true, cx);
+        self.lsp_saved(editor, window, cx);
+        self.refresh_git(cx);
+        self.sync_window_title(window, cx);
         cx.notify();
     }
 
@@ -426,6 +448,9 @@ impl Workspace {
         let Some(index) = self.index_of(editor) else {
             return;
         };
+        // Taken before the preview goes, which the state says was open.
+        self.remember_file(editor, cx);
+        self.remember_soon(cx);
         self.lsp_close(editor);
         self.outlines.forget(editor.entity_id());
         self.forget_git(editor);
@@ -612,6 +637,7 @@ impl Workspace {
 
     fn toggle_preview(&mut self, _: &TogglePreview, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.take().is_some() {
+            self.remember_soon(cx);
             cx.notify();
             return;
         }
@@ -620,15 +646,26 @@ impl Workspace {
             .cloned()
             .filter(|editor| is_markdown(editor, cx))
         {
-            let preview = cx.new(|cx| MarkdownPreview::new(editor, window, cx));
-            cx.subscribe_in(&preview, window, |this, _, event, window, cx| {
-                let crate::markdown_preview::PreviewEvent::OpenFile(path) = event;
-                this.open_path(path.clone(), window, cx);
-            })
-            .detach();
-            self.preview = Some(preview);
-            cx.notify();
+            self.open_preview(&editor, window, cx);
         }
+    }
+
+    /// Shows the preview of `editor` beside it.
+    fn open_preview(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preview = cx.new(|cx| MarkdownPreview::new(editor.clone(), window, cx));
+        cx.subscribe_in(&preview, window, |this, _, event, window, cx| {
+            let crate::markdown_preview::PreviewEvent::OpenFile(path) = event;
+            this.open_path(path.clone(), window, cx);
+        })
+        .detach();
+        self.preview = Some(preview);
+        self.remember_soon(cx);
+        cx.notify();
     }
 
     /// Follows the pointer while the edge of the preview is dragged.
@@ -649,7 +686,8 @@ impl Workspace {
             };
             let right = window.viewport_size().width;
             let area = (right - left).as_f32().max(1.0);
-            self.preview_share = ((right - event.position.x).as_f32() / area).clamp(0.2, 0.8);
+            self.preview_share = ((right - event.position.x).as_f32() / area)
+                .clamp(*PREVIEW_SHARE.start(), *PREVIEW_SHARE.end());
             if let Some(preview) = &self.preview {
                 preview.update(cx, MarkdownPreview::resync);
             }
@@ -959,6 +997,7 @@ impl Workspace {
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.flush_settings(cx);
+        self.remember_before_close(cx);
         if self.close_confirmed {
             return true;
         }
@@ -1292,6 +1331,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch_layout(cx);
         let title = self.render_title(cx);
         let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
 

@@ -18,10 +18,8 @@ use crate::keybindings::with_shortcut;
 use crate::scm_panel::ScmPanel;
 use crate::search_panel::SearchPanel;
 use crate::tab_bar;
+use crate::view_state::SIDEBAR_WIDTH;
 use vireo_ui::gpui::assets::IconName as Lucide;
-
-const MIN_WIDTH: f32 = 170.0;
-const MAX_WIDTH: f32 = 640.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SidebarView {
@@ -140,7 +138,10 @@ impl Workspace {
             return;
         }
         if event.dragging() {
-            self.sidebar.width = event.position.x.clamp(px(MIN_WIDTH), px(MAX_WIDTH));
+            self.sidebar.width = event
+                .position
+                .x
+                .clamp(px(*SIDEBAR_WIDTH.start()), px(*SIDEBAR_WIDTH.end()));
         } else {
             self.sidebar.resizing = false;
         }

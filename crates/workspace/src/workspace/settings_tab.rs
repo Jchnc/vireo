@@ -30,23 +30,9 @@ impl Workspace {
 
     /// Shows the settings tab, opening it first when it is not open.
     pub(crate) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_settings(window, cx);
         if let Some(tab) = &mut self.settings {
             tab.showing = true;
-        } else {
-            let view = cx.new(|cx| SettingsView::new(window, cx));
-            let events = cx.subscribe_in(
-                &view,
-                window,
-                |this, _, event: &SettingsEvent, window, cx| {
-                    let SettingsEvent::Written(text) = event;
-                    this.settings_written(text, window, cx);
-                },
-            );
-            self.settings = Some(SettingsTab {
-                view,
-                showing: true,
-                _events: events,
-            });
         }
         let Some(view) = self.settings.as_ref().map(|tab| tab.view.clone()) else {
             return;
@@ -60,6 +46,29 @@ impl Workspace {
             view.update(cx, |view, cx| view.focus_search(window, cx));
         });
         self.sync_window_title(window, cx);
+        cx.notify();
+    }
+
+    /// Opens the settings tab behind the others when it is not open yet.
+    pub(super) fn ensure_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
+        let view = cx.new(|cx| SettingsView::new(window, cx));
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &SettingsEvent, window, cx| {
+                let SettingsEvent::Written(text) = event;
+                this.settings_written(text, window, cx);
+            },
+        );
+        self.settings = Some(SettingsTab {
+            view,
+            showing: false,
+            _events: events,
+        });
+        self.sync_settings_guard(cx);
         cx.notify();
     }
 

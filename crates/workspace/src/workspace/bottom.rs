@@ -73,7 +73,7 @@ impl Workspace {
     }
 
     /// Creates the terminal panel with one shell; whether it was created.
-    fn ensure_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn ensure_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.terminal.is_some() {
             return false;
         }

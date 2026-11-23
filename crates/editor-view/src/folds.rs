@@ -103,9 +103,26 @@ impl Folds {
     }
 
     /// The folded stretches, sorted by start.
-    #[cfg(test)]
     pub(crate) fn folded(&self) -> &[Folded] {
         &self.folded
+    }
+
+    /// Folds the stretches `(first line, last line)` of `stretches` that lie
+    /// within the text, as saved from an earlier run. Returns whether any
+    /// folded.
+    pub(crate) fn restore(&mut self, buffer: &Buffer, stretches: &[(usize, usize)]) -> bool {
+        self.sync(buffer);
+        let last = buffer.line_count().saturating_sub(1);
+        let before = self.folded.len();
+        self.folded.extend(
+            stretches
+                .iter()
+                .filter(|(start, end)| start < end && *end <= last)
+                .map(|&(start, end)| Folded { start, end }),
+        );
+        self.folded.sort_by_key(|fold| fold.start);
+        self.refresh_hidden();
+        self.folded.len() != before
     }
 
     /// Whether the ranges come from a language server.
@@ -354,6 +371,20 @@ mod tests {
         assert!(folds.unfold_at(2));
         assert_eq!(hidden(&folds), [5, 6]);
         assert!(!folds.unfold_at(2));
+    }
+
+    #[test]
+    fn saved_folds_return_without_ranges_and_skip_what_no_longer_fits() {
+        let buffer = buffer(10);
+        let mut folds = Folds::default();
+        // The last line is 10, the empty one after the final line break.
+        let saved = [(2, 5), (8, 30), (4, 4), (7, 6), (9, 10)];
+        assert!(folds.restore(&buffer, &saved));
+        assert_eq!(hidden(&folds), [3, 4, 5, 10]);
+        assert!(!folds.restore(&buffer, &saved));
+        // Ranges that arrive later take over the stretches they start.
+        folds.install(vec![range(2, 6)], buffer.version(), &buffer, false);
+        assert_eq!(hidden(&folds), [3, 4, 5, 6, 10]);
     }
 
     #[test]

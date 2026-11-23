@@ -337,14 +337,19 @@ impl Workspace {
         .save();
     }
 
-    /// Reopens the last session's folder and files.
+    /// Reopens the last session's folder and files, and lays the window out
+    /// as it was.
     pub(super) fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !settings::settings(cx).window.restore_session {
             return;
         }
-        let Some(session) = Session::load() else {
-            return;
-        };
+        if let Some(session) = Session::load() {
+            self.reopen_session(session, window, cx);
+        }
+        self.restore_layout(window, cx);
+    }
+
+    fn reopen_session(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
         self.restoring = true;
         if let Some(folder) = session.folder {
             self.set_project(folder, window, cx);
@@ -355,6 +360,7 @@ impl Workspace {
         self.restoring = false;
         if !session.files.is_empty() {
             self.activate(session.active.min(session.files.len() - 1), window, cx);
+            self.reopen_preview(window, cx);
         }
     }
 }
