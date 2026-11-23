@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use vireo_editor_view::{Appearance, CursorShape, LineNumbers, Whitespace};
 use vireo_ui::gpui::{App, Global};
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -53,6 +54,61 @@ pub struct EditorSettings {
     /// `on` shows what language servers infer, such as types and parameter
     /// names, inside the code.
     pub inlay_hints: InlayHints,
+    /// `line`, `block` or `underline`.
+    pub cursor_style: CursorStyle,
+    /// Whether the cursor blinks; off keeps it visible.
+    pub cursor_blinking: bool,
+    /// `on`, `relative` (distances from the cursor's line) or `off`.
+    pub line_numbers: LineNumberStyle,
+    /// Which spaces and tabs are drawn as marks: `none`, `boundary`
+    /// (tabs, spaces at the ends of lines and runs of several), `selection`
+    /// or `all`.
+    pub render_whitespace: RenderWhitespace,
+    /// Give the line of the cursor a background of its own.
+    pub highlight_active_line: bool,
+    /// Draw vertical guides at the indentation levels.
+    pub indent_guides: bool,
+}
+
+/// How the cursor is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorStyle {
+    /// A thin bar before the character.
+    #[default]
+    Line,
+    /// A box over the character.
+    Block,
+    /// A bar under the character.
+    Underline,
+}
+
+/// Which line numbers the gutter shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineNumberStyle {
+    /// Each line's number.
+    #[default]
+    On,
+    /// The distance from the cursor's line, which shows its own number.
+    Relative,
+    /// No numbers; the gutter keeps the marks of changed lines.
+    Off,
+}
+
+/// Which spaces and tabs are drawn as marks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderWhitespace {
+    /// None.
+    #[default]
+    None,
+    /// Tabs, spaces at the ends of lines and runs of several.
+    Boundary,
+    /// Those inside the selection.
+    Selection,
+    /// All of them.
+    All,
 }
 
 /// Whether long lines wrap.
@@ -139,6 +195,39 @@ impl Default for EditorSettings {
             word_wrap: WordWrap::Off,
             breadcrumbs: true,
             inlay_hints: InlayHints::On,
+            cursor_style: CursorStyle::Line,
+            cursor_blinking: true,
+            line_numbers: LineNumberStyle::On,
+            render_whitespace: RenderWhitespace::None,
+            highlight_active_line: true,
+            indent_guides: true,
+        }
+    }
+}
+
+impl EditorSettings {
+    /// How editors look with these settings.
+    pub fn appearance(&self) -> Appearance {
+        Appearance {
+            cursor_shape: match self.cursor_style {
+                CursorStyle::Line => CursorShape::Line,
+                CursorStyle::Block => CursorShape::Block,
+                CursorStyle::Underline => CursorShape::Underline,
+            },
+            cursor_blinking: self.cursor_blinking,
+            line_numbers: match self.line_numbers {
+                LineNumberStyle::On => LineNumbers::On,
+                LineNumberStyle::Relative => LineNumbers::Relative,
+                LineNumberStyle::Off => LineNumbers::Off,
+            },
+            render_whitespace: match self.render_whitespace {
+                RenderWhitespace::None => Whitespace::Off,
+                RenderWhitespace::Boundary => Whitespace::Boundary,
+                RenderWhitespace::Selection => Whitespace::Selection,
+                RenderWhitespace::All => Whitespace::All,
+            },
+            highlight_active_line: self.highlight_active_line,
+            indent_guides: self.indent_guides,
         }
     }
 }
@@ -279,6 +368,43 @@ mod tests {
         let off = Settings::parse(r#"{ "editor": { "inlay_hints": "off" } }"#).expect("valid");
         assert!(!off.editor.inlay_hints.is_on());
         assert!(Settings::parse(r#"{ "editor": { "inlay_hints": "maybe" } }"#).is_err());
+    }
+
+    #[test]
+    fn appearance_keys_default_to_the_current_look() {
+        let defaults = Settings::default().editor;
+        assert_eq!(defaults.appearance(), Appearance::default());
+        let tuned = Settings::parse(
+            r#"{ "editor": {
+                "cursor_style": "block",
+                "cursor_blinking": false,
+                "line_numbers": "relative",
+                "render_whitespace": "boundary",
+                "highlight_active_line": false,
+                "indent_guides": false
+            } }"#,
+        )
+        .expect("valid")
+        .editor
+        .appearance();
+        assert_eq!(
+            tuned,
+            Appearance {
+                cursor_shape: CursorShape::Block,
+                cursor_blinking: false,
+                line_numbers: LineNumbers::Relative,
+                render_whitespace: Whitespace::Boundary,
+                highlight_active_line: false,
+                indent_guides: false,
+            }
+        );
+        for bad in [
+            r#"{ "editor": { "cursor_style": "beam" } }"#,
+            r#"{ "editor": { "line_numbers": "true" } }"#,
+            r#"{ "editor": { "render_whitespace": "some" } }"#,
+        ] {
+            assert!(Settings::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
