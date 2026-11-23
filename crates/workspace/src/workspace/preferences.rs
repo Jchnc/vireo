@@ -42,8 +42,12 @@ fn problems_notification(problems: &[String]) -> Notification {
 
 impl Workspace {
     /// Gives a newly opened editor the configured indentation, or the one
-    /// its text already uses.
-    pub(super) fn apply_editor_settings(editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+    /// its text already uses, and the configured look.
+    pub(super) fn apply_editor_settings(
+        editor: &Entity<EditorView>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let config = settings::settings(cx).editor;
         editor.update(cx, |view, cx| {
             let detected = config
@@ -62,13 +66,14 @@ impl Workspace {
             settings.tab_width = width.clamp(1, 16);
             settings.auto_close = config.auto_close_brackets;
             view.set_soft_wrap(config.word_wrap.is_on(), cx);
+            view.set_appearance(config.appearance(), window, cx);
         });
     }
 
     pub(super) fn toggle_word_wrap(
         &mut self,
         _: &ToggleWordWrap,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mut settings = settings::settings(cx);
@@ -78,7 +83,7 @@ impl Workspace {
             WordWrap::On
         };
         cx.set_global(settings);
-        self.apply_word_wrap(cx);
+        self.apply_view_settings(window, cx);
     }
 
     pub(super) fn toggle_breadcrumbs(
@@ -94,11 +99,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Wraps every open editor as the settings say.
-    pub(super) fn apply_word_wrap(&self, cx: &mut Context<Self>) {
-        let wrap = settings::settings(cx).editor.word_wrap.is_on();
+    /// Wraps every open editor and gives it the look the settings say.
+    pub(super) fn apply_view_settings(&self, window: &Window, cx: &mut Context<Self>) {
+        let config = settings::settings(cx).editor;
         for editor in self.tabs() {
-            editor.update(cx, |view, cx| view.set_soft_wrap(wrap, cx));
+            editor.update(cx, |view, cx| {
+                view.set_soft_wrap(config.word_wrap.is_on(), cx);
+                view.set_appearance(config.appearance(), window, cx);
+            });
         }
     }
 

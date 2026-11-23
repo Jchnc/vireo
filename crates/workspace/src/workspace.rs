@@ -247,7 +247,7 @@ impl Workspace {
                             this.sync_outlines(window, cx);
                         }
                         Self::keybindings_saved(&path, window, cx);
-                        this.apply_word_wrap(cx);
+                        this.apply_view_settings(window, cx);
                         this.apply_saved_inlay_setting(&path, window, cx);
                     }
                     Self::emit_extension_event(editor, true, cx);
@@ -285,7 +285,7 @@ impl Workspace {
         self.lsp_open(&view, window, cx);
         self.schedule_outline(&view, window, cx);
         self.load_git_base(&view, cx);
-        Self::apply_editor_settings(&view, cx);
+        Self::apply_editor_settings(&view, window, cx);
         Self::emit_extension_event(&view, false, cx);
         let item = Item {
             editor: view,
