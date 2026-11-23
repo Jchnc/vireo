@@ -2,7 +2,6 @@
 //! terminal.
 
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -86,7 +85,7 @@ pub(crate) fn header(
                 .text_color(theme.muted_foreground)
                 .hover(move |style| style.bg(hover))
                 .child(Icon::new(IconName::X).with_size(px(14.0)))
-                .tooltip(|window, cx| Tooltip::new("Close Panel").build(window, cx))
+                .tooltip(vireo_ui::tooltip("Close Panel"))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(CloseBottomPanel), cx)),
         )
 }

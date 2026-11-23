@@ -11,7 +11,6 @@ use vireo_terminal::{
     ViewportPoint,
 };
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -343,7 +342,7 @@ impl TerminalPanel {
                 .text_color(theme.muted_foreground)
                 .hover(move |style| style.bg(hover))
                 .child(Icon::new(icon).with_size(px(14.0)))
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .tooltip(vireo_ui::tooltip(tip))
         };
         let extra = h_flex()
             .gap_1()

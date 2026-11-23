@@ -392,7 +392,9 @@ impl QuickInput {
                                 .text_color(theme.muted_foreground)
                                 .child(detail),
                         )
-                        .when_some(keys, |el, keys| el.child(key_caps(&keys, cx)))
+                        .when_some(keys, |el, keys| {
+                            el.child(vireo_ui::Shortcut::new(&keys).small())
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.confirm_row(Some(index), cx);
                         })),
@@ -434,32 +436,6 @@ fn label_text(label: &SharedString, matched: &[Range<usize>], cx: &App) -> Style
         highlights.push((cursor..end, muted));
     }
     StyledText::new(label.clone()).with_highlights(highlights)
-}
-
-/// A shortcut such as `Ctrl+K Ctrl+O` as rows of small key caps.
-fn key_caps(keys: &str, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    h_flex()
-        .flex_none()
-        .gap_1p5()
-        .children(keys.split(' ').map(|stroke| {
-            h_flex().gap_0p5().children(stroke.split('+').map(|key| {
-                div()
-                    .h(px(18.0))
-                    .min_w(px(18.0))
-                    .px(px(5.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(3.0))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.secondary)
-                    .text_size(px(11.0))
-                    .text_color(theme.muted_foreground)
-                    .child(key.to_owned())
-            }))
-        }))
 }
 
 impl QuickInput {

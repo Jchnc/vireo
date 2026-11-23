@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -115,7 +114,7 @@ fn toolbar(
             };
             el.child(
                 tool_button("open-changes", Lucide::GitCompare, comparing, theme)
-                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    .tooltip(vireo_ui::tooltip(tip))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenChanges), cx)),
             )
         })
@@ -127,9 +126,10 @@ fn toolbar(
             };
             el.child(
                 tool_button("toggle-preview", Lucide::BookOpenText, showing, theme)
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(format!("{tip} ({})", shortcut_label("k v"))).build(window, cx)
-                    })
+                    .tooltip(vireo_ui::tooltip(format!(
+                        "{tip} ({})",
+                        shortcut_label("k v")
+                    )))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePreview), cx)),
             )
         })

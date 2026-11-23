@@ -15,7 +15,6 @@ use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
-use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, Theme, h_flex, v_flex,
 };
@@ -427,7 +426,7 @@ impl SearchPanel {
                     .hover(move |style| style.bg(hover).text_color(foreground))
             })
             .child(Icon::new(icon).with_size(px(15.0)))
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(vireo_ui::tooltip(tooltip))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle, cx)))
     }
 

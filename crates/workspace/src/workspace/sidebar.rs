@@ -1,6 +1,5 @@
 //! The left sidebar: the file tree and project search, one at a time.
 
-use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex,
 };
@@ -259,9 +258,10 @@ fn switcher(
         .when(active, |el| el.bg(theme.list_active))
         .when(!active, |el| el.hover(move |style| style.bg(hover)))
         .child(Icon::new(icon).with_size(px(15.0)))
-        .tooltip(move |window, cx| {
-            Tooltip::new(format!("{tip} ({})", shortcut_label(keys))).build(window, cx)
-        })
+        .tooltip(vireo_ui::tooltip(format!(
+            "{tip} ({})",
+            shortcut_label(keys)
+        )))
         .on_click(cx.listener(move |this, _, window, cx| this.show_view(target, window, cx)))
 }
 
