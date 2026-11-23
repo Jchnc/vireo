@@ -123,8 +123,10 @@ pub(crate) fn host_os() -> OperatingSystem {
     }
 }
 
-/// Reads the file. `is_command` says whether a name is a known action.
+/// Reads the file, ignoring a byte order mark. `is_command` says whether a
+/// name is a known action.
 pub(crate) fn parse(text: &str, is_command: impl Fn(&str) -> bool) -> Parsed {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let blanked = blank_comments(text);
     let clean = blank_trailing_commas(&blanked);
     let values = match serde_json::from_str::<Vec<serde_json::Value>>(&clean) {

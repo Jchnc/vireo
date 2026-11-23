@@ -260,7 +260,9 @@ pub fn settings_path() -> Option<PathBuf> {
 
 impl Settings {
     /// Parses settings; the error names the line.
+    /// A byte order mark, which some editors write, is ignored.
     pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         serde_json::from_str(text).map_err(|err| err.to_string())
     }
 
@@ -351,6 +353,13 @@ mod tests {
         assert!(settings.editor.breadcrumbs);
         let hidden = Settings::parse(r#"{ "editor": { "breadcrumbs": false } }"#).expect("valid");
         assert!(!hidden.editor.breadcrumbs);
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_ignored() {
+        let text = "\u{feff}{ \"editor\": { \"tab_size\": 2 } }";
+        let settings = Settings::parse(text).expect("valid");
+        assert_eq!(settings.editor.tab_size, 2);
     }
 
     #[test]
