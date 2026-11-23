@@ -16,10 +16,12 @@ use gpui_kit::{
 };
 
 use super::intent::{Area, Trail, Xy, heading_into};
-use super::item::{Entry, Menu, MenuItem, Swatch, has_icon_column, resolve_shortcut, step};
+use super::item::{
+    Entry, Menu, MenuItem, Stop, Swatch, has_icon_column, next_stop, resolve_shortcut, step, stops,
+};
 use super::{
-    CONTEXT, CloseSubmenu, Confirm, Dismiss, Lookup, OpenSubmenu, SelectFirst, SelectLast,
-    SelectNext, SelectPrevious, ShortcutLookup,
+    CONTEXT, CloseSubmenu, Confirm, Dismiss, Lookup, NextStop, OpenSubmenu, PreviousStop,
+    SelectFirst, SelectLast, SelectNext, SelectPrevious, ShortcutLookup,
 };
 use crate::Shortcut;
 use crate::tip;
@@ -58,6 +60,10 @@ pub(super) struct MenuView {
     /// The keys drawn for each entry, resolved when the menu opens.
     keys: Vec<Option<SharedString>>,
     icon_column: bool,
+    /// The width the menu was given, if it was.
+    width: Option<f32>,
+    /// Whether the menu has closed, which its sections hear of once.
+    closed: bool,
     selected: Option<usize>,
     /// The row the pointer is on.
     hovered: Option<usize>,
@@ -96,17 +102,22 @@ impl MenuView {
         parent: Option<WeakEntity<Self>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (width, closer) = (menu.width, menu.closer.clone());
         let entries = menu.into_entries();
         let lookup = cx.try_global::<ShortcutLookup>().map(|lookup| lookup.0);
         let keys = entries
             .iter()
             .map(|entry| match entry {
                 Entry::Item(item) => shortcut_of(item, lookup, cx),
-                Entry::Separator | Entry::Header(_) | Entry::Swatches(_) => None,
+                Entry::Separator | Entry::Header(_) | Entry::Swatches(_) | Entry::Section(_) => {
+                    None
+                }
             })
             .collect();
-        Self {
+        let view = Self {
             icon_column: has_icon_column(&entries),
+            width,
+            closed: false,
             rows: entries.iter().map(|_| Rc::default()).collect(),
             entries,
             keys,
@@ -119,7 +130,9 @@ impl MenuView {
             intent: Task::ready(()),
             focus: cx.focus_handle(),
             restore,
-        }
+        };
+        closer.bind(cx.weak_entity());
+        view
     }
 
     /// Closes the menu and the submenus around it, returning the focus to where it was.
@@ -128,11 +141,36 @@ impl MenuView {
             parent.update(cx, |parent, cx| parent.close(window, cx));
             return;
         }
+        if std::mem::replace(&mut self.closed, true) {
+            return;
+        }
         self.selected = None;
+        let hooks: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Section(section) => section.on_close.clone(),
+                _ => None,
+            })
+            .collect();
+        for hook in hooks {
+            hook(window, cx);
+        }
         if let Some(previous) = &self.restore {
             window.focus(previous, cx);
         }
         cx.emit(DismissEvent);
+    }
+
+    /// What takes the focus when the menu opens: the section that asks for it, or the menu.
+    pub(super) fn initial_focus(&self) -> FocusHandle {
+        self.entries
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::Section(section) if section.autofocus => Some(section.focus.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| self.focus.clone())
     }
 
     /// Closes this menu alone when it is a submenu; the first menu of a chain closes it all.
@@ -179,9 +217,60 @@ impl MenuView {
         }
     }
 
+    /// Moves the selection one row on. Past the last row, or from a section,
+    /// it goes to the next stop instead when the menu has several.
     fn select(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let several = self.stops().len() > 1;
+        if several && !self.focus.is_focused(window) {
+            self.step_stop(forward, window, cx);
+            return;
+        }
         let selected = step(&self.entries, self.selected, forward);
-        self.select_row(selected, window, cx);
+        let wrapped = selected.zip(self.selected).is_some_and(|(next, from)| {
+            if forward { next <= from } else { next >= from }
+        });
+        if several && wrapped {
+            self.step_stop(forward, window, cx);
+        } else {
+            self.select_row(selected, window, cx);
+        }
+    }
+
+    fn stops(&self) -> Vec<Stop> {
+        stops(self.entries.iter().map(Entry::part))
+    }
+
+    /// The stop the focus is in: a section holding it, or the rows.
+    fn current_stop(&self, stops: &[Stop], window: &Window, cx: &App) -> Option<Stop> {
+        stops.iter().copied().find(|stop| match stop {
+            Stop::Rows => self.focus.is_focused(window),
+            Stop::Section(ix) => matches!(
+                self.entries.get(*ix),
+                Some(Entry::Section(section)) if section.focus.contains_focused(window, cx)
+            ),
+        })
+    }
+
+    /// Moves the focus to the next or previous stop, wrapping around.
+    fn step_stop(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let stops = self.stops();
+        let current = self.current_stop(&stops, window, cx);
+        let Some(stop) = next_stop(&stops, current, forward) else {
+            return;
+        };
+        match stop {
+            Stop::Rows => {
+                window.focus(&self.focus, cx);
+                self.select_edge(forward, window, cx);
+            }
+            Stop::Section(ix) => {
+                if let Some(Entry::Section(section)) = self.entries.get(ix) {
+                    let focus = section.focus.clone();
+                    window.focus(&focus, cx);
+                }
+                self.select_row(None, window, cx);
+            }
+        }
     }
 
     fn select_edge(&mut self, first: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -542,6 +631,10 @@ impl Render for MenuView {
                     header(text, ix == 0, theme.muted_foreground).into_any_element()
                 }
                 Entry::Swatches(row) => swatch_row(ix, row, &theme, window, cx).into_any_element(),
+                Entry::Section(section) => div()
+                    .flex_none()
+                    .child(section.view.clone())
+                    .into_any_element(),
             })
             .collect();
         let open = self
@@ -562,6 +655,12 @@ impl Render for MenuView {
             .on_action(
                 cx.listener(|this, _: &SelectLast, window, cx| this.select_edge(false, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &NextStop, window, cx| {
+                this.step_stop(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousStop, window, cx| {
+                this.step_stop(false, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| {
                 if let Some(ix) = this.selected {
                     this.activate(ix, window, cx);
@@ -587,6 +686,9 @@ impl Render for MenuView {
             .gap(px(1.0))
             .min_w(px(MIN_WIDTH))
             .max_w(px(MAX_WIDTH))
+            .when_some(self.width, |menu, width| {
+                menu.w(px(width)).min_w(px(width)).max_w(px(width))
+            })
             .p(px(PADDING))
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
