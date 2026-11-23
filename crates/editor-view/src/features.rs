@@ -14,12 +14,12 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, Context, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Point, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Task, UniformListScrollHandle,
-    Window, anchored, deferred, div, font, point, px, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, StyledText, UniformListScrollHandle, Window,
+    anchored, deferred, div, font, point, px, uniform_list,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
-use crate::hover::Hover;
+use crate::hover::{Hover, HoverState};
 use crate::syntax::{Languages, map_forward};
 use crate::view::{EditorEvent, EditorView};
 
@@ -147,12 +147,7 @@ pub(crate) struct Features {
     /// Changed rows against version control, drawn in the gutter.
     pub(crate) line_changes: Vec<(Range<u32>, LineChangeKind)>,
     menu: Option<CompletionMenu>,
-    pub(crate) hover: Option<Hover>,
-    /// Offset the pending hover request was made for.
-    pub(crate) hover_pending: Option<usize>,
-    pub(crate) hover_over_popup: bool,
-    pub(crate) hover_serial: u64,
-    pub(crate) hover_timer: Option<Task<()>>,
+    pub(crate) hover: HoverState,
     snippet: Option<Snippet>,
 }
 
@@ -413,10 +408,8 @@ impl EditorView {
     /// Closes the completion menu and the hover popup.
     pub fn dismiss_popups(&mut self, cx: &mut Context<Self>) {
         let had = self.features.menu.take().is_some()
-            | self.features.hover.take().is_some()
+            | self.features.hover.dismiss()
             | self.features.signature.take().is_some();
-        self.features.hover_pending = None;
-        self.features.hover_timer = None;
         if had {
             cx.notify();
         }
@@ -467,16 +460,10 @@ impl EditorView {
         }
     }
 
-    pub(crate) fn clear_hover(&mut self) {
-        self.features.hover = None;
-        self.features.hover_pending = None;
-        self.features.hover_timer = None;
-    }
-
     /// Reacts to text typed at a single cursor: narrows an open menu or
     /// asks for completions at the start of a word or after punctuation.
     pub(crate) fn typed(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.features.hover = None;
+        self.clear_hover();
         let mut chars = text.chars();
         let (Some(c), None) = (chars.next(), chars.next()) else {
             self.features.menu = None;
@@ -710,16 +697,12 @@ impl EditorView {
         {
             popups.push(self.render_signature(origin, cx));
         }
-        if let Some(start) = self
-            .features
-            .hover
-            .as_ref()
-            .filter(|hover| hover.has_content())
-            .map(Hover::range_start)
+        if let Some(start) = self.features.hover.shown().map(Hover::range_start)
             && let Some(origin) = self.position_of(start, window)
         {
             popups.push(self.render_hover(origin, cx));
         }
+        self.sync_hover_focus(window, cx);
         popups
     }
 

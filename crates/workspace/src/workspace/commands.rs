@@ -99,6 +99,7 @@ fn commands() -> Vec<Command> {
         command!("Editor: Change Line Endings…", SelectLineEnding),
         command!("Editor: Toggle Line Comment", editor::ToggleComment),
         command!("Editor: Trigger Suggestions", editor::ShowCompletions),
+        command!("Editor: Show Hover", editor::ShowHover),
         command!("Editor: Select All", editor::SelectAll),
         command!(
             "Editor: Select Next Occurrence",

@@ -67,6 +67,7 @@ vireo_ui::gpui::actions!(
         ToggleComment,
         CollapseSelections,
         ShowCompletions,
+        ShowHover,
         GoToDefinition,
         Find,
         FindReplace,
@@ -150,6 +151,15 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary!("/"), ToggleComment, context),
         KeyBinding::new("ctrl-space", ShowCompletions, context),
         KeyBinding::new("f12", GoToDefinition, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-i"
+            } else {
+                "ctrl-k ctrl-i"
+            },
+            ShowHover,
+            context,
+        ),
         KeyBinding::new("f2", RenameSymbol, context),
         KeyBinding::new("shift-f12", FindReferences, context),
         KeyBinding::new("shift-alt-f", FormatDocument, context),

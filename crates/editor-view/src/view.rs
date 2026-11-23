@@ -33,6 +33,7 @@ use crate::geometry::{
     Granularity, clamp_scroll, count_f32, drag_scroll_speed, floor_index, max_scroll_left,
     max_scroll_top, scroll_for_thumb, thumb,
 };
+use crate::hover::hover_keys;
 use crate::inlays::{InlayHint, Inlays};
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
 use crate::syntax::SyntaxState;
@@ -578,6 +579,9 @@ impl EditorView {
         let moved = (top - self.scroll_top).abs() > 0.01 || (left - self.scroll_left).abs() > 0.01;
         self.scroll_top = top;
         self.scroll_left = left;
+        if moved {
+            self.clear_hover();
+        }
         moved
     }
 
@@ -1089,13 +1093,13 @@ impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popups = self.render_popups(window, cx);
         let find_bar = self.render_find(cx);
-        let root = find_keys(completion_keys(div().id("editor"), cx), cx)
+        let root = find_keys(hover_keys(completion_keys(div().id("editor"), cx), cx), cx)
             .size_full()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 if !*hovered {
-                    this.hover_left(cx);
+                    this.hover_left(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
