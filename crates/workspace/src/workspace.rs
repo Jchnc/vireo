@@ -25,6 +25,8 @@ mod sidebar;
 mod state;
 mod symbols;
 mod sync;
+mod tab_drag;
+mod tab_groups;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -58,6 +60,7 @@ use self::project::{Project, ProjectSource};
 use self::settings_tab::SettingsTab;
 use self::sidebar::Sidebar;
 use self::state::Remembered;
+pub(crate) use self::tab_groups::RENAME_CONTEXT;
 use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
     OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview,
@@ -840,11 +843,18 @@ impl Workspace {
         if len == 0 {
             return;
         }
-        let next = if forward {
-            (group.active + 1) % len
-        } else {
-            (group.active + len - 1) % len
+        // Tabs of a collapsed group are passed over.
+        let step = |from: usize| {
+            if forward {
+                (from + 1) % len
+            } else {
+                (from + len - 1) % len
+            }
         };
+        let mut next = step(group.active);
+        while group.tab_groups.hidden(next) && next != group.active {
+            next = step(next);
+        }
         self.activate_tab(group.id, next, window, cx);
     }
 
@@ -1324,6 +1334,7 @@ impl Render for Workspace {
             .track_focus(&self.focus_handle)
             .on_mouse_move(cx.listener(Self::resize_preview))
             .on_mouse_move(cx.listener(Self::resize_groups))
+            .capture_key_down(cx.listener(Self::cancel_drag_on_escape))
             .relative()
             .size_full()
             .bg(theme.background)

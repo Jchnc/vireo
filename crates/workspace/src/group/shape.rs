@@ -4,7 +4,8 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Axis, Child, Group, GroupId, Groups, Node, Split};
+use super::tab_group::retain_shapes;
+use super::{Axis, Child, Group, GroupId, Groups, Node, Split, TabGroupShape, TabGroups};
 
 /// The weights a branch can be written with; others are taken as one.
 const WEIGHTS: RangeInclusive<f32> = 0.01..=1000.0;
@@ -21,6 +22,9 @@ pub(crate) enum Shape<T> {
         /// Whether the group has the focus.
         #[serde(default)]
         focused: bool,
+        /// The named runs of neighboring tabs.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tab_groups: Vec<TabGroupShape>,
     },
     Split {
         axis: Axis,
@@ -42,6 +46,7 @@ impl<T> Shape<T> {
             tabs,
             active,
             focused: true,
+            tab_groups: Vec::new(),
         }
     }
 
@@ -54,12 +59,16 @@ impl<T> Shape<T> {
                 tabs,
                 active,
                 focused,
+                tab_groups,
             } => {
                 let mut kept = Vec::new();
+                let mut flags = Vec::with_capacity(tabs.len());
                 let mut before = 0;
                 let mut showing = None;
                 for (at, tab) in tabs.into_iter().enumerate() {
-                    if let Some(tab) = keep(tab) {
+                    let tab = keep(tab);
+                    flags.push(tab.is_some());
+                    if let Some(tab) = tab {
                         if at == active {
                             showing = Some(kept.len());
                         }
@@ -73,6 +82,7 @@ impl<T> Shape<T> {
                     active: showing.unwrap_or_else(|| before.min(kept.len() - 1)),
                     tabs: kept,
                     focused,
+                    tab_groups: retain_shapes(tab_groups, &flags),
                 })
             }
             Self::Split { axis, children } => {
@@ -104,6 +114,7 @@ impl<T> Shape<T> {
                 tabs,
                 active,
                 focused,
+                ..
             } => vec![(tabs, *active, *focused)],
             Self::Split { children, .. } => children
                 .iter()
@@ -119,6 +130,17 @@ impl<T> Shape<T> {
             .into_iter()
             .map(|(tabs, active, _)| (tabs, active))
             .collect()
+    }
+
+    /// The tab groups of each group in reading order.
+    pub(crate) fn tab_groups(&self) -> Vec<&[TabGroupShape]> {
+        match self {
+            Self::Group { tab_groups, .. } => vec![tab_groups],
+            Self::Split { children, .. } => children
+                .iter()
+                .flat_map(|child| child.shape.tab_groups())
+                .collect(),
+        }
     }
 
     /// The tab showing in the focused group, or in the first when none is
@@ -139,6 +161,7 @@ impl<T> Shape<T> {
                 tabs: Vec::new(),
                 active: 0,
                 focused: *focused,
+                tab_groups: Vec::new(),
             },
             Self::Split { axis, children } => Shape::Split {
                 axis: *axis,
@@ -161,6 +184,7 @@ impl<T: Clone> Node<T> {
                 tabs: group.tabs.clone(),
                 active: group.active,
                 focused: group.id == focused,
+                tab_groups: group.tab_groups.shapes(),
             },
             Self::Split(split) => Shape::Split {
                 axis: split.axis,
@@ -186,6 +210,7 @@ impl<T> Node<T> {
                 tabs,
                 active,
                 focused,
+                tab_groups,
             } => {
                 let id = GroupId(*next);
                 *next += 1;
@@ -195,6 +220,7 @@ impl<T> Node<T> {
                 Some(Self::Group(Group {
                     id,
                     active: active.min(tabs.len().saturating_sub(1)),
+                    tab_groups: TabGroups::from_shapes(tabs.len(), &tab_groups),
                     tabs,
                 }))
             }
@@ -249,13 +275,41 @@ impl<T> Groups<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::group::Side;
+    use crate::group::{Side, TabGroupColor};
 
     fn group(tabs: &[u32], active: usize, focused: bool) -> Shape<u32> {
         Shape::Group {
             tabs: tabs.to_vec(),
             active,
             focused,
+            tab_groups: Vec::new(),
+        }
+    }
+
+    fn tab_group(name: &str, start: usize, len: usize) -> TabGroupShape {
+        TabGroupShape {
+            name: name.to_owned(),
+            color: TabGroupColor::Pink,
+            collapsed: false,
+            start,
+            len,
+        }
+    }
+
+    fn with_tab_groups(shape: Shape<u32>, groups: Vec<TabGroupShape>) -> Shape<u32> {
+        match shape {
+            Shape::Group {
+                tabs,
+                active,
+                focused,
+                ..
+            } => Shape::Group {
+                tabs,
+                active,
+                focused,
+                tab_groups: groups,
+            },
+            split @ Shape::Split { .. } => split,
         }
     }
 
@@ -325,6 +379,43 @@ mod tests {
         };
         assert_eq!(root.fractions(), [0.5, 0.5]);
         assert_eq!(groups.focused_group().active, 0);
+    }
+
+    #[test]
+    fn tab_groups_survive_a_round_trip_and_json() {
+        let shape = with_tab_groups(
+            group(&[1, 2, 3, 4], 0, true),
+            vec![tab_group("api", 1, 2), tab_group("", 3, 1)],
+        );
+        let groups = Groups::from_shape(shape.clone());
+        assert_eq!(groups.shape(), shape);
+        let text = serde_json::to_string(&shape).expect("serializes");
+        let back: Shape<u32> = serde_json::from_str(&text).expect("parses");
+        assert_eq!(back, shape);
+        assert_eq!(back.tab_groups()[0].len(), 2);
+    }
+
+    #[test]
+    fn a_shape_without_tab_groups_writes_none() {
+        let text = serde_json::to_string(&group(&[1], 0, true)).expect("serializes");
+        assert!(!text.contains("tab_groups"), "{text}");
+    }
+
+    #[test]
+    fn filtering_keeps_tab_groups_on_the_tabs_that_remain() {
+        let shape = with_tab_groups(
+            group(&[1, 2, 3, 4, 5], 0, true),
+            vec![tab_group("a", 0, 2), tab_group("b", 2, 2)],
+        );
+        let kept = shape
+            .filter_map(&mut |tab| (tab != 1 && tab != 3 && tab != 4).then_some(tab))
+            .expect("tabs are left");
+        let names: Vec<_> = kept.tab_groups()[0]
+            .iter()
+            .map(|shape| (shape.name.as_str(), shape.start, shape.len))
+            .collect();
+        // Tab 2 is all that is left of the first, and the second is gone.
+        assert_eq!(names, [("a", 0, 1)]);
     }
 
     #[test]

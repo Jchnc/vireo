@@ -6,7 +6,9 @@
 //! children, side by side or stacked. Exactly one group has the focus.
 //! Sizes are weights: a child takes its weight's share of its branch.
 
+mod arrange;
 mod shape;
+mod tab_group;
 mod zone;
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +16,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 pub(crate) use self::shape::Branch;
 pub(crate) use self::shape::Shape;
+pub(crate) use self::tab_group::{
+    Entry, TabGroup, TabGroupColor, TabGroupId, TabGroupShape, TabGroups, landing,
+};
 pub(crate) use self::zone::Zone;
 
 /// The least a group keeps along its branch, in pixels, when its edge is
@@ -65,12 +70,17 @@ impl Side {
 }
 
 /// The tabs of one group and the one showing.
+///
+/// Tabs are added and taken out through the group's own methods, which keep
+/// its tab groups in step with them.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Group<T> {
     pub id: GroupId,
     pub tabs: Vec<T>,
     /// Index in `tabs` of the active tab; meaningless while there are none.
     pub active: usize,
+    /// The named runs of neighboring tabs.
+    pub tab_groups: TabGroups,
 }
 
 impl<T> Group<T> {
@@ -79,6 +89,7 @@ impl<T> Group<T> {
             id,
             tabs: Vec::new(),
             active: 0,
+            tab_groups: TabGroups::default(),
         }
     }
 
@@ -431,10 +442,20 @@ impl<T> Groups<T> {
     /// Adds `tab` to the group at `index` (the end when past it) and makes
     /// it the active one.
     pub(crate) fn insert(&mut self, id: GroupId, index: usize, tab: T) {
+        self.insert_joining(id, index, tab, None);
+    }
+
+    /// As [`Self::insert`], joining the tab group `join` when it is next to
+    /// the place.
+    pub(crate) fn insert_joining(
+        &mut self,
+        id: GroupId,
+        index: usize,
+        tab: T,
+        join: Option<TabGroupId>,
+    ) {
         if let Some(group) = self.get_mut(id) {
-            let index = index.min(group.tabs.len());
-            group.tabs.insert(index, tab);
-            group.active = index;
+            group.insert_tab(index, tab, join);
         }
     }
 
@@ -442,9 +463,7 @@ impl<T> Groups<T> {
     /// stays, unless there was none.
     pub(crate) fn append(&mut self, id: GroupId, tab: T) {
         if let Some(group) = self.get_mut(id) {
-            let showing = group.active;
-            group.tabs.push(tab);
-            group.active = if group.tabs.len() == 1 { 0 } else { showing };
+            group.push_tab(tab);
         }
     }
 
@@ -469,9 +488,7 @@ impl<T> Groups<T> {
         T: PartialEq,
     {
         let (id, index) = self.locate(tab)?;
-        let group = self.get_mut(id)?;
-        group.tabs.remove(index);
-        group.closed(index);
+        self.get_mut(id)?.remove_tab(index);
         Some((id, index))
     }
 
@@ -484,16 +501,19 @@ impl<T> Groups<T> {
         self.root.leaves_mut(&mut leaves);
         let first = leaves[0].id;
         let mut tabs = Vec::new();
+        let mut tab_groups = TabGroups::default();
         let mut active = 0;
         for group in leaves {
             if group.id == focused {
                 active = tabs.len() + showing;
             }
             tabs.append(&mut group.tabs);
+            tab_groups.append(std::mem::take(&mut group.tab_groups));
         }
         let mut joined = Group::new(first);
         joined.active = active.min(tabs.len().saturating_sub(1));
         joined.tabs = tabs;
+        joined.tab_groups = tab_groups;
         self.root = Node::Group(joined);
         self.focused = first;
     }

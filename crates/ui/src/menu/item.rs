@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::{Action, App, Context, SharedString, WeakEntity, Window};
+use gpui_kit::{Action, App, Context, Hsla, SharedString, WeakEntity, Window};
 
 /// What an item does when it is chosen.
 pub(super) type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -22,6 +22,7 @@ pub struct MenuItem {
     pub(super) disabled: bool,
     pub(super) danger: bool,
     pub(super) checked: bool,
+    pub(super) swatch: Option<Hsla>,
 }
 
 impl MenuItem {
@@ -37,6 +38,7 @@ impl MenuItem {
             disabled: false,
             danger: false,
             checked: false,
+            swatch: None,
         }
     }
 
@@ -52,6 +54,13 @@ impl MenuItem {
     #[must_use]
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Draws a dot of `color` before the label, where an icon would go.
+    #[must_use]
+    pub fn swatch(mut self, color: Hsla) -> Self {
+        self.swatch = Some(color);
         self
     }
 
@@ -113,11 +122,81 @@ impl MenuItem {
     }
 }
 
+/// A color to choose among a row of them, drawn as a round swatch.
+///
+/// ```ignore
+/// Menu::new().swatches(colors.map(|color| Swatch::new(color).checked(current == color)
+///     .tooltip("Blue").on_click(pick)))
+/// ```
+pub struct Swatch {
+    pub(super) color: Hsla,
+    pub(super) mark: Hsla,
+    pub(super) name: Option<SharedString>,
+    pub(super) checked: bool,
+    pub(super) handler: Option<Handler>,
+}
+
+impl Swatch {
+    /// A swatch of `color`, with a white tick when it is the current one.
+    pub fn new(color: Hsla) -> Self {
+        Self {
+            color,
+            mark: Hsla::white(),
+            name: None,
+            checked: false,
+            handler: None,
+        }
+    }
+
+    /// The color of the tick, for a swatch that white would not show on.
+    #[must_use]
+    pub fn mark(mut self, mark: Hsla) -> Self {
+        self.mark = mark;
+        self
+    }
+
+    /// The name shown when the pointer rests on the swatch.
+    #[must_use]
+    pub fn tooltip(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Marks the swatch as the current choice.
+    #[must_use]
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    /// Runs `run` when the swatch is chosen, after the menu has closed.
+    #[must_use]
+    pub fn on_click(mut self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.handler = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs `run` on `view` when the swatch is chosen, if it still exists.
+    #[must_use]
+    pub fn on_view<T: 'static>(
+        self,
+        view: &WeakEntity<T>,
+        run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    ) -> Self {
+        let view = view.clone();
+        self.on_click(move |window, cx| {
+            let _ = view.update(cx, |this, cx| run(this, window, cx));
+        })
+    }
+}
+
 /// One line of a menu.
 pub(super) enum Entry {
     Item(MenuItem),
     Separator,
     Header(SharedString),
+    /// A row of colors, which the pointer chooses from.
+    Swatches(Vec<Swatch>),
 }
 
 impl Entry {
@@ -170,6 +249,14 @@ impl Menu {
         self
     }
 
+    /// Adds a row of color swatches to choose from with the pointer.
+    #[must_use]
+    pub fn swatches(mut self, swatches: impl IntoIterator<Item = Swatch>) -> Self {
+        self.entries
+            .push(Entry::Swatches(swatches.into_iter().collect()));
+        self
+    }
+
     /// Applies `build` when `condition` holds.
     #[must_use]
     pub fn when(self, condition: bool, build: impl FnOnce(Self) -> Self) -> Self {
@@ -205,9 +292,10 @@ impl Menu {
 /// Whether rows reserve room for an icon: when any of them has one, so
 /// that labels line up whether or not their own row has an icon.
 pub(super) fn has_icon_column(entries: &[Entry]) -> bool {
-    entries
-        .iter()
-        .any(|entry| matches!(entry, Entry::Item(item) if item.icon.is_some() || item.checked))
+    entries.iter().any(|entry| {
+        matches!(entry, Entry::Item(item)
+            if item.icon.is_some() || item.checked || item.swatch.is_some())
+    })
 }
 
 /// The keys to show: the live ones when the keymap has some, else the
@@ -286,6 +374,21 @@ mod tests {
             .item(MenuItem::new("a").checked(true))
             .into_entries();
         assert!(has_icon_column(&checked));
+    }
+
+    #[test]
+    fn a_swatch_dot_takes_the_icon_column_and_a_swatch_row_is_not_selectable() {
+        let dotted = Menu::new()
+            .item(MenuItem::new("a").swatch(Hsla::white()))
+            .into_entries();
+        assert!(has_icon_column(&dotted));
+        let row = Menu::new()
+            .item(MenuItem::new("a"))
+            .swatches([Swatch::new(Hsla::black()).checked(true)])
+            .into_entries();
+        assert!(!row[1].selectable());
+        assert_eq!(step(&row, None, true), Some(0));
+        assert_eq!(step(&row, Some(0), true), Some(0));
     }
 
     #[test]

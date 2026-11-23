@@ -22,7 +22,7 @@ mod trigger;
 mod view;
 
 pub use dropdown::{DropdownMenu, DropdownMenuExt};
-pub use item::{Menu, MenuItem};
+pub use item::{Menu, MenuItem, Swatch};
 pub use trigger::{ContextMenu, ContextMenuExt};
 
 const CONTEXT: &str = "VireoMenu";

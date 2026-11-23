@@ -109,7 +109,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::group::{Axis, Branch};
+    use crate::group::{Axis, Branch, TabGroupColor, TabGroupShape};
 
     fn files(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
@@ -120,6 +120,7 @@ mod tests {
             tabs: files(names),
             active,
             focused,
+            tab_groups: Vec::new(),
         }
     }
 
@@ -161,6 +162,49 @@ mod tests {
         let back = Session::parse(&text).expect("parses");
         assert_eq!(back, session);
         assert_eq!(back.shape(), two_groups());
+    }
+
+    fn grouped() -> Shape<PathBuf> {
+        Shape::Group {
+            tabs: files(&["a.rs", "b.rs", "c.rs"]),
+            active: 0,
+            focused: true,
+            tab_groups: vec![TabGroupShape {
+                name: "core".to_owned(),
+                color: TabGroupColor::Orange,
+                collapsed: true,
+                start: 1,
+                len: 2,
+            }],
+        }
+    }
+
+    #[test]
+    fn tab_groups_are_written_with_the_session() {
+        let session = Session::new(None, Some(grouped()));
+        let text = serde_json::to_string(&session).expect("serializes");
+        let back = Session::parse(&text).expect("parses");
+        assert_eq!(back.shape(), grouped());
+    }
+
+    #[test]
+    fn a_session_written_before_tab_groups_has_none() {
+        let session = Session::parse(
+            r#"{ "groups": { "kind": "group", "tabs": ["a.rs", "b.rs"], "active": 1, "focused": true } }"#,
+        )
+        .expect("an older session");
+        assert_eq!(session.shape().tab_groups(), [&[][..]]);
+    }
+
+    #[test]
+    fn a_tab_group_loses_the_files_that_are_gone() {
+        let kept = Session::new(None, Some(grouped()))
+            .existing(|_| true, |file| file != Path::new("b.rs"))
+            .expect("files remain");
+        let shape = kept.shape();
+        let groups = shape.tab_groups();
+        assert_eq!(groups[0].len(), 1);
+        assert_eq!((groups[0][0].start, groups[0][0].len), (1, 1));
     }
 
     #[test]

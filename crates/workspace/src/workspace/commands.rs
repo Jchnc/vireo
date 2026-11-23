@@ -25,8 +25,9 @@ use crate::actions::{
     ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
 use crate::group_actions::{
-    CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup, FocusPreviousGroup,
-    JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup, SplitDown, SplitRight,
+    AddTabToNewGroup, CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup,
+    FocusPreviousGroup, JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup,
+    RemoveTabFromGroup, SplitDown, SplitRight, ToggleTabGroup,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -135,6 +136,9 @@ fn workbench_commands() -> Vec<Command> {
         command!("Tabs: Close All Tabs", CloseAllTabs),
         command!("Tabs: Next Tab", NextTab),
         command!("Tabs: Previous Tab", PreviousTab),
+        command!("Tabs: Add to New Group", AddTabToNewGroup),
+        command!("Tabs: Remove from Group", RemoveTabFromGroup),
+        command!("Tabs: Collapse/Expand Group", ToggleTabGroup),
     ]
 }
 

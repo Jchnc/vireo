@@ -1,0 +1,157 @@
+//! Dragging tabs and tab groups over a tab strip: aiming at the gap they
+//! would land in, dropping them there, and calling the drag off.
+
+use vireo_ui::gpui::{Bounds, Context, KeyDownEvent, Pixels, Point, Window};
+
+use super::Workspace;
+use super::groups::TabKey;
+use crate::drag::{DraggedTab, DraggedTabGroup};
+use crate::group::GroupId;
+use crate::tab_bar::Dragged;
+
+impl Workspace {
+    /// The tab being dragged, if one is.
+    pub(crate) fn dragged_tab_key(&self) -> Option<TabKey> {
+        self.area.dragging
+    }
+
+    /// Notes that the tab `key` was picked up, so its strip shows it dimmed
+    /// where it came from.
+    pub(crate) fn pick_up_tab(&mut self, key: TabKey, cx: &mut Context<Self>) {
+        self.area.dragging = Some(key);
+        cx.notify();
+    }
+
+    /// What the tab `tab` is, as far as strip `group` is concerned: the
+    /// place it has there if it comes from it.
+    fn dragged_tab(&self, tab: &DraggedTab, group: GroupId) -> Dragged {
+        let from = self
+            .area
+            .groups
+            .locate(&tab.key)
+            .filter(|(owner, _)| *owner == group)
+            .map(|(_, at)| (at, self.group(group).and_then(|g| g.tab_groups.of(at))));
+        Dragged::Tab { from }
+    }
+
+    /// The tab group as strip `group` sees it; none for a strip it does not
+    /// come from, which a tab group cannot be dropped on.
+    fn dragged_tab_group(&self, dragged: &DraggedTabGroup, group: GroupId) -> Option<Dragged> {
+        if dragged.group != group {
+            return None;
+        }
+        let span = self.group(group)?.tab_groups.span(dragged.id)?;
+        Some(Dragged::Group {
+            first: span.start,
+            end: span.end,
+        })
+    }
+
+    /// Aims `dragged` over the strip of `group` at the pointer, if it is
+    /// over the strip, and draws the gap it would land in.
+    fn drag_over_strip(
+        &mut self,
+        group: GroupId,
+        dragged: Option<Dragged>,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(strip) = self.area.strips.get(&group) else {
+            return;
+        };
+        let probe = dragged
+            .filter(|_| bounds.contains(&position))
+            .map(|dragged| (position.x.as_f32(), dragged));
+        if strip.point(probe) {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn drag_tab_over_strip(
+        &mut self,
+        tab: &DraggedTab,
+        group: GroupId,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let dragged = self.dragged_tab(tab, group);
+        self.drag_over_strip(group, Some(dragged), bounds, position, cx);
+    }
+
+    pub(crate) fn drag_tab_group_over_strip(
+        &mut self,
+        dragged: &DraggedTabGroup,
+        group: GroupId,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let dragged = self.dragged_tab_group(dragged, group);
+        self.drag_over_strip(group, dragged, bounds, position, cx);
+    }
+
+    /// A tab dropped on the strip of `group`, in the gap the pointer is at.
+    /// Dropped where it already is, it stays and nothing changes.
+    pub(crate) fn drop_tab_on_strip(
+        &mut self,
+        tab: &DraggedTab,
+        group: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.area.end_drag();
+        let dragged = self.dragged_tab(tab, group);
+        let Some(strip) = self.area.strips.get(&group) else {
+            return;
+        };
+        let aim = strip.aim_at(window.mouse_position().x.as_f32(), dragged);
+        if aim.noop {
+            cx.notify();
+            return;
+        }
+        let (index, join) = (aim.insertion.index, aim.insertion.join);
+        self.place_tab(tab.key, group, index, join, window, cx);
+    }
+
+    /// A tab group dropped on the strip it comes from, which moves it, with
+    /// all its tabs, to the gap the pointer is at.
+    pub(crate) fn drop_tab_group_on_strip(
+        &mut self,
+        dragged: &DraggedTabGroup,
+        group: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.area.end_drag();
+        let Some(kind) = self.dragged_tab_group(dragged, group) else {
+            return;
+        };
+        let Some(strip) = self.area.strips.get(&group) else {
+            return;
+        };
+        let aim = strip.aim_at(window.mouse_position().x.as_f32(), kind);
+        if !aim.noop
+            && let Some(group) = self.area.groups.get_mut(group)
+        {
+            group.move_tab_group(dragged.id, aim.insertion.index);
+            self.save_session(cx);
+        }
+        cx.notify();
+    }
+
+    /// Calls off a drag when Escape is pressed.
+    pub(super) fn cancel_drag_on_escape(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "escape" && cx.has_active_drag() && cx.stop_active_drag(window) {
+            self.area.end_drag();
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+}

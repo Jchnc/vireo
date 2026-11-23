@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
@@ -21,6 +21,9 @@ const SLOT: f32 = 20.0;
 
 /// Size of the dirty dot.
 const DOT: f32 = 8.0;
+
+/// Thickness of the line that marks a tab as part of a group.
+const UNDERLINE: f32 = 2.0;
 
 /// Maximum width of a chip, past which its label is cut off.
 const CHIP_MAX_WIDTH: f32 = 180.0;
@@ -151,7 +154,9 @@ pub struct TabItem {
     base: Stateful<Div>,
     shape: TabShape,
     selected: bool,
+    marked: bool,
     dirty: bool,
+    underline: Option<Hsla>,
     label: SharedString,
     hint: Option<SharedString>,
     icon: Option<Icon>,
@@ -170,7 +175,9 @@ impl TabItem {
             id,
             shape: TabShape::Bar,
             selected: false,
+            marked: false,
             dirty: false,
+            underline: None,
             label: SharedString::default(),
             hint: None,
             icon: None,
@@ -214,6 +221,21 @@ impl TabItem {
         self
     }
 
+    /// Tints the tab as one of several picked together.
+    #[must_use]
+    pub fn marked(mut self, marked: bool) -> Self {
+        self.marked = marked;
+        self
+    }
+
+    /// Draws a thin line of `color` along the foot of the tab, as the mark
+    /// of the group of tabs it belongs to.
+    #[must_use]
+    pub fn underline(mut self, color: Option<Hsla>) -> Self {
+        self.underline = color;
+        self
+    }
+
     /// Shows a dot in place of the close button until the pointer is on the
     /// tab.
     #[must_use]
@@ -250,9 +272,18 @@ impl RenderOnce for TabItem {
         );
         let (shape, selected) = (self.shape, self.selected);
         let (hover, hover_text) = (look.hover_background, look.hover_text);
+        let marked = self.marked && !selected;
+        let marked_background = theme.list_active;
+        let underline = self.underline.map(|color| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(UNDERLINE))
+                .bg(color)
+        });
         let muted = theme.muted_foreground;
-        let radius = theme.radius;
-        let border = theme.border;
         let closable = self.on_close.filter(|_| shape != TabShape::Underline);
         let close = closable.clone().map(|handler| {
             close_slot(
@@ -279,37 +310,12 @@ impl RenderOnce for TabItem {
             .flex_none()
             .items_center()
             .cursor_pointer()
+            .relative()
             .text_color(look.text)
             .bg(look.background)
+            .when(marked, |el| el.bg(marked_background))
             .hover(move |style| style.bg(hover).text_color(hover_text));
-        let base = match shape {
-            TabShape::Bar => base
-                .h_full()
-                .pl_3()
-                .pr_1p5()
-                .gap_1p5()
-                .border_r_1()
-                .border_color(border)
-                // The selected tab has no bottom border so it opens onto the
-                // content; the padding stands in for it to keep labels level.
-                .when(selected, |el| el.pb(px(1.0)))
-                .when(!selected, Styled::border_b_1),
-            TabShape::Chip => base
-                .h(px(FieldSize::Small.height()))
-                .max_w(px(CHIP_MAX_WIDTH))
-                .pl_2()
-                .pr_0p5()
-                .gap_1()
-                .rounded(radius)
-                .text_size(px(12.0)),
-            TabShape::Underline => base
-                .h_full()
-                .px_1()
-                .border_b_1()
-                .border_color(look.underline)
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD),
-        };
+        let base = shaped(base, shape, selected, look.underline, theme);
         base.when_some(self.icon, |el, icon| {
             el.child(icon.with_size(px(FieldSize::Small.icon())).flex_none())
         })
@@ -320,11 +326,50 @@ impl RenderOnce for TabItem {
         })
         .children(hint)
         .children(close)
+        .children(underline)
         .when_some(closable, |el, handler| {
             el.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                 handler(&(), window, cx);
             })
         })
+    }
+}
+
+/// The size, spacing and borders a tab of `shape` has.
+fn shaped(
+    base: Stateful<Div>,
+    shape: TabShape,
+    selected: bool,
+    underline: Hsla,
+    theme: &Theme,
+) -> Stateful<Div> {
+    match shape {
+        TabShape::Bar => base
+            .h_full()
+            .pl_3()
+            .pr_1p5()
+            .gap_1p5()
+            .border_r_1()
+            .border_color(theme.border)
+            // The selected tab has no bottom border so it opens onto the
+            // content; the padding stands in for it to keep labels level.
+            .when(selected, |el| el.pb(px(1.0)))
+            .when(!selected, Styled::border_b_1),
+        TabShape::Chip => base
+            .h(px(FieldSize::Small.height()))
+            .max_w(px(CHIP_MAX_WIDTH))
+            .pl_2()
+            .pr_0p5()
+            .gap_1()
+            .rounded(theme.radius)
+            .text_size(px(12.0)),
+        TabShape::Underline => base
+            .h_full()
+            .px_1()
+            .border_b_1()
+            .border_color(underline)
+            .text_size(px(11.0))
+            .font_weight(FontWeight::SEMIBOLD),
     }
 }
 

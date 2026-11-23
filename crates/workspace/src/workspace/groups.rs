@@ -17,7 +17,8 @@ use vireo_ui::gpui::{
 };
 
 use super::Workspace;
-use crate::group::{Group, GroupId, Groups, Shape, Side, Zone};
+use super::tab_groups::TabGroupRename;
+use crate::group::{Group, GroupId, Groups, Shape, Side, TabGroupId, TabGroups, Zone};
 use crate::group_actions::{
     CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup, FocusPreviousGroup,
     JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup, SplitDown, SplitRight,
@@ -70,6 +71,8 @@ pub(super) struct Divider {
 pub(super) struct DropTarget {
     pub(super) group: GroupId,
     pub(super) zone: Zone,
+    /// Whether files are dragged rather than a tab.
+    pub(super) files: bool,
 }
 
 /// Everything the editor area keeps besides the tabs' editors.
@@ -80,10 +83,25 @@ pub(super) struct EditorArea {
     pub(super) strips: HashMap<GroupId, TabStrip>,
     pub(super) divider: Option<Divider>,
     pub(super) drop: Option<DropTarget>,
+    /// The tab being dragged, which stays in its strip, dimmed.
+    pub(super) dragging: Option<TabKey>,
+    /// Tabs picked together with the keyboard modifier, within one group.
+    pub(super) marked: Vec<TabKey>,
+    /// The tab group whose name is being typed.
+    pub(super) rename: Option<TabGroupRename>,
     pub(super) measured: Measured,
 }
 
 impl EditorArea {
+    /// Forgets what a drag that is over was aiming at.
+    pub(super) fn end_drag(&mut self) {
+        self.drop = None;
+        self.dragging = None;
+        for strip in self.strips.values() {
+            strip.point(None);
+        }
+    }
+
     /// Keeps a tab strip for each group, and no others.
     pub(super) fn sync_strips(&mut self) {
         let ids = self.groups.ids();
@@ -163,7 +181,7 @@ impl Workspace {
         let Some(&key) = target.tabs.get(index) else {
             return;
         };
-        target.active = index;
+        target.activate(index);
         if key == TabKey::Settings {
             self.show_settings(window, cx);
         } else {
@@ -243,8 +261,8 @@ impl Workspace {
         }
     }
 
-    /// Moves a tab to `to` at `index`, closing the group it leaves when it
-    /// is left empty, and gives `to` the focus.
+    /// Moves a tab to `to` before the tab at `index`, closing the group it
+    /// leaves when it is left empty, and gives `to` the focus.
     pub(crate) fn move_tab(
         &mut self,
         key: TabKey,
@@ -253,11 +271,37 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.area.groups.locate(&key).is_none() || self.group(to).is_none() {
+        self.place_tab(key, to, index, None, window, cx);
+    }
+
+    /// As [`Self::move_tab`], into the tab group `join` of `to` when that is
+    /// next to the place. A tab that moves within its group keeps its tab
+    /// group unless the place is outside of it; one that moves to another
+    /// group leaves its tab group.
+    pub(crate) fn place_tab(
+        &mut self,
+        key: TabKey,
+        to: GroupId,
+        index: usize,
+        join: Option<TabGroupId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((from, at)) = self.area.groups.locate(&key) else {
+            return;
+        };
+        if self.group(to).is_none() {
             return;
         }
-        self.remove_tab_keeping(key, to);
-        self.area.groups.insert(to, index, key);
+        if from == to {
+            if let Some(group) = self.area.groups.get_mut(to) {
+                let landed = group.move_tab(at, index, join);
+                group.activate(landed);
+            }
+        } else {
+            self.remove_tab_keeping(key, to);
+            self.area.groups.insert_joining(to, index, key, join);
+        }
         self.area.groups.focus(to);
         self.groups_changed(window, cx);
     }
@@ -306,6 +350,10 @@ impl Workspace {
             .on_action(cx.listener(Self::move_editor_to_previous_group))
             .on_action(cx.listener(Self::close_group))
             .on_action(cx.listener(Self::join_all_groups))
+            .on_action(cx.listener(Self::add_tab_to_new_group))
+            .on_action(cx.listener(Self::remove_tab_from_group))
+            .on_action(cx.listener(Self::toggle_tab_group_command))
+            .on_action(cx.listener(Self::cancel_tab_group_rename))
     }
 
     pub(super) fn split_right(
@@ -455,6 +503,27 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// Where each of `files` is among the tabs of group `id`, for those that
+    /// are open there.
+    fn positions_of_files(
+        &self,
+        id: GroupId,
+        files: &[PathBuf],
+        cx: &Context<Self>,
+    ) -> Vec<Option<usize>> {
+        let Some(group) = self.group(id) else {
+            return vec![None; files.len()];
+        };
+        files
+            .iter()
+            .map(|file| {
+                let editor = self.open_editor(file, cx)?;
+                let key = TabKey::Editor(editor.entity_id());
+                group.tabs.iter().position(|tab| *tab == key)
+            })
+            .collect()
+    }
+
     /// Opens the files of `shape` in groups laid out as it says. A file
     /// that cannot be opened leaves its place, and a group left without
     /// files goes.
@@ -474,9 +543,17 @@ impl Workspace {
                 self.open_path(file.clone(), window, cx);
             }
         }
-        for (id, (_, active)) in ids.iter().zip(shape.groups()) {
+        let tab_groups = shape.tab_groups();
+        for (at, (id, (files, active))) in ids.iter().zip(shape.groups()).enumerate() {
+            let positions = self.positions_of_files(*id, files, cx);
             if let Some(group) = self.area.groups.get_mut(*id) {
+                group.tab_groups = TabGroups::from_positions(
+                    group.tabs.len(),
+                    tab_groups.get(at).copied().unwrap_or_default(),
+                    &positions,
+                );
                 group.active = active.min(group.tabs.len().saturating_sub(1));
+                group.activate(group.active);
             }
             self.close_group_if_empty(*id);
         }
