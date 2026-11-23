@@ -19,6 +19,7 @@ use crate::appearance::{
     CURSOR_WIDTH, CursorShape, LineNumbers, Whitespace, cell_width, cursor_rect, displayed_number,
     mark_rects, whitespace_marks,
 };
+use crate::changes::Hunk;
 use crate::features::{LineChangeKind, severity_color};
 use crate::find::FindBar;
 use crate::geometry::{
@@ -915,7 +916,12 @@ impl EditorView {
         let colors = &cx.vireo_theme().colors;
         let x = grid.bounds.left() + px(gutter - GUTTER_PADDING_RIGHT + MARKER_GAP);
         let mut out = Vec::new();
-        for (changed, kind) in &self.features.line_changes {
+        for Hunk {
+            kind,
+            rows: changed,
+            ..
+        } in &self.changes.hunks
+        {
             let (start, end) = (changed.start as usize, changed.end as usize);
             let color = Hsla::from(color(match kind {
                 LineChangeKind::Added => colors.success,

@@ -100,6 +100,9 @@ vireo_ui::gpui::actions!(
         ToggleFold,
         FoldAll,
         UnfoldAll,
+        NextChange,
+        PreviousChange,
+        RevertHunk,
     ]
 );
 
@@ -203,6 +206,17 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(chord!("l"), ToggleFold, context),
         KeyBinding::new(chord!("0"), FoldAll, context),
         KeyBinding::new(chord!("j"), UnfoldAll, context),
+        KeyBinding::new("alt-f5", NextChange, context),
+        KeyBinding::new("shift-alt-f5", PreviousChange, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-alt-r"
+            } else {
+                "ctrl-k ctrl-alt-r"
+            },
+            RevertHunk,
+            context,
+        ),
         KeyBinding::new("escape", CollapseSelections, context),
     ];
     bindings.extend(word_bindings(context));

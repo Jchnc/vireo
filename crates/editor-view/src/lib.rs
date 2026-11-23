@@ -10,6 +10,7 @@
 #[allow(missing_docs)]
 pub mod actions;
 mod appearance;
+mod changes;
 mod display;
 mod element;
 mod features;
@@ -31,6 +32,7 @@ mod view;
 mod wrap;
 
 pub use appearance::{Appearance, CursorShape, LineNumbers, Whitespace};
+pub use changes::Hunk;
 pub use features::{
     Completion, CompletionKind, Diagnostic, LineChangeKind, Severity, code_highlights,
 };

@@ -27,6 +27,7 @@ use crate::actions::{
     SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
 };
 use crate::appearance::Appearance;
+use crate::changes::{Changes, change_keys};
 use crate::element::{EditorElement, StickyUi};
 use crate::features::Features;
 use crate::folding::{FoldUi, fold_keys};
@@ -197,6 +198,8 @@ pub struct EditorView {
     /// The headers pinned over the top of the text.
     pub(crate) sticky: StickyUi,
     pub(crate) features: Features,
+    /// How the text differs from the last commit.
+    pub(crate) changes: Changes,
     /// Inlay hints shown inside the text.
     pub(crate) inlays: Inlays,
     pub(crate) find: Option<crate::find::FindBar>,
@@ -258,6 +261,7 @@ impl EditorView {
             fold_ui: FoldUi::default(),
             sticky: StickyUi::default(),
             features: Features::default(),
+            changes: Changes::default(),
             inlays: Inlays::default(),
             find: None,
             frame_highlights: Vec::new(),
@@ -1152,8 +1156,11 @@ impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popups = self.render_popups(window, cx);
         let find_bar = self.render_find(cx);
-        let root = fold_keys(
-            find_keys(hover_keys(completion_keys(div().id("editor"), cx), cx), cx),
+        let root = change_keys(
+            fold_keys(
+                find_keys(hover_keys(completion_keys(div().id("editor"), cx), cx), cx),
+                cx,
+            ),
             cx,
         )
         .size_full()

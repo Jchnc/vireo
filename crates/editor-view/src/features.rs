@@ -146,8 +146,6 @@ struct Signature {
 pub(crate) struct Features {
     diagnostics: Option<(u64, Vec<Diagnostic>)>,
     signature: Option<Signature>,
-    /// Changed rows against version control, drawn in the gutter.
-    pub(crate) line_changes: Vec<(Range<u32>, LineChangeKind)>,
     menu: Option<CompletionMenu>,
     pub(crate) hover: HoverState,
     snippet: Option<Snippet>,
@@ -311,19 +309,6 @@ impl EditorView {
         diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.severity));
         self.features.diagnostics = Some((version, diagnostics));
         cx.notify();
-    }
-
-    /// Replaces the version control markers drawn in the gutter. Rows are
-    /// rows of the current text.
-    pub fn set_line_changes(
-        &mut self,
-        changes: Vec<(Range<u32>, LineChangeKind)>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.features.line_changes != changes {
-            self.features.line_changes = changes;
-            cx.notify();
-        }
     }
 
     /// Underline segments of the visible diagnostics as `(row, column

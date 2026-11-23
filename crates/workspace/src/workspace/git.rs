@@ -5,13 +5,12 @@
 //! they arrive and dropped when a newer request replaced them.
 
 use std::collections::HashMap;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use vireo_editor_view::{EditorView, LineChangeKind};
-use vireo_git::{ChangeKind, Repository, SyncStatus, line_changes};
+use vireo_editor_view::{EditorView, Hunk, LineChangeKind};
+use vireo_git::{ChangeKind, Repository, SyncStatus, hunks};
 use vireo_ui::gpui::{AppContext as _, Context, Entity, EntityId, Task};
 
 use super::Workspace;
@@ -167,13 +166,19 @@ impl Workspace {
         };
         // A file new to the repository is all additions.
         let base = base.unwrap_or_else(|| Arc::from(""));
-        let rope = editor.read(cx).editor().buffer().rope().clone();
+        let (version, rope) = {
+            let buffer = editor.read(cx).editor().buffer();
+            (buffer.version(), buffer.rope().clone())
+        };
         let editor = editor.clone();
         let task = cx.spawn(async move |_, cx| {
-            let changes = cx
-                .background_spawn(async move { gutter_changes(&base, &rope.to_string()) })
+            let (base, hunks) = cx
+                .background_spawn(async move {
+                    let hunks = gutter_hunks(&base, &rope.to_string());
+                    (base, hunks)
+                })
                 .await;
-            editor.update(cx, |view, cx| view.set_line_changes(changes, cx));
+            editor.update(cx, |view, cx| view.set_diff(version, base, hunks, cx));
         });
         self.git.diff_tasks.insert(id, task);
     }
@@ -191,16 +196,20 @@ impl Workspace {
     }
 }
 
-fn gutter_changes(base: &str, current: &str) -> Vec<(Range<u32>, LineChangeKind)> {
-    line_changes(base, current)
+fn gutter_hunks(base: &str, current: &str) -> Vec<Hunk> {
+    hunks(base, current)
         .into_iter()
-        .map(|change| {
-            let kind = match change.kind {
+        .map(|hunk| {
+            let kind = match hunk.kind {
                 ChangeKind::Added => LineChangeKind::Added,
                 ChangeKind::Modified => LineChangeKind::Modified,
                 ChangeKind::Deleted => LineChangeKind::Deleted,
             };
-            (change.rows, kind)
+            Hunk {
+                kind,
+                rows: hunk.rows,
+                base_rows: hunk.base_rows,
+            }
         })
         .collect()
 }
