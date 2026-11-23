@@ -329,6 +329,7 @@ impl Workspace {
             }
             EditorEvent::ChangesRequested => self.show_changes_of(editor, window, cx),
             EditorEvent::HistoryRequested => self.show_history_of(editor, window, cx),
+            EditorEvent::RunRequested { .. } => {}
         }
     }
 

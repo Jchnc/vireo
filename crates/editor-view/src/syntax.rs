@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ropey::Rope;
 use vireo_editor_core::{Buffer, TextChange};
-use vireo_language::{HighlightSpan, Language, LanguageRegistry, Syntax};
+use vireo_language::{HighlightSpan, Language, LanguageRegistry, Runnable, Syntax};
 use vireo_ui::gpui::{App, AppContext as _, Context, Global, Task};
 
 use crate::view::EditorView;
@@ -158,6 +158,7 @@ impl EditorView {
         state.language = language;
         state.parsed = None;
         state.generation += 1;
+        self.set_runnables(Vec::new(), 0);
         self.parse_in_background(None, cx);
         self.schedule_fold_ranges(cx);
         cx.notify();
@@ -199,14 +200,41 @@ impl EditorView {
                 Some((syntax, changes)),
                 &AtomicBool::new(false),
             ) {
-                self.install(syntax, rope, version, cx);
+                let runnables = self.wanted_runnables(&syntax, &rope);
+                self.install(syntax, rope, (version, runnables), cx);
             }
             return;
         }
         self.parse_in_background(previous, cx);
     }
 
-    fn install(&mut self, syntax: Syntax, rope: Rope, version: u64, cx: &mut Context<Self>) {
+    /// The programs and tests of a text just parsed, when run buttons show.
+    fn wanted_runnables(&self, syntax: &Syntax, rope: &Rope) -> Vec<Runnable> {
+        if self.appearance.run_buttons {
+            syntax.runnables(rope)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Works the run buttons out again from the tree, as when they were
+    /// switched on.
+    pub(crate) fn refresh_runnables(&mut self) {
+        let Some((syntax, rope, version)) = self.syntax.snapshot() else {
+            return;
+        };
+        let runnables = self.wanted_runnables(&syntax, &rope);
+        self.set_runnables(runnables, version);
+    }
+
+    fn install(
+        &mut self,
+        syntax: Syntax,
+        rope: Rope,
+        (version, runnables): (u64, Vec<Runnable>),
+        cx: &mut Context<Self>,
+    ) {
+        self.set_runnables(runnables, version);
         let state = &mut self.syntax;
         state.parsed = Some(Parsed {
             syntax,
@@ -229,6 +257,7 @@ impl EditorView {
         let rope = buffer.rope().clone();
         let version = buffer.version();
         let cancel = Arc::clone(&self.syntax.cancel);
+        let with_runnables = self.appearance.run_buttons;
         let parse = cx.background_spawn(async move {
             // Compiling the queries here keeps that cost off the first frame.
             if let Err(err) = language.warm_up() {
@@ -238,14 +267,21 @@ impl EditorView {
                 .as_ref()
                 .map(|(syntax, changes)| (syntax, changes.as_slice()));
             let syntax = Syntax::parse(language, &rope, previous, &cancel);
-            syntax.map(|syntax| (syntax, rope))
+            syntax.map(|syntax| {
+                let runnables = if with_runnables {
+                    syntax.runnables(&rope)
+                } else {
+                    Vec::new()
+                };
+                (syntax, rope, runnables)
+            })
         });
         self.syntax.task = Some(cx.spawn(async move |this, cx| {
             let parsed = parse.await;
             let _ = this.update(cx, |this, cx| {
                 this.syntax.task = None;
-                if let Some((syntax, rope)) = parsed {
-                    this.install(syntax, rope, version, cx);
+                if let Some((syntax, rope, runnables)) = parsed {
+                    this.install(syntax, rope, (version, runnables), cx);
                     cx.notify();
                 }
             });

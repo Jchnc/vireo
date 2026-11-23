@@ -34,11 +34,13 @@ use crate::view::{Axis, EditorEvent, EditorView, Layout};
 mod ghost;
 mod inline;
 mod marks;
+mod run;
 mod sticky;
 
 use ghost::Ghost;
 use inline::Inline;
 use marks::FoldMarks;
+use run::RunButtons;
 use sticky::Sticky;
 pub(crate) use sticky::StickyUi;
 
@@ -116,20 +118,51 @@ pub(crate) struct Frame {
     bars: Vec<(Bounds<Pixels>, Hsla)>,
     /// Fold chevrons and the pills of folded lines.
     folds: FoldMarks,
-    /// Where a click folds or unfolds, for the pointer.
-    fold_hitboxes: Vec<Hitbox>,
     /// The headers pinned over the top of the text.
     sticky: Option<Sticky>,
-    /// Where a click on a version control bar opens its peek, for the pointer.
-    change_hitboxes: Vec<Hitbox>,
     /// The blame after the cursor's line.
     ghost: Option<Ghost>,
     /// Diagnostics written after their lines, and the tints behind them.
     inline: Inline,
-    /// Over each of those, to show an arrow rather than the text cursor.
-    inline_hitboxes: Vec<Hitbox>,
+    /// The play buttons in the gutter.
+    run: RunButtons,
+    /// Where the pointer changes its shape or a click lands.
+    hitboxes: Hitboxes,
     /// Over each shortened inlay hint, what shows its whole label.
     hint_tips: Vec<AnyElement>,
+    /// Over each run button, what it does.
+    run_tips: Vec<AnyElement>,
+}
+
+/// Areas a click lands in, with the index of what it means.
+type Hits = Vec<(Bounds<Pixels>, usize)>;
+
+/// The areas of a frame the pointer treats on their own.
+struct Hitboxes {
+    /// Where a click folds or unfolds.
+    folds: Vec<Hitbox>,
+    /// Where a click on a version control bar opens its peek.
+    changes: Vec<Hitbox>,
+    /// Over the diagnostics written after lines, which show an arrow rather
+    /// than the text cursor.
+    inline: Vec<Hitbox>,
+    /// Where a click runs something.
+    runs: Vec<Hitbox>,
+}
+
+impl Hitboxes {
+    fn new(
+        (folds, changes): (&Hits, &Hits),
+        (inline, runs): (&Inline, &RunButtons),
+        window: &mut Window,
+    ) -> Self {
+        Self {
+            folds: hitboxes(folds, window),
+            changes: hitboxes(changes, window),
+            inline: hitboxes(&inline.hits, window),
+            runs: hitboxes(&runs.hits, window),
+        }
+    }
 }
 
 impl Element for EditorElement {
@@ -173,14 +206,22 @@ impl Element for EditorElement {
             bounds: frame.text_bounds,
         };
         frame.hint_tips = window.with_content_mask(Some(mask), |window| {
-            frame
-                .annotations
-                .hint_tips
-                .iter()
-                .enumerate()
-                .map(|(index, (area, full))| hint_tip(index, *area, full.clone(), window, cx))
-                .collect()
+            let tips = frame.annotations.hint_tips.iter().enumerate();
+            tips.map(|(index, (area, full))| {
+                let tip = Tip::new(full.clone()).copyable();
+                tip_over("inlay-hint", index, (*area, tip), window, cx)
+            })
+            .collect()
         });
+        frame.run_tips = frame
+            .run
+            .tips
+            .iter()
+            .enumerate()
+            .map(|(index, (area, tip))| {
+                tip_over("run-button", index, (*area, tip.clone()), window, cx)
+            })
+            .collect();
         frame
     }
 
@@ -205,10 +246,11 @@ impl Element for EditorElement {
             self.register_sticky_handlers(sticky, window);
         }
         window.set_cursor_style(frame.text_cursor, &frame.text_hitbox);
-        for hitbox in frame.fold_hitboxes.iter().chain(&frame.change_hitboxes) {
+        let boxes = &frame.hitboxes;
+        for hitbox in boxes.folds.iter().chain(&boxes.changes).chain(&boxes.runs) {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
-        for hitbox in &frame.inline_hitboxes {
+        for hitbox in &boxes.inline {
             window.set_cursor_style(CursorStyle::Arrow, hitbox);
         }
 
@@ -242,6 +284,10 @@ impl Element for EditorElement {
             paint_line(number, *origin, line_height, window, cx);
         }
         frame.folds.paint_chevrons(window, cx);
+        frame.run.paint(window, cx);
+        for tip in &mut frame.run_tips {
+            tip.paint(window, cx);
+        }
         if let Some(sticky) = &frame.sticky {
             sticky.paint(window, cx);
         }
@@ -492,6 +538,7 @@ impl EditorView {
         self.fold_ui.hits.clone_from(&marks.hits);
         let inline = self.inline_messages(&rows, &shaped, &grid, &style, (window, cx));
         let ghost = self.blame_ghost(&rows, &shaped, &grid, &style, &inline, (window, cx));
+        let run = self.run_buttons(&rows, &grid, cx);
         self.changes.hits.clone_from(&annotations.markers.hits);
 
         let background = to_hsla(colors.editor_background);
@@ -550,15 +597,19 @@ impl EditorView {
                 .collect(),
             numbers,
             bars,
-            fold_hitboxes: hitboxes(&marks.hits, window),
-            change_hitboxes: hitboxes(&annotations.markers.hits, window),
+            hitboxes: Hitboxes::new(
+                (&marks.hits, &annotations.markers.hits),
+                (&inline, &run),
+                window,
+            ),
             annotations,
             folds: marks,
             sticky: sticky.map(|headers| headers.into_sticky(window)),
             ghost,
-            inline_hitboxes: hitboxes(&inline.hits, window),
             inline,
+            run,
             hint_tips: Vec::new(),
+            run_tips: Vec::new(),
         }
     }
 
@@ -1331,21 +1382,21 @@ fn hint_boxes(
         .collect()
 }
 
-/// An invisible element over a shortened hint whose tooltip has the whole
-/// label, laid out at `area`.
-fn hint_tip(
+/// An invisible element, the `index`th of those named `name`, that gives the
+/// `area` it covers a tooltip.
+fn tip_over(
+    name: &'static str,
     index: usize,
-    area: Bounds<Pixels>,
-    full: SharedString,
+    (area, tip): (Bounds<Pixels>, Tip),
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let index = u64::try_from(index).unwrap_or_default();
-    let id = ElementId::NamedInteger("inlay-hint".into(), index);
-    let hint = div().id(id.clone()).size_full();
-    let mut tip = tip::attach(hint, &id, Tip::new(full).copyable(), window, cx).into_any_element();
-    tip.prepaint_as_root(area.origin, area.size.into(), window, cx);
-    tip
+    let id = ElementId::NamedInteger(name.into(), index);
+    let over = div().id(id.clone()).size_full();
+    let mut element = tip::attach(over, &id, tip, window, cx).into_any_element();
+    element.prepaint_as_root(area.origin, area.size.into(), window, cx);
+    element
 }
 
 /// The byte columns of line `row` that the range from `from` to `to` covers;

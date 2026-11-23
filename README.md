@@ -239,7 +239,8 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
     "sticky_scroll": true,
     "sticky_scroll_max_lines": 5,
     "inline_diagnostics": "warnings",
-    "diagnostic_line_highlight": true
+    "diagnostic_line_highlight": true,
+    "run_buttons": true
   },
   "files": {
     "auto_save": "off",

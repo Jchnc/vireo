@@ -334,6 +334,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "editor.run_buttons",
+        section: Section::Editor,
+        group: "Language Features",
+        title: "Run Buttons",
+        description: "Show a play button in the gutter beside programs and tests.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "files.auto_save",
         section: Section::Files,
         group: "Auto Save",

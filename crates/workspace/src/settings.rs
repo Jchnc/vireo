@@ -91,6 +91,9 @@ pub struct EditorSettings {
     pub inline_diagnostics: InlineDiagnosticStyle,
     /// Tint the line of a diagnostic written after it.
     pub diagnostic_line_highlight: bool,
+    /// Show a play button in the gutter beside programs and tests, which
+    /// runs them as a task.
+    pub run_buttons: bool,
 }
 
 /// How the cursor is drawn.
@@ -366,6 +369,7 @@ impl Default for EditorSettings {
             sticky_scroll_max_lines: 5,
             inline_diagnostics: InlineDiagnosticStyle::Warnings,
             diagnostic_line_highlight: true,
+            run_buttons: true,
         }
     }
 }
@@ -403,6 +407,7 @@ impl EditorSettings {
                 InlineDiagnosticStyle::All => InlineDiagnostics::All,
             },
             diagnostic_line_highlight: self.diagnostic_line_highlight,
+            run_buttons: self.run_buttons,
         }
     }
 }
@@ -577,7 +582,8 @@ mod tests {
                 "sticky_scroll": false,
                 "sticky_scroll_max_lines": 99,
                 "inline_diagnostics": "all",
-                "diagnostic_line_highlight": false
+                "diagnostic_line_highlight": false,
+                "run_buttons": false
             } }"#,
         )
         .expect("valid")
@@ -598,6 +604,7 @@ mod tests {
                 sticky_max_lines: 10,
                 inline_diagnostics: InlineDiagnostics::All,
                 diagnostic_line_highlight: false,
+                run_buttons: false,
             }
         );
         for bad in [

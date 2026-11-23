@@ -32,6 +32,7 @@ mod occurrences;
 mod peek;
 mod popup;
 mod rows;
+mod runs;
 mod sticky;
 mod syntax;
 #[cfg(test)]
@@ -47,9 +48,12 @@ pub use features::{
 };
 pub use inlays::{InlayHint, InlayKind};
 pub use menu::MenuContext;
+pub use runs::{RunAction, RunState};
 pub use syntax::languages;
 pub use view::{EditorEvent, EditorView};
-pub use vireo_language::{FoldKind, FoldRange, Language, LanguageRegistry, SYMBOL_LINK};
+pub use vireo_language::{
+    FoldKind, FoldRange, Language, LanguageRegistry, Runnable, RunnableKind, SYMBOL_LINK,
+};
 
 /// Registers the key bindings and the bundled languages. Call once at
 /// startup.

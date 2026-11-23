@@ -16,6 +16,7 @@ use crate::actions::{
 };
 use crate::changes::hunk_at;
 use crate::folding::FoldOptions;
+use crate::runs::{RunAction, describe};
 use crate::view::{EditorEvent, EditorView};
 
 /// What the editor's menu asks of the window around it, which the editor cannot know itself.
@@ -210,10 +211,44 @@ pub(crate) fn editor_menu(
         return Menu::new();
     };
     let at = window.mouse_position();
+    if let Some(index) = view.read(cx).run_hit(at) {
+        return run_menu(&view, index, cx);
+    }
     if !view.update(cx, |view, cx| view.prepare_menu(at, window, cx)) {
         return Menu::new();
     }
     build(&view, cx)
+}
+
+/// The menu of a run button: running the item, which debugging will join, and the command that
+/// runs it.
+fn run_menu(view: &Entity<EditorView>, index: usize, cx: &App) -> Menu {
+    let Some(item) = view.read(cx).runs.item(index) else {
+        return Menu::new();
+    };
+    let title = describe(item, None).0;
+    let weak = view.downgrade();
+    Menu::new()
+        .header(title)
+        .item(
+            MenuItem::new("Run")
+                .icon(Lucide::Play)
+                .on_view(&weak, move |this, _, cx| {
+                    this.run_item(index, RunAction::Run, cx);
+                }),
+        )
+        .item(
+            MenuItem::new("Debug (coming later)")
+                .icon(Lucide::Bug)
+                .disabled(true),
+        )
+        .separator()
+        .item(MenuItem::new("Copy Command").icon(Lucide::Copy).on_view(
+            &weak,
+            move |this, _, cx| {
+                this.run_item(index, RunAction::CopyCommand, cx);
+            },
+        ))
 }
 
 /// What the "Copy As" submenu copies, worked out when the menu opens.

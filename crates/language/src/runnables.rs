@@ -41,6 +41,19 @@ pub struct Runnable {
     pub path: Vec<String>,
 }
 
+impl Runnable {
+    /// What names the item across the edits that move it: its kind and its
+    /// path.
+    pub fn key(&self) -> String {
+        let kind = match self.kind {
+            RunnableKind::Main => "main",
+            RunnableKind::Test => "test",
+            RunnableKind::Group => "group",
+        };
+        format!("{kind}:{}", self.path.join("::"))
+    }
+}
+
 /// The runnable items of the tree `root` of `rope`, in the order of the
 /// file, when `language` has rules for them.
 pub(crate) fn find(language: &str, root: ts::Node<'_>, rope: &Rope) -> Vec<Runnable> {
@@ -88,6 +101,26 @@ mod tests {
             .into_iter()
             .map(|item| (item.kind, item.line, item.path.join("/")))
             .collect()
+    }
+
+    #[test]
+    fn keys_tell_kind_and_path_but_not_line() {
+        let test = Runnable {
+            kind: RunnableKind::Test,
+            line: 4,
+            path: vec!["tests".to_owned(), "adds".to_owned()],
+        };
+        let moved = Runnable {
+            line: 9,
+            ..test.clone()
+        };
+        let group = Runnable {
+            kind: RunnableKind::Group,
+            ..test.clone()
+        };
+        assert_eq!(test.key(), "test:tests::adds");
+        assert_eq!(test.key(), moved.key());
+        assert_ne!(test.key(), group.key());
     }
 
     #[test]

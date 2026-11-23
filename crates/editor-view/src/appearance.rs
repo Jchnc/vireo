@@ -111,6 +111,8 @@ pub struct Appearance {
     pub inline_diagnostics: InlineDiagnostics,
     /// Whether the line of a written diagnostic is tinted in its color.
     pub diagnostic_line_highlight: bool,
+    /// Whether play buttons in the gutter run the programs and tests of the file.
+    pub run_buttons: bool,
 }
 
 impl Default for Appearance {
@@ -127,6 +129,7 @@ impl Default for Appearance {
             sticky_max_lines: 5,
             inline_diagnostics: InlineDiagnostics::Warnings,
             diagnostic_line_highlight: true,
+            run_buttons: true,
         }
     }
 }
