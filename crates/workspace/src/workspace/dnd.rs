@@ -1,0 +1,137 @@
+//! Dropping tabs and files on the editor groups: onto a group's body to
+//! open there or split at an edge, onto its tab strip to reorder.
+
+use std::path::PathBuf;
+
+use vireo_ui::gpui::{Bounds, Context, Pixels, Point, Window};
+
+use super::Workspace;
+use super::groups::{DropTarget, TabKey};
+use crate::drag::DraggedTab;
+use crate::group::{GroupId, Zone};
+
+impl Workspace {
+    /// Notes where a drag is over the body of group `id`, which is `bounds`
+    /// big, so the zone it would drop in lights up. `splittable` is false
+    /// when splitting would leave the dragged item alone in a group of its
+    /// own, which is what it already is.
+    pub(super) fn drag_over_group(
+        &mut self,
+        id: GroupId,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+        splittable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let target = bounds.contains(&position).then(|| {
+            let zone = Zone::at(
+                (position.x - bounds.origin.x).as_f32(),
+                (position.y - bounds.origin.y).as_f32(),
+                bounds.size.width.as_f32(),
+                bounds.size.height.as_f32(),
+            );
+            DropTarget {
+                group: id,
+                zone: if splittable { zone } else { Zone::Center },
+            }
+        });
+        let ours = self.area.drop.is_some_and(|drop| drop.group == id);
+        if target.is_some() && self.area.drop != target || target.is_none() && ours {
+            self.area.drop = target;
+            cx.notify();
+        }
+    }
+
+    /// Whether a tab dragged over `group` could split it.
+    pub(super) fn splits_for(&self, tab: &DraggedTab, group: GroupId) -> bool {
+        !(tab.group == group && self.group(group).is_some_and(|group| group.tabs.len() == 1))
+    }
+
+    /// The zone a drag dropped on `group` is in, which is over once it drops.
+    fn dropped_zone(&mut self, group: GroupId) -> Zone {
+        self.area
+            .drop
+            .take()
+            .filter(|drop| drop.group == group)
+            .map_or(Zone::Center, |drop| drop.zone)
+    }
+
+    /// The group a drop on `group` in `zone` goes to: itself, or a new
+    /// one beside it.
+    fn drop_group(&mut self, group: GroupId, zone: Zone) -> Option<GroupId> {
+        match zone {
+            Zone::Center => Some(group),
+            Zone::Edge(side) => self.area.groups.split(group, side),
+        }
+    }
+
+    /// A tab dropped on the body of `group`.
+    pub(crate) fn drop_tab_on_group(
+        &mut self,
+        tab: &DraggedTab,
+        group: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let zone = self.dropped_zone(group);
+        if self.area.groups.locate(&tab.key).is_none() {
+            return;
+        }
+        let zone = if self.splits_for(tab, group) {
+            zone
+        } else {
+            Zone::Center
+        };
+        if let Some(target) = self.drop_group(group, zone) {
+            self.move_tab(tab.key, target, usize::MAX, window, cx);
+        }
+    }
+
+    /// A tab dropped on the strip of `group`, at `index` or at the end.
+    pub(crate) fn drop_tab_on_strip(
+        &mut self,
+        tab: &DraggedTab,
+        group: GroupId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.area.drop = None;
+        self.move_tab(tab.key, group, index, window, cx);
+    }
+
+    /// Files dropped on the body of `group`.
+    pub(super) fn drop_files_on_group(
+        &mut self,
+        paths: Vec<PathBuf>,
+        group: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let zone = self.dropped_zone(group);
+        if let Some(target) = self.drop_group(group, zone) {
+            self.open_files_in(paths, target, window, cx);
+        }
+    }
+
+    /// Opens files in `group`, bringing one that is open elsewhere over.
+    pub(crate) fn open_files_in(
+        &mut self,
+        paths: Vec<PathBuf>,
+        group: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for path in paths.into_iter().filter(|path| !path.is_dir()) {
+            if let Some(editor) = self.open_editor(&path, cx) {
+                let key = TabKey::Editor(editor.entity_id());
+                self.move_tab(key, group, usize::MAX, window, cx);
+            } else {
+                self.area.groups.focus(group);
+                self.open_path(path, window, cx);
+            }
+        }
+        self.area.drop = None;
+        cx.notify();
+    }
+}

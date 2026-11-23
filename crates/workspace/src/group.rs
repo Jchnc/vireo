@@ -1,0 +1,779 @@
+//! The editor area as groups of tabs in a tree of splits: the model behind
+//! split editors, free of any view.
+//!
+//! A [`Groups`] is a tree whose leaves are [`Group`]s, each with its own
+//! tabs and active tab, and whose branches split their room among their
+//! children, side by side or stacked. Exactly one group has the focus.
+//! Sizes are weights: a child takes its weight's share of its branch.
+
+mod shape;
+mod zone;
+
+use serde::{Deserialize, Serialize};
+
+#[cfg(test)]
+pub(crate) use self::shape::Branch;
+pub(crate) use self::shape::Shape;
+pub(crate) use self::zone::Zone;
+
+/// The least a group keeps along its branch, in pixels, when its edge is
+/// dragged.
+pub(crate) const MIN_SIZE: f32 = 160.0;
+
+/// Names a group for as long as it lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct GroupId(u32);
+
+impl GroupId {
+    pub(crate) fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// The way a branch lays out its children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Axis {
+    /// Side by side.
+    Horizontal,
+    /// One above the other.
+    Vertical,
+}
+
+/// An edge of a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    /// The axis a group split on this side shares with the one it split.
+    pub(crate) fn axis(self) -> Axis {
+        match self {
+            Self::Left | Self::Right => Axis::Horizontal,
+            Self::Top | Self::Bottom => Axis::Vertical,
+        }
+    }
+
+    /// Whether the new group comes after the one it splits.
+    pub(crate) fn after(self) -> bool {
+        matches!(self, Self::Right | Self::Bottom)
+    }
+}
+
+/// The tabs of one group and the one showing.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Group<T> {
+    pub id: GroupId,
+    pub tabs: Vec<T>,
+    /// Index in `tabs` of the active tab; meaningless while there are none.
+    pub active: usize,
+}
+
+impl<T> Group<T> {
+    fn new(id: GroupId) -> Self {
+        Self {
+            id,
+            tabs: Vec::new(),
+            active: 0,
+        }
+    }
+
+    /// The tab showing.
+    pub(crate) fn active_tab(&self) -> Option<&T> {
+        self.tabs.get(self.active)
+    }
+
+    /// Keeps `active` pointing at a tab after one was removed at `index`.
+    fn closed(&mut self, index: usize) {
+        if index < self.active || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+    }
+}
+
+/// A leaf of the tree, or a branch that shares its room among children.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Node<T> {
+    Group(Group<T>),
+    Split(Split<T>),
+}
+
+/// A branch: children laid out along `axis`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Split<T> {
+    pub axis: Axis,
+    pub children: Vec<Child<T>>,
+}
+
+/// A child of a branch and the weight of its share.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Child<T> {
+    pub weight: f32,
+    pub node: Node<T>,
+}
+
+impl<T> Split<T> {
+    /// The share of the branch each child takes; they add up to one.
+    pub(crate) fn fractions(&self) -> Vec<f32> {
+        let total: f32 = self.children.iter().map(|child| child.weight).sum();
+        self.children
+            .iter()
+            .map(|child| child.weight / total)
+            .collect()
+    }
+}
+
+impl<T> Node<T> {
+    fn leaves<'a>(&'a self, out: &mut Vec<&'a Group<T>>) {
+        match self {
+            Self::Group(group) => out.push(group),
+            Self::Split(split) => {
+                for child in &split.children {
+                    child.node.leaves(out);
+                }
+            }
+        }
+    }
+
+    fn leaves_mut<'a>(&'a mut self, out: &mut Vec<&'a mut Group<T>>) {
+        match self {
+            Self::Group(group) => out.push(group),
+            Self::Split(split) => {
+                for child in &mut split.children {
+                    child.node.leaves_mut(out);
+                }
+            }
+        }
+    }
+
+    fn find(&self, id: GroupId) -> Option<&Group<T>> {
+        match self {
+            Self::Group(group) => (group.id == id).then_some(group),
+            Self::Split(split) => split.children.iter().find_map(|child| child.node.find(id)),
+        }
+    }
+
+    fn find_mut(&mut self, id: GroupId) -> Option<&mut Group<T>> {
+        match self {
+            Self::Group(group) => (group.id == id).then_some(group),
+            Self::Split(split) => split
+                .children
+                .iter_mut()
+                .find_map(|child| child.node.find_mut(id)),
+        }
+    }
+
+    /// The child indexes leading to the group `id`.
+    fn path_to(&self, id: GroupId) -> Option<Vec<usize>> {
+        match self {
+            Self::Group(group) => (group.id == id).then(Vec::new),
+            Self::Split(split) => split.children.iter().enumerate().find_map(|(at, child)| {
+                let mut path = child.node.path_to(id)?;
+                path.insert(0, at);
+                Some(path)
+            }),
+        }
+    }
+
+    /// The branch at the end of `path`.
+    fn split_mut(&mut self, path: &[usize]) -> Option<&mut Split<T>> {
+        let Self::Split(split) = self else {
+            return None;
+        };
+        match path.split_first() {
+            None => Some(split),
+            Some((&at, rest)) => split.children.get_mut(at)?.node.split_mut(rest),
+        }
+    }
+
+    /// The tree with branches of one child replaced by it, and branches
+    /// inside a branch of the same axis merged into it.
+    fn simplified(self) -> Self {
+        let Self::Split(split) = self else {
+            return self;
+        };
+        let axis = split.axis;
+        let mut children = Vec::with_capacity(split.children.len());
+        for Child { weight, node } in split.children {
+            match node.simplified() {
+                Self::Split(inner) if inner.axis == axis => {
+                    let total: f32 = inner.children.iter().map(|child| child.weight).sum();
+                    children.extend(inner.children.into_iter().map(|child| Child {
+                        weight: weight * child.weight / total,
+                        node: child.node,
+                    }));
+                }
+                node => children.push(Child { weight, node }),
+            }
+        }
+        match <[Child<T>; 1]>::try_from(children) {
+            Ok([only]) => only.node,
+            Err(children) => Self::Split(Split { axis, children }),
+        }
+    }
+}
+
+/// The groups of the editor area.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Groups<T> {
+    root: Node<T>,
+    focused: GroupId,
+    next: u32,
+}
+
+impl<T> Default for Groups<T> {
+    /// One empty group.
+    fn default() -> Self {
+        let id = GroupId(0);
+        Self {
+            root: Node::Group(Group::new(id)),
+            focused: id,
+            next: 1,
+        }
+    }
+}
+
+impl<T> Groups<T> {
+    pub(crate) fn root(&self) -> &Node<T> {
+        &self.root
+    }
+
+    /// The group with the focus.
+    pub(crate) fn focused(&self) -> GroupId {
+        self.focused
+    }
+
+    /// Gives `id` the focus; whether there is such a group.
+    pub(crate) fn focus(&mut self, id: GroupId) -> bool {
+        let found = self.get(id).is_some();
+        if found {
+            self.focused = id;
+        }
+        found
+    }
+
+    /// The groups in reading order: left to right, top to bottom.
+    pub(crate) fn groups(&self) -> Vec<&Group<T>> {
+        let mut leaves = Vec::new();
+        self.root.leaves(&mut leaves);
+        leaves
+    }
+
+    pub(crate) fn ids(&self) -> Vec<GroupId> {
+        self.groups().into_iter().map(|group| group.id).collect()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.groups().len()
+    }
+
+    pub(crate) fn get(&self, id: GroupId) -> Option<&Group<T>> {
+        self.root.find(id)
+    }
+
+    pub(crate) fn get_mut(&mut self, id: GroupId) -> Option<&mut Group<T>> {
+        self.root.find_mut(id)
+    }
+
+    /// The group with the focus.
+    pub(crate) fn focused_group(&self) -> &Group<T> {
+        self.get(self.focused)
+            .expect("the focused group is in the tree")
+    }
+
+    /// The `n`th group in reading order.
+    pub(crate) fn nth(&self, n: usize) -> Option<GroupId> {
+        self.groups().get(n).map(|group| group.id)
+    }
+
+    /// The group after or before `from` in reading order, wrapping around.
+    pub(crate) fn step(&self, from: GroupId, forward: bool) -> GroupId {
+        let ids = self.ids();
+        let at = ids.iter().position(|id| *id == from).unwrap_or(0);
+        let next = if forward {
+            (at + 1) % ids.len()
+        } else {
+            (at + ids.len() - 1) % ids.len()
+        };
+        ids[next]
+    }
+
+    /// Adds an empty group on `side` of `target`, sharing the room `target`
+    /// had; returns it.
+    pub(crate) fn split(&mut self, target: GroupId, side: Side) -> Option<GroupId> {
+        let path = self.root.path_to(target)?;
+        let id = GroupId(self.next);
+        self.next += 1;
+        let fresh = Node::Group(Group::new(id));
+        let axis = side.axis();
+        if let Some((&at, parent)) = path.split_last()
+            && let Some(branch) = self.root.split_mut(parent)
+            && branch.axis == axis
+        {
+            let half = branch.children[at].weight / 2.0;
+            branch.children[at].weight = half;
+            let child = Child {
+                weight: half,
+                node: fresh,
+            };
+            branch
+                .children
+                .insert(at + usize::from(side.after()), child);
+            return Some(id);
+        }
+        // Another axis, or the only group: a branch takes its place.
+        let slot = self.slot_mut(&path)?;
+        let old = std::mem::replace(slot, Node::Group(Group::new(id)));
+        let (old, fresh) = (
+            Child {
+                weight: 1.0,
+                node: old,
+            },
+            Child {
+                weight: 1.0,
+                node: fresh,
+            },
+        );
+        let children = if side.after() {
+            vec![old, fresh]
+        } else {
+            vec![fresh, old]
+        };
+        *slot = Node::Split(Split { axis, children });
+        Some(id)
+    }
+
+    /// The node at the end of `path`.
+    fn slot_mut(&mut self, path: &[usize]) -> Option<&mut Node<T>> {
+        let mut node = &mut self.root;
+        for &at in path {
+            let Node::Split(split) = node else {
+                return None;
+            };
+            node = &mut split.children.get_mut(at)?.node;
+        }
+        Some(node)
+    }
+
+    /// Takes the group out of the tree, giving its room to a neighbor;
+    /// `None` for the last group. The focus moves to a neighbor when the
+    /// group had it.
+    pub(crate) fn remove(&mut self, id: GroupId) -> Option<Group<T>> {
+        let ids = self.ids();
+        if ids.len() < 2 {
+            return None;
+        }
+        let path = self.root.path_to(id)?;
+        let (&at, parent) = path.split_last()?;
+        let branch = self.root.split_mut(parent)?;
+        let Child { weight, node } = branch.children.remove(at);
+        let heir = at.saturating_sub(1).min(branch.children.len() - 1);
+        branch.children[heir].weight += weight;
+        let Node::Group(group) = node else {
+            return None;
+        };
+        let root = std::mem::replace(&mut self.root, Node::Group(Group::new(id)));
+        self.root = root.simplified();
+        if self.focused == id {
+            let place = ids.iter().position(|other| *other == id)?;
+            self.focused = ids[if place == 0 { 1 } else { place - 1 }];
+        }
+        Some(group)
+    }
+
+    /// Puts the divider after child `divider` of the branch at `split` at
+    /// `position` pixels from the branch's start, within the room of the two
+    /// children it separates. `total` is the branch's size in pixels.
+    pub(crate) fn resize(&mut self, split: &[usize], divider: usize, position: f32, total: f32) {
+        let Some(branch) = self.root.split_mut(split) else {
+            return;
+        };
+        if total <= 0.0 || divider + 1 >= branch.children.len() {
+            return;
+        }
+        let sum: f32 = branch.children.iter().map(|child| child.weight).sum();
+        let size = |child: &Child<T>| child.weight / sum * total;
+        let before: f32 = branch.children[..divider].iter().map(size).sum();
+        let pair = size(&branch.children[divider]) + size(&branch.children[divider + 1]);
+        if pair < 2.0 * MIN_SIZE {
+            return;
+        }
+        let first = (position - before).clamp(MIN_SIZE, pair - MIN_SIZE);
+        let scale = sum / total;
+        branch.children[divider].weight = first * scale;
+        branch.children[divider + 1].weight = (pair - first) * scale;
+    }
+
+    /// Gives every child of the branch at `split` the same room.
+    pub(crate) fn equalize(&mut self, split: &[usize]) {
+        if let Some(branch) = self.root.split_mut(split) {
+            for child in &mut branch.children {
+                child.weight = 1.0;
+            }
+        }
+    }
+
+    /// Where `tab` is: its group and index.
+    pub(crate) fn locate(&self, tab: &T) -> Option<(GroupId, usize)>
+    where
+        T: PartialEq,
+    {
+        self.groups().into_iter().find_map(|group| {
+            let at = group.tabs.iter().position(|other| other == tab)?;
+            Some((group.id, at))
+        })
+    }
+
+    /// Adds `tab` to the group at `index` (the end when past it) and makes
+    /// it the active one.
+    pub(crate) fn insert(&mut self, id: GroupId, index: usize, tab: T) {
+        if let Some(group) = self.get_mut(id) {
+            let index = index.min(group.tabs.len());
+            group.tabs.insert(index, tab);
+            group.active = index;
+        }
+    }
+
+    /// Adds `tab` at the end of the group behind the others: the active tab
+    /// stays, unless there was none.
+    pub(crate) fn append(&mut self, id: GroupId, tab: T) {
+        if let Some(group) = self.get_mut(id) {
+            let showing = group.active;
+            group.tabs.push(tab);
+            group.active = if group.tabs.len() == 1 { 0 } else { showing };
+        }
+    }
+
+    /// Puts `new` where `old` is, keeping the active tab.
+    pub(crate) fn replace(&mut self, old: &T, new: T) -> bool
+    where
+        T: PartialEq,
+    {
+        let Some((id, index)) = self.locate(old) else {
+            return false;
+        };
+        if let Some(group) = self.get_mut(id) {
+            group.tabs[index] = new;
+        }
+        true
+    }
+
+    /// Takes `tab` out of its group, which keeps an active tab; returns
+    /// where it was.
+    pub(crate) fn take(&mut self, tab: &T) -> Option<(GroupId, usize)>
+    where
+        T: PartialEq,
+    {
+        let (id, index) = self.locate(tab)?;
+        let group = self.get_mut(id)?;
+        group.tabs.remove(index);
+        group.closed(index);
+        Some((id, index))
+    }
+
+    /// Brings every tab into the first group, in reading order, and keeps
+    /// the one showing in the focused group showing.
+    pub(crate) fn join_all(&mut self) {
+        let showing = self.focused_group().active;
+        let focused = self.focused;
+        let mut leaves = Vec::new();
+        self.root.leaves_mut(&mut leaves);
+        let first = leaves[0].id;
+        let mut tabs = Vec::new();
+        let mut active = 0;
+        for group in leaves {
+            if group.id == focused {
+                active = tabs.len() + showing;
+            }
+            tabs.append(&mut group.tabs);
+        }
+        let mut joined = Group::new(first);
+        joined.active = active.min(tabs.len().saturating_sub(1));
+        joined.tabs = tabs;
+        self.root = Node::Group(joined);
+        self.focused = first;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Groups with tabs `1..=n` in the first, then split on the right.
+    fn two() -> (Groups<u32>, GroupId, GroupId) {
+        let mut groups = Groups::default();
+        let first = groups.focused();
+        for tab in 1..=3 {
+            groups.insert(first, usize::MAX, tab);
+        }
+        let second = groups.split(first, Side::Right).expect("splits");
+        (groups, first, second)
+    }
+
+    fn fractions(groups: &Groups<u32>) -> Vec<f32> {
+        match groups.root() {
+            Node::Split(split) => split.fractions(),
+            Node::Group(_) => vec![1.0],
+        }
+    }
+
+    fn assert_close(actual: &[f32], expected: &[f32]) {
+        assert_eq!(actual.len(), expected.len());
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 1e-5,
+                "{actual} is not {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_window_has_one_empty_focused_group() {
+        let groups = Groups::<u32>::default();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups.focused(), groups.ids()[0]);
+        assert!(groups.focused_group().active_tab().is_none());
+    }
+
+    #[test]
+    fn splitting_right_puts_the_new_group_after_and_halves_the_room() {
+        let (groups, first, second) = two();
+        assert_eq!(groups.ids(), [first, second]);
+        assert_eq!(fractions(&groups), [0.5, 0.5]);
+        // The new group is empty and the focus stays.
+        assert_eq!(groups.get(second).expect("exists").tabs, Vec::<u32>::new());
+        assert_eq!(groups.focused(), first);
+    }
+
+    #[test]
+    fn splitting_left_puts_the_new_group_first() {
+        let (mut groups, first, _) = two();
+        let before = groups.split(first, Side::Left).expect("splits");
+        assert_eq!(groups.ids()[0], before);
+        assert_eq!(fractions(&groups), [0.25, 0.25, 0.5]);
+    }
+
+    #[test]
+    fn splitting_down_nests_a_branch_of_the_other_axis() {
+        let (mut groups, first, second) = two();
+        let below = groups.split(second, Side::Bottom).expect("splits");
+        assert_eq!(groups.ids(), [first, second, below]);
+        let Node::Split(root) = groups.root() else {
+            panic!("a branch");
+        };
+        assert_eq!(root.axis, Axis::Horizontal);
+        let Node::Split(inner) = &root.children[1].node else {
+            panic!("a nested branch");
+        };
+        assert_eq!(inner.axis, Axis::Vertical);
+        assert_eq!(inner.fractions(), [0.5, 0.5]);
+        // Splitting the nested group along the branch adds a sibling.
+        let above = groups.split(below, Side::Top).expect("splits");
+        assert_eq!(groups.ids(), [first, second, above, below]);
+    }
+
+    #[test]
+    fn splitting_an_unknown_group_does_nothing() {
+        let (mut groups, first, second) = two();
+        groups.remove(second);
+        assert!(groups.split(second, Side::Right).is_none());
+        assert_eq!(groups.ids(), [first]);
+    }
+
+    #[test]
+    fn removing_a_group_gives_its_room_to_the_one_before_and_collapses() {
+        let (mut groups, first, second) = two();
+        let third = groups.split(second, Side::Right).expect("splits");
+        assert_eq!(fractions(&groups), [0.5, 0.25, 0.25]);
+        groups.remove(second).expect("removed");
+        assert_eq!(groups.ids(), [first, third]);
+        assert_eq!(fractions(&groups), [0.75, 0.25]);
+        groups.remove(third).expect("removed");
+        assert!(matches!(groups.root(), Node::Group(_)));
+        assert_eq!(groups.ids(), [first]);
+    }
+
+    #[test]
+    fn the_last_group_stays() {
+        let mut groups = Groups::<u32>::default();
+        let only = groups.focused();
+        assert!(groups.remove(only).is_none());
+        assert_eq!(groups.len(), 1);
+    }
+
+    #[test]
+    fn removing_the_focused_group_moves_the_focus_to_a_neighbor() {
+        let (mut groups, first, second) = two();
+        groups.focus(second);
+        groups.remove(second);
+        assert_eq!(groups.focused(), first);
+        let second = groups.split(first, Side::Right).expect("splits");
+        groups.focus(first);
+        groups.remove(first);
+        assert_eq!(groups.focused(), second);
+    }
+
+    #[test]
+    fn emptying_a_nested_branch_merges_what_is_left_upward() {
+        let (mut groups, first, second) = two();
+        let below = groups.split(second, Side::Bottom).expect("splits");
+        groups.remove(below);
+        let Node::Split(root) = groups.root() else {
+            panic!("a branch");
+        };
+        assert!(
+            root.children
+                .iter()
+                .all(|child| matches!(child.node, Node::Group(_)))
+        );
+        assert_eq!(groups.ids(), [first, second]);
+    }
+
+    #[test]
+    fn groups_are_reached_in_reading_order_and_wrap() {
+        let (mut groups, first, second) = two();
+        let third = groups.split(second, Side::Bottom).expect("splits");
+        assert_eq!(groups.nth(2), Some(third));
+        assert_eq!(groups.nth(3), None);
+        assert_eq!(groups.step(first, true), second);
+        assert_eq!(groups.step(third, true), first);
+        assert_eq!(groups.step(first, false), third);
+    }
+
+    #[test]
+    fn focusing_an_unknown_group_changes_nothing() {
+        let (mut groups, first, second) = two();
+        groups.remove(second);
+        assert!(!groups.focus(second));
+        assert_eq!(groups.focused(), first);
+    }
+
+    #[test]
+    fn inserted_tabs_become_active() {
+        let (mut groups, first, second) = two();
+        assert_eq!(groups.get(first).expect("exists").active, 2);
+        groups.insert(first, 1, 9);
+        let group = groups.get(first).expect("exists");
+        assert_eq!(group.tabs, [1, 9, 2, 3]);
+        assert_eq!(group.active_tab(), Some(&9));
+        groups.insert(second, 5, 4);
+        assert_eq!(groups.get(second).expect("exists").tabs, [4]);
+    }
+
+    #[test]
+    fn taking_a_tab_keeps_an_active_tab() {
+        let (mut groups, first, _) = two();
+        // Active is the last tab: closing it selects the one before.
+        assert_eq!(groups.take(&3), Some((first, 2)));
+        assert_eq!(groups.get(first).expect("exists").active_tab(), Some(&2));
+        groups.insert(first, 0, 7);
+        assert_eq!(groups.get(first).expect("exists").tabs, [7, 1, 2]);
+        // Closing a tab before the active one keeps the same tab showing.
+        groups.get_mut(first).expect("exists").active = 2;
+        groups.take(&1);
+        assert_eq!(groups.get(first).expect("exists").active_tab(), Some(&2));
+        // Closing the active tab in the middle selects the next.
+        groups.insert(first, 0, 5);
+        groups.get_mut(first).expect("exists").active = 1;
+        groups.take(&7);
+        assert_eq!(groups.get(first).expect("exists").active_tab(), Some(&2));
+        assert_eq!(groups.take(&42), None);
+    }
+
+    #[test]
+    fn tabs_are_found_in_any_group() {
+        let (mut groups, first, second) = two();
+        groups.take(&2);
+        groups.insert(second, 0, 2);
+        assert_eq!(groups.locate(&2), Some((second, 0)));
+        assert_eq!(groups.locate(&1), Some((first, 0)));
+        assert_eq!(groups.locate(&8), None);
+    }
+
+    #[test]
+    fn dragging_a_divider_moves_it_within_the_minimums() {
+        let (mut groups, _, _) = two();
+        groups.resize(&[], 0, 300.0, 1000.0);
+        assert_close(&fractions(&groups), &[0.3, 0.7]);
+        groups.resize(&[], 0, 10.0, 1000.0);
+        assert_close(
+            &fractions(&groups),
+            &[MIN_SIZE / 1000.0, 1.0 - MIN_SIZE / 1000.0],
+        );
+        groups.resize(&[], 0, 990.0, 1000.0);
+        assert_close(
+            &fractions(&groups),
+            &[1.0 - MIN_SIZE / 1000.0, MIN_SIZE / 1000.0],
+        );
+    }
+
+    #[test]
+    fn a_divider_only_moves_its_two_neighbors() {
+        let (mut groups, _, second) = two();
+        groups.split(second, Side::Right);
+        groups.resize(&[], 1, 700.0, 1000.0);
+        assert_close(&fractions(&groups), &[0.5, 0.2, 0.3]);
+    }
+
+    #[test]
+    fn no_room_for_the_minimums_leaves_the_sizes_alone() {
+        let (mut groups, _, _) = two();
+        groups.resize(&[], 0, 100.0, 300.0);
+        assert_eq!(fractions(&groups), [0.5, 0.5]);
+        groups.resize(&[], 3, 100.0, 1000.0);
+        groups.resize(&[4], 0, 100.0, 1000.0);
+        groups.resize(&[], 0, 100.0, 0.0);
+        assert_eq!(fractions(&groups), [0.5, 0.5]);
+    }
+
+    #[test]
+    fn equalizing_resets_a_branch() {
+        let (mut groups, _, _) = two();
+        groups.resize(&[], 0, 300.0, 1000.0);
+        groups.equalize(&[]);
+        assert_eq!(fractions(&groups), [0.5, 0.5]);
+    }
+
+    #[test]
+    fn nested_branches_resize_by_their_path() {
+        let (mut groups, _, second) = two();
+        groups.split(second, Side::Bottom);
+        groups.resize(&[1], 0, 200.0, 600.0);
+        let Node::Split(root) = groups.root() else {
+            panic!("a branch");
+        };
+        let Node::Split(inner) = &root.children[1].node else {
+            panic!("a nested branch");
+        };
+        assert_close(&inner.fractions(), &[1.0 / 3.0, 2.0 / 3.0]);
+        assert_eq!(fractions(&groups), [0.5, 0.5]);
+    }
+
+    #[test]
+    fn joining_gathers_every_tab_into_the_first_group() {
+        let (mut groups, first, second) = two();
+        groups.insert(second, 0, 4);
+        groups.insert(second, 1, 5);
+        groups.focus(second);
+        groups.get_mut(second).expect("exists").active = 1;
+        groups.join_all();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups.focused(), first);
+        let group = groups.focused_group();
+        assert_eq!(group.tabs, [1, 2, 3, 4, 5]);
+        assert_eq!(group.active_tab(), Some(&5));
+    }
+
+    #[test]
+    fn joining_one_group_changes_nothing() {
+        let mut groups = Groups::default();
+        let only = groups.focused();
+        groups.insert(only, 0, 1);
+        groups.join_all();
+        assert_eq!(groups.focused_group().tabs, [1]);
+    }
+}

@@ -7,6 +7,7 @@ mod trail;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use vireo_editor_view::EditorView;
 use vireo_lsp::lsp_types::SymbolKind;
 use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::gpui::assets::IconName as Lucide;
@@ -14,7 +15,7 @@ use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, Context, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 
@@ -87,12 +88,9 @@ fn glyph(kind: SymbolKind) -> (Lucide, Option<&'static str>) {
     }
 }
 
-/// The segments to show for the active file: its path, then the symbols
+/// The segments to show for the file of `editor`: its path, then the symbols
 /// around the cursor.
-fn segments(workspace: &Workspace, cx: &App) -> Vec<Segment> {
-    let Some(editor) = workspace.tabs().nth(workspace.active_index()) else {
-        return Vec::new();
-    };
+fn segments(workspace: &Workspace, editor: &Entity<EditorView>, cx: &App) -> Vec<Segment> {
     let file_glyph = || Glyph {
         icon: Lucide::File,
         color: None,
@@ -125,31 +123,37 @@ fn segments(workspace: &Workspace, cx: &App) -> Vec<Segment> {
         })
         .collect();
     let theme = cx.vireo_theme();
-    segments.extend(workspace.symbols_at_cursor(cx).into_iter().map(|entry| {
-        let (icon, key) = glyph(entry.kind);
-        let color = key
-            .and_then(|key| theme.syntax.get(key)?.color)
-            .map(|color| vireo_ui::color(color).into());
-        Segment {
-            label: entry.name.into(),
-            glyph: Some(Glyph { icon, color }),
-            target: Target::Symbol(entry.index),
-        }
-    }));
+    segments.extend(
+        workspace
+            .symbols_at_cursor(editor, cx)
+            .into_iter()
+            .map(|entry| {
+                let (icon, key) = glyph(entry.kind);
+                let color = key
+                    .and_then(|key| theme.syntax.get(key)?.color)
+                    .map(|color| vireo_ui::color(color).into());
+                Segment {
+                    label: entry.name.into(),
+                    glyph: Some(Glyph { icon, color }),
+                    target: Target::Symbol(entry.index),
+                }
+            }),
+    );
     segments
 }
 
-/// The bar for the active file, `width` pixels wide, or `None` when there
-/// is nothing to show: breadcrumbs are off, or the tab holds no file.
+/// The bar for the file of `editor`, `width` pixels wide, or `None` when
+/// there is nothing to show: breadcrumbs are off, or the tab holds no file.
 pub(crate) fn render(
     workspace: &Workspace,
+    editor: &Entity<EditorView>,
     width: f32,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     if !settings(cx).editor.breadcrumbs {
         return None;
     }
-    let segments = segments(workspace, cx);
+    let segments = segments(workspace, editor, cx);
     if segments.is_empty() {
         return None;
     }

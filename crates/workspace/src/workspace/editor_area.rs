@@ -1,0 +1,426 @@
+//! Drawing the editor area: the groups with their tabs, the dividers
+//! between them and the highlight of where a drag would drop.
+
+use vireo_editor_view::EditorView;
+use vireo_ui::ActiveVireoTheme as _;
+use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    AnyElement, Context, CursorStyle, DragMoveEvent, Entity, ExternalPaths,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, SharedString, Styled, Window, canvas, div, px, relative,
+};
+
+use super::Workspace;
+use super::groups::{Divider, Spot, TabKey};
+use crate::actions::GoToFile;
+use crate::drag::{DraggedFile, DraggedTab};
+use crate::group::{Axis, Group, Node, Split, Zone};
+use crate::keybindings::shortcut;
+use crate::{breadcrumbs, tab_bar};
+
+impl Workspace {
+    /// The editor area, `width` pixels wide.
+    pub(super) fn render_area(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        if !cx.has_active_drag() {
+            self.area.drop = None;
+        }
+        self.area.sync_strips();
+        let this = &*self;
+        render_node(this, this.area.groups.root(), &[], width, cx)
+    }
+
+    /// Follows the pointer while a divider between groups is dragged.
+    pub(super) fn resize_groups(
+        &mut self,
+        event: &MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(divider) = self.area.divider.clone() else {
+            return;
+        };
+        if !event.dragging() {
+            self.area.divider = None;
+            self.save_session(cx);
+            cx.notify();
+            return;
+        }
+        let Some(bounds) = self.area.measured.get(&Spot::Split(divider.split.clone())) else {
+            return;
+        };
+        let (origin, total, pointer) = if divider.horizontal {
+            (bounds.origin.x, bounds.size.width, event.position.x)
+        } else {
+            (bounds.origin.y, bounds.size.height, event.position.y)
+        };
+        self.area.groups.resize(
+            &divider.split,
+            divider.index,
+            (pointer - origin).as_f32(),
+            total.as_f32(),
+        );
+        cx.notify();
+    }
+}
+
+fn render_node(
+    workspace: &Workspace,
+    node: &Node<TabKey>,
+    path: &[usize],
+    width: f32,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    match node {
+        Node::Group(group) => render_group(workspace, group, width, cx),
+        Node::Split(split) => render_split(workspace, split, path, width, cx),
+    }
+}
+
+/// A branch: its children side by side or stacked, with a divider to drag
+/// between each two.
+fn render_split(
+    workspace: &Workspace,
+    split: &Split<TabKey>,
+    path: &[usize],
+    width: f32,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let horizontal = split.axis == Axis::Horizontal;
+    let fractions = split.fractions();
+    let theme = cx.theme().clone();
+    let measured = workspace.area.measured.clone();
+    let spot = Spot::Split(path.to_vec());
+    let dragged = workspace
+        .area
+        .divider
+        .as_ref()
+        .filter(|divider| divider.split == path)
+        .map(|divider| divider.index);
+    let children: Vec<_> = split
+        .children
+        .iter()
+        .enumerate()
+        .map(|(index, child)| {
+            let fraction = fractions[index];
+            let mut at = path.to_vec();
+            at.push(index);
+            let child_width = if horizontal { width * fraction } else { width };
+            let node = render_node(workspace, &child.node, &at, child_width, cx);
+            let divider = (index > 0).then(|| {
+                render_divider(
+                    path,
+                    index - 1,
+                    horizontal,
+                    dragged == Some(index - 1),
+                    &theme,
+                    cx,
+                )
+            });
+            div()
+                .relative()
+                .flex_none()
+                .min_w_0()
+                .min_h_0()
+                .when(horizontal, |el| el.w(relative(fraction)).h_full())
+                .when(!horizontal, |el| el.h(relative(fraction)).w_full())
+                .when(index > 0 && horizontal, Styled::border_l_1)
+                .when(index > 0 && !horizontal, Styled::border_t_1)
+                .border_color(theme.border)
+                .child(node)
+                .children(divider)
+        })
+        .collect();
+    div()
+        .relative()
+        .flex()
+        .size_full()
+        .when(!horizontal, Styled::flex_col)
+        .child(
+            canvas(
+                move |bounds, _, _| measured.set(spot, bounds),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .children(children)
+        .into_any_element()
+}
+
+/// The grab area between two children of a branch, which resizes them when
+/// dragged and gives them equal room when double clicked.
+fn render_divider(
+    split: &[usize],
+    index: usize,
+    horizontal: bool,
+    active: bool,
+    theme: &Theme,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let name = SharedString::from(format!("divider-{split:?}-{index}"));
+    let ring = theme.ring;
+    let split = split.to_vec();
+    let line = div()
+        .when(horizontal, |el| el.mx_auto().w(px(2.0)).h_full())
+        .when(!horizontal, |el| el.my_auto().h(px(2.0)).w_full())
+        .when(active, |el| el.bg(ring))
+        .group_hover(name.clone(), move |style| style.bg(ring.opacity(0.7)));
+    div()
+        .id(name.clone())
+        .group(name)
+        .absolute()
+        .when(horizontal, |el| {
+            el.top_0()
+                .bottom_0()
+                .left(px(-3.0))
+                .w(px(6.0))
+                .cursor(CursorStyle::ResizeLeftRight)
+        })
+        .when(!horizontal, |el| {
+            el.left_0()
+                .right_0()
+                .top(px(-3.0))
+                .h(px(6.0))
+                .cursor(CursorStyle::ResizeUpDown)
+        })
+        .child(line)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if event.click_count >= 2 {
+                    this.area.groups.equalize(&split);
+                    this.save_session(cx);
+                } else {
+                    this.area.divider = Some(Divider {
+                        split: split.clone(),
+                        index,
+                        horizontal,
+                    });
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+        .into_any_element()
+}
+
+/// One group: its tab strip over its body.
+fn render_group(
+    workspace: &Workspace,
+    group: &Group<TabKey>,
+    width: f32,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let id = group.id;
+    // A lone, empty group is the welcome page, which needs no tabs.
+    let welcome = group.tabs.is_empty() && workspace.group_count() == 1;
+    let strip = (!welcome).then(|| tab_bar::render(workspace, id, cx));
+    let body = render_body(workspace, group, width, cx);
+    v_flex()
+        .id(("group", id.get()))
+        .size_full()
+        .min_w_0()
+        .overflow_hidden()
+        // The pointer going down anywhere in the group, whatever takes the
+        // click, makes it the focused one.
+        .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+            this.pointer_focus(id, window, cx);
+        }))
+        .children(strip)
+        .child(body)
+        .into_any_element()
+}
+
+/// What a group shows below its tabs, and where a drag can drop on it.
+fn render_body(
+    workspace: &Workspace,
+    group: &Group<TabKey>,
+    width: f32,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let id = group.id;
+    let focused = workspace.focused_group() == id;
+    let theme = cx.theme().clone();
+    let content = match group.active_tab() {
+        Some(TabKey::Settings) => workspace
+            .settings_view()
+            .map(|view| view.clone().into_any_element()),
+        Some(key) => workspace
+            .editor_for(*key)
+            .cloned()
+            .map(|editor| render_editor(workspace, &editor, focused, width, cx)),
+        None => None,
+    }
+    .unwrap_or_else(|| {
+        if workspace.group_count() > 1 {
+            render_placeholder(cx)
+        } else {
+            workspace.render_empty(cx).into_any_element()
+        }
+    });
+    let measured = workspace.area.measured.clone();
+    let overlay = workspace
+        .area
+        .drop
+        .filter(|drop| drop.group == id && cx.has_active_drag())
+        .map(|drop| render_drop_zone(drop.zone, &theme));
+    div()
+        .id(("group-body", id.get()))
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(content)
+        .child(
+            canvas(
+                move |bounds, _, _| measured.set(Spot::Group(id), bounds),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .children(overlay)
+        .on_drag_move::<DraggedTab>(cx.listener(
+            move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                let splittable = this.splits_for(event.drag(cx), id);
+                this.drag_over_group(id, event.bounds, event.event.position, splittable, cx);
+            },
+        ))
+        .on_drag_move::<DraggedFile>(cx.listener(
+            move |this, event: &DragMoveEvent<DraggedFile>, _, cx| {
+                this.drag_over_group(id, event.bounds, event.event.position, true, cx);
+            },
+        ))
+        .on_drag_move::<ExternalPaths>(cx.listener(
+            move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                this.drag_over_group(id, event.bounds, event.event.position, true, cx);
+            },
+        ))
+        .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| {
+            this.drop_tab_on_group(tab, id, window, cx);
+        }))
+        .on_drop(cx.listener(move |this, file: &DraggedFile, window, cx| {
+            this.drop_files_on_group(vec![file.path.clone()], id, window, cx);
+        }))
+        .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+            this.drop_files_on_group(paths.paths().to_vec(), id, window, cx);
+        }))
+        .into_any_element()
+}
+
+/// The editor of a tab with its breadcrumbs above and, in the focused
+/// group, the Markdown preview beside it; or its comparison with the last
+/// commit.
+fn render_editor(
+    workspace: &Workspace,
+    editor: &Entity<EditorView>,
+    focused: bool,
+    width: f32,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let diff = workspace.diff_of(editor, cx).cloned();
+    let previewing = focused && diff.is_none() && workspace.preview.is_some();
+    let editor_width = if previewing {
+        width * (1.0 - workspace.preview_share)
+    } else {
+        width
+    };
+    let crumbs = diff
+        .is_none()
+        .then(|| breadcrumbs::render(workspace, editor, editor_width, cx))
+        .flatten();
+    let preview = previewing.then(|| render_preview(workspace, cx)).flatten();
+    h_flex()
+        .size_full()
+        .items_stretch()
+        .map(|el| match diff {
+            Some(diff) => el.child(div().flex_1().min_w_0().h_full().child(diff)),
+            None => el
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .children(crumbs)
+                        .child(div().flex_1().min_h_0().child(editor.clone())),
+                )
+                .children(preview),
+        })
+        .into_any_element()
+}
+
+/// The Markdown preview with the edge that resizes it.
+fn render_preview(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    let preview = workspace.preview.clone()?;
+    let theme = cx.theme().clone();
+    let (border, ring) = (theme.border, theme.ring);
+    let resizing = workspace.preview_resizing;
+    Some(
+        div()
+            .relative()
+            .flex_none()
+            .w(relative(workspace.preview_share))
+            .min_w_0()
+            .h_full()
+            .border_l_1()
+            .border_color(border)
+            .child(preview)
+            // A grab area wider than the border, centered on it.
+            .child(
+                div()
+                    .id("preview-resize")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(-3.0))
+                    .w(px(6.0))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .when(resizing, |el| {
+                        el.child(div().mx_auto().w(px(2.0)).h_full().bg(ring))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.preview_resizing = true;
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+/// What a group with no tab shows while others hold files.
+fn render_placeholder(cx: &mut Context<Workspace>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let hint = shortcut(&GoToFile, cx).map_or_else(
+        || "Open a file, or drag a tab here".to_owned(),
+        |keys| format!("Open a file with {keys}, or drag a tab here"),
+    );
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(vireo_ui::color(cx.vireo_theme().colors.editor_background))
+        .text_size(px(12.5))
+        .text_color(theme.muted_foreground)
+        .child(hint)
+        .into_any_element()
+}
+
+/// The highlight over the part of a group a drop would fill.
+fn render_drop_zone(zone: Zone, theme: &Theme) -> AnyElement {
+    let (x, y, width, height) = zone.bounds(1.0, 1.0);
+    div()
+        .absolute()
+        .left(relative(x))
+        .top(relative(y))
+        .w(relative(width))
+        .h(relative(height))
+        .bg(theme.primary.opacity(0.18))
+        .border_1()
+        .border_color(theme.primary.opacity(0.6))
+        .into_any_element()
+}

@@ -4,15 +4,21 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::group::Shape;
+
 const SESSION_FILE: &str = "session.json";
 
 /// What a window had open.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `files` and `active` list the files as one group, as older versions
+/// wrote them and still read them; `groups` says how they were split.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Session {
     pub folder: Option<PathBuf>,
     pub files: Vec<PathBuf>,
     pub active: usize,
+    pub groups: Option<Shape<PathBuf>>,
 }
 
 fn session_path() -> Option<PathBuf> {
@@ -20,17 +26,55 @@ fn session_path() -> Option<PathBuf> {
 }
 
 impl Session {
+    /// A session of `folder` and the files in `groups`.
+    pub(crate) fn new(folder: Option<PathBuf>, groups: Option<Shape<PathBuf>>) -> Self {
+        let files: Vec<PathBuf> = groups
+            .iter()
+            .flat_map(Shape::groups)
+            .flat_map(|(tabs, _)| tabs.iter().cloned())
+            .collect();
+        let active = groups
+            .as_ref()
+            .and_then(Shape::showing)
+            .and_then(|showing| files.iter().position(|file| file == showing))
+            .unwrap_or(0);
+        Self {
+            folder,
+            files,
+            active,
+            groups,
+        }
+    }
+
+    /// How the files are split in groups: as written, or all in one.
+    pub(crate) fn shape(&self) -> Shape<PathBuf> {
+        self.groups
+            .clone()
+            .unwrap_or_else(|| Shape::single(self.files.clone(), self.active))
+    }
+
     /// The last session, keeping only what still exists on this machine.
     pub(crate) fn load() -> Option<Self> {
         let text = std::fs::read_to_string(session_path()?).ok()?;
-        let mut session: Self = serde_json::from_str(&text).ok()?;
-        session.folder = session.folder.filter(|folder| folder.is_dir());
-        let active = session.files.get(session.active).cloned();
-        session.files.retain(|file| file.is_file());
-        session.active = active
-            .and_then(|active| session.files.iter().position(|file| *file == active))
-            .unwrap_or(0);
-        (session.folder.is_some() || !session.files.is_empty()).then_some(session)
+        Self::parse(&text)?.existing(Path::is_dir, Path::is_file)
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
+
+    /// The session without the folder or files `is_dir` and `is_file` do
+    /// not accept; `None` when nothing is left.
+    fn existing(
+        self,
+        is_dir: impl Fn(&Path) -> bool,
+        is_file: impl Fn(&Path) -> bool,
+    ) -> Option<Self> {
+        let groups = self
+            .shape()
+            .filter_map(&mut |file: PathBuf| is_file(&file).then_some(file));
+        let folder = self.folder.filter(|folder| is_dir(folder));
+        (folder.is_some() || groups.is_some()).then(|| Self::new(folder, groups))
     }
 
     /// Writes the session; remote files are left out since their host may
@@ -39,21 +83,7 @@ impl Session {
         let Some(path) = session_path() else {
             return;
         };
-        let local = |path: &Path| !vireo_remote::is_remote_path(path);
-        let active = self.files.get(self.active).cloned();
-        let files: Vec<PathBuf> = self
-            .files
-            .iter()
-            .filter(|file| local(file))
-            .cloned()
-            .collect();
-        let session = Self {
-            folder: self.folder.clone().filter(|folder| local(folder)),
-            active: active
-                .and_then(|active| files.iter().position(|file| *file == active))
-                .unwrap_or(0),
-            files,
-        };
+        let session = self.local();
         let write = || -> std::io::Result<()> {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
@@ -64,5 +94,102 @@ impl Session {
         if let Err(err) = write() {
             tracing::debug!("cannot save the session: {err}");
         }
+    }
+
+    /// The session without what lives on a remote host.
+    fn local(&self) -> Self {
+        let local = |path: &Path| !vireo_remote::is_remote_path(path);
+        let groups = self
+            .shape()
+            .filter_map(&mut |file: PathBuf| local(&file).then_some(file));
+        Self::new(self.folder.clone().filter(|folder| local(folder)), groups)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::group::{Axis, Branch};
+
+    fn files(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    fn group(names: &[&str], active: usize, focused: bool) -> Shape<PathBuf> {
+        Shape::Group {
+            tabs: files(names),
+            active,
+            focused,
+        }
+    }
+
+    fn two_groups() -> Shape<PathBuf> {
+        Shape::Split {
+            axis: Axis::Horizontal,
+            children: vec![
+                Branch {
+                    weight: 1.0,
+                    shape: group(&["a.rs", "b.rs"], 0, false),
+                },
+                Branch {
+                    weight: 3.0,
+                    shape: group(&["c.rs"], 0, true),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_session_without_groups_loads_as_one() {
+        let session =
+            Session::parse(r#"{ "folder": "/p", "files": ["a.rs", "b.rs", "c.rs"], "active": 1 }"#)
+                .expect("an old session");
+        assert_eq!(session.groups, None);
+        assert_eq!(
+            session.shape(),
+            Shape::single(files(&["a.rs", "b.rs", "c.rs"]), 1)
+        );
+    }
+
+    #[test]
+    fn groups_are_written_with_the_flat_list_older_versions_read() {
+        let session = Session::new(Some(PathBuf::from("/p")), Some(two_groups()));
+        assert_eq!(session.files, files(&["a.rs", "b.rs", "c.rs"]));
+        // The focused group's active file is the active one.
+        assert_eq!(session.active, 2);
+        let text = serde_json::to_string(&session).expect("serializes");
+        let back = Session::parse(&text).expect("parses");
+        assert_eq!(back, session);
+        assert_eq!(back.shape(), two_groups());
+    }
+
+    #[test]
+    fn files_that_are_gone_leave_their_groups() {
+        let session = Session::new(None, Some(two_groups()));
+        let kept = session
+            .existing(|_| true, |file| file != Path::new("c.rs"))
+            .expect("files remain");
+        let files = files(&["a.rs", "b.rs"]);
+        assert_eq!(kept.shape().groups(), [(&files[..], 0)]);
+        assert_eq!(kept.files, files);
+    }
+
+    #[test]
+    fn a_session_with_nothing_left_is_not_one() {
+        let session = Session::new(Some(PathBuf::from("/p")), Some(two_groups()));
+        assert!(session.clone().existing(|_| false, |_| false).is_none());
+        let folder_only = session.existing(|_| true, |_| false).expect("the folder");
+        assert_eq!(folder_only.folder, Some(PathBuf::from("/p")));
+        assert_eq!(folder_only.files, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn an_old_session_prunes_like_a_new_one() {
+        let session = Session::parse(r#"{ "files": ["a.rs", "b.rs"], "active": 1 }"#)
+            .expect("an old session")
+            .existing(|_| true, |file| file != Path::new("b.rs"))
+            .expect("a file remains");
+        assert_eq!(session.files, files(&["a.rs"]));
+        assert_eq!(session.active, 0);
     }
 }
