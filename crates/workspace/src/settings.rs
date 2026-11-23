@@ -25,6 +25,10 @@ pub struct Settings {
 /// How text is edited and drawn.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each switch is a setting of its own in the settings file"
+)]
 pub struct EditorSettings {
     /// Font family; empty keeps the theme's.
     pub font_family: String,
@@ -43,6 +47,9 @@ pub struct EditorSettings {
     /// `on` wraps long lines at the edge of the editor instead of
     /// scrolling sideways.
     pub word_wrap: WordWrap,
+    /// Show the path of the file and the symbols around the cursor above
+    /// the editor.
+    pub breadcrumbs: bool,
 }
 
 /// Whether long lines wrap.
@@ -109,6 +116,7 @@ impl Default for EditorSettings {
             detect_indentation: true,
             auto_close_brackets: true,
             word_wrap: WordWrap::Off,
+            breadcrumbs: true,
         }
     }
 }
@@ -229,6 +237,9 @@ mod tests {
         assert!(settings.editor.insert_spaces);
         assert_eq!(settings.files.auto_save, AutoSave::Off);
         assert!(settings.window.restore_session);
+        assert!(settings.editor.breadcrumbs);
+        let hidden = Settings::parse(r#"{ "editor": { "breadcrumbs": false } }"#).expect("valid");
+        assert!(!hidden.editor.breadcrumbs);
     }
 
     #[test]

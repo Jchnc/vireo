@@ -33,7 +33,7 @@ struct Found {
 }
 
 /// Whether a server capability is switched on.
-fn offered<T>(provider: Option<&OneOf<bool, T>>) -> bool {
+pub(super) fn offered<T>(provider: Option<&OneOf<bool, T>>) -> bool {
     !matches!(provider, None | Some(OneOf::Left(false)))
 }
 
@@ -110,19 +110,21 @@ impl Workspace {
                 Vec::new()
             });
             let _ = this.update_in(cx, |this, window, cx| {
-                this.choose_symbol_in_file(&editor, &symbols, encoding, window, cx);
+                this.choose_symbol_in_file(&editor, &symbols, encoding, None, window, cx);
             });
         })
         .detach();
     }
 
-    /// Shows the symbols of `editor`'s file. Moving through the list scrolls
-    /// the editor to each one; Escape goes back to where it was.
-    fn choose_symbol_in_file(
+    /// Shows the symbols of `editor`'s file, starting on `highlighted`.
+    /// Moving through the list scrolls the editor to each one; Escape goes
+    /// back to where it was.
+    pub(super) fn choose_symbol_in_file(
         &mut self,
         editor: &Entity<EditorView>,
         symbols: &[Symbol],
         encoding: PositionEncoding,
+        highlighted: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -149,6 +151,7 @@ impl Workspace {
             placeholder: "Go to symbol in file".into(),
             items,
             empty_text: Some("No matching symbols".into()),
+            highlighted,
             ..QuickInputOptions::default()
         };
 
