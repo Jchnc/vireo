@@ -32,7 +32,14 @@ impl Repository {
     /// # Errors
     /// Fails when a repository is found but cannot be opened.
     pub fn discover(path: &Path) -> Result<Option<Self>, GitError> {
-        let inner = match gix::discover(path) {
+        // The folder's own repository is wanted whatever this process
+        // inherited: `GIT_DIR` or `GIT_INDEX_FILE` from a hook or a shell
+        // would otherwise point the status at another repository's index.
+        let mut permissions = gix::open::Permissions::default();
+        permissions.env.git_prefix = gix::sec::Permission::Deny;
+        permissions.env.objects = gix::sec::Permission::Deny;
+        let options = gix::open::Options::default().permissions(permissions);
+        let inner = match gix::discover_opts(path, upwards::Options::default(), options) {
             Ok(repo) => repo,
             Err(err) => {
                 let not_found = err.downcast_any_ref::<upwards::Error>().is_some_and(|e| {
