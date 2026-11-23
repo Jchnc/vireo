@@ -2,9 +2,9 @@
 
 use vireo_ui::gpui::component::{ActiveTheme as _, IconName, Theme, h_flex, v_flex};
 use vireo_ui::gpui::{
-    Action, AnyElement, App, Context, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Pixels, SharedString,
-    Styled as _, Window, div, px,
+    Action, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Pixels,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
@@ -15,7 +15,7 @@ use crate::actions::{
     OpenFolder, ShowExplorer, ShowReplace, ShowSearch, ShowSourceControl, ToggleSidebar,
 };
 use crate::keybindings::with_shortcut;
-use crate::scm_panel::ScmPanel;
+use crate::scm_panel::{ScmEvent, ScmPanel};
 use crate::search_panel::SearchPanel;
 use crate::tab_bar;
 use crate::view_state::{SIDEBAR_WIDTH, SIDEBAR_WIDTH_DEFAULT};
@@ -122,6 +122,21 @@ impl Workspace {
                 self.scm.0.update(cx, ScmPanel::refresh);
             }
         }
+    }
+
+    pub(super) fn new_scm_panel(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<ScmPanel>, Subscription) {
+        let panel = cx.new(|cx| ScmPanel::new(window, cx));
+        let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
+            ScmEvent::OpenFile(path) => this.open_path(path.clone(), window, cx),
+            ScmEvent::OpenChanges { path, staged } => {
+                this.open_scm_diff(path, *staged, window, cx);
+            }
+            ScmEvent::Changed => this.refresh_git(cx),
+        });
+        (panel, events)
     }
 
     /// Reacts to a press on the sidebar's edge: a drag starts, a double

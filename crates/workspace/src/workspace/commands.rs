@@ -236,6 +236,7 @@ impl Workspace {
                     "".into()
                 },
                 keys: shortcut(&*(command.action)(), cx).map(Into::into),
+                ..QuickItem::default()
             })
             .collect();
         items.extend(extension_commands.iter().map(|(title, _)| QuickItem {
@@ -347,13 +348,13 @@ impl Workspace {
         let items = names
             .iter()
             .map(|name| QuickItem {
-                keys: None,
                 label: name.clone().into(),
                 detail: if current.as_deref().unwrap_or("Plain Text") == name {
                     "Current".into()
                 } else {
                     "".into()
                 },
+                ..QuickItem::default()
             })
             .collect();
         let options = QuickInputOptions {
@@ -392,13 +393,13 @@ impl Workspace {
         let items = choices
             .iter()
             .map(|(label, spaces, width)| QuickItem {
-                keys: None,
                 label: (*label).into(),
                 detail: if settings.insert_spaces == *spaces && settings.tab_width == *width {
                     "Current".into()
                 } else {
                     "".into()
                 },
+                ..QuickItem::default()
             })
             .collect();
         let options = QuickInputOptions {
@@ -434,13 +435,13 @@ impl Workspace {
         let items = choices
             .iter()
             .map(|(label, ending)| QuickItem {
-                keys: None,
                 label: (*label).into(),
                 detail: if *ending == current {
                     "Current".into()
                 } else {
                     "".into()
                 },
+                ..QuickItem::default()
             })
             .collect();
         let options = QuickInputOptions {
@@ -479,7 +480,7 @@ impl Workspace {
                     vireo_theme::Appearance::Dark => "dark".into(),
                     vireo_theme::Appearance::Light => "light".into(),
                 },
-                keys: None,
+                ..QuickItem::default()
             })
             .collect();
         let highlighted = original
@@ -664,6 +665,7 @@ fn shortcut_items(cx: &App) -> (Vec<QuickItem>, Vec<&'static str>) {
             label: label.into(),
             detail: if show_name { name.into() } else { "".into() },
             keys: shortcut(&*action, cx).map(Into::into),
+            ..QuickItem::default()
         });
         ids.push(name);
     }

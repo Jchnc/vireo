@@ -9,7 +9,7 @@ use vireo_ui::gpui::{AppContext as _, Context, Window};
 
 use super::{Workspace, file_name};
 use crate::actions::ViewFileHistory;
-use crate::quick_input::{QuickInputOptions, QuickItem};
+use crate::quick_input::{QuickColumn, QuickInputOptions, QuickItem};
 
 /// Commits listed for a file; older ones are rarely wanted, and the list filters as you type.
 const HISTORY_LIMIT: usize = 300;
@@ -99,12 +99,32 @@ fn history_of(path: &Path) -> Result<Vec<FileCommit>, GitError> {
     repo.file_history(path, HISTORY_LIMIT)
 }
 
-/// A picker row: the subject, then the commit's id, author and age.
+/// Subjects at least this long, in characters, are likely cut off in a row, so
+/// they carry the whole subject as a tooltip.
+const TIP_MIN_CHARS: usize = 44;
+
+/// Width of the cell of the commit's short id, which is monospace.
+const ID_WIDTH: f32 = 56.0;
+
+/// Width of the cell of the author's name.
+const AUTHOR_WIDTH: f32 = 104.0;
+
+/// Width of the cell of the commit's age, as in `11 months ago`.
+const DATE_WIDTH: f32 = 82.0;
+
+/// A picker row: the subject, which gives way when it is long, then cells
+/// for the commit's id, author and age that line up from row to row.
 fn commit_item(commit: &FileCommit) -> QuickItem {
+    let subject = &commit.subject;
     QuickItem {
-        label: commit.subject.clone().into(),
-        detail: format!("{} · {} · {}", commit.short_id, commit.author, commit.date).into(),
-        keys: None,
+        label: subject.clone().into(),
+        columns: vec![
+            QuickColumn::new(commit.short_id.clone(), ID_WIDTH).mono(),
+            QuickColumn::new(commit.author.clone(), AUTHOR_WIDTH),
+            QuickColumn::new(commit.date.clone(), DATE_WIDTH).end(),
+        ],
+        tooltip: (subject.chars().count() >= TIP_MIN_CHARS).then(|| subject.clone().into()),
+        ..QuickItem::default()
     }
 }
 
@@ -112,18 +132,37 @@ fn commit_item(commit: &FileCommit) -> QuickItem {
 mod tests {
     use super::*;
 
-    #[test]
-    fn rows_show_the_subject_and_who_changed_it_when() {
-        let item = commit_item(&FileCommit {
+    fn commit(subject: &str) -> FileCommit {
+        FileCommit {
             id: "3e1f6a0c9d8b".into(),
             short_id: "3e1f6a0".into(),
             author: "Ada Lovelace".into(),
             date: "2 hours ago".into(),
-            subject: "Tidy the greeting".into(),
+            subject: subject.into(),
             path: "a.txt".into(),
             previous_path: "a.txt".into(),
-        });
+        }
+    }
+
+    #[test]
+    fn rows_show_the_subject_then_cells_for_id_author_and_age() {
+        let item = commit_item(&commit("Tidy the greeting"));
         assert_eq!(item.label, "Tidy the greeting");
-        assert_eq!(item.detail, "3e1f6a0 · Ada Lovelace · 2 hours ago");
+        assert!(item.detail.is_empty());
+        let texts: Vec<&str> = item.columns.iter().map(|c| c.text.as_ref()).collect();
+        assert_eq!(texts, ["3e1f6a0", "Ada Lovelace", "2 hours ago"]);
+        // The cells have the same widths in every row, so they line up.
+        let again = commit_item(&commit("Another change entirely"));
+        let widths = |item: &QuickItem| item.columns.iter().map(|c| c.width).collect::<Vec<_>>();
+        assert_eq!(widths(&item), widths(&again));
+        assert!(item.columns[0].mono && item.columns[2].end);
+    }
+
+    #[test]
+    fn only_a_long_subject_carries_a_tooltip() {
+        assert_eq!(commit_item(&commit("Tidy the greeting")).tooltip, None);
+        let long = "Harden sign-in, sessions and email changes, require verified emails";
+        let item = commit_item(&commit(long));
+        assert_eq!(item.tooltip.as_deref(), Some(long));
     }
 }

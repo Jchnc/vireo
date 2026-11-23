@@ -5,7 +5,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    RenderOnce, Stateful, Styled, Window, div, px,
+    RenderOnce, Stateful, Styled, Window, div, px, relative,
 };
 
 use super::delegate_element;
@@ -88,6 +88,22 @@ impl Look {
     }
 }
 
+/// What gives way first in a row that has a label and a detail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Priority {
+    /// The label keeps its width; the detail is cut off.
+    Label,
+    /// The detail keeps its width, up to [`DETAIL_SHARE`]; the label is cut off.
+    Detail,
+}
+
+/// The most of a row a detail that [keeps its width](ListRow::keep_detail)
+/// can take, so a long one still leaves room for the label.
+const DETAIL_SHARE: f32 = 0.5;
+
+/// The narrowest a label is cut down to before the detail starts to give way.
+const LABEL_MIN_WIDTH: f32 = 96.0;
+
 /// Gap between the parts of a row.
 const fn gap(size: FieldSize) -> f32 {
     size.gap() + 2.0
@@ -110,7 +126,8 @@ const fn gap(size: FieldSize) -> f32 {
 ///
 /// Rows are 24 px (the default) or 28 px tall, see [`FieldSize`], with the
 /// radius of the theme. With a [`detail`](Self::detail) the label keeps its
-/// width and the detail gives way; without one the label is truncated. Style
+/// width and the detail gives way, or the other way round with
+/// [`keep_detail`](Self::keep_detail); without one the label is truncated. Style
 /// calls such as `w_full` are for the layout; the colors belong to the row.
 #[derive(IntoElement)]
 pub struct ListRow {
@@ -128,6 +145,7 @@ pub struct ListRow {
     field: Option<AnyElement>,
     detail: Option<AnyElement>,
     detail_align: Align,
+    priority: Priority,
     trailing: Option<AnyElement>,
     actions: Vec<IconButton>,
 }
@@ -152,6 +170,7 @@ impl ListRow {
             field: None,
             detail: None,
             detail_align: Align::Start,
+            priority: Priority::Label,
             trailing: None,
             actions: Vec::new(),
         }
@@ -257,6 +276,15 @@ impl ListRow {
         self
     }
 
+    /// Keeps the detail whole and cuts the label off with an ellipsis when
+    /// they do not both fit, as a long commit subject should leave its
+    /// author in view. The detail is cut off only past half the row.
+    #[must_use]
+    pub fn keep_detail(mut self) -> Self {
+        self.priority = Priority::Detail;
+        self
+    }
+
     /// Aligns the detail to the end of the row instead of to the label.
     #[must_use]
     pub fn detail_end(mut self) -> Self {
@@ -294,6 +322,7 @@ impl RenderOnce for ListRow {
         let (muted, ring) = (theme.muted_foreground, theme.ring);
         let icon_side = px(size.icon());
         let has_detail = self.detail.is_some();
+        let detail_first = has_detail && self.priority == Priority::Detail;
         // What the buttons sit on, so the row's text does not show through.
         let hover = look.hover_background;
         let buttons: Vec<_> = self.actions.into_iter().map(IconButton::row).collect();
@@ -351,19 +380,31 @@ impl RenderOnce for ListRow {
             })
             .when_some(self.field, ParentElement::child)
             .when_some(self.label, |el, label| {
-                el.child(if has_detail {
+                el.child(if detail_first {
+                    truncated(div().flex_shrink_1())
+                        .min_w(px(LABEL_MIN_WIDTH))
+                        .child(label)
+                } else if has_detail {
                     div().flex_none().whitespace_nowrap().child(label)
                 } else {
                     truncated(div().flex_1().child(label))
                 })
             })
             .when_some(self.detail, |el, detail| {
-                let detail = truncated(div().flex_1())
-                    .text_size(px(size.text() - 1.0))
-                    .text_color(muted)
-                    .when(self.detail_align == Align::End, Styled::text_right)
-                    .child(detail);
-                el.child(detail)
+                let end = self.detail_align == Align::End;
+                let cell = if detail_first {
+                    // An end-aligned detail gets there by an auto margin.
+                    truncated(div().flex_shrink_0().max_w(relative(DETAIL_SHARE)))
+                        .when(end, Styled::ml_auto)
+                } else {
+                    truncated(div().flex_1())
+                };
+                el.child(
+                    cell.text_size(px(size.text() - 1.0))
+                        .text_color(muted)
+                        .when(end, Styled::text_right)
+                        .child(detail),
+                )
             })
             .when_some(inline, ParentElement::child)
             .when_some(self.trailing, |el, trailing| {

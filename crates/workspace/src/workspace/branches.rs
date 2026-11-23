@@ -177,7 +177,7 @@ fn branch_item(branch: &Branch) -> QuickItem {
             .collect::<Vec<_>>()
             .join(" · ")
             .into(),
-        keys: None,
+        ..QuickItem::default()
     }
 }
 
