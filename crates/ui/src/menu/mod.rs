@@ -1,7 +1,7 @@
 //! Menus that open at the pointer, drawn in one style everywhere.
 //!
 //! A [`Menu`] lists items, separators and headers; [`ContextMenuExt`] opens
-//! it on a right click. Items that dispatch an action show the keys the
+//! it on a right click and [`DropdownMenuExt`] below a button on a left one. Items that dispatch an action show the keys the
 //! keymap currently gives it, through the lookup installed with
 //! [`set_shortcut_lookup`].
 //!
@@ -16,10 +16,12 @@
 
 use gpui_kit::{Action, App, Global, KeyBinding};
 
+mod dropdown;
 mod item;
 mod trigger;
 mod view;
 
+pub use dropdown::{DropdownMenu, DropdownMenuExt};
 pub use item::{Menu, MenuItem};
 pub use trigger::{ContextMenu, ContextMenuExt};
 

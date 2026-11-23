@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use ropey::Rope;
 use vireo_editor_view::{EditorEvent, EditorView, Language};
-use vireo_git::{DiffRow, Repository, RowKind, aligned_rows, changed_span};
+use vireo_git::{DiffRow, FileCommit, Repository, RowKind, aligned_rows, changed_span};
 use vireo_language::{Highlight, Syntax};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
@@ -61,6 +61,8 @@ pub(crate) enum DiffBase {
     Head,
     /// What is staged.
     Index,
+    /// The commit's first parent.
+    Parent,
 }
 
 /// The newer side of the comparison.
@@ -70,6 +72,8 @@ pub(crate) enum DiffTarget {
     WorkingTree,
     /// What is staged.
     Index,
+    /// The commit.
+    Commit,
 }
 
 /// What the view asks of the workspace.
@@ -111,8 +115,10 @@ pub(crate) struct DiffView {
     path: PathBuf,
     base: DiffBase,
     target: DiffTarget,
+    /// The commit compared with its parent, for [`DiffBase::Parent`] and [`DiffTarget::Commit`].
+    revision: Option<FileCommit>,
     base_text: Option<Arc<str>>,
-    /// The staged text, when that is the newer side.
+    /// The staged or committed text, when that is the newer side.
     target_text: Option<Arc<str>>,
     snapshot: Arc<Snapshot>,
     display: Vec<Display>,
@@ -145,6 +151,7 @@ impl DiffView {
         path: PathBuf,
         base: DiffBase,
         target: DiffTarget,
+        revision: Option<FileCommit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -158,6 +165,7 @@ impl DiffView {
             path,
             base,
             target,
+            revision,
             base_text: None,
             target_text: None,
             snapshot: Arc::default(),
@@ -184,23 +192,39 @@ impl DiffView {
         (self.base, self.target)
     }
 
+    /// The commit this compares with its parent, if any.
+    pub(crate) fn revision(&self) -> Option<&FileCommit> {
+        self.revision.as_ref()
+    }
+
     /// Reads the committed or staged texts again, as after staging.
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
         let (base, target) = (self.base, self.target);
+        let revision = self.revision.clone();
         self.load = cx.spawn(async move |this, cx| {
             let texts = cx
                 .background_spawn(async move {
                     let repo = Repository::discover(path.parent()?).ok().flatten()?;
-                    let read = |side: DiffBase| match side {
-                        DiffBase::Head => repo.head_text(&path).ok().flatten(),
-                        DiffBase::Index => repo.index_text(&path).ok().flatten(),
+                    let revision = revision.as_ref();
+                    let before = match base {
+                        DiffBase::Head => repo.head_text(&path),
+                        DiffBase::Index => repo.index_text(&path),
+                        DiffBase::Parent => revision.map_or(Ok(None), |commit| {
+                            repo.revision_text(&format!("{}^", commit.id), &commit.previous_path)
+                        }),
                     };
-                    let staged = (target == DiffTarget::Index).then(|| read(DiffBase::Index));
+                    let after = match target {
+                        DiffTarget::WorkingTree => None,
+                        DiffTarget::Index => Some(repo.index_text(&path)),
+                        DiffTarget::Commit => Some(revision.map_or(Ok(None), |commit| {
+                            repo.revision_text(&commit.id, &commit.path)
+                        })),
+                    };
                     // A file new to the repository compares with nothing.
                     Some((
-                        read(base).unwrap_or_default(),
-                        staged.map(Option::unwrap_or_default),
+                        before.ok().flatten().unwrap_or_default(),
+                        after.map(|text| text.ok().flatten().unwrap_or_default()),
                     ))
                 })
                 .await;
@@ -219,9 +243,9 @@ impl DiffView {
         };
         let source = self.source.read(cx);
         let language = source.language().cloned();
-        let current = match (&self.target, &self.target_text) {
-            (DiffTarget::Index, Some(text)) => Either::Text(text.clone()),
-            _ => Either::Rope(source.editor().buffer().rope().clone()),
+        let current = match &self.target_text {
+            Some(text) => Either::Text(text.clone()),
+            None => Either::Rope(source.editor().buffer().rope().clone()),
         };
         self.compute = cx.spawn(async move |this, cx| {
             if !delay.is_zero() {
@@ -646,6 +670,27 @@ impl DiffView {
             .into_any_element()
     }
 
+    /// The names of the two sides, as the header and the column titles show them.
+    fn labels(&self) -> (SharedString, SharedString) {
+        let commit = |suffix: &str| {
+            self.revision.as_ref().map_or_else(
+                || "Commit".to_owned(),
+                |commit| format!("{}{suffix}", commit.short_id),
+            )
+        };
+        let left = match self.base {
+            DiffBase::Head => "HEAD".into(),
+            DiffBase::Index => "Staged".into(),
+            DiffBase::Parent => commit("^").into(),
+        };
+        let right = match self.target {
+            DiffTarget::WorkingTree => "Working Tree".into(),
+            DiffTarget::Index => "Staged".into(),
+            DiffTarget::Commit => commit("").into(),
+        };
+        (left, right)
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let name = self
@@ -653,7 +698,7 @@ impl DiffView {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let (left, right) = labels(self.base, self.target);
+        let (left, right) = self.labels();
         let snapshot = &self.snapshot;
         let (added, removed) = (snapshot.added, snapshot.removed);
         let colors = &cx.vireo_theme().colors;
@@ -676,7 +721,16 @@ impl DiffView {
                     .text_color(theme.muted_foreground)
                     .child(format!("{left} \u{2194} {right}")),
             )
-            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(theme.muted_foreground)
+                    .children(self.revision.as_ref().map(|commit| commit.subject.clone())),
+            )
             .child(div().text_color(green).child(format!("+{added}")))
             .child(div().text_color(red).child(format!("\u{2212}{removed}")))
             .child(
@@ -704,8 +758,8 @@ impl DiffView {
 
     fn render_columns(&self, style: &Style, cx: &App) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let (left, right) = labels(self.base, self.target);
-        let label = |text: &'static str| {
+        let (left, right) = self.labels();
+        let label = |text: SharedString| {
             div()
                 .flex_1()
                 .min_w_0()
@@ -782,19 +836,6 @@ fn half(
                         .child(StyledText::new(text).with_runs(runs)),
                 ),
         )
-}
-
-fn labels(base: DiffBase, target: DiffTarget) -> (&'static str, &'static str) {
-    (
-        match base {
-            DiffBase::Head => "HEAD",
-            DiffBase::Index => "Staged",
-        },
-        match target {
-            DiffTarget::WorkingTree => "Working Tree",
-            DiffTarget::Index => "Staged",
-        },
-    )
 }
 
 fn header_button(id: &'static str, icon: IconName, theme: &Theme) -> Stateful<Div> {

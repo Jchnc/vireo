@@ -96,7 +96,7 @@ pub(crate) struct LspSummary {
     /// Short texts extensions put in the status bar.
     pub extra: Vec<String>,
     /// The checked out branch of the open folder.
-    pub branch: Option<String>,
+    pub branch: Option<crate::branch_summary::BranchSummary>,
 }
 
 fn completion_kind(kind: Option<CompletionItemKind>) -> CompletionKind {

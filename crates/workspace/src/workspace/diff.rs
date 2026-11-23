@@ -4,6 +4,7 @@ use std::path::Path;
 
 use vireo_editor_core::Point;
 use vireo_editor_view::EditorView;
+use vireo_git::FileCommit;
 use vireo_ui::gpui::{App, AppContext as _, Context, Entity, Focusable as _, Window};
 
 use super::Workspace;
@@ -27,7 +28,13 @@ impl Workspace {
             return;
         };
         if self.has_git_base(&editor) {
-            self.show_diff(&editor, DiffBase::Head, DiffTarget::WorkingTree, window, cx);
+            self.show_diff(
+                &editor,
+                (DiffBase::Head, DiffTarget::WorkingTree),
+                None,
+                window,
+                cx,
+            );
         }
     }
 
@@ -40,27 +47,50 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_path(path.to_path_buf(), window, cx);
-        let Some(editor) = self
-            .active_editor()
-            .cloned()
-            .filter(|editor| editor.read(cx).path() == Some(path))
-        else {
+        let Some(editor) = self.open_for_diff(path, window, cx) else {
             return;
         };
-        let (base, target) = if staged {
+        let sides = if staged {
             (DiffBase::Head, DiffTarget::Index)
         } else {
             (DiffBase::Index, DiffTarget::WorkingTree)
         };
-        self.show_diff(&editor, base, target, window, cx);
+        self.show_diff(&editor, sides, None, window, cx);
+    }
+
+    /// Opens a file as the comparison of what `commit` changed in it.
+    pub(super) fn open_commit_diff(
+        &mut self,
+        path: &Path,
+        commit: &FileCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.open_for_diff(path, window, cx) else {
+            return;
+        };
+        let sides = (DiffBase::Parent, DiffTarget::Commit);
+        self.show_diff(&editor, sides, Some(commit.clone()), window, cx);
+    }
+
+    /// Opens `path` in the editor, which the comparison replaces.
+    fn open_for_diff(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<EditorView>> {
+        self.open_path(path.to_path_buf(), window, cx);
+        self.active_editor()
+            .cloned()
+            .filter(|editor| editor.read(cx).path() == Some(path))
     }
 
     fn show_diff(
         &mut self,
         editor: &Entity<EditorView>,
-        base: DiffBase,
-        target: DiffTarget,
+        sides: (DiffBase, DiffTarget),
+        revision: Option<FileCommit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -73,10 +103,14 @@ impl Workspace {
             .map(|(view, _)| view.clone())
             .filter(|view| {
                 let view = view.read(cx);
-                view.source() == editor && view.sides() == (base, target)
+                view.source() == editor
+                    && view.sides() == sides
+                    && view.revision() == revision.as_ref()
             });
         let view = reuse.unwrap_or_else(|| {
-            let view = cx.new(|cx| DiffView::new(editor.clone(), path, base, target, window, cx));
+            let (base, target) = sides;
+            let view = cx
+                .new(|cx| DiffView::new(editor.clone(), path, base, target, revision, window, cx));
             let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
                 let DiffEvent::OpenAt(line) = event;
                 this.close_diff(*line, window, cx);

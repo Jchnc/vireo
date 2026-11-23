@@ -1,10 +1,13 @@
 mod bottom;
+mod branches;
 mod commands;
 mod diff;
 mod extension_requests;
 mod git;
+mod history;
 mod inlays;
 mod lsp;
+mod operations;
 mod outline;
 mod preferences;
 mod project;
@@ -14,6 +17,7 @@ mod search_replace;
 mod settings_tab;
 mod sidebar;
 mod symbols;
+mod sync;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -195,6 +199,7 @@ impl Workspace {
             close_confirmed: false,
         };
         Self::report_key_problems(window, cx);
+        this.start_autofetch(cx);
         match path {
             Some(path) if path.is_dir() => {
                 this.set_project(path, window, cx);
@@ -1179,7 +1184,7 @@ impl Workspace {
                 let language = view.language().map(|language| language.name());
                 let mut summary = self.lsp_summary();
                 summary.extra = self.extension_status.values().cloned().collect();
-                summary.branch.clone_from(&self.git.branch);
+                summary.branch = self.branch_summary();
                 if let Some(activity) = self.remote_activity() {
                     summary.activity = Some(activity.to_string());
                 }
@@ -1271,7 +1276,7 @@ impl Workspace {
         status_bar::render_empty(
             &LspSummary {
                 activity: self.remote_activity().map(|activity| activity.to_string()),
-                branch: self.git.branch.clone(),
+                branch: self.branch_summary(),
                 ..self.lsp_summary()
             },
             cx,
@@ -1287,9 +1292,9 @@ impl Render for Workspace {
 
         let (main, status) = self.render_main(window.viewport_size().width, cx);
 
+        let root = Self::git_actions(v_flex(), cx);
         let theme = cx.theme();
-        v_flex()
-            .key_context(KEY_CONTEXT)
+        root.key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::open))

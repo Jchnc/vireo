@@ -1,0 +1,144 @@
+//! Fetching, pulling and pushing: the commands behind the status bar's sync button, the Source
+//! Control panel and the palette.
+
+use std::time::Duration;
+
+use vireo_ui::gpui::{AppContext as _, Context, Div, InteractiveElement as _, PromptLevel, Window};
+
+use super::Workspace;
+use super::operations::Operation;
+use crate::actions::{GitFetch, GitPublish, GitPull, GitPush, GitSync};
+use crate::scm_panel;
+use crate::settings::settings;
+
+/// How long after startup the remote is first fetched in the background.
+const AUTOFETCH_FIRST: Duration = Duration::from_secs(15);
+/// How often the remote is fetched in the background after that.
+const AUTOFETCH_EVERY: Duration = Duration::from_secs(180);
+
+impl Workspace {
+    /// Registers the git commands on the workspace's root element.
+    pub(super) fn git_actions(root: Div, cx: &mut Context<Self>) -> Div {
+        root.on_action(cx.listener(Self::checkout_branch))
+            .on_action(cx.listener(Self::git_fetch))
+            .on_action(cx.listener(Self::git_pull))
+            .on_action(cx.listener(Self::git_push))
+            .on_action(cx.listener(Self::git_publish))
+            .on_action(cx.listener(Self::git_sync))
+            .on_action(cx.listener(Self::view_file_history))
+    }
+
+    pub(super) fn git_fetch(&mut self, _: &GitFetch, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git(Operation::Fetch, window, cx, |repo| {
+            repo.fetch().map(|()| None)
+        });
+    }
+
+    pub(super) fn git_pull(&mut self, _: &GitPull, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git(Operation::Pull, window, cx, |repo| {
+            repo.pull().map(|()| None)
+        });
+    }
+
+    pub(super) fn git_push(&mut self, _: &GitPush, window: &mut Window, cx: &mut Context<Self>) {
+        self.push(Operation::Push, window, cx);
+    }
+
+    pub(super) fn git_sync(&mut self, _: &GitSync, window: &mut Window, cx: &mut Context<Self>) {
+        self.push(Operation::Sync, window, cx);
+    }
+
+    pub(super) fn git_publish(
+        &mut self,
+        _: &GitPublish,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.publish(window, cx);
+    }
+
+    /// Pushes, or pulls and then pushes for [`Operation::Sync`]. A branch that was never
+    /// published is published instead, once the user agrees.
+    pub(crate) fn push(
+        &mut self,
+        operation: Operation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let status = &self.git.sync;
+        if let (true, None, Some(branch)) = (status.has_remote, &status.upstream, &status.branch) {
+            Self::confirm_publish(&branch.clone(), window, cx);
+            return;
+        }
+        self.run_git(operation, window, cx, move |repo| match operation {
+            Operation::Sync => repo.sync().map(|()| None),
+            _ => repo.push().map(|()| None),
+        });
+    }
+
+    /// Creates the current branch on the remote and makes it the upstream.
+    fn publish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git(Operation::Publish, window, cx, |repo| {
+            let branch = repo.branch().unwrap_or_default();
+            let remote = repo.publish()?;
+            Ok(Some(format!("Published {branch} to {remote}.")))
+        });
+    }
+
+    /// Asks before creating the branch on the remote, as pushing it would.
+    fn confirm_publish(branch: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &format!("The branch '{branch}' has no upstream branch."),
+            Some("Publish it to the remote repository?"),
+            &["Publish Branch", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if matches!(answer.await, Ok(0)) {
+                let _ = this.update_in(cx, Self::publish);
+            }
+        })
+        .detach();
+    }
+
+    /// Starts fetching the remote now and then in the background, while `git.autofetch` allows
+    /// it. Call once.
+    pub(super) fn start_autofetch(&mut self, cx: &mut Context<Self>) {
+        self.git.autofetch_timer = Some(cx.spawn(async move |this, cx| {
+            let mut wait = AUTOFETCH_FIRST;
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = AUTOFETCH_EVERY;
+                if this.update(cx, Self::autofetch).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// One background fetch. Quiet: a remote that cannot be reached right now is not news.
+    fn autofetch(&mut self, cx: &mut Context<Self>) {
+        let idle = self.git.running.is_none() && self.git.autofetch.is_none();
+        if !idle || !self.git.sync.has_remote || !settings(cx).git.autofetch {
+            return;
+        }
+        let Some(root) = self.git_root() else {
+            return;
+        };
+        self.git.autofetch = Some(cx.spawn(async move |this, cx| {
+            let fetched = cx
+                .background_spawn(
+                    async move { scm_panel::open(&root).and_then(|repo| repo.fetch()) },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.git.autofetch = None;
+                match fetched {
+                    Ok(()) => this.refresh_git(cx),
+                    Err(err) => tracing::debug!("background fetch failed: {err}"),
+                }
+            });
+        }));
+    }
+}

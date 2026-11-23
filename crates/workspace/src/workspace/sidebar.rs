@@ -162,10 +162,7 @@ impl Workspace {
                 .into(),
             (SidebarView::Explorer, None) => "EXPLORER".into(),
             (SidebarView::Search, _) => "SEARCH".into(),
-            (SidebarView::SourceControl, _) => match &self.git.branch {
-                Some(branch) => format!("SOURCE CONTROL · {branch}").into(),
-                None => "SOURCE CONTROL".into(),
-            },
+            (SidebarView::SourceControl, _) => "SOURCE CONTROL".into(),
         };
 
         let header = h_flex()

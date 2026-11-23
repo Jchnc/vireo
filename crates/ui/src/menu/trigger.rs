@@ -1,19 +1,20 @@
-//! Opening a menu with the right mouse button.
+//! Opening a menu with the right mouse button, and the machinery any trigger shares.
 
+use std::cell::Cell;
 use std::panic::Location;
 use std::rc::Rc;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, DismissEvent, ElementId, Entity, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, Styled, Window, anchored,
-    deferred, div, point, px,
+    Anchor, AnyElement, App, AppContext as _, Bounds, DismissEvent, ElementId, Entity,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, Styled,
+    Window, anchored, deferred, div, point, px,
 };
 
 use super::Menu;
 use super::view::MenuView;
 
-type Build = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
+pub(super) type Build = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// Gives an element a menu that opens at the pointer on a right click.
 pub trait ContextMenuExt:
@@ -52,11 +53,13 @@ pub struct ContextMenu<E: InteractiveElement + ParentElement + IntoElement + 'st
 
 /// Where the menu of one trigger stands: closed, or open at a point.
 #[derive(Default)]
-struct Slot {
-    open: Option<Open>,
+pub(super) struct Slot {
+    pub(super) open: Option<Open>,
+    /// Where the trigger was last drawn, for menus that open beside it.
+    pub(super) bounds: Cell<Bounds<Pixels>>,
 }
 
-struct Open {
+pub(super) struct Open {
     at: Point<Pixels>,
     view: Entity<MenuView>,
 }
@@ -86,7 +89,7 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce f
 
 /// Builds the menu and shows it at `at` once the click has been handled
 /// everywhere, so the focus it returns to is the one the click settled on.
-fn open_at(
+pub(super) fn open_at(
     slot: &Entity<Slot>,
     build: &Build,
     at: Point<Pixels>,
@@ -123,7 +126,7 @@ fn open_at(
 
 /// The menu over a backdrop that takes every click and scroll aimed at
 /// what is below, and closes the menu.
-fn overlay(open: &Open, window: &Window) -> AnyElement {
+pub(super) fn overlay(open: &Open, window: &Window) -> AnyElement {
     let view = open.view.clone();
     let backdrop = {
         let view = view.clone();

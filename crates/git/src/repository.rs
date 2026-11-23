@@ -97,12 +97,8 @@ impl Repository {
     #[must_use]
     pub fn ahead_behind(&self) -> Option<(usize, usize)> {
         let head = self.inner.head().ok()?;
-        let name = head.referent_name()?;
         let local = head.id()?.detach();
-        let tracking = self
-            .inner
-            .branch_remote_tracking_ref_name(name, gix::remote::Direction::Fetch)?
-            .ok()?;
+        let tracking = self.tracking_ref()?;
         let upstream = self
             .inner
             .find_reference(tracking.as_ref())
@@ -117,6 +113,14 @@ impl Repository {
             self.count_only_in(local, upstream)?,
             self.count_only_in(upstream, local)?,
         ))
+    }
+
+    /// The remote-tracking reference the current branch follows, whether or not it exists yet.
+    pub(crate) fn tracking_ref(&self) -> Option<gix::refs::FullName> {
+        let head = self.inner.head().ok()?;
+        self.inner
+            .branch_remote_tracking_ref_name(head.referent_name()?, gix::remote::Direction::Fetch)?
+            .ok()
     }
 
     /// Number of commits reachable from `tip` but not from `hidden`.

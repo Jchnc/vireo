@@ -13,13 +13,14 @@ use vireo_ui::gpui::{Action, App, Context, Entity, Window};
 use super::Workspace;
 use super::remote::QuickInputHooks;
 use crate::actions::{
-    CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
-    GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab,
-    Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings,
-    OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs,
-    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer,
-    ShowKeybindings, ShowReplace, ShowSearch, ShowSourceControl, ToggleBreadcrumbs,
-    ToggleInlayHints, TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap,
+    CheckoutBranch, CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette,
+    ConnectToHost, GitFetch, GitPublish, GitPull, GitPush, GitSync, GoToFile, GoToLine,
+    GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab, Open, OpenChanges,
+    OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings, OpenSettingsJson,
+    PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs, SelectIndentation,
+    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowReplace,
+    ShowSearch, ShowSourceControl, ToggleBreadcrumbs, ToggleInlayHints, TogglePreview,
+    ToggleSidebar, ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -76,6 +77,13 @@ fn commands() -> Vec<Command> {
         command!("Replace in Folder…", ShowReplace),
         command!("View: Source Control", ShowSourceControl),
         command!("Git: Open Changes", OpenChanges),
+        command!("Git: Checkout to…", CheckoutBranch),
+        command!("Git: Fetch", GitFetch),
+        command!("Git: Pull", GitPull),
+        command!("Git: Push", GitPush),
+        command!("Git: Publish Branch", GitPublish),
+        command!("Git: Sync", GitSync),
+        command!("Git: View File History", ViewFileHistory),
         command!("View: Toggle Terminal", ToggleTerminal),
         command!("Terminal: New Terminal", NewTerminal),
         command!("Preferences: Color Theme…", SelectTheme),

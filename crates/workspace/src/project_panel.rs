@@ -84,6 +84,8 @@ pub(crate) enum ProjectPanelEvent {
     Renamed { from: PathBuf, to: PathBuf },
     /// A file or folder was deleted from disk, with everything inside it.
     Deleted(PathBuf),
+    /// List the commits that changed a file.
+    ViewHistory(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1278,6 +1280,12 @@ fn build_menu(panel: &WeakEntity<ProjectPanel>, target: &Target, remote: bool) -
         // The path of a remote file means nothing to the local file manager.
         .disabled(remote)
         .on_click(move |_, cx| cx.reveal_path(&path));
+    let path = target.path.clone();
+    let history = MenuItem::new("View File History")
+        .icon(Lucide::Clock)
+        .on_view(panel, move |_, _, cx| {
+            cx.emit(ProjectPanelEvent::ViewHistory(path.clone()));
+        });
     Menu::new()
         .item(new_item("New File…", Lucide::FilePlus, NewKind::File))
         .item(new_item("New Folder…", Lucide::FolderPlus, NewKind::Folder))
@@ -1288,6 +1296,9 @@ fn build_menu(panel: &WeakEntity<ProjectPanel>, target: &Target, remote: bool) -
         .item(copy)
         .item(copy_relative)
         .item(reveal)
+        .when(!target.is_dir && !remote, |menu| {
+            menu.separator().item(history)
+        })
 }
 
 async fn run_op(fs: &dyn Fs, op: Op) -> Result<(), OpError> {

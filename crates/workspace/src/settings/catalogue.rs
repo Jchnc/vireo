@@ -12,6 +12,8 @@ pub enum Section {
     Files,
     /// How the integrated terminal starts and looks.
     Terminal,
+    /// How git talks to remotes.
+    Git,
     /// How the window starts.
     Window,
 }
@@ -24,6 +26,7 @@ impl Section {
             Self::Editor => "editor",
             Self::Files => "files",
             Self::Terminal => "terminal",
+            Self::Git => "git",
             Self::Window => "window",
         }
     }
@@ -34,6 +37,7 @@ impl Section {
             Self::Editor => "Editor",
             Self::Files => "Files",
             Self::Terminal => "Terminal",
+            Self::Git => "Git",
             Self::Window => "Window",
         }
     }
@@ -44,6 +48,7 @@ impl Section {
             Self::Editor => "How text is shown, indented and edited.",
             Self::Files => "What happens when files are saved.",
             Self::Terminal => "How the integrated terminal starts and looks.",
+            Self::Git => "How git talks to remotes.",
             Self::Window => "How the window starts.",
         }
     }
@@ -360,6 +365,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "git.autofetch",
+        section: Section::Git,
+        group: "Remotes",
+        title: "Auto Fetch",
+        description: "Fetch from the remote every few minutes, so branches show what is new there.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
         group: "Startup",
@@ -461,6 +474,7 @@ mod tests {
             Section::Editor,
             Section::Files,
             Section::Terminal,
+            Section::Git,
             Section::Window,
         ] {
             let listed = groups(section);

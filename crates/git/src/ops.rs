@@ -159,11 +159,22 @@ impl Repository {
     /// # Errors
     /// Fails when the path lies outside the working tree or git cannot run.
     pub fn index_text(&self, path: &Path) -> Result<Option<String>, GitError> {
+        let mut object = OsString::from(":");
+        object.push(self.pathspec_of(path)?);
+        self.object_text(object)
+    }
+
+    /// `path` as a `/`-separated path relative to the working tree.
+    pub(crate) fn pathspec_of(&self, path: &Path) -> Result<String, GitError> {
         let rela = self
             .relative(path)
             .ok_or_else(|| GitError::OutsideRepository(path.to_path_buf()))?;
-        let mut object = OsString::from(":");
-        object.push(pathspec(&rela, path)?);
+        Ok(pathspec(&rela, path)?.to_string_lossy().into_owned())
+    }
+
+    /// Text of the object `git show` names with `object`, CRLF turned into `\n`. `None` when it
+    /// does not exist, or is binary or not valid UTF-8.
+    pub(crate) fn object_text(&self, object: OsString) -> Result<Option<String>, GitError> {
         let out = run(
             self.workdir(),
             &[OsString::from("show"), object],

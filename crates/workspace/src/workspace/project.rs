@@ -106,6 +106,30 @@ impl Workspace {
         }
     }
 
+    /// Does what the file tree asks of the window.
+    fn project_panel_event(
+        &mut self,
+        _: &Entity<ProjectPanel>,
+        event: &ProjectPanelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ProjectPanelEvent::OpenFile { path, focus } => {
+                self.open_path(path.clone(), window, cx);
+                if !focus && let Some(project) = &self.project {
+                    let handle = project.panel.focus_handle(cx);
+                    window.focus(&handle, cx);
+                }
+            }
+            ProjectPanelEvent::Renamed { from, to } => self.follow_rename(from, to, window, cx),
+            ProjectPanelEvent::Deleted(path) => self.close_deleted(path, window, cx),
+            ProjectPanelEvent::ViewHistory(path) => {
+                self.show_file_history(path.clone(), window, cx);
+            }
+        }
+    }
+
     /// Opens `root` from `source` as the folder of this window.
     pub(super) fn open_project(
         &mut self,
@@ -126,18 +150,7 @@ impl Workspace {
                 cx,
             )
         });
-        let panel_events =
-            cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
-                ProjectPanelEvent::OpenFile { path, focus } => {
-                    this.open_path(path.clone(), window, cx);
-                    if !focus && let Some(project) = &this.project {
-                        let handle = project.panel.focus_handle(cx);
-                        window.focus(&handle, cx);
-                    }
-                }
-                ProjectPanelEvent::Renamed { from, to } => this.follow_rename(from, to, window, cx),
-                ProjectPanelEvent::Deleted(path) => this.close_deleted(path, window, cx),
-            });
+        let panel_events = cx.subscribe_in(&panel, window, Self::project_panel_event);
 
         let scan = cx.spawn({
             let root = root.clone();

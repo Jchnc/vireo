@@ -26,6 +26,8 @@ pub struct Settings {
     pub window: WindowSettings,
     /// The integrated terminal.
     pub terminal: TerminalSettings,
+    /// Version control.
+    pub git: GitSettings,
 }
 
 /// How text is edited and drawn.
@@ -204,6 +206,21 @@ pub struct TerminalSettings {
     pub copy_on_select: bool,
     /// `block`, `bar` or `underline`.
     pub cursor_style: TerminalCursorStyle,
+}
+
+/// Version control.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GitSettings {
+    /// Fetch from the remote every few minutes, so the status bar and the branch list show what
+    /// is new there.
+    pub autofetch: bool,
+}
+
+impl Default for GitSettings {
+    fn default() -> Self {
+        Self { autofetch: true }
+    }
 }
 
 /// How the terminal's cursor is drawn.
@@ -523,6 +540,15 @@ mod tests {
             TerminalCursorStyle::Underline.shape(),
             CursorShape::Underline
         );
+    }
+
+    #[test]
+    fn git_fetches_in_the_background_unless_turned_off() {
+        assert!(Settings::default().git.autofetch);
+        let off = Settings::parse(r#"{ "git": { "autofetch": false } }"#).expect("valid");
+        assert!(!off.git.autofetch);
+        assert!(Settings::parse(r#"{ "git": { "autofetch": "no" } }"#).is_err());
+        assert!(Settings::parse(r#"{ "git": { "auto_fetch": true } }"#).is_err());
     }
 
     #[test]
