@@ -129,7 +129,7 @@ pub(super) fn frame_element<E: Styled>(
     let Some(tint) = tint.filter(|_| frame.capsule) else {
         return element;
     };
-    let radius = px(metrics.capsule() / 2.0);
+    let radius = px(metrics.capsule_radius());
     element = element
         .bg(tint.fill)
         .border_color(tint.edge)

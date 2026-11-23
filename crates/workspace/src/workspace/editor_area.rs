@@ -325,7 +325,14 @@ fn render_editor(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let diff = workspace.diff_of(editor, cx).cloned();
-    let previewing = focused && diff.is_none() && workspace.preview.is_some();
+    // The preview shows beside the file it previews only; another tab
+    // hides it until a Markdown tab is back in front.
+    let previewing = focused
+        && diff.is_none()
+        && workspace
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.read(cx).source() == editor);
     let editor_width = if previewing {
         width * (1.0 - workspace.preview_share)
     } else {
