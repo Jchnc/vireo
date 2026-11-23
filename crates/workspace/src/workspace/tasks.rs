@@ -43,8 +43,6 @@ pub(super) struct TaskState {
     found: Option<Known>,
     /// Whether a read is going on.
     reading: bool,
-    /// Keys of the tasks run, the latest first.
-    recent: Vec<String>,
     /// The runs of this window, by the key of their task.
     runs: HashMap<String, Run>,
     /// The run the status bar shows: the last one started.
@@ -339,6 +337,23 @@ impl Workspace {
 
     // --- Choosing --------------------------------------------------------
 
+    /// Keys of the tasks run in the open folder, the latest first, as
+    /// remembered from earlier runs of the window too.
+    fn recent_tasks(&mut self) -> Vec<String> {
+        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+            return Vec::new();
+        };
+        self.remembered_tasks(&root).to_vec()
+    }
+
+    /// Notes that the task `key` was run in the open folder.
+    fn remember_task(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+            return;
+        };
+        self.record_task_run(&root, key, cx);
+    }
+
     /// Asks which of `tasks` to run, those run lately first.
     fn pick_task(
         &mut self,
@@ -347,7 +362,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tasks = pick::ordered(tasks, &self.tasks.recent);
+        let recent = self.recent_tasks();
+        let tasks = pick::ordered(tasks, &recent);
         let kind = shell_of_tasks(cx);
         let items = tasks
             .iter()
@@ -382,14 +398,14 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Task, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let running: Vec<Task> = self
+        let mut running: Vec<&Run> = self
             .tasks
-            .recent
-            .iter()
-            .filter_map(|key| self.tasks.runs.get(key))
+            .runs
+            .values()
             .filter(|run| matches!(run.state, RunState::Running { .. }))
-            .map(|run| run.task.clone())
             .collect();
+        running.sort_by_key(|run| std::cmp::Reverse(run.started));
+        let running: Vec<Task> = running.into_iter().map(|run| run.task.clone()).collect();
         match running.as_slice() {
             [] => notify(window, cx, "No task is running."),
             [only] => then(self, only.clone(), window, cx),
@@ -430,8 +446,7 @@ impl Workspace {
         let key = task.key();
         self.ensure_terminal(window, cx);
         self.tasks.store.clear(&key);
-        self.tasks.recent.retain(|recent| *recent != key);
-        self.tasks.recent.insert(0, key.clone());
+        self.remember_task(&key, cx);
         self.tasks.last = Some(key.clone());
         self.tasks.runs.insert(
             key,

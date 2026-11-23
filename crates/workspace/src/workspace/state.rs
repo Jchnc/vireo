@@ -35,6 +35,18 @@ impl Workspace {
         self.remembered.state.get_or_insert_with(State::load)
     }
 
+    /// The keys of the tasks last run in `folder`, the latest first.
+    pub(super) fn remembered_tasks(&mut self, folder: &Path) -> &[String] {
+        self.remembered_state().tasks.get(folder)
+    }
+
+    /// Notes that the task `key` was run in `folder`, to be written soon.
+    pub(super) fn record_task_run(&mut self, folder: &Path, key: &str, cx: &mut Context<Self>) {
+        self.remembered_state().tasks.record(folder, key);
+        self.remembered.unsaved = true;
+        self.remember_soon(cx);
+    }
+
     /// Notes that something worth remembering changed. The state is taken
     /// and written once [`SAVE_DELAY`] has passed, whatever changes meanwhile.
     pub(super) fn remember_soon(&mut self, cx: &mut Context<Self>) {

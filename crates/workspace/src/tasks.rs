@@ -9,7 +9,7 @@
 //! span in a file and `status` words how a run ended. The workspace runs the
 //! tasks in terminal sessions and shows what is found.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use vireo_terminal::ShellKind;
 
@@ -91,15 +91,56 @@ impl Task {
         format!("{}: {}", self.source.label(), self.name)
     }
 
-    /// The command line for a shell of `kind`.
+    /// The command line for a shell of `kind`, as the lists show it.
     pub fn command_line(&self, kind: ShellKind) -> String {
-        let mut line = self.command.clone();
+        self.line(self.command.clone(), kind)
+    }
+
+    /// The command line to run in `cwd` for a shell of `kind`: a program
+    /// given as the path of a file with spaces in it is quoted for the shell.
+    pub fn launch_line(&self, kind: ShellKind, cwd: &Path) -> String {
+        let command = match spaced_program(&self.command, |path| cwd.join(path).is_file()) {
+            Some(end) => format!(
+                "{}{}",
+                kind.program(&self.command[..end]),
+                &self.command[end..]
+            ),
+            None => self.command.clone(),
+        };
+        self.line(command, kind)
+    }
+
+    fn line(&self, mut line: String, kind: ShellKind) -> String {
         for arg in &self.args {
             line.push(' ');
             line.push_str(&kind.quote(arg));
         }
         line
     }
+}
+
+/// How many word ends of a command are tried as the end of a program.
+const PROGRAM_WORDS: usize = 8;
+
+/// Where the program of `command` ends when it is written unquoted as the
+/// path of a file with spaces in it, such as `C:\Program Files\Git\bin\git.exe
+/// status`. `is_file` says whether a path is a file. A command that starts
+/// with a quote, or whose first word is already the program, needs nothing.
+fn spaced_program(command: &str, is_file: impl Fn(&str) -> bool) -> Option<usize> {
+    if command.starts_with(['"', '\'']) {
+        return None;
+    }
+    let ends = command
+        .match_indices(char::is_whitespace)
+        .map(|(end, _)| end)
+        .chain(std::iter::once(command.len()))
+        .take(PROGRAM_WORDS);
+    for end in ends {
+        if end > 0 && is_file(&command[..end]) {
+            return command[..end].contains(char::is_whitespace).then_some(end);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -144,6 +185,34 @@ mod tests {
             task.command_line(ShellKind::Cmd),
             r#"cargo test "two words" -- "it's""#
         );
+    }
+
+    #[test]
+    fn a_program_path_with_spaces_is_quoted_for_the_shell() {
+        let files = |path: &str| path == r"C:\Program Files\Git\git.exe";
+        let command = r"C:\Program Files\Git\git.exe status";
+
+        let end = spaced_program(command, files).expect("the program has spaces");
+        assert_eq!(&command[..end], r"C:\Program Files\Git\git.exe");
+        assert_eq!(
+            ShellKind::PowerShell.program(&command[..end]),
+            r"& 'C:\Program Files\Git\git.exe'"
+        );
+        assert_eq!(
+            ShellKind::Cmd.program(&command[..end]),
+            r#""C:\Program Files\Git\git.exe""#
+        );
+        // Alone, or already quoted, or a plain word: left as written.
+        assert_eq!(
+            spaced_program(r"C:\Program Files\Git\git.exe", files),
+            Some(command.len() - " status".len())
+        );
+        assert_eq!(
+            spaced_program(r#""C:\Program Files\git.exe" log"#, files),
+            None
+        );
+        assert_eq!(spaced_program("cargo build", |path| path == "cargo"), None);
+        assert_eq!(spaced_program("cargo build", |_| false), None);
     }
 
     #[test]

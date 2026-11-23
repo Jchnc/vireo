@@ -151,7 +151,7 @@ Once the cursor has rested on a line for half a second, who last changed it show
 
 ## Tasks
 
-Tasks run a build, a test or a script with one key and keep its output in the terminal panel, where the errors it prints become problems. Tasks: Run Task… in the command palette lists the tasks of the open folder with their command lines, the ones run lately first and the rest grouped by where they were found. Ctrl+Shift+B (Tasks: Run Build Task) runs the default build task and Tasks: Run Test Task the default test task; when the folder has none, or more than one, they ask which. Tasks only run in local folders.
+Tasks run a build, a test or a script with one key and keep its output in the terminal panel, where the errors it prints become problems. Tasks: Run Task… in the command palette lists the tasks of the open folder with their command lines, the ones run lately first, in this run or an earlier one of the same folder, and the rest grouped by where they were found. Ctrl+Shift+B (Tasks: Run Build Task) runs the default build task and Tasks: Run Test Task the default test task; when the folder has none, or more than one, they ask which. Tasks only run in local folders.
 
 Tasks are found without any setup in the folder itself, read in the background the first time they are asked for and again after a manifest is saved:
 
@@ -198,7 +198,7 @@ Detected tasks use `cargo` for Cargo and `auto` for the others.
 }
 ```
 
-`name` (different for each task) and `command` are required. `command` is a program or a whole command line the shell runs as written (a program with spaces in its path has to be quoted for the shell, such as `& 'C:\Program Files\tool.exe'` in PowerShell), and each of `args` is added as one word, quoted for the shell. `cwd` is relative to the project's folder, which is also the default, and `env` adds environment variables. `group` is `build` or `test`, and `default` set to `true` makes the task the one Ctrl+Shift+B, or Tasks: Run Test Task, runs without asking. `problem_matcher` is one of the names above and is `auto` when left out. `${workspaceFolder}` stands for the project's folder in `command`, `args`, `cwd` and `env`. In the list the tasks of the file appear as `project: <name>`.
+`name` (different for each task) and `command` are required. `command` is a program or a whole command line the shell runs as written (a program given as the path of an existing file with spaces, such as `C:\Program Files\tool.exe`, is quoted for the shell for you, also at the start of a longer line; anything else has to be quoted for the shell yourself), and each of `args` is added as one word, quoted for the shell. `cwd` is relative to the project's folder, which is also the default, and `env` adds environment variables. `group` is `build` or `test`, and `default` set to `true` makes the task the one Ctrl+Shift+B, or Tasks: Run Test Task, runs without asking. `problem_matcher` is one of the names above and is `auto` when left out. `${workspaceFolder}` stands for the project's folder in `command`, `args`, `cwd` and `env`. In the list the tasks of the file appear as `project: <name>`.
 
 ## Remote folders
 

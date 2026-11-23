@@ -106,7 +106,7 @@ impl TerminalPanel {
         let mut options = self.session_options(cx);
         options.working_dir = Some(cwd.to_path_buf());
         options.env.clone_from(&task.env);
-        options.command = Some(task.command_line(shell_kind(&options)));
+        options.command = Some(task.launch_line(shell_kind(&options), cwd));
         options
     }
 

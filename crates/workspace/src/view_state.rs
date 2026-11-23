@@ -245,6 +245,75 @@ impl Files {
     }
 }
 
+/// How many folders keep the order their tasks were run in.
+pub(crate) const MAX_TASK_FOLDERS: usize = 50;
+
+/// How many tasks a folder remembers.
+pub(crate) const MAX_RECENT_TASKS: usize = 20;
+
+/// The keys of the tasks run lately in one folder, the latest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct FolderTasks {
+    folder: String,
+    keys: Vec<String>,
+}
+
+/// The tasks run lately in each folder, folders used last first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct RecentTasks {
+    entries: Vec<FolderTasks>,
+}
+
+impl RecentTasks {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The keys of the tasks run in `folder`, the latest first.
+    pub(crate) fn get(&self, folder: &Path) -> &[String] {
+        let Some(folder) = folder.to_str() else {
+            return &[];
+        };
+        self.entries
+            .iter()
+            .find(|entry| same_path(&entry.folder, folder))
+            .map_or(&[], |entry| &entry.keys)
+    }
+
+    /// Notes that the task `key` was run in `folder`: it leads that
+    /// folder's tasks, and the folder leads the others.
+    pub(crate) fn record(&mut self, folder: &Path, key: &str) {
+        let Some(folder) = folder.to_str() else {
+            return;
+        };
+        let mut entry = match self
+            .entries
+            .iter()
+            .position(|entry| same_path(&entry.folder, folder))
+        {
+            Some(at) => self.entries.remove(at),
+            None => FolderTasks {
+                folder: folder.to_owned(),
+                keys: Vec::new(),
+            },
+        };
+        entry.keys.retain(|known| known != key);
+        entry.keys.insert(0, key.to_owned());
+        entry.keys.truncate(MAX_RECENT_TASKS);
+        self.entries.insert(0, entry);
+        self.entries.truncate(MAX_TASK_FOLDERS);
+    }
+
+    /// Keeps what a file edited by hand may have grown past the limits.
+    fn truncate(&mut self) {
+        self.entries.truncate(MAX_TASK_FOLDERS);
+        for entry in &mut self.entries {
+            entry.keys.truncate(MAX_RECENT_TASKS);
+        }
+    }
+}
+
 /// The widths the sidebar can have, in pixels.
 pub(crate) const SIDEBAR_WIDTH: RangeInclusive<f32> = 170.0..=640.0;
 
@@ -349,6 +418,8 @@ pub(crate) struct State {
     pub files: Files,
     /// The layout of the window when it was last used, if ever.
     pub layout: Option<Layout>,
+    /// The order the tasks of each folder were run in.
+    pub tasks: RecentTasks,
 }
 
 #[derive(Deserialize)]
@@ -362,6 +433,8 @@ struct Document {
     files: Files,
     #[serde(default)]
     layout: Option<Layout>,
+    #[serde(default)]
+    tasks: RecentTasks,
 }
 
 #[derive(Serialize)]
@@ -369,6 +442,8 @@ struct DocumentRef<'a> {
     version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     layout: Option<&'a Layout>,
+    #[serde(skip_serializing_if = "RecentTasks::is_empty")]
+    tasks: &'a RecentTasks,
     files: &'a Files,
 }
 
@@ -409,9 +484,11 @@ impl State {
         }
         let mut document: Document = serde_json::from_str(text).map_err(|err| err.to_string())?;
         document.files.entries.truncate(MAX_FILES);
+        document.tasks.truncate();
         Ok(Self {
             files: document.files,
             layout: document.layout.map(Layout::sanitized),
+            tasks: document.tasks,
         })
     }
 
@@ -419,6 +496,7 @@ impl State {
         serde_json::to_string(&DocumentRef {
             version: VERSION,
             layout: self.layout.as_ref(),
+            tasks: &self.tasks,
             files: &self.files,
         })
     }
@@ -461,6 +539,53 @@ mod tests {
 
     fn path(name: &str) -> PathBuf {
         PathBuf::from(format!("/work/{name}"))
+    }
+
+    #[test]
+    fn tasks_are_remembered_by_folder_latest_first() {
+        let mut tasks = RecentTasks::default();
+        tasks.record(Path::new("/work/a"), "cargo:build");
+        tasks.record(Path::new("/work/a"), "cargo:test");
+        tasks.record(Path::new("/work/b"), "npm:lint");
+        tasks.record(Path::new("/work/a"), "cargo:build");
+
+        assert_eq!(
+            tasks.get(Path::new("/work/a")),
+            ["cargo:build", "cargo:test"]
+        );
+        assert_eq!(tasks.get(Path::new("/work/b")), ["npm:lint"]);
+        assert_eq!(tasks.get(Path::new("/work/c")), [] as [String; 0]);
+        assert_eq!(tasks.entries[0].folder, "/work/a");
+    }
+
+    #[test]
+    fn a_folder_remembers_a_few_tasks_and_a_few_folders_are_kept() {
+        let mut tasks = RecentTasks::default();
+        for n in 0..MAX_RECENT_TASKS + 5 {
+            tasks.record(Path::new("/work/a"), &format!("make:{n}"));
+        }
+        assert_eq!(tasks.get(Path::new("/work/a")).len(), MAX_RECENT_TASKS);
+        for n in 0..MAX_TASK_FOLDERS + 5 {
+            tasks.record(Path::new(&format!("/work/{n}")), "make:all");
+        }
+        assert_eq!(tasks.entries.len(), MAX_TASK_FOLDERS);
+        assert_eq!(tasks.get(Path::new("/work/a")), [] as [String; 0]);
+    }
+
+    #[test]
+    fn the_order_of_tasks_is_saved_and_older_files_still_load() {
+        let mut remembered = State::default();
+        remembered.tasks.record(Path::new("/work/a"), "cargo:test");
+        let json = remembered.to_json().expect("serializes");
+        assert!(
+            json.contains(r#""tasks":[{"folder":"/work/a","keys":["cargo:test"]}]"#),
+            "{json}"
+        );
+        assert_eq!(State::parse(&json), Ok(remembered));
+        // Without any, nothing is said, and a file without the field loads.
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("tasks"), "{none}");
+        assert_eq!(State::parse(r#"{"version":1}"#), Ok(State::default()));
     }
 
     #[test]

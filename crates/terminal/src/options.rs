@@ -93,6 +93,17 @@ impl ShellKind {
         }
     }
 
+    /// `path` as the program word of a command line: quoted like an
+    /// argument, and run with `&` in PowerShell, which a quoted word needs.
+    pub fn program(self, path: &str) -> String {
+        let quoted = self.quote(path);
+        if self == Self::PowerShell && quoted != path {
+            format!("& {quoted}")
+        } else {
+            quoted
+        }
+    }
+
     /// The arguments that make the shell run `command` and exit.
     fn command_args(self, command: &str) -> Vec<String> {
         let line = command.to_owned();
