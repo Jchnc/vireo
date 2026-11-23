@@ -4,11 +4,22 @@
 
 use std::path::PathBuf;
 
+/// Variable naming another configuration directory, for separate profiles
+/// such as a development build that must not touch the everyday one.
+pub const CONFIG_DIR_VAR: &str = "VIREO_CONFIG_DIR";
+
 /// Directory holding the user's Vireo configuration, such as themes.
 ///
-/// `None` when the platform's home or configuration variable is unset.
+/// [`CONFIG_DIR_VAR`] overrides it when set to an absolute path. `None` when
+/// the platform's home or configuration variable is unset.
 pub fn config_dir() -> Option<PathBuf> {
-    platform_config_dir()
+    config_override(std::env::var_os(CONFIG_DIR_VAR)).or_else(platform_config_dir)
+}
+
+/// The override directory, ignored unless it is an absolute path so a stray
+/// relative value cannot scatter configuration across working directories.
+fn config_override(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|dir| dir.is_absolute())
 }
 
 #[cfg(windows)]
@@ -29,4 +40,20 @@ fn platform_config_dir() -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .map(|dir| dir.join("vireo"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_absolute_overrides_count() {
+        let absolute = std::env::temp_dir().join("vireo-profile");
+        assert_eq!(
+            config_override(Some(absolute.clone().into_os_string())),
+            Some(absolute)
+        );
+        assert_eq!(config_override(Some("relative/dir".into())), None);
+        assert_eq!(config_override(None), None);
+    }
 }
