@@ -34,6 +34,9 @@ On macOS, Cmd replaces Ctrl.
 | Terminal | Ctrl+` |
 | Color theme | Ctrl+K Ctrl+T |
 | Go to line | Ctrl+G |
+| Find / replace in the file | Ctrl+F / Ctrl+H (F3, Shift+F3 for next and previous) |
+| Go to matching bracket | Ctrl+Shift+\\ |
+| Settings | Ctrl+, |
 | Close all tabs | Ctrl+K Ctrl+W |
 | Rename / delete in the file tree | F2 / Delete |
 | Save / save as | Ctrl+S / Ctrl+Shift+S |
@@ -48,6 +51,9 @@ On macOS, Cmd replaces Ctrl.
 | Completion / go to definition | Ctrl+Space / F12 or Ctrl+click |
 
 ## Everyday use
+
+- Ctrl+F finds in the file and Ctrl+H replaces, with case, whole word and regular expression options (Alt+C, Alt+W, Alt+R); regex replacements accept `$1` and `${name}`. Matches are highlighted in the text and Replace All is a single undo step.
+- Brackets and quotes close themselves as you type, typing a closer steps over the existing one, a selection is wrapped, and Backspace removes an empty pair. Enter between `{}` opens an indented line; the bracket pair at the cursor is outlined.
 
 - Every command is in the command palette (Ctrl+Shift+P), with its shortcut.
 - The status bar items are clickable: the cursor position opens Go to Line, and the indentation, line ending and language can be changed from there.
@@ -66,6 +72,34 @@ In a git repository the file tree colors files by state (modified, added, untrac
 Connect to Host (Ctrl+K Ctrl+R) lists the hosts in `~/.ssh/config` and also accepts `user@host` or `user@host:port`. Vireo checks the host against `~/.ssh/known_hosts` and asks before trusting a new one; it refuses to connect when a known host presents a different key. It signs in with the SSH agent, then your key files (asking for a passphrase when needed), then a password, which it can keep in the system keychain. Files are read and written over SFTP; saves go through a temporary file so a dropped connection never truncates a file.
 
 Not yet available for remote folders: project search, watching for outside changes, language servers, and `ProxyJump` hosts.
+
+## Settings
+
+Preferences: Open Settings (Ctrl+,) opens `settings.json` in the configuration directory; saving it applies it. Every key is optional:
+
+```json
+{
+  "editor": {
+    "font_family": "",
+    "font_size": 0,
+    "line_height": 0,
+    "tab_size": 4,
+    "insert_spaces": true,
+    "detect_indentation": true,
+    "auto_close_brackets": true
+  },
+  "files": {
+    "auto_save": "off",
+    "trim_trailing_whitespace": false,
+    "insert_final_newline": false
+  },
+  "window": {
+    "restore_session": true
+  }
+}
+```
+
+An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. Started without a file or folder, Vireo reopens the last folder and files.
 
 ## Extensions
 
