@@ -12,7 +12,8 @@ use vireo_ui::gpui::{
     div, px,
 };
 
-use crate::actions::{OpenChanges, TogglePreview, shortcut_label};
+use crate::actions::{OpenChanges, TogglePreview};
+use crate::keybindings::with_shortcut;
 use crate::workspace::{Workspace, file_name, is_dirty, is_markdown};
 
 pub(crate) const HEIGHT: f32 = 34.0;
@@ -126,10 +127,7 @@ fn toolbar(
             };
             el.child(
                 tool_button("toggle-preview", Lucide::BookOpenText, showing, theme)
-                    .tooltip(vireo_ui::tooltip(format!(
-                        "{tip} ({})",
-                        shortcut_label("k v")
-                    )))
+                    .tooltip(vireo_ui::tooltip(with_shortcut(tip, &TogglePreview, cx)))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePreview), cx)),
             )
         })

@@ -37,6 +37,7 @@ actions!(
         OpenExtensionsFolder,
         ReloadExtensions,
         OpenSettings,
+        OpenKeybindingsFile,
         ToggleProblems,
         CloseBottomPanel,
         ShowSourceControl,
@@ -139,47 +140,5 @@ pub(crate) fn init(cx: &mut App) {
     ]);
     if cfg!(not(target_os = "macos")) {
         cx.bind_keys([KeyBinding::new("ctrl-f4", CloseTab, context)]);
-    }
-}
-
-/// Human-readable form of a shortcut on the primary modifier, such as
-/// `shift-f` as `Ctrl+Shift+F`. Space-separated strokes form a chord.
-pub(crate) fn shortcut_label(keys: &str) -> String {
-    let mac = cfg!(target_os = "macos");
-    keys.split(' ')
-        .map(|stroke| {
-            let keys = stroke.split('-').map(|key| match key {
-                "shift" if mac => "\u{21e7}".to_owned(),
-                "shift" => "Shift".to_owned(),
-                "alt" if mac => "\u{2325}".to_owned(),
-                "alt" => "Alt".to_owned(),
-                "pageup" => "PgUp".to_owned(),
-                "pagedown" => "PgDn".to_owned(),
-                key => key.to_uppercase(),
-            });
-            if mac {
-                std::iter::once("\u{2318}".to_owned())
-                    .chain(keys)
-                    .collect::<String>()
-            } else {
-                std::iter::once("Ctrl".to_owned())
-                    .chain(keys)
-                    .collect::<Vec<_>>()
-                    .join("+")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[cfg(all(test, not(target_os = "macos")))]
-mod tests {
-    use super::shortcut_label;
-
-    #[test]
-    fn labels_read_like_menus() {
-        assert_eq!(shortcut_label("n"), "Ctrl+N");
-        assert_eq!(shortcut_label("shift-f"), "Ctrl+Shift+F");
-        assert_eq!(shortcut_label("k o"), "Ctrl+K Ctrl+O");
     }
 }

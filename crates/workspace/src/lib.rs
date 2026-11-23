@@ -8,6 +8,8 @@ mod bottom_tabs;
 mod diff_view;
 mod extensions;
 mod file_finder;
+mod keybindings;
+mod keymap;
 mod markdown_preview;
 mod problems_panel;
 mod project_panel;
@@ -51,6 +53,8 @@ pub fn init(cx: &mut App) {
     markdown_preview::init(cx);
     quick_input::init(cx);
     terminal_panel::init(cx);
+    // Last, so that every default binding is in place to override.
+    keybindings::init(cx);
 }
 
 /// Opens the main window, centered on the primary display, editing `path`

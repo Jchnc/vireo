@@ -14,11 +14,12 @@ use super::remote::QuickInputHooks;
 use crate::actions::{
     CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
     GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab,
-    Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenSettings, PreviousTab,
-    ReloadExtensions, RestartLanguageServers, Save, SaveAs, SelectIndentation, SelectLanguage,
-    SelectLineEnding, SelectTheme, ShowExplorer, ShowReplace, ShowSearch, ShowSourceControl,
-    TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap, shortcut_label,
+    Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings,
+    PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs, SelectIndentation,
+    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowReplace, ShowSearch,
+    ShowSourceControl, TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap,
 };
+use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
 /// Commands remembered as recently used in the palette.
@@ -30,10 +31,6 @@ const RECENT_FILE: &str = "recent-folders.json";
 
 struct Command {
     label: &'static str,
-    /// Shortcut on the primary modifier, in `shortcut_label` form.
-    keys: Option<&'static str>,
-    /// Full shortcut text for keys outside the primary-modifier scheme.
-    literal: Option<&'static str>,
     action: fn() -> Box<dyn Action>,
 }
 
@@ -41,24 +38,6 @@ macro_rules! command {
     ($label:literal, $action:expr) => {
         Command {
             label: $label,
-            keys: None,
-            literal: None,
-            action: || Box::new($action),
-        }
-    };
-    ($label:literal, $action:expr, keys $keys:literal) => {
-        Command {
-            label: $label,
-            keys: Some($keys),
-            literal: None,
-            action: || Box::new($action),
-        }
-    };
-    ($label:literal, $action:expr, literal $text:literal) => {
-        Command {
-            label: $label,
-            keys: None,
-            literal: Some($text),
             action: || Box::new($action),
         }
     };
@@ -66,60 +45,67 @@ macro_rules! command {
 
 fn commands() -> Vec<Command> {
     vec![
-        command!("File: New File", NewFile, keys "n"),
-        command!("File: Open File…", Open, keys "o"),
-        command!("File: Open Folder…", OpenFolder, keys "k o"),
-        command!("File: Save", Save, keys "s"),
-        command!("File: Save As…", SaveAs, keys "shift-s"),
-        command!("Go to File…", GoToFile, keys "p"),
-        command!("Go to Line…", GoToLine, literal "Ctrl+G"),
-        command!("Go to Symbol in Editor…", GoToSymbolInFile, keys "shift-o"),
-        command!("Go to Symbol in Workspace…", GoToSymbolInWorkspace, keys "t"),
-        command!("Go to Definition", editor::GoToDefinition, literal "F12"),
-        command!("Go to Matching Bracket", editor::JumpToBracket, keys "shift-\\"),
-        command!("Rename Symbol", editor::RenameSymbol, literal "F2"),
+        command!("File: New File", NewFile),
+        command!("File: Open File…", Open),
+        command!("File: Open Folder…", OpenFolder),
+        command!("File: Save", Save),
+        command!("File: Save As…", SaveAs),
+        command!("Go to File…", GoToFile),
+        command!("Go to Line…", GoToLine),
+        command!("Go to Symbol in Editor…", GoToSymbolInFile),
+        command!("Go to Symbol in Workspace…", GoToSymbolInWorkspace),
+        command!("Go to Definition", editor::GoToDefinition),
+        command!("Go to Matching Bracket", editor::JumpToBracket),
+        command!("Rename Symbol", editor::RenameSymbol),
         command!("Language Servers: Restart", RestartLanguageServers),
-        command!("Find All References", editor::FindReferences, literal "Shift+F12"),
-        command!("Format Document", editor::FormatDocument, literal "Shift+Alt+F"),
-        command!("Quick Fix…", editor::CodeActions, keys "."),
-        command!("Find…", editor::Find, keys "f"),
-        command!("Replace…", editor::FindReplace, keys "h"),
-        command!("Remote: Connect to Host…", ConnectToHost, keys "k r"),
-        command!("Markdown: Toggle Preview", TogglePreview, keys "k v"),
-        command!("View: Toggle Sidebar", ToggleSidebar, keys "b"),
-        command!("View: Toggle Word Wrap", ToggleWordWrap, literal "Alt+Z"),
-        command!("View: Show Explorer", ShowExplorer, keys "shift-e"),
-        command!("View: Search in Folder", ShowSearch, keys "shift-f"),
-        command!("Replace in Folder…", ShowReplace, keys "shift-h"),
-        command!("View: Source Control", ShowSourceControl, keys "shift-g"),
+        command!("Find All References", editor::FindReferences),
+        command!("Format Document", editor::FormatDocument),
+        command!("Quick Fix…", editor::CodeActions),
+        command!("Find…", editor::Find),
+        command!("Replace…", editor::FindReplace),
+        command!("Remote: Connect to Host…", ConnectToHost),
+        command!("Markdown: Toggle Preview", TogglePreview),
+        command!("View: Toggle Sidebar", ToggleSidebar),
+        command!("View: Toggle Word Wrap", ToggleWordWrap),
+        command!("View: Show Explorer", ShowExplorer),
+        command!("View: Search in Folder", ShowSearch),
+        command!("Replace in Folder…", ShowReplace),
+        command!("View: Source Control", ShowSourceControl),
         command!("Git: Open Changes", OpenChanges),
-        command!("View: Toggle Terminal", ToggleTerminal, literal "Ctrl+`"),
-        command!("Terminal: New Terminal", NewTerminal, literal "Ctrl+Shift+`"),
-        command!("Preferences: Color Theme…", SelectTheme, keys "k t"),
-        command!("Preferences: Open Settings", OpenSettings, keys ","),
+        command!("View: Toggle Terminal", ToggleTerminal),
+        command!("Terminal: New Terminal", NewTerminal),
+        command!("Preferences: Color Theme…", SelectTheme),
+        command!("Preferences: Open Settings", OpenSettings),
+        command!(
+            "Preferences: Open Keyboard Shortcuts File",
+            OpenKeybindingsFile
+        ),
         command!("Extensions: Open Extensions Folder", OpenExtensionsFolder),
         command!("Extensions: Reload Extensions", ReloadExtensions),
-        command!("Tabs: Close Tab", CloseTab, keys "w"),
+        command!("Tabs: Close Tab", CloseTab),
         command!("Tabs: Close Other Tabs", CloseOtherTabs),
         command!("Tabs: Close Tabs to the Right", CloseTabsToRight),
-        command!("Tabs: Close All Tabs", CloseAllTabs, keys "k w"),
-        command!("Tabs: Next Tab", NextTab, literal "Ctrl+Tab"),
-        command!("Tabs: Previous Tab", PreviousTab, literal "Ctrl+Shift+Tab"),
+        command!("Tabs: Close All Tabs", CloseAllTabs),
+        command!("Tabs: Next Tab", NextTab),
+        command!("Tabs: Previous Tab", PreviousTab),
         command!("Editor: Change Language Mode…", SelectLanguage),
         command!("Editor: Change Indentation…", SelectIndentation),
         command!("Editor: Change Line Endings…", SelectLineEnding),
-        command!("Editor: Toggle Line Comment", editor::ToggleComment, keys "/"),
-        command!("Editor: Trigger Suggestions", editor::ShowCompletions, literal "Ctrl+Space"),
-        command!("Editor: Select All", editor::SelectAll, keys "a"),
-        command!("Editor: Select Next Occurrence", editor::SelectNextOccurrence, keys "d"),
-        command!("Editor: Add Cursor Above", editor::AddCursorAbove, keys "alt-up"),
-        command!("Editor: Add Cursor Below", editor::AddCursorBelow, keys "alt-down"),
-        command!("Editor: Duplicate Lines", editor::DuplicateLines, keys "shift-d"),
-        command!("Editor: Delete Lines", editor::DeleteLines, keys "shift-k"),
-        command!("Editor: Move Lines Up", editor::MoveLinesUp, literal "Alt+Up"),
-        command!("Editor: Move Lines Down", editor::MoveLinesDown, literal "Alt+Down"),
-        command!("Editor: Undo", editor::Undo, keys "z"),
-        command!("Editor: Redo", editor::Redo, keys "y"),
+        command!("Editor: Toggle Line Comment", editor::ToggleComment),
+        command!("Editor: Trigger Suggestions", editor::ShowCompletions),
+        command!("Editor: Select All", editor::SelectAll),
+        command!(
+            "Editor: Select Next Occurrence",
+            editor::SelectNextOccurrence
+        ),
+        command!("Editor: Add Cursor Above", editor::AddCursorAbove),
+        command!("Editor: Add Cursor Below", editor::AddCursorBelow),
+        command!("Editor: Duplicate Lines", editor::DuplicateLines),
+        command!("Editor: Delete Lines", editor::DeleteLines),
+        command!("Editor: Move Lines Up", editor::MoveLinesUp),
+        command!("Editor: Move Lines Down", editor::MoveLinesDown),
+        command!("Editor: Undo", editor::Undo),
+        command!("Editor: Redo", editor::Redo),
     ]
 }
 
@@ -157,11 +143,7 @@ impl Workspace {
                 } else {
                     "".into()
                 },
-                keys: command
-                    .literal
-                    .map(str::to_owned)
-                    .or_else(|| command.keys.map(shortcut_label))
-                    .map(Into::into),
+                keys: shortcut(&*(command.action)(), cx).map(Into::into),
             })
             .collect();
         items.extend(extension_commands.iter().map(|(title, _)| QuickItem {
