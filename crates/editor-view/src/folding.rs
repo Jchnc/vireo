@@ -37,6 +37,21 @@ impl Job {
     }
 }
 
+/// What the fold commands could do now, which a menu shows as available or not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// A flag for each fold command.
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct FoldOptions {
+    /// A cursor is in a range that is not folded yet.
+    pub fold: bool,
+    /// A cursor is on the first line of a fold.
+    pub unfold: bool,
+    /// The document has ranges to fold.
+    pub fold_all: bool,
+    /// Something is folded.
+    pub unfold_all: bool,
+}
+
 /// What a view keeps of folding besides the folds: where to click, whether
 /// the gutter is hovered, and what to do once edits settle.
 pub(crate) struct FoldUi {
@@ -235,6 +250,22 @@ impl EditorView {
             }
         }
         opened
+    }
+
+    /// What the fold commands could do now; nothing while folding is off.
+    pub(crate) fn fold_options(&self) -> FoldOptions {
+        if !self.appearance.folding {
+            return FoldOptions::default();
+        }
+        let lines = self.cursor_lines();
+        FoldOptions {
+            fold: lines.iter().any(|line| self.folds.can_fold(*line)),
+            unfold: lines
+                .iter()
+                .any(|line| self.folds.folded_at(*line).is_some()),
+            fold_all: self.folds.has_ranges(),
+            unfold_all: self.folds.any_folded(),
+        }
     }
 
     /// The lines of the cursors, in order and without repeats.

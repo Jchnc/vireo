@@ -173,6 +173,16 @@ impl Folds {
         self.ranges.get(at)
     }
 
+    /// Whether a range can fold at `line`: one around it that is not folded yet.
+    pub(crate) fn can_fold(&self, line: usize) -> bool {
+        self.target(line).is_some()
+    }
+
+    /// Whether the document has ranges that can fold.
+    pub(crate) fn has_ranges(&self) -> bool {
+        !self.ranges.is_empty()
+    }
+
     /// The stretch folded into `line`.
     pub(crate) fn folded_at(&self, line: usize) -> Option<Folded> {
         let at = self

@@ -5,6 +5,7 @@ mod commands;
 mod diff;
 mod dnd;
 mod editor_area;
+mod editor_menu;
 mod extension_requests;
 mod focus;
 mod folds;
@@ -332,7 +333,10 @@ impl Workspace {
             EditorEvent::StageHunks { version, rows } => {
                 this.stage_hunks(editor, version, rows, window, cx);
             }
+            EditorEvent::ChangesRequested => this.show_changes_of(editor, window, cx),
+            EditorEvent::HistoryRequested => this.show_history_of(editor, window, cx),
         });
+        Self::install_menu_context(&view, cx);
         self.lsp_open(&view, window, cx);
         self.schedule_outline(&view, window, cx);
         self.load_git_base(&view, cx);
