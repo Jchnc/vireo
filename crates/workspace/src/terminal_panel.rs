@@ -25,8 +25,10 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::bottom_tabs;
 
+mod find;
 mod links;
 
+use find::FindBar;
 use links::HoverLink;
 
 const KEY_CONTEXT: &str = "Terminal";
@@ -48,6 +50,7 @@ pub(crate) fn init(cx: &mut App) {
                 .map(|keys| KeyBinding::new(keys, NoAction, Some(KEY_CONTEXT))),
         );
     }
+    find::init(cx);
 }
 
 /// What the panel asks of the workspace.
@@ -103,6 +106,8 @@ pub(crate) struct TerminalPanel {
     pointer: Option<vireo_ui::gpui::Point<Pixels>>,
     /// The link under the pointer while the open key is held.
     hover: Option<HoverLink>,
+    /// The find bar, while it is open.
+    find: Option<FindBar>,
 }
 
 impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
@@ -135,6 +140,7 @@ impl TerminalPanel {
             problem_count: 0,
             pointer: None,
             hover: None,
+            find: None,
         };
         this.cell_width = cell_width(window, cx);
         this.add_session(cx);
@@ -158,6 +164,7 @@ impl TerminalPanel {
         let session = self.spawn(cx);
         self.sessions.push(session);
         self.active = self.sessions.len() - 1;
+        self.refresh_find(true, cx);
         cx.notify();
     }
 
@@ -165,6 +172,7 @@ impl TerminalPanel {
         if index < self.sessions.len() {
             self.active = index;
             self.selecting = false;
+            self.refresh_find(true, cx);
             window.focus(&self.focus_handle, cx);
             cx.notify();
         }
@@ -186,6 +194,7 @@ impl TerminalPanel {
         if self.active >= index && self.active > 0 {
             self.active -= 1;
         }
+        self.refresh_find(true, cx);
         cx.notify();
     }
 
@@ -233,9 +242,11 @@ impl TerminalPanel {
         let events = cx.spawn(async move |this, cx| {
             while let Some(event) = receiver.next().await {
                 let alive = this.update(cx, |this, cx| {
+                    let shown = this.session().is_some_and(|session| session.id == id);
                     let Some(session) = this.sessions.iter_mut().find(|s| s.id == id) else {
                         return;
                     };
+                    let output = matches!(event, TerminalEvent::Wakeup);
                     match event {
                         TerminalEvent::Wakeup | TerminalEvent::Bell => {}
                         TerminalEvent::Title(title) => session.title = Some(title),
@@ -247,6 +258,9 @@ impl TerminalPanel {
                             session.exited = true;
                             session.exit_code = code;
                         }
+                    }
+                    if output && shown {
+                        this.schedule_find_refresh(cx);
                     }
                     cx.notify();
                 });
@@ -273,6 +287,7 @@ impl TerminalPanel {
             self.sessions.push(fresh);
             self.active = self.sessions.len() - 1;
         }
+        self.refresh_find(true, cx);
         cx.notify();
     }
 
@@ -333,7 +348,16 @@ impl TerminalPanel {
         (line < usize::from(self.size.1) && column < self.size.0).then_some((line, column))
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys typed in the find field bubble up to here; they are not the
+        // shell's.
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
+        if self.find_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let keystroke = &event.keystroke;
         let mods = &keystroke.modifiers;
         // A finished shell restarts on Enter, as other terminals offer.
@@ -792,7 +816,7 @@ impl TerminalPanel {
     fn overlays(&self, snapshot: &Snapshot, focused: bool, cx: &App) -> Vec<AnyElement> {
         let cell = self.cell_width;
         let selection = cx.theme().selection;
-        let mut overlays = Vec::new();
+        let mut overlays = self.find_highlights(snapshot, cx);
         for span in &snapshot.selection {
             overlays.push(
                 div()
@@ -923,7 +947,17 @@ impl Render for TerminalPanel {
                 }
             }))
             .child(self.render_header(cx))
-            .child(grid)
+            .child(
+                div()
+                    .id("terminal-body")
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(grid)
+                    .children(self.render_find(cx)),
+            )
             .when(self.exited(), |el| {
                 el.child(
                     div()

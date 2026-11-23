@@ -16,6 +16,7 @@ use crate::error::TerminalError;
 use crate::keys::{self, Key, KeyMode, Modifiers};
 use crate::listener::{Callback, Proxy, Shared, TerminalEvent, lock};
 use crate::options::{self, TerminalOptions};
+use crate::search::{self, SearchError, SearchMatch, SearchQuery};
 use crate::snapshot::{self, Snapshot};
 use crate::text::CellLine;
 
@@ -340,6 +341,41 @@ impl Terminal {
         }
         let line = i32::try_from(line).ok()? - i32::try_from(grid.display_offset()).ok()?;
         Some(CellLine::from_row(&grid[Line(line)], grid.columns()))
+    }
+
+    /// Every match of `query` in the history and on the screen.
+    ///
+    /// Reads all the text, so call it when the query or the output changed,
+    /// not every frame.
+    pub fn search(&self, query: &SearchQuery) -> Result<Vec<SearchMatch>, SearchError> {
+        search::search(&self.cell_lines(), query)
+    }
+
+    /// The row at the top of the view, counted as in [`SearchMatch::row`].
+    pub fn top_row(&self) -> usize {
+        let term = self.term.lock();
+        let grid = term.grid();
+        grid.history_size().saturating_sub(grid.display_offset())
+    }
+
+    /// Scrolls so that `row` (counted from the oldest line of the history, as
+    /// in [`SearchMatch::row`]) is in view, centered when it was not.
+    pub fn reveal_row(&self, row: usize) {
+        let mut term = self.term.lock();
+        let grid = term.grid();
+        let (history, screen, offset) = (
+            grid.history_size(),
+            grid.screen_lines(),
+            grid.display_offset(),
+        );
+        let top = history.saturating_sub(offset);
+        if (top..top + screen).contains(&row) {
+            return;
+        }
+        let wanted_top = row.saturating_sub(screen / 2).min(history);
+        let wanted = i32::try_from(history - wanted_top).unwrap_or(i32::MAX);
+        let current = i32::try_from(offset).unwrap_or(i32::MAX);
+        term.scroll_display(Scroll::Delta(wanted - current));
     }
 
     /// The window title the program set, if any.
@@ -989,6 +1025,36 @@ mod tests {
         terminal.scroll(1);
         assert_eq!(top(&terminal).as_deref(), Some("one"));
         assert!(terminal.viewport_line(3).is_none());
+    }
+
+    #[test]
+    fn revealing_a_row_scrolls_only_when_it_is_out_of_view() {
+        let terminal = Terminal::headless(20, 4);
+        let mut input = String::new();
+        for line in 0..100 {
+            let _ = write!(input, "l{line}\r\n");
+        }
+        terminal.feed(input.as_bytes());
+        let offset = |terminal: &Terminal| terminal.snapshot().display_offset;
+        let history = terminal.snapshot().history_size;
+        assert_eq!(offset(&terminal), 0);
+
+        // Already on the screen: nothing moves.
+        terminal.reveal_row(history + 1);
+        assert_eq!(offset(&terminal), 0);
+
+        // Far up: the row lands near the middle of the view.
+        terminal.reveal_row(10);
+        let top = history - offset(&terminal);
+        assert_eq!(terminal.top_row(), top);
+        assert!((top..top + 4).contains(&10), "{top}");
+        assert_eq!(terminal.snapshot().text().lines().next(), Some("l8"));
+
+        // The first row, and one past the end, stay within the history.
+        terminal.reveal_row(0);
+        assert_eq!(offset(&terminal), history);
+        terminal.reveal_row(usize::MAX / 2);
+        assert_eq!(offset(&terminal), 0);
     }
 
     #[test]
