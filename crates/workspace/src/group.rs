@@ -6,10 +6,14 @@
 //! children, side by side or stacked. Exactly one group has the focus.
 //! Sizes are weights: a child takes its weight's share of its branch.
 
+mod shape;
 mod zone;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+pub(crate) use self::shape::Branch;
+pub(crate) use self::shape::Shape;
 pub(crate) use self::zone::Zone;
 
 /// The least a group keeps along its branch, in pixels, when its edge is

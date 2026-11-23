@@ -326,20 +326,14 @@ impl Workspace {
         if self.restoring {
             return;
         }
-        let files: Vec<PathBuf> = self
-            .tabs()
-            .filter_map(|editor| editor.read(cx).path().map(Path::to_path_buf))
-            .collect();
-        let active = self
-            .active_editor()
-            .and_then(|editor| editor.read(cx).path())
-            .and_then(|path| files.iter().position(|file| file == path))
-            .unwrap_or(0);
-        Session {
-            folder: self.project.as_ref().map(|project| project.root.clone()),
-            files,
-            active,
-        }
+        let groups = self.area.groups.shape().filter_map(&mut |key| {
+            let path = self.editor_for(key)?.read(cx).path()?;
+            Some(path.to_path_buf())
+        });
+        Session::new(
+            self.project.as_ref().map(|project| project.root.clone()),
+            groups,
+        )
         .save();
     }
 
@@ -350,27 +344,19 @@ impl Workspace {
             return;
         }
         if let Some(session) = Session::load() {
-            self.reopen_session(session, window, cx);
+            self.reopen_session(&session, window, cx);
         }
         self.restore_layout(window, cx);
     }
 
-    fn reopen_session(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
+    fn reopen_session(&mut self, session: &Session, window: &mut Window, cx: &mut Context<Self>) {
         self.restoring = true;
-        if let Some(folder) = session.folder {
+        if let Some(folder) = session.folder.clone() {
             self.set_project(folder, window, cx);
         }
-        for file in &session.files {
-            self.open_path(file.clone(), window, cx);
-        }
+        self.reopen_groups(&session.shape(), window, cx);
         self.restoring = false;
-        if !session.files.is_empty() {
-            let active = session.active.min(session.files.len() - 1);
-            let editor = self.tabs().nth(active).cloned();
-            if let Some(editor) = editor {
-                self.activate_editor(&editor, window, cx);
-            }
-            self.reopen_preview(window, cx);
-        }
+        self.groups_changed(window, cx);
+        self.reopen_preview(window, cx);
     }
 }

@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use vireo_editor_view::EditorView;
@@ -16,7 +17,7 @@ use vireo_ui::gpui::{
 };
 
 use super::Workspace;
-use crate::group::{Group, GroupId, Groups, Side, Zone};
+use crate::group::{Group, GroupId, Groups, Shape, Side, Zone};
 use crate::group_actions::{
     CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup, FocusPreviousGroup,
     JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup, SplitDown, SplitRight,
@@ -450,5 +451,38 @@ impl Workspace {
         let groups = &self.area.groups;
         self.area.strips.retain(|id, _| groups.get(*id).is_some());
         self.groups_changed(window, cx);
+    }
+}
+
+impl Workspace {
+    /// Opens the files of `shape` in groups laid out as it says. A file
+    /// that cannot be opened leaves its place, and a group left without
+    /// files goes.
+    pub(super) fn reopen_groups(
+        &mut self,
+        shape: &Shape<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.area.groups = Groups::from_shape(shape.skeleton());
+        self.area.strips.clear();
+        let focused = self.focused_group();
+        let ids = self.area.groups.ids();
+        for (id, (files, _)) in ids.iter().zip(shape.groups()) {
+            for file in files {
+                self.area.groups.focus(*id);
+                self.open_path(file.clone(), window, cx);
+            }
+        }
+        for (id, (_, active)) in ids.iter().zip(shape.groups()) {
+            if let Some(group) = self.area.groups.get_mut(*id) {
+                group.active = active.min(group.tabs.len().saturating_sub(1));
+            }
+            self.close_group_if_empty(*id);
+        }
+        if !self.area.groups.focus(focused) {
+            let first = self.area.groups.ids()[0];
+            self.area.groups.focus(first);
+        }
     }
 }
