@@ -3,6 +3,8 @@
 
 use std::ops::Range;
 
+use vireo_ui::gpui::SharedString;
+
 use crate::geometry::TabMap;
 use crate::inlays::LineHint;
 
@@ -28,6 +30,8 @@ pub(crate) struct Inserted {
     pub range: Range<usize>,
     /// Byte range of the display text its background covers.
     pub pill: Range<usize>,
+    /// The whole label, when the display text shows it shortened.
+    pub full: Option<SharedString>,
     trailing: bool,
 }
 
@@ -79,6 +83,7 @@ impl DisplayMap {
                 at,
                 range: start..out.len(),
                 pill: start + hint.pill.start..start + hint.pill.end,
+                full: hint.full.clone(),
                 trailing: hint.trailing,
             });
         }

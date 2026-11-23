@@ -6,6 +6,7 @@
 
 #![warn(missing_docs)]
 
+mod anchored;
 mod assets;
 pub mod form;
 mod keys;

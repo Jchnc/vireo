@@ -12,10 +12,10 @@ use super::Workspace;
 use super::remote::QuickInputHooks;
 use crate::actions::{
     CheckoutBranch, CloseAllTabs, CloseBottomPanel, CloseOtherTabs, CloseTab, CloseTabsToRight,
-    CommandPalette, ConfigureTasks, ConnectToHost, FocusActiveEditor, FocusNextPart,
-    FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull, GitPush,
-    GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal,
-    NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile,
+    CommandPalette, ConfigureTasks, ConnectToHost, FocusActiveEditor, FocusBreadcrumbs,
+    FocusNextPart, FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull,
+    GitPush, GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile,
+    NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile,
     OpenSettings, OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers,
     RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAs, SelectIndentation,
     SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowReplace,
@@ -99,6 +99,7 @@ fn workbench_commands() -> Vec<Command> {
         command!("View: Toggle Sidebar", ToggleSidebar),
         command!("View: Toggle Word Wrap", ToggleWordWrap),
         command!("View: Toggle Breadcrumbs", ToggleBreadcrumbs),
+        command!("View: Focus Breadcrumbs", FocusBreadcrumbs),
         command!("View: Toggle Inlay Hints", ToggleInlayHints),
         command!("View: Show Explorer", ShowExplorer),
         command!("View: Search in Folder", ShowSearch),

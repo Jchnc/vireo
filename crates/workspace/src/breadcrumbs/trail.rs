@@ -7,9 +7,6 @@ use std::path::{Component, Path, PathBuf};
 
 use vireo_lsp::lsp_types::SymbolKind;
 
-/// Width of one character of the 12 px interface font, on average, with a
-/// margin for wide letters.
-const CHAR_WIDTH: f32 = 6.6;
 /// Padding left and right of a segment.
 const PADDING: f32 = 8.0;
 /// Icon and the gap after it.
@@ -146,12 +143,23 @@ fn count(n: usize) -> f32 {
     f32::from(u16::try_from(n).unwrap_or(u16::MAX))
 }
 
-/// Room a segment with `label` takes: its text, padding and the icon in
-/// front of it, if any.
-pub(super) fn segment_width(label: &str, icon: bool) -> f32 {
-    let text = count(label.chars().count()) * CHAR_WIDTH;
+/// Room a segment takes when its text is `text` wide: the text, padding and
+/// the icon in front of it, if any.
+pub(super) fn segment_width(text: f32, icon: bool) -> f32 {
     let icon = if icon { ICON } else { 0.0 };
     (text + PADDING + icon).min(MAX_SEGMENT + PADDING + icon)
+}
+
+/// The segment a key moves to from `active` among segments `first` to
+/// `last`, which are the ones in view; an `active` outside them counts as
+/// the nearest one.
+pub(super) fn step(active: usize, first: usize, last: usize, forward: bool) -> usize {
+    let active = active.clamp(first, last);
+    if forward {
+        (active + 1).min(last)
+    } else {
+        active.saturating_sub(1).max(first)
+    }
 }
 
 /// How many segments, from the left, to leave out so the rest and the
@@ -306,10 +314,21 @@ mod tests {
     }
 
     #[test]
+    fn keys_step_between_the_segments_in_view() {
+        assert_eq!(step(3, 1, 5, true), 4);
+        assert_eq!(step(5, 1, 5, true), 5);
+        assert_eq!(step(3, 1, 5, false), 2);
+        assert_eq!(step(1, 1, 5, false), 1);
+        // From the last segment, which `usize::MAX` stands for.
+        assert_eq!(step(usize::MAX, 1, 5, false), 4);
+        // From a segment that was hidden since.
+        assert_eq!(step(0, 2, 5, true), 3);
+    }
+
+    #[test]
     fn wide_names_are_capped() {
-        assert!(segment_width("lib.rs", true) > segment_width("lib.rs", false));
-        let long = "x".repeat(500);
-        assert!(segment_width(&long, false) <= MAX_SEGMENT + PADDING);
+        assert!(segment_width(40.0, true) > segment_width(40.0, false));
+        assert!(segment_width(3300.0, false) <= MAX_SEGMENT + PADDING);
     }
 
     #[test]

@@ -11,12 +11,16 @@ use std::sync::Arc;
 use ropey::Rope;
 use unicode_width::UnicodeWidthStr;
 use vireo_editor_core::Buffer;
+use vireo_ui::gpui::SharedString;
 
 use crate::edit_map::{Run, Span};
 use crate::geometry::MAX_SHAPED_BYTES;
 
 /// Longest label shown, in characters; longer ones end in an ellipsis.
 const MAX_LABEL_CHARS: usize = 60;
+
+/// Longest label kept, in characters, for the tooltip of a shortened one.
+const MAX_FULL_CHARS: usize = 600;
 
 /// What an [`InlayHint`] tells about, which decides where the caret sits
 /// beside it.
@@ -56,6 +60,8 @@ pub(crate) struct LineHint {
     pub pill: Range<usize>,
     /// Display columns of `text`.
     pub width: usize,
+    /// The whole label, when `text` shows it shortened.
+    pub full: Option<SharedString>,
     /// The hint follows the text before its anchor; otherwise it leads the
     /// text after it.
     pub trailing: bool,
@@ -64,11 +70,14 @@ pub(crate) struct LineHint {
 impl LineHint {
     fn new(hint: &InlayHint, column: usize) -> Self {
         let left = usize::from(hint.padding_left);
-        let mut text = String::with_capacity(hint.label.len() + 2);
+        let shown = shorten(&hint.label);
+        let full =
+            (shown.len() != hint.label.len()).then(|| SharedString::from(hint.label.clone()));
+        let mut text = String::with_capacity(shown.len() + 2);
         if hint.padding_left {
             text.push(' ');
         }
-        text.push_str(&hint.label);
+        text.push_str(&shown);
         let pill = left..text.len();
         if hint.padding_right {
             text.push(' ');
@@ -78,6 +87,7 @@ impl LineHint {
             width: text.width(),
             text,
             pill,
+            full,
             trailing: hint.kind != InlayKind::Parameter,
         }
     }
@@ -103,7 +113,7 @@ impl Inlays {
     /// anything changed.
     pub(crate) fn set(&mut self, buffer: &Buffer, version: u64, mut hints: Vec<InlayHint>) -> bool {
         for hint in &mut hints {
-            hint.label = clean_label(&hint.label);
+            hint.label = tidy_label(&hint.label);
         }
         hints.retain(|hint| !hint.label.is_empty());
         hints.sort_by_key(|hint| hint.offset);
@@ -185,23 +195,34 @@ impl Inlays {
     }
 }
 
-/// The label on one line, shortened to a sensible length.
-fn clean_label(label: &str) -> String {
+/// The label on one line, no longer than [`MAX_FULL_CHARS`].
+fn tidy_label(label: &str) -> String {
     let mut out: String = label
         .chars()
-        .take(MAX_LABEL_CHARS + 1)
+        .take(MAX_FULL_CHARS + 1)
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    if out.chars().count() > MAX_LABEL_CHARS {
-        out = out.chars().take(MAX_LABEL_CHARS - 1).collect();
+    if out.chars().count() > MAX_FULL_CHARS {
+        out = out.chars().take(MAX_FULL_CHARS - 1).collect();
         out.push('…');
     }
     out.trim().to_owned()
 }
 
+/// `label` as shown in the line: cut to [`MAX_LABEL_CHARS`] ending in an
+/// ellipsis when longer.
+fn shorten(label: &str) -> String {
+    if label.chars().count() <= MAX_LABEL_CHARS {
+        return label.to_owned();
+    }
+    let mut out: String = label.chars().take(MAX_LABEL_CHARS - 1).collect();
+    out.push('…');
+    out
+}
+
 /// Where a hint at `offset` is after the changes of `runs`, or `None` when
 /// an edit replaced the text it sat inside.
-fn map_offset(offset: usize, runs: &[Run<'_>]) -> Option<usize> {
+pub(crate) fn map_offset(offset: usize, runs: &[Run<'_>]) -> Option<usize> {
     runs.iter()
         .try_fold(offset, |offset, run| map_through(run, offset))
 }
@@ -249,12 +270,26 @@ mod tests {
 
     #[test]
     fn labels_are_one_line_and_bounded() {
-        assert_eq!(clean_label("a\nb\tc"), "a b c");
-        assert_eq!(clean_label("  : u8 "), ": u8");
+        assert_eq!(tidy_label("a\nb\tc"), "a b c");
+        assert_eq!(tidy_label("  : u8 "), ": u8");
+        let long = "x".repeat(2000);
+        let tidy = tidy_label(&long);
+        assert_eq!(tidy.chars().count(), MAX_FULL_CHARS);
+        assert!(tidy.ends_with('…'));
+    }
+
+    #[test]
+    fn long_labels_are_cut_in_the_line_but_kept_for_the_tooltip() {
         let long = "x".repeat(200);
-        let clean = clean_label(&long);
-        assert_eq!(clean.chars().count(), MAX_LABEL_CHARS);
-        assert!(clean.ends_with('…'));
+        let shown = shorten(&long);
+        assert_eq!(shown.chars().count(), MAX_LABEL_CHARS);
+        assert!(shown.ends_with('…'));
+        let line = LineHint::new(&hint(0, &long, InlayKind::Type), 0);
+        assert_eq!(line.text, shown);
+        assert_eq!(line.full.as_deref(), Some(long.as_str()));
+        // A label that fits needs no tooltip.
+        let short = LineHint::new(&hint(0, ": u8", InlayKind::Type), 0);
+        assert_eq!(short.full, None);
     }
 
     #[test]

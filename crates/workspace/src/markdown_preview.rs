@@ -7,7 +7,7 @@
 
 use std::cell::Cell;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,8 +23,9 @@ use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     MouseButton, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, Subscription, Task, TextRun,
-    UnderlineStyle, Window, actions, div, font, img, point, px, relative,
+    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledImage as _,
+    Subscription, Task, TextRun, UnderlineStyle, Window, actions, div, font, img, point, px,
+    relative,
 };
 use vireo_ui::{ActiveVireoTheme as _, OnLink, SelectableText, color};
 
@@ -337,6 +338,26 @@ pub(crate) fn percent_decode(text: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
 }
 
+/// The file the image `url` names: a path relative to `base`, an absolute
+/// one or a `file:` address, with its escapes undone and any query or
+/// fragment dropped. Web addresses and other schemes name no file.
+fn local_image(base: &Path, url: &str) -> Option<PathBuf> {
+    let url = url.split(['#', '?']).next().unwrap_or(url);
+    let target = match url.strip_prefix("file://") {
+        // `file:///C:/a.png` names `C:/a.png`, `file:///home/a.png` a path
+        // from the root.
+        Some(rest) => rest
+            .strip_prefix('/')
+            .filter(|drive| drive.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(rest),
+        None if url.starts_with("//") || url.contains("://") || url.starts_with("data:") => {
+            return None;
+        }
+        None => url,
+    };
+    (!target.is_empty()).then(|| base.join(percent_decode(target)))
+}
+
 /// Everything rendering needs, gathered once per frame.
 struct Ctx {
     theme: Theme,
@@ -507,17 +528,27 @@ fn render_block(
             ))
             .into_any_element(),
         Block::Image { url, alt, .. } => {
-            let local = ctx
+            let described = {
+                let (alt, color) = (alt.clone(), theme.muted_foreground);
+                move || {
+                    div()
+                        .text_color(color)
+                        .child(format!("[{alt}]"))
+                        .into_any_element()
+                }
+            };
+            match ctx
                 .base_dir
-                .as_ref()
-                .filter(|_| !url.contains("://"))
-                .map(|dir| dir.join(url));
-            match local {
-                Some(path) => img(path).max_w_full().rounded(px(4.0)).into_any_element(),
-                None => div()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("[{alt}]"))
+                .as_deref()
+                .and_then(|dir| local_image(dir, url))
+            {
+                // A file that is gone, or not an image, shows its description.
+                Some(path) => img(path)
+                    .max_w_full()
+                    .rounded(px(4.0))
+                    .with_fallback(described)
                     .into_any_element(),
+                None => described(),
             }
         }
     }
@@ -838,7 +869,7 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
             len,
             font: run_font,
             color: text_color,
-            background_color: style.code.then_some(ctx.code_background),
+            background_color: None,
             underline: link.then_some(UnderlineStyle {
                 color: Some(text_color.opacity(0.5)),
                 thickness: px(1.0),
@@ -853,6 +884,7 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
 
     let mut runs = Vec::new();
     let mut links: Vec<(Range<usize>, SharedString)> = Vec::new();
+    let mut pills = Vec::new();
     let mut at = 0;
     for span in &content.spans {
         if span.range.start > at {
@@ -861,6 +893,9 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
         runs.push(run(span.range.len(), Some(&span.style)));
         if let Some(url) = &span.style.link {
             links.push((span.range.clone(), SharedString::from(url.clone())));
+        }
+        if span.style.code {
+            pills.push(span.range.clone());
         }
         at = span.range.end;
     }
@@ -879,6 +914,7 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
         Rc::clone(&ctx.on_link),
         ctx.selection,
     )
+    .pills(pills, ctx.code_background)
     .into_any_element()
 }
 
@@ -897,6 +933,36 @@ mod tests {
     fn link_targets_are_decoded() {
         assert_eq!(percent_decode("my%20notes.md"), "my notes.md");
         assert_eq!(percent_decode("100%"), "100%");
+    }
+
+    #[test]
+    fn images_are_found_next_to_the_document() {
+        let base = Path::new("/docs");
+        assert_eq!(
+            local_image(base, "img/my%20shot.png?raw=true#top"),
+            Some(PathBuf::from("/docs/img/my shot.png"))
+        );
+        assert_eq!(
+            local_image(base, "../logo.svg"),
+            Some(PathBuf::from("/docs/../logo.svg"))
+        );
+        assert_eq!(
+            local_image(base, "file:///C:/pics/a.png"),
+            Some(PathBuf::from("C:/pics/a.png"))
+        );
+        assert_eq!(
+            local_image(base, "file:///home/me/a.png"),
+            Some(PathBuf::from("/home/me/a.png"))
+        );
+    }
+
+    #[test]
+    fn web_images_and_other_schemes_stay_as_their_description() {
+        let base = Path::new("/docs");
+        assert_eq!(local_image(base, "https://example.com/a.png"), None);
+        assert_eq!(local_image(base, "//example.com/a.png"), None);
+        assert_eq!(local_image(base, "data:image/png;base64,AAAA"), None);
+        assert_eq!(local_image(base, ""), None);
     }
 
     #[test]

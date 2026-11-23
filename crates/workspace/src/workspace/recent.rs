@@ -1,8 +1,13 @@
-//! The folders opened lately, kept on disk for the start screen.
+//! The folders opened lately, kept on disk for the start screen and in
+//! memory for drawing it: the disk is read, and the folders checked, in the
+//! background.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use vireo_ui::gpui::Context;
+
+use super::Workspace;
 use super::project::strip_verbatim;
 use crate::persist;
 
@@ -19,8 +24,59 @@ fn recent_file() -> Option<PathBuf> {
     vireo_platform::config_dir().map(|dir| dir.join(RECENT_FILE))
 }
 
+/// The recent folders as the window last knew them.
+#[derive(Default)]
+pub(super) struct Recent {
+    /// Newest first; empty until the first read finishes.
+    folders: Vec<PathBuf>,
+    /// Folders opened by this window, oldest first, which a read that was
+    /// started earlier may not have seen.
+    opened: Vec<PathBuf>,
+}
+
+impl Recent {
+    /// The folders to list, newest first.
+    pub(super) fn folders(&self) -> &[PathBuf] {
+        &self.folders
+    }
+
+    /// Puts `root` first.
+    fn opened(&mut self, root: &Path) {
+        self.opened.push(root.to_path_buf());
+        self.folders = merged(std::mem::take(&mut self.folders), vec![root.to_path_buf()]);
+    }
+
+    /// Takes the folders `read` found, behind those opened since it began.
+    fn loaded(&mut self, read: Vec<PathBuf>) {
+        self.folders = merged(read, self.opened.clone());
+    }
+}
+
+impl Workspace {
+    /// Reads the recent folders off the disk in the background, and checks
+    /// that they still exist, so drawing the start screen does neither.
+    pub(super) fn load_recent_folders(cx: &mut Context<Self>) {
+        let reading = cx.background_executor().spawn(async { recent_folders() });
+        cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                this.recent.loaded(read);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Notes that `root` was opened: it leads the list at once and goes to
+    /// the disk in the background.
+    pub(super) fn remember_recent_folder(&mut self, root: &Path) {
+        self.recent.opened(root);
+        remember_folder(root);
+    }
+}
+
 /// Puts `root` first in the recent folders list on disk, in the background.
-pub(crate) fn remember_folder(root: &Path) {
+fn remember_folder(root: &Path) {
     let Some(file) = recent_file() else {
         return;
     };
@@ -52,7 +108,7 @@ fn merged(saved: Vec<PathBuf>, opened: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// Recently opened local folders that still exist, newest first.
-pub(crate) fn recent_folders() -> Vec<PathBuf> {
+fn recent_folders() -> Vec<PathBuf> {
     let Some(text) = recent_file().and_then(|file| std::fs::read_to_string(file).ok()) else {
         return Vec::new();
     };
@@ -79,6 +135,16 @@ mod tests {
     fn the_newest_folder_goes_first_and_is_not_listed_twice() {
         let list = merged(paths(&["a", "b", "c"]), paths(&["c", "x", "b"]));
         assert_eq!(list, paths(&["b", "x", "c", "a"]));
+    }
+
+    #[test]
+    fn a_folder_opened_while_the_disk_was_read_stays_first() {
+        let mut recent = Recent::default();
+        recent.opened(Path::new("new"));
+        recent.loaded(paths(&["a", "b"]));
+        assert_eq!(recent.folders(), paths(&["new", "a", "b"]));
+        recent.opened(Path::new("a"));
+        assert_eq!(recent.folders(), paths(&["a", "new", "b"]));
     }
 
     #[test]

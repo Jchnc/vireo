@@ -2,6 +2,7 @@ mod blame;
 mod bottom;
 mod branches;
 mod commands;
+mod crumbs;
 mod definition_peek;
 mod diff;
 mod dnd;
@@ -52,9 +53,9 @@ use vireo_ui::gpui::{
 };
 
 use vireo_ui::ActiveVireoTheme as _;
-use vireo_ui::ResizeHandle;
 use vireo_ui::form::FieldSize;
 use vireo_ui::list::LinkRow;
+use vireo_ui::{Press, ResizeHandle};
 
 use self::git::Git;
 use self::groups::EditorArea;
@@ -80,7 +81,7 @@ use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::status_bar;
 use crate::terminal_panel::TerminalPanel;
-use crate::view_state::PREVIEW_SHARE;
+use crate::view_state::{PREVIEW_SHARE, PREVIEW_SHARE_DEFAULT};
 
 const UNTITLED: &str = "Untitled";
 // Where the quick-open panel hangs from: just below the title bar.
@@ -122,6 +123,10 @@ pub struct Workspace {
     fold_tasks: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
     /// Set while a session is reopened, so it is not saved half done.
     restoring: bool,
+    /// The folders the welcome page offers, read in the background.
+    recent: recent::Recent,
+    /// Where the keyboard is in the breadcrumbs.
+    crumbs: crumbs::Crumbs,
     /// How files were left, kept for the next time they open.
     remembered: Remembered,
     /// Status bar texts set by extensions, by extension and key.
@@ -216,6 +221,8 @@ impl Workspace {
             inlay_tasks: std::collections::HashMap::new(),
             fold_tasks: std::collections::HashMap::new(),
             restoring: false,
+            recent: recent::Recent::default(),
+            crumbs: crumbs::Crumbs::new(window, cx),
             remembered: Remembered::default(),
             extension_status: std::collections::BTreeMap::new(),
             terminal: None,
@@ -224,7 +231,7 @@ impl Workspace {
             scm,
             panel: panel::Panel::default(),
             preview: None,
-            preview_share: 0.5,
+            preview_share: PREVIEW_SHARE_DEFAULT,
             preview_resizing: false,
             diff: None,
             settings: None,
@@ -235,6 +242,7 @@ impl Workspace {
         };
         Self::report_key_problems(window, cx);
         this.start_autofetch(cx);
+        Self::load_recent_folders(cx);
         match path {
             Some(path) if path.is_dir() => {
                 this.set_project(path, window, cx);
@@ -288,6 +296,7 @@ impl Workspace {
                 self.remember_soon(cx);
                 cx.notify();
             }
+            EditorEvent::Revealed => self.reveal_editor_area(cx),
             EditorEvent::Scrolled => {
                 self.remember_soon(cx);
                 self.inlay_viewport_moved(editor, window, cx);
@@ -383,6 +392,7 @@ impl Workspace {
         }
         self.sync_preview(window, cx);
         self.reopen_preview(window, cx);
+        self.reveal_editor_area(cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
         self.save_session(cx);
@@ -562,7 +572,12 @@ impl Workspace {
         );
     }
 
+    /// Focuses what the active tab shows, or the panel while that hides it.
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel_fills() {
+            self.focus_bottom(window, cx);
+            return;
+        }
         if let Some(settings) = self.active_settings() {
             let handle = settings.focus_handle(cx);
             window.focus(&handle, cx);
@@ -740,6 +755,21 @@ impl Workspace {
         .detach();
         self.preview = Some(preview);
         self.remember_soon(cx);
+        cx.notify();
+    }
+
+    /// Reacts to a press on the preview's edge: a drag starts, a double
+    /// click restores the default share.
+    fn press_preview_edge(&mut self, press: Press, cx: &mut Context<Self>) {
+        match press {
+            Press::Drag => self.preview_resizing = true,
+            Press::Reset => {
+                self.preview_share = PREVIEW_SHARE_DEFAULT;
+                if let Some(preview) = &self.preview {
+                    preview.update(cx, MarkdownPreview::resync);
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -1206,9 +1236,12 @@ impl Workspace {
                         window.dispatch_action(action.boxed_clone(), cx);
                     })
             });
-        let recent_rows: Vec<_> = recent::recent_folders()
-            .into_iter()
+        let recent_rows: Vec<_> = self
+            .recent
+            .folders()
+            .iter()
             .take(6)
+            .cloned()
             .enumerate()
             .map(|(index, folder)| {
                 let name = folder.file_name().map_or_else(
@@ -1310,6 +1343,7 @@ impl Workspace {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_word_wrap))
             .on_action(cx.listener(Self::toggle_breadcrumbs))
+            .on_action(cx.listener(Self::focus_breadcrumbs))
             .on_action(cx.listener(Self::toggle_inlay_hints))
             .on_action(cx.listener(Self::restart_language_servers))
             .on_action(cx.listener(Self::show_explorer))
@@ -1355,6 +1389,7 @@ fn picker_overlay(picker: impl IntoElement) -> Div {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_panel(cx);
+        self.crumbs.measure_with(window);
         self.watch_layout(cx);
         let title = self.render_title(cx);
         let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));

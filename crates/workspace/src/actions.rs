@@ -60,6 +60,7 @@ actions!(
         NewTerminal,
         ToggleWordWrap,
         ToggleBreadcrumbs,
+        FocusBreadcrumbs,
         ToggleInlayHints,
         RestartLanguageServers,
         RunTask,
@@ -71,6 +72,19 @@ actions!(
         ShowTaskOutput
     ]
 );
+
+actions!(
+    breadcrumbs,
+    [
+        BreadcrumbPrevious,
+        BreadcrumbNext,
+        BreadcrumbOpen,
+        BreadcrumbExit
+    ]
+);
+
+/// The key context of the breadcrumbs while they have the focus.
+pub(crate) const BREADCRUMBS_CONTEXT: &str = "Breadcrumbs";
 
 // `KeyBinding::new` takes literal platform modifiers, so the primary
 // modifier is picked here: Ctrl on Windows and Linux, Cmd on macOS.
@@ -137,6 +151,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("f6", FocusNextPart, context),
         KeyBinding::new("shift-f6", FocusPreviousPart, context),
         KeyBinding::new("alt-z", ToggleWordWrap, context),
+        KeyBinding::new(secondary!("shift-."), FocusBreadcrumbs, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-k cmd-t"
@@ -173,6 +188,14 @@ pub(crate) fn init(cx: &mut App) {
             TogglePreview,
             context,
         ),
+    ]);
+    let crumbs = Some(BREADCRUMBS_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("left", BreadcrumbPrevious, crumbs),
+        KeyBinding::new("right", BreadcrumbNext, crumbs),
+        KeyBinding::new("enter", BreadcrumbOpen, crumbs),
+        KeyBinding::new("down", BreadcrumbOpen, crumbs),
+        KeyBinding::new("escape", BreadcrumbExit, crumbs),
     ]);
     if cfg!(not(target_os = "macos")) {
         cx.bind_keys([KeyBinding::new("ctrl-f4", CloseTab, context)]);

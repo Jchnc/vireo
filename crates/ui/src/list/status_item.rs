@@ -10,6 +10,7 @@ use gpui_kit::{
     Styled, Window, div, px,
 };
 
+use crate::anchored::{TooltipBuilder, anchored};
 use crate::form::FieldSize;
 use crate::keys::{shortcut_tooltip, tooltip};
 
@@ -17,7 +18,6 @@ use crate::keys::{shortcut_tooltip, tooltip};
 const ICON: f32 = 13.0;
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 
 /// An icon and some text or other content that fills the height of its bar,
 /// or with [`chip`](Self::chip) sits rounded in a toolbar. It is quiet until
@@ -132,14 +132,14 @@ impl ParentElement for StatusItem {
 }
 
 impl RenderOnce for StatusItem {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (hover, active, foreground) = (theme.list_hover, theme.list_active, theme.foreground);
         let color = self.icon_color.unwrap_or(theme.muted_foreground);
         let radius = (theme.radius - px(2.0)).max(px(2.0));
         let clickable = self.on_click.is_some();
-        div()
-            .id(self.id)
+        let item = div()
+            .id(self.id.clone())
             .flex()
             .flex_none()
             .items_center()
@@ -158,10 +158,8 @@ impl RenderOnce for StatusItem {
             .when_some(self.icon, |el, icon| {
                 el.child(icon.with_size(px(ICON)).flex_none().text_color(color))
             })
-            .children(self.children)
-            .when_some(self.tooltip, |el, build| {
-                el.tooltip(move |window, cx| build(window, cx))
-            })
+            .children(self.children);
+        anchored(item, &self.id, self.tooltip, window, cx)
             .when_some(self.on_click, |el, handler| {
                 el.on_click(move |event, window, cx| handler(event, window, cx))
             })

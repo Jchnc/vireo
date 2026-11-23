@@ -14,6 +14,8 @@ use vireo_ui::gpui::{
 use super::Workspace;
 use super::dnd::Payload;
 use super::groups::{Divider, DropTarget, Spot, TabKey};
+use vireo_ui::{Edge, Press, ResizeHandle};
+
 use crate::actions::GoToFile;
 use crate::drag::{DraggedFile, DraggedTab};
 use crate::group::{Axis, Group, Node, Side, Split, Zone};
@@ -331,7 +333,7 @@ fn render_editor(
     };
     let crumbs = diff
         .is_none()
-        .then(|| breadcrumbs::render(workspace, editor, editor_width, cx))
+        .then(|| breadcrumbs::render(workspace, editor, focused, editor_width, cx))
         .flatten();
     let preview = previewing.then(|| render_preview(workspace, cx)).flatten();
     h_flex()
@@ -356,9 +358,7 @@ fn render_editor(
 /// The Markdown preview with the edge that resizes it.
 fn render_preview(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<AnyElement> {
     let preview = workspace.preview.clone()?;
-    let theme = cx.theme().clone();
-    let (border, ring) = (theme.border, theme.ring);
-    let resizing = workspace.preview_resizing;
+    let border = cx.theme().border;
     Some(
         div()
             .relative()
@@ -369,26 +369,12 @@ fn render_preview(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<
             .border_l_1()
             .border_color(border)
             .child(preview)
-            // A grab area wider than the border, centered on it.
             .child(
-                div()
-                    .id("preview-resize")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(-3.0))
-                    .w(px(6.0))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .when(resizing, |el| {
-                        el.child(div().mx_auto().w(px(2.0)).h_full().bg(ring))
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.preview_resizing = true;
-                            cx.stop_propagation();
-                        }),
-                    ),
+                ResizeHandle::new("preview-resize", Edge::Left)
+                    .active(workspace.preview_resizing)
+                    .on_press(cx.listener(|this, press: &Press, _, cx| {
+                        this.press_preview_edge(*press, cx);
+                    })),
             )
             .into_any_element(),
     )

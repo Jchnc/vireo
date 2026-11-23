@@ -6,11 +6,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use vireo_editor_core::{Point as BufferPoint, Selection};
+use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::{
-    App, Bounds, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId,
+    AnyElement, App, Bounds, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextAlign, UnderlineStyle, Window,
+    InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ShapedLine, SharedString,
+    StatefulInteractiveElement as _, Style, Styled as _, TextAlign, UnderlineStyle, Window, div,
     fill, point, px, relative, size,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
@@ -121,6 +123,8 @@ pub(crate) struct Frame {
     change_hitboxes: Vec<Hitbox>,
     /// The blame after the cursor's line.
     ghost: Option<Ghost>,
+    /// Over each shortened inlay hint, what shows its whole label.
+    hint_tips: Vec<AnyElement>,
 }
 
 impl Element for EditorElement {
@@ -157,8 +161,22 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        self.view
-            .update(cx, |view, cx| view.prepare(bounds, window, cx))
+        let mut frame = self
+            .view
+            .update(cx, |view, cx| view.prepare(bounds, window, cx));
+        let mask = ContentMask {
+            bounds: frame.text_bounds,
+        };
+        frame.hint_tips = window.with_content_mask(Some(mask), |window| {
+            frame
+                .annotations
+                .hint_tips
+                .iter()
+                .enumerate()
+                .map(|(index, (area, full))| hint_tip(index, *area, full.clone(), window, cx))
+                .collect()
+        });
+        frame
     }
 
     fn paint(
@@ -197,6 +215,16 @@ impl Element for EditorElement {
                 bounds: frame.text_bounds,
             }),
             |window| paint_text_layer(frame, window, cx),
+        );
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: frame.text_bounds,
+            }),
+            |window| {
+                for tip in &mut frame.hint_tips {
+                    tip.paint(window, cx);
+                }
+            },
         );
         for (bounds, color) in &frame.annotations.markers.bars {
             window.paint_quad(fill(*bounds, *color).corner_radii(px(1.0)));
@@ -526,6 +554,7 @@ impl EditorView {
             folds: marks,
             sticky: sticky.map(|headers| headers.into_sticky(window)),
             ghost,
+            hint_tips: Vec::new(),
         }
     }
 
@@ -718,6 +747,7 @@ impl EditorView {
         cx: &Context<Self>,
     ) -> Annotations {
         let colors = &cx.vireo_theme().colors;
+        let hints = hint_boxes(rows, shaped, grid);
         Annotations {
             underlines: self.squiggles(rows, shaped, grid, digit_width, cx),
             markers: self.change_markers(rows, grid, layout.gutter, cx),
@@ -730,7 +760,11 @@ impl EditorView {
                 Vec::new()
             },
             whitespace: self.whitespace_boxes(rows, shaped, grid),
-            hints: hint_boxes(rows, shaped, grid),
+            hints: hints.iter().map(|(area, _)| *area).collect(),
+            hint_tips: hints
+                .into_iter()
+                .filter_map(|(area, full)| Some((area, full?)))
+                .collect(),
             placeholders: self
                 .snippet_placeholders()
                 .into_iter()
@@ -862,7 +896,7 @@ impl EditorView {
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
     ) -> Vec<(Bounds<Pixels>, bool)> {
-        let Some((matches, current)) = self.find.as_ref().map(FindBar::highlights) else {
+        let Some(found) = self.find.as_ref().map(FindBar::found) else {
             return Vec::new();
         };
         let Some((first_line, last_line)) = rows.bounds() else {
@@ -874,12 +908,8 @@ impl EditorView {
             row: last_line,
             column: usize::MAX,
         });
-        let start = matches.partition_point(|m| m.end < first);
         let mut out = Vec::new();
-        for (index, found) in matches.iter().enumerate().skip(start) {
-            if found.start > last {
-                break;
-            }
+        for (found, is_current) in found.within(first, last) {
             let from = buffer.offset_to_point(found.start);
             let to = buffer.offset_to_point(found.end);
             for (at, row) in rows.within(from.row..=to.row) {
@@ -889,7 +919,6 @@ impl EditorView {
                 } else {
                     buffer.line_len(row)
                 };
-                let is_current = Some(index) == current;
                 out.extend(
                     grid.span_boxes(row, &shaped[at], start..end)
                         .map(|bounds| (bounds, is_current)),
@@ -1263,20 +1292,50 @@ impl EditorView {
     }
 }
 
-/// Backgrounds of the inlay hints of the visible rows.
-fn hint_boxes(rows: &Visible, shaped: &[Rc<ShapedRow>], grid: &Grid) -> Vec<Bounds<Pixels>> {
+/// Backgrounds of the inlay hints of the visible rows, with the whole
+/// label of those that show it shortened.
+fn hint_boxes(
+    rows: &Visible,
+    shaped: &[Rc<ShapedRow>],
+    grid: &Grid,
+) -> Vec<(Bounds<Pixels>, Option<SharedString>)> {
     rows.iter()
         .zip(shaped)
         .flat_map(|(line, shaped_row)| {
-            shaped_row.pills().iter().map(move |&(row, from, to)| {
-                let band = grid.line_box(line, row, from - px(HINT_PAD), to + px(HINT_PAD));
-                Bounds::new(
+            shaped_row.pills().iter().map(move |pill| {
+                let band = grid.line_box(
+                    line,
+                    pill.row,
+                    pill.from - px(HINT_PAD),
+                    pill.to + px(HINT_PAD),
+                );
+                let bounds = Bounds::new(
                     point(band.left(), band.top() + px(HINT_INSET)),
                     size(band.size.width, band.size.height - px(2.0 * HINT_INSET)),
-                )
+                );
+                (bounds, pill.full.clone())
             })
         })
         .collect()
+}
+
+/// An invisible element over a shortened hint whose tooltip has the whole
+/// label, laid out at `area`.
+fn hint_tip(
+    index: usize,
+    area: Bounds<Pixels>,
+    full: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let index = u64::try_from(index).unwrap_or_default();
+    let mut tip = div()
+        .id(ElementId::NamedInteger("inlay-hint".into(), index))
+        .size_full()
+        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+        .into_any_element();
+    tip.prepaint_as_root(area.origin, area.size.into(), window, cx);
+    tip
 }
 
 /// The byte columns of line `row` that the range from `from` to `to` covers;
@@ -1413,6 +1472,9 @@ struct Annotations {
     placeholders: Vec<Bounds<Pixels>>,
     /// Backgrounds of inlay hints, drawn under the text.
     hints: Vec<Bounds<Pixels>>,
+    /// The backgrounds of those that show their label shortened, with all of
+    /// it.
+    hint_tips: Vec<(Bounds<Pixels>, SharedString)>,
     hint_color: Hsla,
     occurrence_color: Hsla,
     match_color: Hsla,

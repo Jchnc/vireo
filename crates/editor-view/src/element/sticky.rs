@@ -357,8 +357,9 @@ impl EditorView {
         let hints = row
             .pills()
             .iter()
-            .filter(|(at, ..)| *at == 0)
-            .map(|&(_, from, to)| {
+            .filter(|pill| pill.row == 0)
+            .map(|pill| {
+                let (from, to) = (pill.from, pill.to);
                 Bounds::new(
                     point(grid.origin_x + from - px(HINT_PAD), top + px(HINT_INSET)),
                     size(

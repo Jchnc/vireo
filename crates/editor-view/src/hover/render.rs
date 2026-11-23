@@ -212,6 +212,18 @@ impl Painter {
         links: Vec<(Range<usize>, SharedString)>,
         underline: bool,
     ) -> AnyElement {
+        self.pill_element(text, runs, links, Vec::new(), underline)
+    }
+
+    /// Selectable text with `pills`, ranges drawn as inline code.
+    fn pill_element(
+        &self,
+        text: &str,
+        runs: Vec<TextRun>,
+        links: Vec<(Range<usize>, SharedString)>,
+        pills: Vec<Range<usize>>,
+        underline: bool,
+    ) -> AnyElement {
         let order = self.next_order();
         let element = SelectableText::new(
             (self.scope, order),
@@ -221,7 +233,8 @@ impl Painter {
             links,
             Rc::clone(&self.on_link),
             self.selection,
-        );
+        )
+        .pills(pills, self.code_background);
         if underline {
             element
                 .underline_links_on_hover(self.link)
@@ -599,7 +612,7 @@ impl Painter {
                 } else {
                     self.text
                 },
-                background_color: style.code.then_some(self.code_background),
+                background_color: None,
                 underline: (style.link.is_some() && !underline).then_some(UnderlineStyle {
                     color: Some(self.link.opacity(0.5)),
                     thickness: px(1.0),
@@ -614,12 +627,16 @@ impl Painter {
 
         let mut runs = Vec::new();
         let mut links: Vec<(Range<usize>, SharedString)> = Vec::new();
+        let mut pills = Vec::new();
         let mut at = 0;
         for span in &content.spans {
             if span.range.start > at {
                 runs.push(run(span.range.start - at, None));
             }
             runs.push(run(span.range.len(), Some(&span.style)));
+            if span.style.code {
+                pills.push(span.range.clone());
+            }
             if let Some(url) = &span.style.link {
                 links.push((span.range.clone(), SharedString::from(url.clone())));
             }
@@ -628,7 +645,7 @@ impl Painter {
         if at < content.text.len() {
             runs.push(run(content.text.len() - at, None));
         }
-        self.text_element(&content.text, runs, links, underline)
+        self.pill_element(&content.text, runs, links, pills, underline)
     }
 }
 

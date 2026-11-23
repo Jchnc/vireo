@@ -5,6 +5,7 @@
 mod trail;
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use vireo_editor_view::EditorView;
@@ -16,14 +17,18 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_f
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, Context, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    px,
 };
 
 pub(crate) use self::trail::{Entry, Outline};
+use crate::actions::{BREADCRUMBS_CONTEXT, BreadcrumbNext, BreadcrumbOpen, BreadcrumbPrevious};
 use crate::settings::settings;
 use crate::workspace::{Workspace, file_name};
 
 const HEIGHT: f32 = 22.0;
+/// Size of the text of the bar.
+const TEXT_SIZE: f32 = 12.0;
 /// Space left and right of the segments.
 const MARGIN: f32 = 12.0;
 const SEGMENT_HEIGHT: f32 = 18.0;
@@ -144,9 +149,11 @@ fn segments(workspace: &Workspace, editor: &Entity<EditorView>, cx: &App) -> Vec
 
 /// The bar for the file of `editor`, `width` pixels wide, or `None` when
 /// there is nothing to show: breadcrumbs are off, or the tab holds no file.
+/// `focused` is whether the bar is the one the keyboard can move into.
 pub(crate) fn render(
     workspace: &Workspace,
     editor: &Entity<EditorView>,
+    focused: bool,
     width: f32,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
@@ -161,11 +168,14 @@ pub(crate) fn render(
     let background = vireo_ui::color(cx.vireo_theme().colors.editor_background);
 
     // Segments that do not fit are left out from the left.
+    let crumbs = workspace.crumbs();
+    let family = theme.font_family.clone();
+    let measure = |label: &str| crumbs.text_width(label, TEXT_SIZE, &family);
     let widths: Vec<f32> = segments
         .iter()
-        .map(|segment| trail::segment_width(&segment.label, segment.glyph.is_some()))
+        .map(|segment| trail::segment_width(measure(&segment.label), segment.glyph.is_some()))
         .collect();
-    let ellipsis = trail::segment_width("…", false);
+    let ellipsis = trail::segment_width(measure("…"), false);
     let hidden = trail::hidden_count(&widths, ellipsis, width - 2.0 * MARGIN);
     let hidden_names = segments[..hidden]
         .iter()
@@ -174,6 +184,12 @@ pub(crate) fn render(
         .join(" › ");
 
     let last = segments.len() - 1;
+    let active = crumbs.active.clamp(hidden, last);
+    let lit = focused && crumbs.focused;
+    let targets: Rc<[Target]> = segments
+        .iter()
+        .map(|segment| segment.target.clone())
+        .collect();
     let mut row = h_flex()
         .flex_none()
         .w_full()
@@ -181,8 +197,28 @@ pub(crate) fn render(
         .px(px(MARGIN))
         .overflow_hidden()
         .bg(background)
-        .text_size(px(12.0))
+        .text_size(px(TEXT_SIZE))
         .text_color(theme.muted_foreground);
+    if focused {
+        row = row
+            .key_context(BREADCRUMBS_CONTEXT)
+            .track_focus(&crumbs.handle)
+            .on_action(cx.listener(move |this, _: &BreadcrumbPrevious, _, cx| {
+                this.crumbs_mut().active = trail::step(active, hidden, last, false);
+                cx.notify();
+            }))
+            .on_action(cx.listener(move |this, _: &BreadcrumbNext, _, cx| {
+                this.crumbs_mut().active = trail::step(active, hidden, last, true);
+                cx.notify();
+            }))
+            .on_action(cx.listener({
+                let targets = Rc::clone(&targets);
+                move |this, _: &BreadcrumbOpen, window, cx| {
+                    this.open_crumb(&targets[active], window, cx);
+                }
+            }))
+            .on_action(cx.listener(Workspace::exit_breadcrumbs));
+    }
     if hidden > 0 {
         let tip: SharedString = hidden_names.into();
         row = row
@@ -197,7 +233,11 @@ pub(crate) fn render(
         if at > hidden {
             row = row.child(separator(&theme));
         }
-        row = row.child(render_segment(at, segment, at == last, &theme, cx));
+        let state = Look {
+            last: at == last,
+            lit: lit && at == active,
+        };
+        row = row.child(render_segment(at, segment, state, &theme, cx));
     }
     Some(row.into_any_element())
 }
@@ -223,10 +263,19 @@ fn separator(theme: &Theme) -> impl IntoElement + use<> {
         .child(Icon::new(Lucide::ChevronRight).with_size(px(12.0)))
 }
 
+/// How a segment is drawn besides its content.
+#[derive(Clone, Copy)]
+struct Look {
+    /// The innermost segment, drawn in the full text color.
+    last: bool,
+    /// The one the keyboard is on.
+    lit: bool,
+}
+
 fn render_segment(
     at: usize,
     segment: Segment,
-    last: bool,
+    look: Look,
     theme: &Theme,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
@@ -235,32 +284,24 @@ fn render_segment(
         glyph,
         target,
     } = segment;
-    let (hover, foreground) = (theme.list_hover, theme.foreground);
+    let (hover, foreground, active) = (theme.list_hover, theme.foreground, theme.list_active);
     let muted = theme.muted_foreground;
     let full = label.clone();
     let clickable = !matches!(target, Target::Nothing);
     let is_symbol = matches!(target, Target::Symbol(_));
     frame(("breadcrumb", at))
-        .text_color(if last { foreground } else { muted })
+        .text_color(if look.last || look.lit {
+            foreground
+        } else {
+            muted
+        })
+        .when(look.lit, |el| el.bg(active))
         .when(clickable, |el| {
             el.cursor_pointer()
                 .hover(move |style| style.bg(hover).text_color(foreground))
-                .on_click(cx.listener(move |this, _, window, cx| match &target {
-                    Target::Folder { dir, towards } => {
-                        this.show_folder_entries(dir.clone(), Some(towards.clone()), window, cx);
-                    }
-                    Target::Siblings(file) => {
-                        if let Some(dir) = file.parent() {
-                            this.show_folder_entries(
-                                dir.to_path_buf(),
-                                Some(file.clone()),
-                                window,
-                                cx,
-                            );
-                        }
-                    }
-                    Target::Symbol(index) => this.show_outline_symbols(*index, window, cx),
-                    Target::Nothing => {}
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.crumbs_mut().active = at;
+                    this.open_crumb(&target, window, cx);
                 }))
         })
         .when_some(glyph, |el, glyph| {
@@ -283,6 +324,24 @@ fn render_segment(
         .when(is_symbol, |el| {
             el.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
         })
+}
+
+impl Workspace {
+    /// Lists what `target` leads to.
+    fn open_crumb(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Target::Folder { dir, towards } => {
+                self.show_folder_entries(dir.clone(), Some(towards.clone()), window, cx);
+            }
+            Target::Siblings(file) => {
+                if let Some(dir) = file.parent() {
+                    self.show_folder_entries(dir.to_path_buf(), Some(file.clone()), window, cx);
+                }
+            }
+            Target::Symbol(index) => self.show_outline_symbols(*index, window, cx),
+            Target::Nothing => {}
+        }
+    }
 }
 
 /// The user's home folder, looked up once.

@@ -144,8 +144,18 @@ pub(crate) struct ShapedRow {
     /// Never empty.
     pieces: Vec<Piece>,
     map: DisplayMap,
-    /// Where the backgrounds of the hints go, as row and horizontal span.
-    pills: Vec<(usize, Pixels, Pixels)>,
+    /// Where the backgrounds of the hints go.
+    pills: Vec<Pill>,
+}
+
+/// The background of an inlay hint.
+pub(crate) struct Pill {
+    pub row: usize,
+    /// Horizontal span in the row.
+    pub from: Pixels,
+    pub to: Pixels,
+    /// The whole label, when the hint shows it shortened.
+    pub full: Option<SharedString>,
 }
 
 impl ShapedRow {
@@ -157,11 +167,12 @@ impl ShapedRow {
                 let row = row_at(&pieces, hint.pill.start);
                 let piece = &pieces[row];
                 let end = hint.pill.end.min(piece.start + piece.line.len());
-                (
+                Pill {
                     row,
-                    piece.line.x_for_index(hint.pill.start - piece.start),
-                    piece.line.x_for_index(end - piece.start),
-                )
+                    from: piece.line.x_for_index(hint.pill.start - piece.start),
+                    to: piece.line.x_for_index(end - piece.start),
+                    full: hint.full.clone(),
+                }
             })
             .collect();
         Self { pieces, map, pills }
@@ -172,8 +183,8 @@ impl ShapedRow {
         &self.pieces
     }
 
-    /// Row and horizontal span of the background of each inlay hint.
-    pub(crate) fn pills(&self) -> &[(usize, Pixels, Pixels)] {
+    /// The background of each inlay hint.
+    pub(crate) fn pills(&self) -> &[Pill] {
         &self.pills
     }
 
