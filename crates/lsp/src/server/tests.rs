@@ -864,6 +864,7 @@ fn document_symbols_are_flattened_and_null_means_none() {
         .collect();
     assert_eq!(names, [("Shape", None), ("area", Some("Shape"))]);
     assert_eq!(nested[1].uri, uri_from_path(&path).expect("uri"));
+    assert_eq!(nested[1].scope.start.line, 1);
     let flat = block_on(harness.server.document_symbols(&path)).expect("flat");
     assert_eq!(flat[0].range.start.line, 4);
     assert_eq!(

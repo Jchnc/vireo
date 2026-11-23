@@ -4,6 +4,7 @@ mod diff;
 mod extension_requests;
 mod git;
 mod lsp;
+mod outline;
 mod preferences;
 mod project;
 mod refactor;
@@ -34,12 +35,14 @@ use vireo_ui::ActiveVireoTheme as _;
 use self::git::Git;
 use self::lsp::Lsp;
 pub(crate) use self::lsp::LspSummary;
+use self::outline::Outlines;
 use self::project::{Project, ProjectSource};
 use self::sidebar::Sidebar;
 use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
     OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview, shortcut_label,
 };
+use crate::breadcrumbs;
 use crate::file_finder::{FileFinder, FileFinderEvent};
 use crate::markdown_preview::MarkdownPreview;
 use crate::quick_input::QuickInput;
@@ -67,6 +70,8 @@ pub struct Workspace {
     active: usize,
     project: Option<Project>,
     lsp: Lsp,
+    /// Symbols of the open files, for the breadcrumbs.
+    outlines: Outlines,
     git: Git,
     sidebar: Sidebar,
     search_panel: Entity<SearchPanel>,
@@ -155,6 +160,7 @@ impl Workspace {
             active: 0,
             project: None,
             lsp: Lsp::default(),
+            outlines: Outlines::default(),
             git: Git::default(),
             sidebar: Sidebar::default(),
             search_panel,
@@ -223,13 +229,16 @@ impl Workspace {
                 EditorEvent::Changed => {
                     this.schedule_auto_save(editor, window, cx);
                     this.lsp_changed(editor, cx);
+                    this.schedule_outline(editor, window, cx);
                     this.schedule_diff(editor, cx);
                     this.sync_window_title(window, cx);
                     cx.notify();
                 }
                 EditorEvent::Saved => {
                     if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
-                        Self::settings_saved(&path, window, cx);
+                        if Self::settings_saved(&path, window, cx) {
+                            this.sync_outlines(window, cx);
+                        }
                         this.apply_word_wrap(cx);
                     }
                     Self::emit_extension_event(editor, true, cx);
@@ -265,6 +274,7 @@ impl Workspace {
             },
         );
         self.lsp_open(&view, window, cx);
+        self.schedule_outline(&view, window, cx);
         self.load_git_base(&view, cx);
         Self::apply_editor_settings(&view, cx);
         Self::emit_extension_event(&view, false, cx);
@@ -383,6 +393,7 @@ impl Workspace {
             return;
         };
         self.lsp_close(editor);
+        self.outlines.forget(editor.entity_id());
         self.forget_git(editor);
         self.auto_saves.remove(&editor.entity_id());
         self.items.remove(index);
@@ -1084,7 +1095,7 @@ impl Workspace {
 impl Workspace {
     /// The editor area (tabs, editor, preview) and the status bar for the
     /// active tab, or the empty state without one.
-    fn render_main(&mut self, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
+    fn render_main(&mut self, width: Pixels, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
         match self.active_editor().cloned() {
             Some(editor) => {
                 let tabs = tab_bar::render(self, cx);
@@ -1100,6 +1111,22 @@ impl Workspace {
                     status_bar::render(view.editor(), language, &summary, cx).into_any_element();
                 let border = cx.theme().border;
                 let diff = self.active_diff(cx).cloned();
+                // The breadcrumbs sit above the editor, beside the preview.
+                let editor_width = (width.as_f32()
+                    - if self.sidebar.visible {
+                        self.sidebar.width.as_f32()
+                    } else {
+                        0.0
+                    })
+                    * if self.preview.is_some() {
+                        1.0 - self.preview_share
+                    } else {
+                        1.0
+                    };
+                let crumbs = diff
+                    .is_none()
+                    .then(|| breadcrumbs::render(self, editor_width, cx))
+                    .flatten();
                 let ring = cx.theme().ring;
                 let resizing = self.preview_resizing;
                 let share = self.preview_share;
@@ -1142,7 +1169,14 @@ impl Workspace {
                         match diff {
                             Some(diff) => el.child(div().flex_1().min_w_0().h_full().child(diff)),
                             None => el
-                                .child(div().flex_1().min_w_0().h_full().child(editor))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .children(crumbs)
+                                        .child(div().flex_1().min_h_0().child(editor)),
+                                )
                                 .children(preview),
                         }
                     }))
@@ -1166,11 +1200,11 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.render_title(cx);
         let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
 
-        let (main, status) = self.render_main(cx);
+        let (main, status) = self.render_main(window.viewport_size().width, cx);
 
         let theme = cx.theme();
         v_flex()
@@ -1186,6 +1220,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_word_wrap))
+            .on_action(cx.listener(Self::toggle_breadcrumbs))
             .on_action(cx.listener(Self::restart_language_servers))
             .on_action(cx.listener(Self::show_explorer))
             .on_action(cx.listener(Self::show_search))

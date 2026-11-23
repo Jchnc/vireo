@@ -43,6 +43,7 @@ actions!(
         OpenChanges,
         NewTerminal,
         ToggleWordWrap,
+        ToggleBreadcrumbs,
         RestartLanguageServers
     ]
 );

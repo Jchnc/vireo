@@ -9,7 +9,7 @@ use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
-use crate::actions::{OpenSettings, ToggleWordWrap};
+use crate::actions::{OpenSettings, ToggleBreadcrumbs, ToggleWordWrap};
 use crate::session::Session;
 use crate::settings::{self, AutoSave, Settings, WordWrap, detect_indentation, settings_path};
 
@@ -57,6 +57,19 @@ impl Workspace {
         self.apply_word_wrap(cx);
     }
 
+    pub(super) fn toggle_breadcrumbs(
+        &mut self,
+        _: &ToggleBreadcrumbs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = settings::settings(cx);
+        settings.editor.breadcrumbs = !settings.editor.breadcrumbs;
+        cx.set_global(settings);
+        self.sync_outlines(window, cx);
+        cx.notify();
+    }
+
     /// Wraps every open editor as the settings say.
     pub(super) fn apply_word_wrap(&self, cx: &mut Context<Self>) {
         let wrap = settings::settings(cx).editor.word_wrap.is_on();
@@ -90,12 +103,14 @@ impl Workspace {
     }
 
     /// Applies the settings file again after it was saved in the editor.
-    pub(super) fn settings_saved(path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// Returns whether `path` is the settings file, applied or not.
+    pub(super) fn settings_saved(path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if settings_path().as_deref() != Some(path) {
-            return;
+            return false;
         }
         let Ok(text) = std::fs::read_to_string(path) else {
-            return;
+            return true;
         };
         match Settings::parse(&text) {
             Ok(settings) => {
@@ -109,6 +124,7 @@ impl Workspace {
                 );
             }
         }
+        true
     }
 
     /// Saves `editor` a moment after typing stops, when so configured.

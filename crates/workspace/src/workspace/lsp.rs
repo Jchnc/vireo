@@ -258,6 +258,7 @@ impl Workspace {
             })
             .detach();
         self.lsp.documents.clear();
+        self.outlines.clear();
         self.lsp.problems.clear();
         self.lsp.raw_diagnostics.clear();
         let editors: Vec<_> = self.tabs().cloned().collect();
@@ -267,6 +268,7 @@ impl Workspace {
                 view.set_diagnostics(version, Vec::new(), cx);
             });
             self.lsp_open(editor, window, cx);
+            self.schedule_outline(editor, window, cx);
         }
         cx.notify();
     }
@@ -436,6 +438,7 @@ impl Workspace {
         } else {
             self.lsp_close(editor);
             self.lsp_open(editor, window, cx);
+            self.schedule_outline(editor, window, cx);
         }
     }
 
@@ -696,6 +699,14 @@ impl Workspace {
         }
     }
 
+    /// Whether the server for `language` is in `status`.
+    fn has_status(&self, language: &str, status: ServerStatus) -> bool {
+        self.lsp
+            .servers
+            .get(language)
+            .is_some_and(|server| server.status == status)
+    }
+
     fn server_event(
         &mut self,
         language: &str,
@@ -703,6 +714,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let starting = self.has_status(language, ServerStatus::Starting);
         match event {
             ServerEvent::Diagnostics {
                 uri,
@@ -795,6 +807,10 @@ impl Workspace {
             && server.handle.capabilities().is_some()
         {
             server.status = ServerStatus::Ready;
+        }
+        // Symbols asked for before the server was up may have come back empty.
+        if starting && self.has_status(language, ServerStatus::Ready) {
+            self.refresh_outlines(window, cx);
         }
         cx.notify();
     }
