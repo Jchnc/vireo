@@ -90,6 +90,8 @@ pub(crate) enum ProjectPanelEvent {
     Deleted(PathBuf),
     /// List the commits that changed a file.
     ViewHistory(PathBuf),
+    /// Open a Markdown file with its preview beside it.
+    OpenPreview(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -937,14 +939,6 @@ impl ProjectPanel {
 
     // ---- Clipboard and file manager ------------------------------------
 
-    fn copy_path(path: &Path, cx: &mut App) {
-        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-    }
-
-    fn copy_relative_path(&self, path: &Path, cx: &mut App) {
-        cx.write_to_clipboard(ClipboardItem::new_string(relative_path(&self.root, path)));
-    }
-
     // ---- Rendering ------------------------------------------------------
 
     /// What is shown at `index` in the list.
@@ -1261,14 +1255,6 @@ fn build_menu(panel: &WeakEntity<ProjectPanel>, target: &Target, remote: bool) -
             ProjectPanel::confirm_delete(path.clone(), is_dir, window, cx);
         });
     let path = target.path.clone();
-    let copy = MenuItem::new("Copy Path")
-        .icon(Lucide::Copy)
-        .on_view(panel, move |_, _, cx| ProjectPanel::copy_path(&path, cx));
-    let path = target.path.clone();
-    let copy_relative = MenuItem::new("Copy Relative Path")
-        .icon(Lucide::ClipboardCopy)
-        .on_view(panel, move |this, _, cx| this.copy_relative_path(&path, cx));
-    let path = target.path.clone();
     let reveal = MenuItem::new(reveal_label())
         .icon(Lucide::FolderOpen)
         // The path of a remote file means nothing to the local file manager.
@@ -1287,12 +1273,79 @@ fn build_menu(panel: &WeakEntity<ProjectPanel>, target: &Target, remote: bool) -
         .when(!target.is_root, |menu| {
             menu.item(rename).item(delete).separator()
         })
-        .item(copy)
-        .item(copy_relative)
+        .when(!target.is_dir, |menu| {
+            menu.item(open_with_menu(panel, &target.path, remote))
+        })
+        .item(copy_menu(panel, &target.path))
         .item(reveal)
         .when(!target.is_dir && !remote, |menu| {
             menu.separator().item(history)
         })
+}
+
+/// The submenu that chooses how a file is opened.
+fn open_with_menu(panel: &WeakEntity<ProjectPanel>, path: &Path, remote: bool) -> MenuItem {
+    let (panel, path) = (panel.clone(), path.to_path_buf());
+    MenuItem::submenu("Open With", move |menu| {
+        let item = |label, icon, event: fn(PathBuf) -> ProjectPanelEvent| {
+            let path = path.clone();
+            MenuItem::new(label)
+                .icon(icon)
+                .on_view(&panel, move |_, _, cx| cx.emit(event(path.clone())))
+        };
+        let system = path.clone();
+        menu.item(item("Text Editor", Lucide::FileText, |path| {
+            ProjectPanelEvent::OpenFile { path, focus: true }
+        }))
+        .when(is_markdown_file(&path), |menu| {
+            menu.item(item(
+                "Markdown Preview",
+                Lucide::Eye,
+                ProjectPanelEvent::OpenPreview,
+            ))
+        })
+        .item(
+            MenuItem::new("System Default")
+                .icon(Lucide::ExternalLink)
+                // The path of a remote file means nothing to the local system.
+                .disabled(remote)
+                .on_click(move |_, cx| cx.open_with_system(&system)),
+        )
+    })
+    .icon(Lucide::AppWindow)
+}
+
+/// The submenu that copies a path, or a name, to the clipboard.
+fn copy_menu(panel: &WeakEntity<ProjectPanel>, path: &Path) -> MenuItem {
+    let (panel, path) = (panel.clone(), path.to_path_buf());
+    MenuItem::submenu("Copy", move |menu| {
+        let item = |label, icon, text: fn(&ProjectPanel, &Path) -> String| {
+            let path = path.clone();
+            MenuItem::new(label)
+                .icon(icon)
+                .on_view(&panel, move |this, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text(this, &path)));
+                })
+        };
+        menu.item(item("Path", Lucide::Copy, |_, path| {
+            path.display().to_string()
+        }))
+        .item(item(
+            "Relative Path",
+            Lucide::ClipboardCopy,
+            |this, path| relative_path(&this.root, path),
+        ))
+        .item(item("Name", Lucide::TextCursorInput, |_, path| {
+            file_name(path)
+        }))
+    })
+    .icon(Lucide::Copy)
+}
+
+/// Whether `path` names a Markdown file, which has a preview.
+fn is_markdown_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
 }
 
 async fn run_op(fs: &dyn Fs, op: Op) -> Result<(), OpError> {

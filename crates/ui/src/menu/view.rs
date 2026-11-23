@@ -1,25 +1,33 @@
 //! The open menu: its look, and how the keyboard and pointer drive it.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, BoxShadow, ClickEvent, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, hsla, point, px,
+    Anchor, App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, DismissEvent, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    MouseMoveEvent, ParentElement as _, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, anchored, canvas,
+    deferred, div, hsla, point, px,
 };
 
+use super::intent::{Area, Trail, Xy, heading_into};
 use super::item::{Entry, Menu, MenuItem, Swatch, has_icon_column, resolve_shortcut, step};
 use super::{
-    CONTEXT, Confirm, Dismiss, Lookup, SelectFirst, SelectLast, SelectNext, SelectPrevious,
-    ShortcutLookup,
+    CONTEXT, CloseSubmenu, Confirm, Dismiss, Lookup, OpenSubmenu, SelectFirst, SelectLast,
+    SelectNext, SelectPrevious, ShortcutLookup,
 };
 use crate::Shortcut;
 
 const MIN_WIDTH: f32 = 220.0;
 const MAX_WIDTH: f32 = 380.0;
 const PADDING: f32 = 5.0;
+const BORDER: f32 = 1.0;
 const ROW_HEIGHT: f32 = 26.0;
 const ROW_RADIUS: f32 = 6.0;
 const ROW_PADDING: f32 = 8.0;
@@ -27,6 +35,22 @@ const ICON_SIZE: f32 = 14.0;
 const TEXT_SIZE: f32 = 13.0;
 const SWATCH_SIZE: f32 = 18.0;
 const DOT_SIZE: f32 = 10.0;
+/// How long the pointer rests on a row before its submenu opens, or before a row it crossed
+/// over to takes the place of an open submenu it was heading for.
+const INTENT_DELAY: Duration = Duration::from_millis(200);
+/// How far a submenu overlaps the menu it opens from, so that the two read as one.
+const SUBMENU_OVERLAP: f32 = 2.0;
+/// Room a submenu keeps to the edge of the window.
+const WINDOW_MARGIN: f32 = 8.0;
+
+/// The submenu a menu has open.
+struct Child {
+    /// The row it opened from.
+    ix: usize,
+    view: Entity<MenuView>,
+    /// Where it was last drawn.
+    frame: Rc<Cell<Bounds<Pixels>>>,
+}
 
 /// The menu as it is shown.
 pub(super) struct MenuView {
@@ -35,8 +59,20 @@ pub(super) struct MenuView {
     keys: Vec<Option<SharedString>>,
     icon_column: bool,
     selected: Option<usize>,
+    /// The row the pointer is on.
+    hovered: Option<usize>,
+    /// Where each row was last drawn, which a submenu opens beside.
+    rows: Vec<Rc<Cell<Bounds<Pixels>>>>,
+    /// Where the menu was last drawn.
+    frame: Rc<Cell<Bounds<Pixels>>>,
+    child: Option<Child>,
+    /// The menu this one is a submenu of.
+    parent: Option<WeakEntity<MenuView>>,
+    trail: Trail,
+    /// Waits out [`INTENT_DELAY`] for the row the pointer rests on.
+    intent: Task<()>,
     pub(super) focus: FocusHandle,
-    /// What had the focus before the menu took it.
+    /// What had the focus before the menu took it; only the first menu of a chain has one.
     restore: Option<FocusHandle>,
 }
 
@@ -49,7 +85,17 @@ impl Focusable for MenuView {
 }
 
 impl MenuView {
+    /// The first menu of a chain, which gives the focus back to `restore` when it closes.
     pub(super) fn new(menu: Menu, restore: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
+        Self::build(menu, restore, None, cx)
+    }
+
+    fn build(
+        menu: Menu,
+        restore: Option<FocusHandle>,
+        parent: Option<WeakEntity<Self>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let entries = menu.into_entries();
         let lookup = cx.try_global::<ShortcutLookup>().map(|lookup| lookup.0);
         let keys = entries
@@ -61,16 +107,27 @@ impl MenuView {
             .collect();
         Self {
             icon_column: has_icon_column(&entries),
+            rows: entries.iter().map(|_| Rc::default()).collect(),
             entries,
             keys,
             selected: None,
+            hovered: None,
+            frame: Rc::default(),
+            child: None,
+            parent,
+            trail: Trail::default(),
+            intent: Task::ready(()),
             focus: cx.focus_handle(),
             restore,
         }
     }
 
-    /// Closes the menu, returning the focus to where it was.
+    /// Closes the menu and the submenus around it, returning the focus to where it was.
     pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(parent) = self.parent.as_ref().and_then(WeakEntity::upgrade) {
+            parent.update(cx, |parent, cx| parent.close(window, cx));
+            return;
+        }
         self.selected = None;
         if let Some(previous) = &self.restore {
             window.focus(previous, cx);
@@ -78,14 +135,27 @@ impl MenuView {
         cx.emit(DismissEvent);
     }
 
+    /// Closes this menu alone when it is a submenu; the first menu of a chain closes it all.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.parent.as_ref().and_then(WeakEntity::upgrade) {
+            Some(parent) => parent.update(cx, |parent, cx| parent.close_child(window, cx)),
+            None => self.close(window, cx),
+        }
+    }
+
     /// Closes the menu, then does what the item at `ix` does. The focus is
     /// back where it was by then, so an action reaches the view it is for,
-    /// and an item that moves the focus keeps its choice.
+    /// and an item that moves the focus keeps its choice. An item that opens
+    /// a submenu opens it instead.
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Entry::Item(item)) = self.entries.get(ix).filter(|entry| entry.selectable())
         else {
             return;
         };
+        if item.submenu.is_some() {
+            self.open_submenu(ix, true, window, cx);
+            return;
+        }
         let handler = item.handler.clone();
         let action = item.action.as_ref().map(|action| action.boxed_clone());
         self.close(window, cx);
@@ -109,23 +179,127 @@ impl MenuView {
         }
     }
 
-    fn select(&mut self, forward: bool, cx: &mut Context<Self>) {
-        self.selected = step(&self.entries, self.selected, forward);
-        cx.notify();
+    fn select(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = step(&self.entries, self.selected, forward);
+        self.select_row(selected, window, cx);
     }
 
-    fn select_edge(&mut self, first: bool, cx: &mut Context<Self>) {
+    fn select_edge(&mut self, first: bool, window: &mut Window, cx: &mut Context<Self>) {
         // One step from before the first, or after the last, entry.
-        self.selected = step(&self.entries, None, first);
+        let selected = step(&self.entries, None, first);
+        self.select_row(selected, window, cx);
+    }
+
+    /// Selects row `ix`, closing the submenu of any other row.
+    fn select_row(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = ix;
+        if self
+            .child
+            .as_ref()
+            .is_some_and(|child| Some(child.ix) != ix)
+        {
+            self.close_child(window, cx);
+        }
         cx.notify();
     }
 
-    fn hover(&mut self, ix: usize, hovered: bool, window: &Window, cx: &mut Context<Self>) {
-        if hovered && self.selected != Some(ix) {
-            self.selected = Some(ix);
-            cx.notify();
-        } else if !hovered && self.selected == Some(ix) && !window.last_input_was_keyboard() {
-            self.selected = None;
+    fn hover(&mut self, ix: usize, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !hovered {
+            if self.hovered == Some(ix) {
+                self.hovered = None;
+            }
+            // A row stays lit while its submenu is open, as the pointer may be in it.
+            let open = self.child.as_ref().is_some_and(|child| child.ix == ix);
+            if self.selected == Some(ix) && !open && !window.last_input_was_keyboard() {
+                self.selected = None;
+                cx.notify();
+            }
+            return;
+        }
+        self.hovered = Some(ix);
+        if self.heading_for_child(ix, window) {
+            // On the way to the submenu, across other rows: leave it open, and move on only
+            // once the pointer rests on this row.
+            self.after_intent(ix, window, cx);
+            return;
+        }
+        self.select_row(Some(ix), window, cx);
+        if self.opens_submenu(ix) {
+            self.after_intent(ix, window, cx);
+        }
+    }
+
+    /// Whether the pointer, having entered row `ix`, is crossing toward the open submenu.
+    fn heading_for_child(&self, ix: usize, window: &Window) -> bool {
+        let Some(child) = self.child.as_ref().filter(|child| child.ix != ix) else {
+            return false;
+        };
+        let (from, to) = self.trail.course(xy(window.mouse_position()));
+        heading_into(from, to, area(child.frame.get()))
+    }
+
+    fn opens_submenu(&self, ix: usize) -> bool {
+        matches!(
+            self.entries.get(ix),
+            Some(Entry::Item(item)) if item.submenu.is_some() && !item.disabled
+        )
+    }
+
+    /// Takes up row `ix`, opening its submenu, when the pointer is still on it after
+    /// [`INTENT_DELAY`].
+    fn after_intent(&mut self, ix: usize, window: &Window, cx: &mut Context<Self>) {
+        self.intent = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(INTENT_DELAY).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.hovered == Some(ix) {
+                    this.select_row(Some(ix), window, cx);
+                    this.open_submenu(ix, false, window, cx);
+                }
+            });
+        });
+    }
+
+    /// Opens the submenu of row `ix` beside it. With `focus`, the keyboard moves into it and
+    /// lands on its first row.
+    fn open_submenu(
+        &mut self,
+        ix: usize,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Entry::Item(item)) = self.entries.get(ix) else {
+            return;
+        };
+        let Some(build) = item.submenu.clone().filter(|_| !item.disabled) else {
+            return;
+        };
+        self.selected = Some(ix);
+        if self.child.as_ref().is_none_or(|child| child.ix != ix) {
+            let menu = build(Menu::new());
+            if menu.is_empty() {
+                return;
+            }
+            self.close_child(window, cx);
+            let parent = cx.weak_entity();
+            let view = cx.new(|cx| Self::build(menu, None, Some(parent), cx));
+            let frame = view.read(cx).frame.clone();
+            self.child = Some(Child { ix, view, frame });
+        }
+        if let Some(child) = self.child.as_ref().filter(|_| focus) {
+            let handle = child.view.read(cx).focus.clone();
+            window.focus(&handle, cx);
+            child
+                .view
+                .update(cx, |view, cx| view.select_edge(true, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Closes the open submenu, and the ones inside it, taking the focus back.
+    fn close_child(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.child.take().is_some() {
+            window.focus(&self.focus, cx);
             cx.notify();
         }
     }
@@ -155,8 +329,11 @@ impl MenuView {
         };
         let icon = item.icon.or(item.checked.then_some(IconName::Check));
         let keys = self.keys[ix].clone();
+        let opens = item.submenu.is_some();
+        let measured = Rc::clone(&self.rows[ix]);
         div()
             .id(("menu-item", ix))
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -178,6 +355,14 @@ impl MenuView {
                 ))
             })
             .when(selected, |row| row.bg(highlight))
+            .when(opens, |row| {
+                // Measures the row, to open the submenu beside it.
+                row.child(
+                    canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+            })
             .when(self.icon_column, |row| {
                 row.child(
                     div()
@@ -193,6 +378,28 @@ impl MenuView {
             })
             .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
             .children(keys.map(|keys| div().ml(px(16.0)).child(Shortcut::new(&keys).subtle())))
+            .when(opens, |row| {
+                row.child(
+                    Icon::new(IconName::ChevronRight)
+                        .with_size(px(ICON_SIZE))
+                        .text_color(theme.muted_foreground),
+                )
+            })
+    }
+}
+
+/// A point of the window as the pointer logic knows it.
+fn xy(at: Point<Pixels>) -> Xy {
+    Xy::new(at.x.as_f32(), at.y.as_f32())
+}
+
+/// The ground `bounds` cover, as the pointer logic knows it.
+fn area(bounds: Bounds<Pixels>) -> Area {
+    Area {
+        left: bounds.left().as_f32(),
+        top: bounds.top().as_f32(),
+        right: bounds.right().as_f32(),
+        bottom: bounds.bottom().as_f32(),
     }
 }
 
@@ -295,9 +502,27 @@ fn header(text: &SharedString, first: bool, muted: Hsla) -> impl IntoElement + u
         .child(text.to_uppercase())
 }
 
+/// The submenu of the row drawn at `row`: beside it, on the side with room, its first row level
+/// with the row, and kept inside the window.
+fn submenu(child: &Child, row: Bounds<Pixels>) -> impl IntoElement + use<> {
+    // The row sits inside the padding and border of its menu; the submenu starts at the edge of
+    // that menu instead, a little over it.
+    let inset = PADDING + BORDER;
+    deferred(
+        anchored()
+            .attach(row, Anchor::TopRight)
+            .anchor(Anchor::TopLeft)
+            .offset(point(px(inset - SUBMENU_OVERLAP), px(-inset)))
+            .snap_to_window_with_margin(px(WINDOW_MARGIN))
+            .child(child.view.clone()),
+    )
+    .with_priority(gpui_kit::base::POPUP_PRIORITY)
+}
+
 impl Render for MenuView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let measured = Rc::clone(&self.frame);
         let rows: Vec<_> = self
             .entries
             .iter()
@@ -317,20 +542,43 @@ impl Render for MenuView {
                 Entry::Swatches(row) => swatch_row(ix, row, &theme, cx).into_any_element(),
             })
             .collect();
+        let open = self
+            .child
+            .as_ref()
+            .map(|child| submenu(child, self.rows[child.ix].get()));
         div()
             .id("menu")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select(true, cx)))
-            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.select(false, cx)))
-            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.select_edge(true, cx)))
-            .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.select_edge(false, cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| this.select(true, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &SelectPrevious, window, cx| this.select(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectFirst, window, cx| this.select_edge(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectLast, window, cx| this.select_edge(false, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Confirm, window, cx| {
                 if let Some(ix) = this.selected {
                     this.activate(ix, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.close(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSubmenu, window, cx| {
+                if let Some(ix) = this.selected {
+                    this.open_submenu(ix, true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseSubmenu, window, cx| {
+                if this.parent.is_some() {
+                    this.leave(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.leave(window, cx)))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                this.trail.push(xy(event.position));
+            }))
             .occlude()
             .flex()
             .flex_col()
@@ -345,6 +593,13 @@ impl Render for MenuView {
             .border_color(theme.border)
             .rounded(px(8.0))
             .shadow(shadow(theme.is_dark()))
+            // Measures the menu, which the pointer logic of its parent needs.
+            .child(
+                canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
             .children(rows)
+            .children(open)
     }
 }

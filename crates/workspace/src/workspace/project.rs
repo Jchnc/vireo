@@ -11,7 +11,7 @@ use vireo_ui::gpui::{
     AppContext as _, Context, Entity, Focusable as _, PathPromptOptions, Subscription, Task, Window,
 };
 
-use super::Workspace;
+use super::{Workspace, is_markdown};
 use crate::actions::OpenFolder;
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
 
@@ -130,6 +130,21 @@ impl Workspace {
             ProjectPanelEvent::Deleted(path) => self.close_deleted(path, window, cx),
             ProjectPanelEvent::ViewHistory(path) => {
                 self.show_file_history(path.clone(), window, cx);
+            }
+            ProjectPanelEvent::OpenPreview(path) => {
+                self.open_path(path.clone(), window, cx);
+                // A file read in the background has no editor yet, and opens without a preview.
+                if let Some(editor) = self
+                    .open_editor(path, cx)
+                    .filter(|editor| is_markdown(editor, cx))
+                    .filter(|editor| {
+                        self.preview
+                            .as_ref()
+                            .is_none_or(|preview| preview.read(cx).source() != editor)
+                    })
+                {
+                    self.open_preview(&editor, window, cx);
+                }
             }
         }
     }

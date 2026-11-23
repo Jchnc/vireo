@@ -26,6 +26,7 @@ mod hover;
 mod inlays;
 mod input;
 mod lines;
+mod menu;
 mod occurrences;
 mod peek;
 mod popup;
@@ -44,6 +45,7 @@ pub use features::{
     Completion, CompletionKind, Diagnostic, LineChangeKind, Severity, code_highlights,
 };
 pub use inlays::{InlayHint, InlayKind};
+pub use menu::MenuContext;
 pub use syntax::languages;
 pub use view::{EditorEvent, EditorView};
 pub use vireo_language::{FoldKind, FoldRange, Language, LanguageRegistry, SYMBOL_LINK};

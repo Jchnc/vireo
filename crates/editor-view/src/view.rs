@@ -15,6 +15,7 @@ use vireo_ui::gpui::{
     ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Stateful, Styled as _,
     Subscription, Task, Window, div, point, px, size,
 };
+use vireo_ui::menu::ContextMenuExt as _;
 
 use crate::actions::{
     AddCursorAbove, AddCursorBelow, Backspace, CodeActions, CollapseSelections, Copy, Cut, Delete,
@@ -40,6 +41,7 @@ use crate::geometry::{
 use crate::hover::{hover_keys, hover_pointer};
 use crate::inlays::{InlayHint, Inlays};
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
+use crate::menu::{MenuSource, editor_menu};
 use crate::rows::RowMap;
 use crate::syntax::SyntaxState;
 use crate::wrap::{Rows, move_visually};
@@ -138,6 +140,10 @@ pub enum EditorEvent {
         /// The commit, as the blame knows it.
         commit: BlameCommit,
     },
+    /// The user asked to compare the file with the last commit.
+    ChangesRequested,
+    /// The user asked for the commits that changed the file.
+    HistoryRequested,
     /// The user asked to stage the changes in `rows` of the text at buffer `version`; the
     /// workspace stages them in the index and tells nothing back unless it fails.
     StageHunks {
@@ -232,6 +238,8 @@ pub struct EditorView {
     pub(crate) blame: InlineBlame,
     /// Inlay hints shown inside the text.
     pub(crate) inlays: Inlays,
+    /// Where the right-click menu asks what the window around the view knows.
+    pub(crate) menu_source: Option<MenuSource>,
     pub(crate) find: Option<crate::find::FindBar>,
     /// Highlights of the rows painted this frame, as `(byte range, spans)`,
     /// so shaping them does not query the tree once per row.
@@ -294,6 +302,7 @@ impl EditorView {
             changes: Changes::default(),
             blame: InlineBlame::default(),
             inlays: Inlays::default(),
+            menu_source: None,
             find: None,
             frame_highlights: Vec::new(),
             drag: None,
@@ -721,7 +730,7 @@ impl EditorView {
         })
     }
 
-    fn bar_at(&self, position: Point<Pixels>) -> Option<Bar> {
+    pub(crate) fn bar_at(&self, position: Point<Pixels>) -> Option<Bar> {
         [Axis::Vertical, Axis::Horizontal]
             .into_iter()
             .filter_map(|axis| self.bar(axis))
@@ -1198,17 +1207,13 @@ impl Render for EditorView {
         let find_bar = self.render_find(cx);
         let peek = self.render_peek(cx);
         let blame_card = self.render_blame_card(window, cx);
+        let menu_view = cx.weak_entity();
         let root = hover_pointer(feature_keys(div().id("editor"), cx), cx)
             .size_full()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
                 this.request_completions(None, cx);
-            }))
-            .on_action(cx.listener(|this, _: &GoToDefinition, _, cx| {
-                let offset = this.editor().selections().newest().head;
-                this.dismiss_popups(cx);
-                cx.emit(EditorEvent::DefinitionRequested { offset });
             }));
         let root = edit_actions!(root, cx, {
             MoveLeft => |e| e.move_cursors(Motion::Left, false),
@@ -1279,7 +1284,8 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
             .child(EditorElement::new(cx.entity()))
-            .children(popups);
+            .children(popups)
+            .context_menu(move |window, cx| editor_menu(&menu_view, window, cx));
         // The find bar sits beside the editor's key context, so editing
         // shortcuts do not act on the text while typing a search.
         div()
@@ -1397,7 +1403,12 @@ fn completion_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Statefu
 /// Opening find and stepping through matches from the editor itself.
 fn find_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
     let head = |this: &EditorView| this.editor().selections().newest().head;
-    root.on_action(cx.listener(move |this, _: &RenameSymbol, _, cx| {
+    root.on_action(cx.listener(move |this, _: &GoToDefinition, _, cx| {
+        let offset = head(this);
+        this.dismiss_popups(cx);
+        cx.emit(EditorEvent::DefinitionRequested { offset });
+    }))
+    .on_action(cx.listener(move |this, _: &RenameSymbol, _, cx| {
         cx.emit(EditorEvent::RenameRequested { offset: head(this) });
     }))
     .on_action(cx.listener(move |this, _: &FindReferences, _, cx| {

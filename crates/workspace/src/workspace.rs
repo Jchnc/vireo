@@ -6,6 +6,7 @@ mod definition_peek;
 mod diff;
 mod dnd;
 mod editor_area;
+mod editor_menu;
 mod extension_requests;
 mod focus;
 mod folds;
@@ -262,6 +263,78 @@ impl Workspace {
         self.group_editor(self.focused_group())
     }
 
+    /// Reacts to what an editor reports.
+    fn editor_event(
+        &mut self,
+        editor: &Entity<EditorView>,
+        event: EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            EditorEvent::Changed => {
+                self.sync_settings_guard(cx);
+                self.schedule_auto_save(editor, window, cx);
+                self.lsp_changed(editor, cx);
+                self.schedule_outline(editor, window, cx);
+                self.schedule_inlay_hints(editor, inlays::SETTLE_DELAY, window, cx);
+                self.schedule_fold_ranges(editor, inlays::SETTLE_DELAY, window, cx);
+                self.schedule_diff(editor, cx);
+                self.sync_window_title(window, cx);
+                cx.notify();
+            }
+            EditorEvent::Saved => self.editor_saved(editor, window, cx),
+            EditorEvent::SelectionsChanged | EditorEvent::FoldsChanged => {
+                self.remember_soon(cx);
+                cx.notify();
+            }
+            EditorEvent::Scrolled => {
+                self.remember_soon(cx);
+                self.inlay_viewport_moved(editor, window, cx);
+            }
+            EditorEvent::CompletionRequested { offset, trigger } => {
+                self.lsp_complete(editor, offset, trigger, window, cx);
+            }
+            EditorEvent::HoverRequested { offset } => {
+                self.lsp_hover(editor, offset, window, cx);
+            }
+            EditorEvent::LinkClicked { target } => {
+                self.open_editor_link(editor, &target, window, cx);
+            }
+            EditorEvent::DefinitionRequested { offset } => {
+                self.lsp_definition(editor, offset, window, cx);
+            }
+            EditorEvent::DefinitionPeekRequested { offset } => {
+                self.lsp_definition_peek(editor, offset, window, cx);
+            }
+            EditorEvent::RenameRequested { offset } => {
+                self.lsp_rename(editor, offset, window, cx);
+            }
+            EditorEvent::ReferencesRequested { offset } => {
+                self.lsp_references(editor, offset, window, cx);
+            }
+            EditorEvent::FormatRequested => self.lsp_format(editor, window, cx, None),
+            EditorEvent::CodeActionsRequested { start, end } => {
+                self.lsp_code_actions(editor, start..end, window, cx);
+            }
+            EditorEvent::SignatureHelpRequested { offset } => {
+                self.lsp_signature_help(editor, offset, window, cx);
+            }
+            EditorEvent::BlameRequested => self.load_blame(editor, cx),
+            EditorEvent::CommitDetailsRequested { id } => {
+                Self::load_commit_details(editor, id, cx);
+            }
+            EditorEvent::CommitChangesRequested { commit } => {
+                self.open_blame_commit(editor, &commit, window, cx);
+            }
+            EditorEvent::StageHunks { version, rows } => {
+                self.stage_hunks(editor, version, rows, window, cx);
+            }
+            EditorEvent::ChangesRequested => self.show_changes_of(editor, window, cx),
+            EditorEvent::HistoryRequested => self.show_history_of(editor, window, cx),
+        }
+    }
+
     fn add_item(
         &mut self,
         editor: Editor,
@@ -275,68 +348,10 @@ impl Workspace {
             view.set_path(path, cx);
             view
         });
-        let events = cx.subscribe_in(&view, window, |this, editor, event, window, cx| match event
-            .clone()
-        {
-            EditorEvent::Changed => {
-                this.sync_settings_guard(cx);
-                this.schedule_auto_save(editor, window, cx);
-                this.lsp_changed(editor, cx);
-                this.schedule_outline(editor, window, cx);
-                this.schedule_inlay_hints(editor, inlays::SETTLE_DELAY, window, cx);
-                this.schedule_fold_ranges(editor, inlays::SETTLE_DELAY, window, cx);
-                this.schedule_diff(editor, cx);
-                this.sync_window_title(window, cx);
-                cx.notify();
-            }
-            EditorEvent::Saved => this.editor_saved(editor, window, cx),
-            EditorEvent::SelectionsChanged | EditorEvent::FoldsChanged => {
-                this.remember_soon(cx);
-                cx.notify();
-            }
-            EditorEvent::Scrolled => {
-                this.remember_soon(cx);
-                this.inlay_viewport_moved(editor, window, cx);
-            }
-            EditorEvent::CompletionRequested { offset, trigger } => {
-                this.lsp_complete(editor, offset, trigger, window, cx);
-            }
-            EditorEvent::HoverRequested { offset } => {
-                this.lsp_hover(editor, offset, window, cx);
-            }
-            EditorEvent::LinkClicked { target } => {
-                this.open_editor_link(editor, &target, window, cx);
-            }
-            EditorEvent::DefinitionRequested { offset } => {
-                this.lsp_definition(editor, offset, window, cx);
-            }
-            EditorEvent::DefinitionPeekRequested { offset } => {
-                this.lsp_definition_peek(editor, offset, window, cx);
-            }
-            EditorEvent::RenameRequested { offset } => {
-                this.lsp_rename(editor, offset, window, cx);
-            }
-            EditorEvent::ReferencesRequested { offset } => {
-                this.lsp_references(editor, offset, window, cx);
-            }
-            EditorEvent::FormatRequested => this.lsp_format(editor, window, cx, None),
-            EditorEvent::CodeActionsRequested { start, end } => {
-                this.lsp_code_actions(editor, start..end, window, cx);
-            }
-            EditorEvent::SignatureHelpRequested { offset } => {
-                this.lsp_signature_help(editor, offset, window, cx);
-            }
-            EditorEvent::BlameRequested => this.load_blame(editor, cx),
-            EditorEvent::CommitDetailsRequested { id } => {
-                Self::load_commit_details(editor, id, cx);
-            }
-            EditorEvent::CommitChangesRequested { commit } => {
-                this.open_blame_commit(editor, &commit, window, cx);
-            }
-            EditorEvent::StageHunks { version, rows } => {
-                this.stage_hunks(editor, version, rows, window, cx);
-            }
+        let events = cx.subscribe_in(&view, window, |this, editor, event, window, cx| {
+            this.editor_event(editor, event.clone(), window, cx);
         });
+        Self::install_menu_context(&view, cx);
         self.lsp_open(&view, window, cx);
         self.schedule_outline(&view, window, cx);
         self.load_git_base(&view, cx);

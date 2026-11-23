@@ -366,6 +366,15 @@ impl Workspace {
         Some(&document.language)
     }
 
+    /// Whether a language server that has not exited has the document of `editor` open.
+    pub(super) fn has_language_server(&self, editor: &Entity<EditorView>) -> bool {
+        self.lsp
+            .documents
+            .get(&editor.entity_id())
+            .and_then(|document| self.lsp.servers.get(&document.language))
+            .is_some_and(|server| server.status != ServerStatus::Exited)
+    }
+
     /// The text the server has of the document of `editor`, with the buffer
     /// version it is from.
     pub(super) fn document_text(&self, editor: &Entity<EditorView>) -> Option<(u64, Rope)> {

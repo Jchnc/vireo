@@ -8,10 +8,14 @@ use gpui_kit::{Action, App, Context, Hsla, SharedString, WeakEntity, Window};
 /// What an item does when it is chosen.
 pub(super) type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Fills the menu an item opens beside itself, when it opens.
+pub(super) type Submenu = Rc<dyn Fn(Menu) -> Menu>;
+
 /// A row of a menu that can be chosen.
 ///
 /// An item either dispatches an action ([`MenuItem::action`]), which also
-/// shows the keys bound to it, or runs a closure ([`MenuItem::on_click`]).
+/// shows the keys bound to it, runs a closure ([`MenuItem::on_click`]), or
+/// opens another menu beside itself ([`MenuItem::submenu`]).
 pub struct MenuItem {
     pub(super) label: SharedString,
     pub(super) icon: Option<IconName>,
@@ -19,6 +23,7 @@ pub struct MenuItem {
     pub(super) hint: Option<Box<dyn Action>>,
     pub(super) keys: Option<SharedString>,
     pub(super) handler: Option<Handler>,
+    pub(super) submenu: Option<Submenu>,
     pub(super) disabled: bool,
     pub(super) danger: bool,
     pub(super) checked: bool,
@@ -35,11 +40,27 @@ impl MenuItem {
             hint: None,
             keys: None,
             handler: None,
+            submenu: None,
             disabled: false,
             danger: false,
             checked: false,
             swatch: None,
         }
+    }
+
+    /// An item that opens a menu beside itself, which `build` fills when it
+    /// opens, from an empty one. Submenus may hold submenus.
+    ///
+    /// ```ignore
+    /// MenuItem::submenu("Copy", |menu| {
+    ///     menu.item(MenuItem::new("Path").on_click(copy_path))
+    ///         .item(MenuItem::new("Name").on_click(copy_name))
+    /// })
+    /// ```
+    pub fn submenu(label: impl Into<SharedString>, build: impl Fn(Menu) -> Menu + 'static) -> Self {
+        let mut item = Self::new(label);
+        item.submenu = Some(Rc::new(build));
+        item
     }
 
     /// An item that dispatches `action` to the view that had the focus,
@@ -389,6 +410,29 @@ mod tests {
         assert!(!row[1].selectable());
         assert_eq!(step(&row, None, true), Some(0));
         assert_eq!(step(&row, Some(0), true), Some(0));
+    }
+
+    #[test]
+    fn a_submenu_item_is_selectable_until_disabled_and_builds_lazily() {
+        let built = Rc::new(std::cell::Cell::new(0));
+        let counter = Rc::clone(&built);
+        let item = MenuItem::submenu("More", move |menu| {
+            counter.set(counter.get() + 1);
+            menu.item(MenuItem::new("a"))
+        });
+        assert_eq!(built.get(), 0);
+        let entries = Menu::new().item(item).into_entries();
+        assert!(entries[0].selectable());
+        let Entry::Item(item) = &entries[0] else {
+            unreachable!("the entry is an item");
+        };
+        let opened = (item.submenu.as_ref().expect("a submenu"))(Menu::new());
+        assert_eq!(built.get(), 1);
+        assert!(!opened.is_empty());
+        let disabled = Menu::new()
+            .item(MenuItem::submenu("More", |menu| menu).disabled(true))
+            .into_entries();
+        assert!(!disabled[0].selectable());
     }
 
     #[test]
