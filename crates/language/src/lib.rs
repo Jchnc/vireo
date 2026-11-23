@@ -5,11 +5,13 @@
 //! [`TextChange`](vireo_editor_core::TextChange) log, and answers
 //! [`highlights`](Syntax::highlights) for the visible byte range.
 
+mod folds;
 mod highlight;
 mod language;
 mod registry;
 mod syntax;
 
+pub use folds::{FoldKind, FoldRange, from_indentation, normalize};
 pub use highlight::{Highlight, HighlightSpan};
 pub use language::{Language, QueryCompileError};
 pub use registry::LanguageRegistry;
