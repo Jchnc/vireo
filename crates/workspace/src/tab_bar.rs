@@ -7,9 +7,9 @@ use vireo_ui::gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuI
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, WeakEntity, Window,
-    div, px,
+    App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
 };
 
 use crate::actions::{OpenChanges, TogglePreview};
@@ -33,7 +33,8 @@ pub(crate) fn render(
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
-    let active = workspace.active_index();
+    // The settings tab, when showing, is the active one instead.
+    let active = (!workspace.settings_active()).then(|| workspace.active_index());
     let paths: Vec<Option<PathBuf>> = workspace
         .tabs()
         .map(|editor| editor.read(cx).path().map(Path::to_path_buf))
@@ -45,7 +46,7 @@ pub(crate) fn render(
         .enumerate()
         .map(|(index, editor)| Tab {
             index,
-            is_active: index == active,
+            is_active: Some(index) == active,
             dirty: is_dirty(&editor, cx),
             path: paths[index].clone(),
             hint: hints[index].clone(),
@@ -56,6 +57,9 @@ pub(crate) fn render(
         .into_iter()
         .map(|tab| render_tab(tab, &theme, cx))
         .collect();
+    let settings = workspace
+        .settings_open()
+        .then(|| render_settings_tab(workspace.settings_active(), &theme, cx));
 
     let toolbar = toolbar(workspace, &theme, cx);
     h_flex()
@@ -72,6 +76,7 @@ pub(crate) fn render(
                 .h_full()
                 .overflow_x_scroll()
                 .children(tabs)
+                .children(settings)
                 .child(
                     div()
                         .flex_1()
@@ -90,15 +95,18 @@ fn toolbar(
     theme: &Theme,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
-    let markdown = workspace
-        .tabs()
-        .nth(workspace.active_index())
-        .is_some_and(|editor| is_markdown(editor, cx));
+    let editor_active = !workspace.settings_active();
+    let markdown = editor_active
+        && workspace
+            .tabs()
+            .nth(workspace.active_index())
+            .is_some_and(|editor| is_markdown(editor, cx));
     let showing = workspace.preview_open();
-    let tracked = workspace
-        .tabs()
-        .nth(workspace.active_index())
-        .is_some_and(|editor| workspace.has_git_base(editor));
+    let tracked = editor_active
+        && workspace
+            .tabs()
+            .nth(workspace.active_index())
+            .is_some_and(|editor| workspace.has_git_base(editor));
     let comparing = workspace.diff_open(cx);
     h_flex()
         .flex_none()
@@ -133,12 +141,7 @@ fn toolbar(
         })
 }
 
-fn tool_button(
-    id: &'static str,
-    icon: Lucide,
-    active: bool,
-    theme: &Theme,
-) -> vireo_ui::gpui::Stateful<vireo_ui::gpui::Div> {
+fn tool_button(id: &'static str, icon: Lucide, active: bool, theme: &Theme) -> Stateful<Div> {
     let (hover, foreground) = (theme.list_hover, theme.foreground);
     div()
         .id(id)
@@ -168,14 +171,44 @@ fn render_tab(tab: Tab, theme: &Theme, cx: &mut Context<Workspace>) -> impl Into
     } = tab;
     let name = file_name(path.as_deref());
     let middle_editor = editor.clone();
+    let close_editor = editor.clone();
     let menu = TabMenu {
         workspace: cx.entity().downgrade(),
         editor: editor.clone(),
         path: path.clone(),
     };
 
+    tab_frame(("tab", index).into(), is_active, theme)
+        .child(div().whitespace_nowrap().child(name))
+        .when_some(hint, |el, hint| {
+            el.child(
+                div()
+                    .whitespace_nowrap()
+                    .text_size(px(11.5))
+                    .text_color(theme.muted_foreground)
+                    .child(hint),
+            )
+        })
+        .child(trailing(
+            index,
+            is_active,
+            dirty,
+            theme,
+            cx.listener(move |this, _, window, cx| this.close_item(&close_editor, window, cx)),
+        ))
+        .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |this, _, window, cx| this.close_item(&middle_editor, window, cx)),
+        )
+        .context_menu(move |popup, window, cx| menu.build(popup, window, cx))
+}
+
+/// The box of a tab: separators, and the active one opening onto the
+/// content below.
+fn tab_frame(id: ElementId, is_active: bool, theme: &Theme) -> Stateful<Div> {
     h_flex()
-        .id(("tab", index))
+        .id(id)
         .group(GROUP)
         .flex_none()
         .h_full()
@@ -197,23 +230,28 @@ fn render_tab(tab: Tab, theme: &Theme, cx: &mut Context<Workspace>) -> impl Into
                 .text_color(theme.tab_foreground)
                 .hover(move |style| style.bg(hover))
         })
-        .child(div().whitespace_nowrap().child(name))
-        .when_some(hint, |el, hint| {
-            el.child(
-                div()
-                    .whitespace_nowrap()
-                    .text_size(px(11.5))
-                    .text_color(theme.muted_foreground)
-                    .child(hint),
-            )
-        })
-        .child(trailing(index, editor, is_active, dirty, theme, cx))
-        .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
+}
+
+/// The tab of the settings editor, which follows the files' tabs.
+fn render_settings_tab(
+    is_active: bool,
+    theme: &Theme,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement + use<> {
+    tab_frame("settings-tab".into(), is_active, theme)
+        .child(div().whitespace_nowrap().child("Settings"))
+        .child(trailing(
+            usize::MAX,
+            is_active,
+            false,
+            theme,
+            cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
+        ))
+        .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx)))
         .on_mouse_down(
             MouseButton::Middle,
-            cx.listener(move |this, _, window, cx| this.close_item(&middle_editor, window, cx)),
+            cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
         )
-        .context_menu(move |popup, window, cx| menu.build(popup, window, cx))
 }
 
 /// The right-click menu of one tab.
@@ -320,14 +358,16 @@ fn copy(text: &str, cx: &mut App) {
 
 // The close button shows on the active and the hovered tab. A dirty tab
 // shows a dot in its place until hovered.
-fn trailing(
+fn trailing<F>(
     index: usize,
-    editor: Entity<EditorView>,
     is_active: bool,
     dirty: bool,
     theme: &Theme,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement + use<> {
+    close: F,
+) -> impl IntoElement + use<F>
+where
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
     let (hover_background, hover_text) = (theme.list_hover, theme.foreground);
     let close_button = div()
         .id(("close", index))
@@ -339,10 +379,10 @@ fn trailing(
         .text_color(theme.muted_foreground)
         .hover(move |style| style.bg(hover_background).text_color(hover_text))
         .child(Icon::new(IconName::Close).with_size(px(12.0)))
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .on_click(move |event, window, cx| {
             cx.stop_propagation();
-            this.close_item(&editor, window, cx);
-        }));
+            close(event, window, cx);
+        });
     let dot_color = if is_active {
         theme.foreground
     } else {

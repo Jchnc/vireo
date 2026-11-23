@@ -19,6 +19,7 @@ mod scm_panel;
 mod search_panel;
 mod session;
 mod settings;
+mod settings_view;
 mod status_bar;
 mod tab_bar;
 mod terminal_panel;

@@ -11,7 +11,7 @@ use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
 use crate::actions::{
-    OpenKeybindingsFile, OpenSettings, ToggleBreadcrumbs, ToggleInlayHints, ToggleWordWrap,
+    OpenKeybindingsFile, OpenSettingsJson, ToggleBreadcrumbs, ToggleInlayHints, ToggleWordWrap,
 };
 use crate::keybindings::{self, keybindings_path};
 use crate::keymap;
@@ -138,9 +138,9 @@ impl Workspace {
         }
     }
 
-    pub(super) fn open_settings(
+    pub(super) fn open_settings_json(
         &mut self,
-        _: &OpenSettings,
+        _: &OpenSettingsJson,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

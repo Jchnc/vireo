@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use vireo_editor_view::{Appearance, CursorShape, LineNumbers, Whitespace};
 use vireo_ui::gpui::{App, Global};
 
+pub(crate) mod catalogue;
+pub(crate) mod document;
+
 const SETTINGS_FILE: &str = "settings.json";
 
 /// All settings.
