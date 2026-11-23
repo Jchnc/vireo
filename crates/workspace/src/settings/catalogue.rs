@@ -37,6 +37,16 @@ impl Section {
             Self::Window => "Window",
         }
     }
+
+    /// One line telling what the section covers.
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::Editor => "How text is shown, indented and edited.",
+            Self::Files => "What happens when files are saved.",
+            Self::Terminal => "How the integrated terminal starts and looks.",
+            Self::Window => "How the window starts.",
+        }
+    }
 }
 
 /// What kind of value a setting holds, and so which control edits it.
