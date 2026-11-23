@@ -185,26 +185,40 @@ fn timing_of_row_map() {
         );
         let mut map = RowMap::default();
         map.update(&buffer, Some(40), 4, &inlays, &none);
-        let mut edited = buffer.clone();
-        edit(&mut edited, [500], "x");
+        for (what, text) in [("a one-character edit", "x"), ("a line break", "\n")] {
+            let mut edited = buffer.clone();
+            edit(&mut edited, [500], text);
+            report(
+                &format!("row map after {what}, {label}"),
+                median(
+                    || map.clone(),
+                    |mut map| {
+                        map.update(&edited, Some(40), 4, &inlays, &none);
+                        black_box(map);
+                    },
+                ),
+            );
+        }
         report(
-            &format!("row map after a one-character edit, {label}"),
+            &format!("row map unchanged, {label}"),
             median(
                 || map.clone(),
                 |mut map| {
-                    map.update(&edited, Some(40), 4, &inlays, &none);
+                    map.update(&buffer, Some(40), 4, &inlays, &none);
                     black_box(map);
                 },
             ),
         );
+        let rows = map.total();
         report(
-            &format!("row map unchanged, {label}"),
+            &format!("row map: 100 line starts and 100 row lookups, {label}"),
             median(
                 || (),
                 |()| {
-                    let mut map = map.clone();
-                    map.update(&buffer, Some(40), 4, &inlays, &none);
-                    black_box(map);
+                    for step in 0..100 {
+                        black_box(map.start_of(step * 1999));
+                        black_box(map.locate(step * rows / 100));
+                    }
                 },
             ),
         );

@@ -5,6 +5,8 @@ use std::ops::{Range, RangeInclusive};
 
 use vireo_editor_core::{Buffer, TextChange};
 
+use crate::changes::moves_lines;
+use crate::fenwick::Fenwick;
 use crate::inlays::Inlays;
 use crate::sticky::LineRows;
 use crate::wrap::row_count;
@@ -118,11 +120,25 @@ pub(crate) struct RowMap {
     line_count: usize,
     /// Rows of each line when wrapped; `UNKNOWN` until measured.
     measured: Vec<u32>,
-    /// First row of each line, then the total.
-    starts: Vec<usize>,
+    /// Rows of each line, none for the lines that do not show; the sum of
+    /// those before a line is its first row. `None` while a line is a row.
+    rows: Option<Fenwick>,
 }
 
 const UNKNOWN: u32 = u32::MAX;
+
+/// Rows the text of `line` takes.
+fn measure_line(
+    buffer: &Buffer,
+    line: usize,
+    columns: usize,
+    tab_width: usize,
+    inlays: &Inlays,
+) -> u32 {
+    let rope = buffer.rope();
+    let hints = inlays.line(rope, line);
+    u32::try_from(row_count(rope.line(line), tab_width, columns, &hints)).unwrap_or(UNKNOWN - 1)
+}
 
 impl RowMap {
     /// Brings the map up to `buffer` wrapped at `columns` (`None` when not
@@ -151,12 +167,18 @@ impl RowMap {
         let measured_current = self.wrap == wrap
             && self.hints == inlays.generation()
             && (wrap.is_none() || self.measured.len() == self.line_count);
-        if measured_current
-            && self.version == version
-            && self.hidden == *hidden
-            && self.starts.len() == line_count + 1
-        {
-            return;
+        let built = self
+            .rows
+            .as_ref()
+            .is_some_and(|rows| rows.len() == line_count);
+        if measured_current && self.hidden == *hidden && built {
+            if self.version == version {
+                return;
+            }
+            if self.follow_edits(buffer, inlays) {
+                self.version = version;
+                return;
+            }
         }
         match wrap {
             Some((columns, tab_width)) => {
@@ -172,11 +194,45 @@ impl RowMap {
             None => self.measured = Vec::new(),
         }
         self.hidden.clone_from(hidden);
-        self.rebuild_starts(line_count);
+        self.rebuild_rows(line_count);
         self.wrap = wrap;
         self.version = version;
         self.hints = inlays.generation();
         self.line_count = line_count;
+    }
+
+    /// Brings the rows along edits that stayed within their lines by
+    /// measuring just those. False when the edits are not known or moved
+    /// lines, which leaves the rows as they were.
+    fn follow_edits(&mut self, buffer: &Buffer, inlays: &Inlays) -> bool {
+        let Some(changes) = buffer.changes_since(self.version) else {
+            return false;
+        };
+        if changes.iter().any(moves_lines) {
+            return false;
+        }
+        let (Some((columns, tab_width)), Some(rows)) = (self.wrap, self.rows.as_mut()) else {
+            // Rows that do not wrap stay as they are.
+            return true;
+        };
+        let mut edited: Vec<usize> = changes
+            .iter()
+            .map(|change| change.start_point.row)
+            .collect();
+        edited.sort_unstable();
+        edited.dedup();
+        for line in edited {
+            let Some(measured) = self.measured.get_mut(line) else {
+                return false;
+            };
+            *measured = UNKNOWN;
+            if !self.hidden.contains(line) {
+                let count = measure_line(buffer, line, columns, tab_width, inlays);
+                rows.set(line, rows.get(line), count as usize);
+                *measured = count;
+            }
+        }
+        true
     }
 
     /// Measures the lines that show and have not been measured.
@@ -188,7 +244,6 @@ impl RowMap {
         inlays: &Inlays,
         hidden: &HiddenLines,
     ) {
-        let rope = buffer.rope();
         let mut line = 0;
         while line < self.measured.len() {
             line = hidden.next_visible(line);
@@ -196,37 +251,30 @@ impl RowMap {
                 break;
             };
             if *rows == UNKNOWN {
-                let hints = inlays.line(rope, line);
-                *rows = u32::try_from(row_count(rope.line(line), tab_width, columns, &hints))
-                    .unwrap_or(UNKNOWN - 1);
+                *rows = measure_line(buffer, line, columns, tab_width, inlays);
             }
             line += 1;
         }
     }
 
-    /// Recomputes the first row of every line from what was measured.
-    fn rebuild_starts(&mut self, line_count: usize) {
-        self.starts.clear();
-        self.starts.reserve(line_count + 1);
+    /// Recomputes the rows of every line from what was measured.
+    fn rebuild_rows(&mut self, line_count: usize) {
         let wrapped = !self.measured.is_empty();
-        let mut total = 0;
         let mut stretches = self.hidden.0.iter().peekable();
-        for line in 0..line_count {
+        let counts = (0..line_count).map(|line| {
             while stretches.next_if(|stretch| stretch.end <= line).is_some() {}
-            self.starts.push(total);
             if stretches
                 .peek()
                 .is_some_and(|stretch| stretch.start <= line)
             {
-                continue;
-            }
-            total += if wrapped {
+                0
+            } else if wrapped {
                 self.measured[line] as usize
             } else {
                 1
-            };
-        }
-        self.starts.push(total);
+            }
+        });
+        self.rows = Some(Fenwick::new(counts));
     }
 
     /// Marks the lines `changes` touched as unmeasured; false when the
@@ -260,19 +308,13 @@ impl RowMap {
 
     /// Rows in the whole text.
     pub(crate) fn total(&self) -> usize {
-        self.starts.last().copied().unwrap_or(self.line_count)
+        self.rows.as_ref().map_or(self.line_count, Fenwick::total)
     }
 
     /// The row line `line` starts on. A line that does not show starts on
     /// the row of the next one that does.
     pub(crate) fn start_of(&self, line: usize) -> usize {
-        if self.starts.is_empty() {
-            return line;
-        }
-        self.starts
-            .get(line)
-            .copied()
-            .unwrap_or_else(|| self.total())
+        self.rows.as_ref().map_or(line, |rows| rows.sum(line))
     }
 
     /// Rows line `line` takes; none when it does not show.
@@ -282,16 +324,11 @@ impl RowMap {
 
     /// The line on `row` and which of its rows that is.
     pub(crate) fn locate(&self, row: usize) -> (usize, usize) {
-        if self.starts.is_empty() {
+        let Some(rows) = &self.rows else {
             return (row, 0);
-        }
-        let lines = self.starts.len().saturating_sub(1);
-        let line = self
-            .starts
-            .partition_point(|start| *start <= row)
-            .saturating_sub(1)
-            .min(lines.saturating_sub(1));
-        (line, row - self.starts.get(line).copied().unwrap_or(0))
+        };
+        let line = rows.reach(row).min(rows.len().saturating_sub(1));
+        (line, row - rows.sum(line))
     }
 
     /// The lines that have a row among the display rows `rows`.
@@ -325,6 +362,7 @@ mod tests {
 
     use vireo_editor_core::Edit;
 
+    use crate::changes::testing::{Rng, numbered_lines, random_edits, random_typing};
     use crate::inlays::{InlayHint, InlayKind};
     use crate::wrap::breaks;
 
@@ -466,10 +504,10 @@ mod tests {
         map.update(&buffer, Some(4), 4, &inlays, &hide(1, 4));
         let mut fresh = RowMap::default();
         fresh.update(&buffer, Some(4), 4, &inlays, &hide(1, 4));
-        assert_eq!(map.starts, fresh.starts);
+        assert_eq!(starts(&map), starts(&fresh));
         map.update(&buffer, Some(4), 4, &inlays, &none);
         fresh.update(&buffer, Some(4), 4, &inlays, &none);
-        assert_eq!(map.starts, fresh.starts);
+        assert_eq!(starts(&map), starts(&fresh));
         assert_eq!(map.total(), 1 + 2 + 3 + 1 + 1);
     }
 
@@ -490,10 +528,52 @@ mod tests {
         let fresh = {
             let mut map = RowMap::default();
             map.update(&buffer, Some(4), 4, &Inlays::default(), &none);
-            map.starts
+            starts(&map)
         };
-        assert_eq!(map.starts, fresh);
+        assert_eq!(starts(&map), fresh);
         assert_eq!(map.total(), 6);
+    }
+
+    /// The first row of every line and then the total.
+    fn starts(map: &RowMap) -> Vec<usize> {
+        (0..=map.line_count)
+            .map(|line| map.start_of(line))
+            .collect()
+    }
+
+    #[test]
+    fn rows_follow_random_edits_as_if_measured_afresh() {
+        let mut rng = Rng::new(0x20a5);
+        let inlays = Inlays::default();
+        for columns in [None, Some(5)] {
+            for round in 0..200 {
+                let mut buffer = Buffer::new(&numbered_lines(3 + rng.below(40)));
+                let mut map = RowMap::default();
+                let mut folded = HiddenLines::default();
+                for step in 0..8 {
+                    // Folds stay for a few edits, so that edits within lines
+                    // meet them.
+                    if step % 3 == 0 {
+                        let start = 1 + rng.below(buffer.line_count());
+                        let end = (start + 1 + rng.below(10)).min(buffer.line_count());
+                        folded = HiddenLines::new((start < end).then_some(start..end));
+                    }
+                    map.update(&buffer, columns, 4, &inlays, &folded);
+                    let mut fresh = RowMap::default();
+                    fresh.update(&buffer, columns, 4, &inlays, &folded);
+                    assert_eq!(starts(&map), starts(&fresh), "{columns:?} {round} {step}");
+                    for row in 0..fresh.total() {
+                        assert_eq!(map.locate(row), fresh.locate(row));
+                    }
+                    // Typing, mostly, and now and then edits that move lines.
+                    if rng.below(4) == 0 {
+                        random_edits(&mut rng, &mut buffer, 1);
+                    } else {
+                        random_typing(&mut rng, &mut buffer);
+                    }
+                }
+            }
+        }
     }
 
     fn hint(offset: usize, label: &str, kind: InlayKind) -> InlayHint {
@@ -559,7 +639,7 @@ mod tests {
         map.update(&buffer, Some(20), 4, &inlays, &none);
         let mut fresh = RowMap::default();
         fresh.update(&buffer, Some(20), 4, &inlays, &none);
-        assert_eq!(map.starts, fresh.starts);
+        assert_eq!(starts(&map), starts(&fresh));
     }
 
     /// Prints how long a large map takes to rebuild; run with `--ignored

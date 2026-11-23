@@ -4,7 +4,7 @@
 use vireo_editor_core::{Buffer, TextChange};
 use vireo_language::{FoldRange, normalize};
 
-use crate::changes::{Run, Span};
+use crate::changes::{Run, Span, moves_lines};
 use crate::rows::HiddenLines;
 use crate::sticky::{Scopes, parents};
 
@@ -61,13 +61,6 @@ pub(crate) fn map_lines(start: usize, end: usize, change: &TextChange) -> Option
         (start, end)
     };
     (end > start).then_some((start, end))
-}
-
-/// Whether `change` adds, removes or replaces line breaks. An edit inside
-/// one line leaves every line number where it was.
-fn moves_lines(change: &TextChange) -> bool {
-    let first = change.start_point.row;
-    first != change.old_end_point.row || first != change.new_end_point.row
 }
 
 /// Where lines `start..=end` end up after all the changes of `run`, or

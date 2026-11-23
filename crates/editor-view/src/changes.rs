@@ -36,6 +36,13 @@ impl Span {
     }
 }
 
+/// Whether `change` adds, removes or replaces line breaks. An edit inside
+/// one line leaves every line number where it was.
+pub(crate) fn moves_lines(change: &TextChange) -> bool {
+    let first = change.start_point.row;
+    first != change.old_end_point.row || first != change.new_end_point.row
+}
+
 /// Changes applied one after the other, each ending at or before the start
 /// of the previous one.
 pub(crate) struct Run<'a> {
@@ -188,6 +195,19 @@ pub(crate) mod testing {
     }
 
     const INSERTED: [&str; 6] = ["", "x", "\n", "ab\ncd", "\n\n\n", "tail\n"];
+
+    /// Types a few characters at random places, as several cursors would.
+    pub(crate) fn random_typing(rng: &mut Rng, buffer: &mut Buffer) {
+        let len = buffer.len();
+        let mut at: Vec<usize> = (0..=rng.below(4)).map(|_| rng.below(len + 1)).collect();
+        at.sort_unstable();
+        buffer
+            .edit(at.into_iter().map(|offset| Edit {
+                range: offset..offset,
+                text: "xxxx".to_owned(),
+            }))
+            .expect("the edits are sorted and apart");
+    }
 
     /// Applies `versions` rounds of edits to `buffer`, each a handful of
     /// insertions, deletions and replacements that may span line breaks and

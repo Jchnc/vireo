@@ -14,6 +14,7 @@ mod changes;
 mod display;
 mod element;
 mod features;
+mod fenwick;
 mod find;
 mod folding;
 mod folds;
