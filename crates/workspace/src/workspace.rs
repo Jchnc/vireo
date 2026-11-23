@@ -278,7 +278,7 @@ impl Workspace {
                 this.sync_window_title(window, cx);
                 cx.notify();
             }
-            EditorEvent::SelectionsChanged => cx.notify(),
+            EditorEvent::SelectionsChanged | EditorEvent::FoldsChanged => cx.notify(),
             EditorEvent::Scrolled => this.inlay_viewport_moved(editor, window, cx),
             EditorEvent::CompletionRequested { offset, trigger } => {
                 this.lsp_complete(editor, offset, trigger, window, cx);

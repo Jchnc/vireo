@@ -528,6 +528,26 @@ impl Editor {
         self.selections = Selections::single(Selection::new(anchor, offset));
     }
 
+    /// Replaces the selections with `ranges`, as `(anchor, head)` offsets
+    /// moved back to character boundaries within the text, and makes the one
+    /// at `newest` the newest. Nothing changes when `ranges` is empty.
+    pub fn restore_selections(&mut self, ranges: &[(usize, usize)], newest: usize) {
+        let newest = newest.min(ranges.len().saturating_sub(1));
+        let selection = |&(anchor, head): &(usize, usize)| {
+            Selection::new(self.floor_boundary(anchor), self.floor_boundary(head))
+        };
+        // The set takes the last selection as the newest.
+        let mut items: Vec<Selection> = ranges
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != newest)
+            .map(|(_, range)| selection(range))
+            .collect();
+        items.extend(ranges.get(newest).map(selection));
+        self.buffer.break_undo_group();
+        self.selections.set(items);
+    }
+
     /// Adds a cursor at `offset` and makes it the newest.
     pub fn add_cursor(&mut self, offset: usize) {
         self.buffer.break_undo_group();
@@ -1760,6 +1780,20 @@ mod tests {
         assert_eq!(run("a{bc}d", |e| e.set_cursor(0, true)), "<a>bcd");
         assert_eq!(run("é|", |e| e.set_cursor(100, false)), "é|");
         assert_eq!(run("éa|", |e| e.set_cursor(1, false)), "|éa");
+    }
+
+    #[test]
+    fn restored_selections_fit_the_text_and_keep_the_newest() {
+        let mut e = editor("éa|bc");
+        e.restore_selections(&[(0, 3), (4, 100), (1, 1)], 0);
+        // The offset inside "é" moves back, the one past the end to the end.
+        assert_eq!(render(&e), "{éa}b{c}");
+        assert_eq!(e.selections().newest().range(), 0..3);
+        e.restore_selections(&[(4, 4), (0, 0)], 7);
+        assert_eq!(e.selections().len(), 2);
+        assert_eq!(e.selections().newest().head, 0);
+        e.restore_selections(&[], 0);
+        assert_eq!(e.selections().len(), 2);
     }
 
     #[test]

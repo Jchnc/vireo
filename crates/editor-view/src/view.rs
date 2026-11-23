@@ -102,6 +102,8 @@ pub enum EditorEvent {
     FormatRequested,
     /// The view scrolled vertically, by the user or to follow the cursor.
     Scrolled,
+    /// Lines were folded or unfolded.
+    FoldsChanged,
     /// Fixes and refactorings for the selection are wanted.
     CodeActionsRequested {
         /// Byte offset where the selection starts.
@@ -264,8 +266,12 @@ impl EditorView {
     }
 
     /// The line at the top of the view, with the fraction of it scrolled
-    /// past; 0 before the first layout.
+    /// past; 0 before the first layout, unless a line was asked for with
+    /// [`EditorView::restore_scroll`].
     pub fn top_line(&self) -> f32 {
+        if let Some(line) = self.fold_ui.anchor {
+            return line;
+        }
         let Some(layout) = self.layout else {
             return 0.0;
         };

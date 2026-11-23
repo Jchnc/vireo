@@ -14,7 +14,7 @@ use vireo_ui::gpui::{
 
 use crate::actions::{Fold, FoldAll, ToggleFold, Unfold, UnfoldAll};
 use crate::folds::{Folded, Folds};
-use crate::view::EditorView;
+use crate::view::{EditorEvent, EditorView};
 
 /// Pause after the last edit before the ranges that can fold are worked
 /// out again.
@@ -93,6 +93,48 @@ impl EditorView {
         }
         self.folds
             .install(ranges, version, self.editor.buffer(), true);
+        cx.notify();
+    }
+
+    /// The folded stretches as `(first line, last line)`, the lines after
+    /// the first being hidden.
+    pub fn folded_lines(&mut self) -> Vec<(usize, usize)> {
+        self.sync_folds();
+        self.folds
+            .folded()
+            .iter()
+            .map(|fold| (fold.start, fold.end))
+            .collect()
+    }
+
+    /// Folds the stretches `(first line, last line)` that a former run left
+    /// folded, those that no longer fit the text being skipped. Ranges that
+    /// can fold are worked out later and take over the stretches that start
+    /// on the same line.
+    pub fn restore_folds(&mut self, stretches: &[(usize, usize)], cx: &mut Context<Self>) {
+        if self.appearance.folding && self.folds.restore(self.editor.buffer(), stretches) {
+            self.reveal_cursors();
+            cx.notify();
+        }
+    }
+
+    /// Has the first frame show `line`, which may be fractional, at the top.
+    pub fn restore_scroll(&mut self, line: f32, cx: &mut Context<Self>) {
+        self.fold_ui.anchor = Some(line.max(0.0));
+        cx.notify();
+    }
+
+    /// Puts the cursors back where a former run left them, as `(anchor,
+    /// head)` offsets with the newest at index `newest`, without scrolling
+    /// to them.
+    pub fn restore_selections(
+        &mut self,
+        ranges: &[(usize, usize)],
+        newest: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.restore_selections(ranges, newest);
+        self.reveal_cursors();
         cx.notify();
     }
 
@@ -215,6 +257,7 @@ impl EditorView {
         if change(&mut self.folds, &lines) {
             self.fold_ui.anchor = Some(top);
             self.leave_folds(window, cx);
+            cx.emit(EditorEvent::FoldsChanged);
             cx.notify();
         }
     }
