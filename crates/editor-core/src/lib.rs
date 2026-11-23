@@ -12,6 +12,8 @@ mod history;
 mod io;
 mod line_ending;
 mod movement;
+mod pairs;
+mod search;
 mod selection;
 
 pub use buffer::{Buffer, Edit, EditError, Point, TextChange};
@@ -23,4 +25,5 @@ pub use movement::{
     next_grapheme, next_word_end, offset_at_display_column, prev_grapheme, prev_word_start,
     smart_home,
 };
+pub use search::{FindError, FindQuery};
 pub use selection::{Motion, Selection, Selections};

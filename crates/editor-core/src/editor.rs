@@ -12,6 +12,8 @@ use crate::movement::{
     self, display_column, line_end, line_start, move_down, move_up, next_grapheme, next_word_end,
     prev_grapheme, prev_word_start,
 };
+use crate::pairs;
+use crate::search::{self, FindError, FindQuery};
 use crate::selection::{Motion, Selection, Selections};
 
 /// Indentation preferences used by tab, outdent and cursor movement.
@@ -21,6 +23,9 @@ pub struct EditorSettings {
     pub tab_width: usize,
     /// Indent with spaces instead of tab characters.
     pub insert_spaces: bool,
+    /// Close brackets and quotes as they are typed, wrap selections in them
+    /// and delete an empty pair with one backspace.
+    pub auto_close: bool,
 }
 
 impl Default for EditorSettings {
@@ -28,6 +33,7 @@ impl Default for EditorSettings {
         Self {
             tab_width: 4,
             insert_spaces: true,
+            auto_close: true,
         }
     }
 }
@@ -202,6 +208,92 @@ impl Editor {
         self.edit_each(edits, false, |range| Selection::cursor(range.end));
     }
 
+    /// Types `text` from the keyboard, closing brackets and quotes on the way.
+    ///
+    /// Only a single character is treated specially; anything longer, and
+    /// every character when [`EditorSettings::auto_close`] is off, is a plain
+    /// [`Editor::insert`]. At each cursor:
+    ///
+    /// - `(`, `[`, `{` insert their pair when the next character is blank, a
+    ///   line end, a closing bracket, a quote or one of `,;:`.
+    /// - `"`, `'` and `` ` `` do the same, unless the previous character is
+    ///   alphanumeric (`don't`), repeats the quote (`"""`) or is `&` or `<`
+    ///   before a `'` (Rust lifetimes).
+    /// - A closing bracket or quote typed right before the same character
+    ///   steps over it.
+    /// - With a selection, an opening bracket or quote wraps it and keeps
+    ///   the text selected.
+    ///
+    /// Inserting a pair is part of the typing undo group.
+    pub fn type_text(&mut self, text: &str) {
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            self.insert(text);
+            return;
+        };
+        let pairing =
+            pairs::bracket_close(c).is_some() || pairs::is_closing_bracket(c) || pairs::is_quote(c);
+        if !self.settings.auto_close || !pairing {
+            self.insert(text);
+            return;
+        }
+        let rope = self.buffer.rope();
+        let steps: Vec<Typed> = self
+            .selections
+            .iter()
+            .map(|s| classify_typed(rope, s, c))
+            .collect();
+        let close = pairs::bracket_close(c).unwrap_or(c);
+        let edits = self
+            .selections
+            .iter()
+            .zip(&steps)
+            .map(|(s, step)| match step {
+                Typed::Insert => Edit {
+                    range: s.range(),
+                    text: c.to_string(),
+                },
+                Typed::Pair => Edit {
+                    range: s.head..s.head,
+                    text: format!("{c}{close}"),
+                },
+                Typed::StepOver => Edit {
+                    range: s.head..s.head,
+                    text: String::new(),
+                },
+                Typed::Wrap => Edit {
+                    range: s.range(),
+                    text: format!("{c}{}{close}", rope.byte_slice(s.range())),
+                },
+            })
+            .collect();
+        let newest = self.selections.newest_index();
+        let reversed: Vec<bool> = self.selections.iter().map(Selection::is_reversed).collect();
+        let Some(ranges) = self.apply(edits, false) else {
+            return;
+        };
+        let items = ranges
+            .iter()
+            .zip(&steps)
+            .zip(reversed)
+            .map(|((range, step), reversed)| match step {
+                // The cursor lands between a pair and after a typed character.
+                Typed::Insert | Typed::Pair | Typed::StepOver => {
+                    Selection::cursor(range.start + c.len_utf8())
+                }
+                Typed::Wrap => {
+                    let inner = range.start + c.len_utf8()..range.end - close.len_utf8();
+                    if reversed {
+                        Selection::new(inner.end, inner.start)
+                    } else {
+                        Selection::new(inner.start, inner.end)
+                    }
+                }
+            })
+            .collect();
+        self.set_keeping_newest(items, newest);
+    }
+
     /// Replaces `range` (clamped to the newest selection's line) with `text`.
     ///
     /// Used for input-method composition; the cursor ends after the text.
@@ -225,36 +317,77 @@ impl Editor {
     }
 
     /// Splits the line, copying its indentation and trimming trailing blanks.
+    ///
+    /// The new line gets one more indent level after `{`, `(`, `[` or `:`.
+    /// Between a bracket and its closer, the closer moves to its own line at
+    /// the original indent and the cursor goes on the indented line between.
     pub fn newline(&mut self) {
         let rope = self.buffer.rope();
+        let unit = self.indent_unit();
         let mut edits: Vec<Edit> = Vec::with_capacity(self.selections.len());
+        // Where each cursor lands inside its inserted text.
+        let mut cursors: Vec<usize> = Vec::with_capacity(self.selections.len());
         let mut floor = 0;
         for selection in &self.selections {
             let range = selection.range();
             let line = line_start(rope, range.start);
             let before = rope.byte_slice(line..range.start).to_string();
-            let kept = before.trim_end_matches([' ', '\t']).len();
-            let start = (line + kept).max(floor);
-            let end = range.end.max(start);
+            let trimmed = before.trim_end_matches([' ', '\t']);
+            let start = (line + trimmed.len()).max(floor);
+            let mut end = range.end.max(start);
+            let indent = &before[..leading_indent_len(&before)];
+            let mut text = format!("\n{indent}");
+            if let Some(opener) = trimmed.chars().next_back()
+                && matches!(opener, '{' | '(' | '[' | ':')
+            {
+                text.push_str(&unit);
+                let cursor = text.len();
+                let rest = rope.byte_slice(end..line_end(rope, end)).to_string();
+                let blanks = leading_indent_len(&rest);
+                if pairs::bracket_close(opener)
+                    .is_some_and(|close| rest[blanks..].starts_with(close))
+                {
+                    end += blanks;
+                    text.push('\n');
+                    text.push_str(indent);
+                }
+                cursors.push(cursor);
+            } else {
+                cursors.push(text.len());
+            }
             floor = end;
             edits.push(Edit {
                 range: start..end,
-                text: format!("\n{}", &before[..leading_indent_len(&before)]),
+                text,
             });
         }
-        self.edit_each(edits, true, |range| Selection::cursor(range.end));
+        let newest = self.selections.newest_index();
+        let Some(ranges) = self.apply(edits, true) else {
+            return;
+        };
+        let items = ranges
+            .iter()
+            .zip(cursors)
+            .map(|(range, cursor)| Selection::cursor(range.start + cursor))
+            .collect();
+        self.set_keeping_newest(items, newest);
     }
 
     /// Deletes the selection, or the previous grapheme.
     ///
     /// Inside leading spaces (with space indentation) it steps back to the
-    /// previous tab stop.
+    /// previous tab stop. Between an empty pair such as `()` or `""` it
+    /// deletes both characters, unless [`EditorSettings::auto_close`] is off.
     pub fn backspace(&mut self) {
         let tab_width = self.settings.tab_width.max(1);
         let spaces = self.settings.insert_spaces;
+        let auto_close = self.settings.auto_close;
         self.delete_by(|rope, s| {
             if !s.is_empty() || s.head == 0 {
                 return s.range();
+            }
+            if auto_close && let Some(pair) = pairs::empty_pair_around(rope, s.head) {
+                return pair;
             }
             let column = s.head - line_start(rope, s.head);
             let in_indent = rope
@@ -675,6 +808,142 @@ impl Editor {
         self.edit_each(edits, true, |range| Selection::cursor(range.end));
     }
 
+    // Find and replace
+
+    /// Byte ranges of the non-overlapping, non-empty matches of `query` in
+    /// the text, in order, at most 100 000 of them.
+    pub fn find_all(&self, query: &FindQuery) -> Result<Vec<Range<usize>>, FindError> {
+        search::find_all(self.buffer.rope(), query)
+    }
+
+    /// Collapses to a single selection over `range`, normally a match.
+    pub fn select_match(&mut self, range: Range<usize>) {
+        self.buffer.break_undo_group();
+        let start = self.floor_boundary(range.start);
+        let end = self.floor_boundary(range.end).max(start);
+        self.selections = Selections::single(Selection::new(start, end));
+    }
+
+    /// The first match starting at or after `from`, or ending at or before
+    /// it when `backwards`, wrapping around the text.
+    ///
+    /// Step through matches by passing the end (or, backwards, the start) of
+    /// the current one. An invalid query finds nothing; use
+    /// [`Editor::find_all`] to learn why.
+    pub fn find_next(
+        &self,
+        query: &FindQuery,
+        from: usize,
+        backwards: bool,
+    ) -> Option<Range<usize>> {
+        let matches = self.find_all(query).ok()?;
+        let index = if backwards {
+            let before = matches.partition_point(|m| m.end <= from);
+            before.checked_sub(1).or(matches.len().checked_sub(1))?
+        } else {
+            let before = matches.partition_point(|m| m.start < from);
+            if before < matches.len() { before } else { 0 }
+        };
+        matches.get(index).cloned()
+    }
+
+    /// Replaces the match of `query` at `range` with `replacement`, as one
+    /// undo step. Returns `false`, changing nothing, when `query` does not
+    /// match exactly there any more.
+    ///
+    /// For a regular expression the replacement expands `$1` and `${name}`
+    /// (`$$` is a dollar sign) and reads `\n`, `\t` and `\\`. Selections stay
+    /// on their text; one that covered the match now covers the replacement.
+    pub fn replace(&mut self, query: &FindQuery, range: Range<usize>, replacement: &str) -> bool {
+        let Ok(Some(edit)) = search::replace_edit(self.buffer.rope(), query, &range, replacement)
+        else {
+            return false;
+        };
+        self.edit_transform(vec![edit], true);
+        true
+    }
+
+    /// Replaces every match of `query` as one undo step and returns how many
+    /// there were. The replacement is read as in [`Editor::replace`].
+    ///
+    /// Unlike [`Editor::find_all`] the number of matches is not capped.
+    pub fn replace_all(&mut self, query: &FindQuery, replacement: &str) -> usize {
+        let Ok(edits) = search::replace_all_edits(self.buffer.rope(), query, replacement) else {
+            return 0;
+        };
+        let count = edits.len();
+        self.edit_transform(edits, true);
+        count
+    }
+
+    /// Tidies the text before a save: removes spaces and tabs at line ends
+    /// and ends the text with a line break, as requested. One undo step;
+    /// cursors keep their places. Returns whether anything changed.
+    pub fn prepare_for_save(
+        &mut self,
+        trim_trailing_whitespace: bool,
+        final_newline: bool,
+    ) -> bool {
+        let rope = self.buffer.rope();
+        let mut edits = Vec::new();
+        if trim_trailing_whitespace {
+            for row in 0..rope.len_lines() {
+                let start = rope.line_to_byte(row);
+                let line = rope.line(row);
+                let text = line.to_string();
+                let content = text.trim_end_matches(['\n', '\r']);
+                let kept = content.trim_end_matches([' ', '\t']).len();
+                if kept < content.len() {
+                    edits.push(Edit {
+                        range: start + kept..start + content.len(),
+                        text: String::new(),
+                    });
+                }
+            }
+        }
+        let len = rope.len_bytes();
+        if final_newline && len > 0 && rope.byte(len - 1) != b'\n' {
+            edits.push(Edit {
+                range: len..len,
+                text: "\n".to_owned(),
+            });
+        }
+        if edits.is_empty() {
+            return false;
+        }
+        self.edit_transform(edits, true);
+        true
+    }
+
+    // Brackets
+
+    /// The bracket next to `offset` and its partner, as byte offsets in that
+    /// order, for `()`, `[]` and `{}`.
+    ///
+    /// A bracket just before `offset` is preferred over one just after it.
+    /// Strings and comments are not understood, and each direction is
+    /// searched for at most 100 000 characters.
+    pub fn matching_bracket(&self, offset: usize) -> Option<(usize, usize)> {
+        pairs::matching_bracket(self.buffer.rope(), offset)
+    }
+
+    /// Moves every cursor that is next to a bracket across to its partner,
+    /// staying on the same side: a cursor after `(` lands after the `)`, one
+    /// before `)` lands before the `(`. Selections collapse to the new
+    /// cursor; the others stay.
+    pub fn jump_to_bracket(&mut self) {
+        self.buffer.break_undo_group();
+        let rope = self.buffer.rope();
+        self.selections.map(|s| {
+            match pairs::matching_bracket(rope, s.head) {
+                // Brackets are one byte, so `+ 1` steps over the partner.
+                Some((bracket, partner)) if bracket < s.head => Selection::cursor(partner + 1),
+                Some((_, partner)) => Selection::cursor(partner),
+                None => *s,
+            }
+        });
+    }
+
     // History
 
     /// Reverts the last change group and restores the selections it started from.
@@ -847,13 +1116,18 @@ impl Editor {
         blocks
     }
 
-    fn indent_lines(&mut self) {
-        let rope = self.buffer.rope();
-        let unit = if self.settings.insert_spaces {
+    /// One indent level as typed text.
+    fn indent_unit(&self) -> String {
+        if self.settings.insert_spaces {
             " ".repeat(self.settings.tab_width.max(1))
         } else {
             "\t".to_owned()
-        };
+        }
+    }
+
+    fn indent_lines(&mut self) {
+        let rope = self.buffer.rope();
+        let unit = self.indent_unit();
         let edits = self
             .touched_rows()
             .into_iter()
@@ -939,6 +1213,48 @@ fn leading_indent_len(line: &str) -> usize {
     line.len() - line.trim_start_matches([' ', '\t']).len()
 }
 
+/// What typing one bracket or quote does at one selection.
+enum Typed {
+    /// The character replaces the selection.
+    Insert,
+    /// The character and its closer go in, with the cursor between.
+    Pair,
+    /// The character is already there; the cursor moves over it.
+    StepOver,
+    /// The selection is wrapped, and stays selected.
+    Wrap,
+}
+
+fn classify_typed(rope: &Rope, selection: &Selection, c: char) -> Typed {
+    let opening = pairs::bracket_close(c).is_some() || pairs::is_quote(c);
+    if !selection.is_empty() {
+        return if opening { Typed::Wrap } else { Typed::Insert };
+    }
+    let next = pairs::char_after(rope, selection.head);
+    if next == Some(c) && pairs::bracket_close(c).is_none() {
+        return Typed::StepOver;
+    }
+    if !opening {
+        return Typed::Insert;
+    }
+    let open_site = next.is_none_or(|n| {
+        n.is_whitespace() || pairs::is_closing_bracket(n) || pairs::is_quote(n) || ",;:".contains(n)
+    });
+    if !open_site {
+        return Typed::Insert;
+    }
+    if pairs::is_quote(c) {
+        let prev = pairs::char_before(rope, selection.head);
+        // `don't`, `"""`, and lifetimes in `&'a` and `<'a>`, none of which open a string.
+        let word = prev.is_some_and(|p| p.is_alphanumeric() || p == c);
+        let lifetime = c == '\'' && matches!(prev, Some('&' | '<'));
+        if word || lifetime {
+            return Typed::Insert;
+        }
+    }
+    Typed::Pair
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -952,6 +1268,7 @@ mod tests {
 
     /// Builds an editor from text with markers: `|` cursor, `{a}` forward
     /// selection, `<a>` reversed selection. The last marker is the newest.
+    /// `«` and `»` stand for literal braces, which the markers would hide.
     fn editor(marked: &str) -> Editor {
         let mut text = String::new();
         let mut items = Vec::new();
@@ -962,6 +1279,8 @@ mod tests {
                 '{' | '<' => open = text.len(),
                 '}' => items.push(Selection::new(open, text.len())),
                 '>' => items.push(Selection::new(text.len(), open)),
+                '«' => text.push('{'),
+                '»' => text.push('}'),
                 _ => text.push(c),
             }
         }
@@ -990,7 +1309,11 @@ mod tests {
         let mut out = String::new();
         for (index, c) in text.char_indices() {
             out.extend(marks.iter().filter(|(at, _)| *at == index).map(|m| m.1));
-            out.push(c);
+            out.push(match c {
+                '{' => '«',
+                '}' => '»',
+                other => other,
+            });
         }
         out.extend(
             marks
@@ -1124,6 +1447,17 @@ mod tests {
         assert!(!e.is_dirty());
         e.mark_unsaved();
         assert!(e.is_dirty());
+    }
+
+    #[test]
+    fn prepare_for_save_trims_and_ends_with_a_newline() {
+        let mut e = editor("a  \nb\t|\nc");
+        assert!(e.prepare_for_save(true, true));
+        assert_eq!(e.buffer.rope().to_string(), "a\nb\nc\n");
+        assert_eq!(render(&e), "a\nb|\nc\n");
+        assert!(!e.prepare_for_save(true, true));
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "a  \nb\t\nc");
     }
 
     #[test]
@@ -1735,6 +2069,577 @@ ef"
         assert_eq!(e.copy(), lines("\n"));
     }
 
+    /// Types `input` one character at a time, as the keyboard would.
+    fn typed(marked: &str, input: &str) -> String {
+        run(marked, |e| {
+            for c in input.chars() {
+                e.type_text(&c.to_string());
+            }
+        })
+    }
+
+    fn query(text: &str) -> FindQuery {
+        FindQuery {
+            text: text.to_owned(),
+            case_sensitive: true,
+            ..FindQuery::default()
+        }
+    }
+
+    fn regex_query(text: &str) -> FindQuery {
+        FindQuery {
+            regex: true,
+            ..query(text)
+        }
+    }
+
+    fn found(e: &Editor, query: &FindQuery) -> Vec<Range<usize>> {
+        e.find_all(query).unwrap()
+    }
+
+    // Find and replace
+
+    #[test]
+    fn find_all_literal_is_escaped() {
+        let e = editor("a.b a+b axb|");
+        assert_eq!(found(&e, &query("a.b")), vec![0..3]);
+        assert_eq!(found(&e, &query("a+b")), vec![4..7]);
+        assert_eq!(found(&e, &query("")), Vec::<Range<usize>>::new());
+    }
+
+    #[test]
+    fn find_all_case_and_whole_word() {
+        let e = editor("Foo foo FOO foobar _foo|");
+        let insensitive = FindQuery {
+            case_sensitive: false,
+            ..query("foo")
+        };
+        assert_eq!(found(&e, &insensitive).len(), 5);
+        assert_eq!(found(&e, &query("foo")), vec![4..7, 12..15, 20..23]);
+        let words = FindQuery {
+            whole_word: true,
+            ..insensitive
+        };
+        assert_eq!(found(&e, &words), vec![0..3, 4..7, 8..11]);
+    }
+
+    #[test]
+    fn whole_word_ignores_boundaries_on_symbol_edges() {
+        let e = editor("f(x) f(y)|");
+        let q = FindQuery {
+            whole_word: true,
+            ..query("f(")
+        };
+        assert_eq!(found(&e, &q), vec![0..2, 5..7]);
+    }
+
+    #[test]
+    fn find_all_regex_and_errors() {
+        let e = editor("a1 b22 c333|");
+        assert_eq!(found(&e, &regex_query(r"\d+")), vec![1..2, 4..6, 8..11]);
+        assert_eq!(found(&e, &regex_query("x*")), Vec::<Range<usize>>::new());
+        let error = e.find_all(&regex_query("(")).unwrap_err();
+        assert_eq!(error.message, "unclosed group");
+        assert!(error.to_string().contains("unclosed group"));
+        let words = FindQuery {
+            whole_word: true,
+            ..regex_query("a1|b22")
+        };
+        assert_eq!(found(&e, &words), vec![0..2, 3..6]);
+    }
+
+    #[test]
+    fn find_all_anchors_match_at_every_line() {
+        let e = editor("ab\ncd\nab|");
+        assert_eq!(found(&e, &regex_query("^ab$")), vec![0..2, 6..8]);
+    }
+
+    #[test]
+    fn find_all_multiline_literal_and_crlf_text() {
+        let e = Editor::new(Buffer::new("one\r\ntwo\r\nthree"));
+        assert_eq!(e.buffer.rope().to_string(), "one\ntwo\nthree");
+        assert_eq!(found(&e, &query("one\ntwo")), vec![0..7]);
+        assert_eq!(found(&e, &query("one\r\ntwo")), vec![0..7]);
+        assert_eq!(found(&e, &regex_query(r"two\nthree")), vec![4..13]);
+    }
+
+    #[test]
+    fn find_all_unicode_offsets_are_bytes() {
+        let e = editor("é😀 é😀|");
+        assert_eq!(found(&e, &query("😀")), vec![2..6, 9..13]);
+        let insensitive = FindQuery {
+            case_sensitive: false,
+            ..query("É")
+        };
+        assert_eq!(found(&e, &insensitive), vec![0..2, 7..9]);
+        assert_eq!(found(&e, &regex_query(r"\p{Emoji_Presentation}")).len(), 2);
+    }
+
+    #[test]
+    fn find_all_skips_empty_matches_and_caps_results() {
+        let e = editor("abc|");
+        assert_eq!(found(&e, &regex_query("b*")), vec![1..2]);
+        let e = Editor::new(Buffer::new(&"a".repeat(150_000)));
+        assert_eq!(found(&e, &query("a")).len(), 100_000);
+    }
+
+    #[test]
+    fn find_next_wraps_in_both_directions() {
+        let e = editor("ab ab ab|");
+        let q = query("ab");
+        assert_eq!(e.find_next(&q, 0, false), Some(0..2));
+        assert_eq!(e.find_next(&q, 1, false), Some(3..5));
+        assert_eq!(e.find_next(&q, 3, false), Some(3..5));
+        assert_eq!(e.find_next(&q, 6, false), Some(6..8));
+        assert_eq!(e.find_next(&q, 7, false), Some(0..2), "wraps forward");
+        assert_eq!(e.find_next(&q, 8, true), Some(6..8));
+        assert_eq!(e.find_next(&q, 6, true), Some(3..5));
+        assert_eq!(e.find_next(&q, 3, true), Some(0..2));
+        assert_eq!(e.find_next(&q, 1, true), Some(6..8), "wraps backward");
+        assert_eq!(e.find_next(&q, 0, true), Some(6..8));
+        assert_eq!(e.find_next(&query("zz"), 0, false), None);
+        assert_eq!(e.find_next(&regex_query("("), 0, false), None);
+    }
+
+    #[test]
+    fn select_match_replaces_selections() {
+        assert_eq!(run("|a|b|c", |e| e.select_match(1..2)), "a{b}c");
+        assert_eq!(run("é|", |e| e.select_match(1..100)), "{é}");
+    }
+
+    #[test]
+    fn replace_one_match() {
+        let mut e = editor("foo bar foo|");
+        assert!(e.replace(&query("foo"), 8..11, "baz"));
+        assert_eq!(render(&e), "foo bar baz|");
+        assert!(!e.replace(&query("foo"), 4..7, "x"), "no longer a match");
+        assert!(!e.replace(&query("foo"), 0..2, "x"), "not the whole match");
+        assert!(!e.replace(&query("foo"), 0..99, "x"));
+        assert!(!e.replace(&query(""), 0..0, "x"));
+        assert!(!e.replace(&regex_query("("), 0..3, "x"));
+        assert_eq!(render(&e), "foo bar baz|");
+        e.undo();
+        assert_eq!(render(&e), "foo bar foo|");
+    }
+
+    #[test]
+    fn replace_keeps_cursors_on_their_text() {
+        let mut e = editor("|ab {ab} ab|");
+        assert!(e.replace(&query("ab"), 3..5, "wxyz"));
+        assert_eq!(render(&e), "|ab {wxyz} ab|");
+        let mut e = editor("ab| ab");
+        assert!(e.replace(&query("ab"), 0..2, ""));
+        assert_eq!(render(&e), "| ab");
+    }
+
+    #[test]
+    fn replace_expands_regex_groups() {
+        let mut e = editor("john smith|");
+        assert!(e.replace(&regex_query(r"(\w+) (\w+)"), 0..10, "$2, $1"));
+        assert_eq!(e.buffer.rope().to_string(), "smith, john");
+
+        let mut e = editor("key=value|");
+        let named = regex_query(r"(?P<k>\w+)=(?P<v>\w+)");
+        assert!(e.replace(&named, 0..9, "${v}=${k} $$ \\t."));
+        assert_eq!(e.buffer.rope().to_string(), "value=key $ \t.");
+
+        let mut e = editor("a.b|");
+        assert!(e.replace(&query("a.b"), 0..3, "$1\\n"));
+        assert_eq!(
+            e.buffer.rope().to_string(),
+            "$1\\n",
+            "literal stays literal"
+        );
+    }
+
+    #[test]
+    fn replace_sees_the_context_of_a_match() {
+        let mut e = editor("cat concat|");
+        let words = FindQuery {
+            whole_word: true,
+            ..query("cat")
+        };
+        assert!(!e.replace(&words, 7..10, "dog"));
+        assert!(e.replace(&words, 0..3, "dog"));
+        assert_eq!(e.buffer.rope().to_string(), "dog concat");
+    }
+
+    #[test]
+    fn replace_all_is_one_undo_step() {
+        let mut e = editor("ab |x ab y| ab");
+        assert_eq!(e.replace_all(&query("ab"), "xyz"), 3);
+        assert_eq!(render(&e), "xyz |x xyz y| xyz");
+        e.undo();
+        assert_eq!(render(&e), "ab |x ab y| ab");
+        assert!(!e.buffer.can_undo());
+        e.redo();
+        assert_eq!(e.buffer.rope().to_string(), "xyz x xyz y xyz");
+    }
+
+    #[test]
+    fn replace_all_selection_covering_a_match_covers_the_replacement() {
+        assert_eq!(
+            run("{ab} ab", |e| {
+                e.replace_all(&query("ab"), "xyz");
+            }),
+            "{xyz} xyz"
+        );
+    }
+
+    #[test]
+    fn replace_all_with_groups_unicode_and_no_matches() {
+        let mut e = editor("é1 é22|");
+        assert_eq!(e.replace_all(&regex_query(r"é(\d+)"), "<$1>"), 2);
+        assert_eq!(render(&e), "<1> <22>|");
+        assert_eq!(e.replace_all(&query("zzz"), "x"), 0);
+        assert_eq!(e.replace_all(&regex_query("("), "x"), 0);
+        assert_eq!(e.replace_all(&query(""), "x"), 0);
+        e.undo();
+        assert_eq!(render(&e), "é1 é22|");
+        assert!(
+            !e.buffer.can_undo(),
+            "only the real replacement was recorded"
+        );
+    }
+
+    #[test]
+    fn replace_all_spans_lines_and_inserts_breaks() {
+        let mut e = editor("a, b, c|");
+        assert_eq!(e.replace_all(&query(", "), "\n"), 2);
+        assert_eq!(e.buffer.rope().to_string(), "a\nb\nc");
+        let mut e = editor("a, b|");
+        assert_eq!(e.replace_all(&regex_query(", "), "\\n"), 1);
+        assert_eq!(e.buffer.rope().to_string(), "a\nb");
+        let mut e = editor("a\nb\nc|");
+        assert_eq!(e.replace_all(&query("a\nb"), "X"), 1);
+        assert_eq!(render(&e), "X\nc|");
+    }
+
+    #[test]
+    fn replace_all_handles_touching_matches() {
+        assert_eq!(
+            run("aaaa|", |e| {
+                e.replace_all(&query("aa"), "b");
+            }),
+            "bb|"
+        );
+    }
+
+    // Auto-closing pairs
+
+    #[test]
+    fn opening_bracket_pairs_before_blank_or_closer() {
+        assert_eq!(typed("|", "("), "(|)");
+        assert_eq!(typed("|", "["), "[|]");
+        assert_eq!(typed("|", "{"), "«|»");
+        assert_eq!(typed("a |  b", "("), "a (|)  b");
+        assert_eq!(typed("a|\nb", "("), "a(|)\nb");
+        assert_eq!(typed("(|)", "["), "([|])");
+        assert_eq!(typed("(|)", "("), "((|))");
+        assert_eq!(typed("|,", "("), "(|),");
+        assert_eq!(typed("|;", "["), "[|];");
+        assert_eq!(typed("|:", "{"), "«|»:");
+        assert_eq!(typed("|\"", "("), "(|)\"");
+        assert_eq!(typed("f|", "("), "f(|)");
+    }
+
+    #[test]
+    fn opening_bracket_stays_single_before_word_characters() {
+        assert_eq!(typed("|foo", "("), "(|foo");
+        assert_eq!(typed("|é", "["), "[|é");
+        assert_eq!(typed("|_x", "{"), "«|_x");
+        assert_eq!(typed("|.", "("), "(|.");
+    }
+
+    #[test]
+    fn closing_bracket_steps_over_the_same_one() {
+        assert_eq!(typed("|", "()"), "()|");
+        assert_eq!(typed("|", "(a)"), "(a)|");
+        assert_eq!(typed("|", "{[()]}"), "«[()]»|");
+        assert_eq!(typed("a|)", ")"), "a)|");
+        assert_eq!(typed("|]", ")"), ")|]");
+        assert_eq!(typed("a|b", ")"), "a)|b");
+    }
+
+    #[test]
+    fn quotes_pair_unless_the_previous_character_is_a_word() {
+        assert_eq!(typed("|", "\""), "\"|\"");
+        assert_eq!(typed("|", "'"), "'|'");
+        assert_eq!(typed("|", "`"), "`|`");
+        assert_eq!(typed("x = |", "\""), "x = \"|\"");
+        assert_eq!(typed("f(|)", "\""), "f(\"|\")");
+        assert_eq!(typed("don|", "'"), "don'|");
+        assert_eq!(typed("|", "don't"), "don't|");
+        assert_eq!(typed("é|", "'"), "é'|");
+        assert_eq!(typed("1|", "\""), "1\"|");
+        assert_eq!(typed("|foo", "\""), "\"|foo");
+    }
+
+    #[test]
+    fn quotes_step_over_and_skip_lifetimes_and_triples() {
+        assert_eq!(typed("|", "\"\""), "\"\"|");
+        assert_eq!(typed("|", "\"abc\""), "\"abc\"|");
+        assert_eq!(typed("|", "''"), "''|");
+        assert_eq!(typed("&|", "'"), "&'|");
+        assert_eq!(typed("|", "\"\"\""), "\"\"\"|");
+        assert_eq!(typed("|", "```"), "```|");
+        let mut e = Editor::new(Buffer::new("Foo<"));
+        e.set_cursor(4, false);
+        e.type_text("'");
+        assert_eq!(e.buffer.rope().to_string(), "Foo<'");
+    }
+
+    #[test]
+    fn typing_wraps_selections() {
+        assert_eq!(typed("a{bc}d", "("), "a({bc})d");
+        assert_eq!(typed("a{bc}d", "\""), "a\"{bc}\"d");
+        assert_eq!(typed("a{bc}d", "'"), "a'{bc}'d");
+        assert_eq!(typed("a<bc>d", "["), "a[<bc>]d");
+        assert_eq!(typed("{a\nb}", "{"), "«{a\nb}»");
+        assert_eq!(typed("a{é😀}d", "`"), "a`{é😀}`d");
+        assert_eq!(typed("a{bc}d", "(["), "a([{bc}])d", "wrapping nests");
+        assert_eq!(typed("a{bc}d", ")"), "a)|d", "closers replace");
+        assert_eq!(typed("a{bc}d", "x"), "ax|d");
+    }
+
+    #[test]
+    fn typing_pairs_with_multiple_cursors() {
+        assert_eq!(typed("|\n|", "("), "(|)\n(|)");
+        assert_eq!(typed("|a\n|", "("), "(|a\n(|)");
+        assert_eq!(typed("(|)\n|", ")"), "()|\n)|");
+        assert_eq!(typed("{a} {b}", "("), "({a}) ({b})");
+    }
+
+    #[test]
+    fn typing_pairs_follow_the_newest_cursor() {
+        let mut e = editor("|\n|");
+        e.type_text("(");
+        assert_eq!(e.buffer.rope().to_string(), "()\n()");
+        assert_eq!(e.selections().newest().head, 4);
+    }
+
+    #[test]
+    fn typing_multi_character_text_is_plain() {
+        assert_eq!(run("|", |e| e.type_text("")), "|");
+        assert_eq!(run("|", |e| e.type_text("()")), "()|");
+        assert_eq!(run("|", |e| e.type_text("(a")), "(a|");
+        assert_eq!(run("a{bc}d", |e| e.type_text("(x")), "a(x|d");
+        assert_eq!(run("|", |e| e.type_text("a\r\nb")), "a\nb|");
+    }
+
+    #[test]
+    fn auto_close_can_be_disabled() {
+        let mut e = editor("|");
+        e.settings_mut().auto_close = false;
+        e.type_text("(");
+        e.type_text(")");
+        e.type_text("\"");
+        assert_eq!(render(&e), "()\"|");
+        let mut e = editor("a{b}c");
+        e.settings_mut().auto_close = false;
+        e.type_text("(");
+        assert_eq!(render(&e), "a(|c");
+        let mut e = editor("(|)");
+        e.settings_mut().auto_close = false;
+        e.backspace();
+        assert_eq!(render(&e), "|)");
+    }
+
+    #[test]
+    fn pair_insertion_joins_the_typing_undo_group() {
+        let mut e = editor("|");
+        for c in ["f", "(", "x", ")"] {
+            e.type_text(c);
+        }
+        assert_eq!(render(&e), "f(x)|");
+        e.undo();
+        assert_eq!(render(&e), "|");
+        assert!(!e.buffer.can_undo());
+        e.redo();
+        assert_eq!(e.buffer.rope().to_string(), "f(x)");
+    }
+
+    #[test]
+    fn wrap_undoes_to_the_original_selection() {
+        let mut e = editor("a{bc}d");
+        e.type_text("(");
+        e.undo();
+        assert_eq!(render(&e), "a{bc}d");
+    }
+
+    #[test]
+    fn backspace_removes_an_empty_pair() {
+        assert_eq!(run("(|)", |e| e.backspace()), "|");
+        assert_eq!(run("a[|]b", |e| e.backspace()), "a|b");
+        assert_eq!(run("«|»", |e| e.backspace()), "|");
+        assert_eq!(run("\"|\"", |e| e.backspace()), "|");
+        assert_eq!(run("'|'", |e| e.backspace()), "|");
+        assert_eq!(run("`|`", |e| e.backspace()), "|");
+        assert_eq!(run("é(|)😀", |e| e.backspace()), "é|😀");
+        assert_eq!(run("(|)\n[|]", |e| e.backspace()), "|\n|");
+        assert_eq!(run("(a|)", |e| e.backspace()), "(|)");
+        assert_eq!(run("(|]", |e| e.backspace()), "|]");
+        assert_eq!(run("|()", |e| e.backspace()), "|()");
+        assert_eq!(run("\"a|\"", |e| e.backspace()), "\"|\"");
+    }
+
+    #[test]
+    fn backspace_pair_undoes_with_the_typing() {
+        let mut e = editor("|");
+        e.type_text("(");
+        e.backspace();
+        assert_eq!(render(&e), "|");
+        e.undo();
+        assert_eq!(render(&e), "|");
+        assert!(!e.buffer.can_undo());
+    }
+
+    // Smart newline
+
+    #[test]
+    fn newline_indents_after_an_opener_or_colon() {
+        assert_eq!(run("fn f() «|", |e| e.newline()), "fn f() «\n    |");
+        assert_eq!(run("  f(|", |e| e.newline()), "  f(\n      |");
+        assert_eq!(run("[|", |e| e.newline()), "[\n    |");
+        assert_eq!(run("if x:|", |e| e.newline()), "if x:\n    |");
+        assert_eq!(run("  if x:|", |e| e.newline()), "  if x:\n      |");
+        assert_eq!(run("«  |", |e| e.newline()), "«\n    |");
+        assert_eq!(run("«\t|", |e| e.newline()), "«\n    |");
+        assert_eq!(run("«|x", |e| e.newline()), "«\n    |x");
+        assert_eq!(run("a)|", |e| e.newline()), "a)\n|");
+        assert_eq!(run("a;|", |e| e.newline()), "a;\n|");
+    }
+
+    #[test]
+    fn newline_between_brackets_opens_a_block() {
+        assert_eq!(run("«|»", |e| e.newline()), "«\n    |\n»");
+        assert_eq!(run("(|)", |e| e.newline()), "(\n    |\n)");
+        assert_eq!(run("[|]", |e| e.newline()), "[\n    |\n]");
+        assert_eq!(run("  «|»", |e| e.newline()), "  «\n      |\n  »");
+        assert_eq!(run("  « | »", |e| e.newline()), "  «\n      |\n  »");
+        assert_eq!(run("«|»;", |e| e.newline()), "«\n    |\n»;");
+        assert_eq!(run("«|)", |e| e.newline()), "«\n    |)");
+        assert_eq!(run("«|]x", |e| e.newline()), "«\n    |]x");
+        assert_eq!(run("é«|»😀", |e| e.newline()), "é«\n    |\n»😀");
+        assert_eq!(run("««|»»", |e| e.newline()), "««\n    |\n»»");
+    }
+
+    #[test]
+    fn newline_block_follows_tab_settings() {
+        let mut e = editor("\tf «|»");
+        e.settings_mut().insert_spaces = false;
+        e.newline();
+        assert_eq!(render(&e), "\tf «\n\t\t|\n\t»");
+        let mut e = editor("if x:|");
+        e.settings_mut().insert_spaces = false;
+        e.newline();
+        assert_eq!(render(&e), "if x:\n\t|");
+        let mut e = editor("«|»");
+        e.settings_mut().tab_width = 2;
+        e.newline();
+        assert_eq!(render(&e), "«\n  |\n»");
+    }
+
+    #[test]
+    fn newline_block_undoes_in_one_step() {
+        let mut e = editor("«|»");
+        e.newline();
+        e.undo();
+        assert_eq!(render(&e), "«|»");
+        assert!(!e.buffer.can_undo());
+    }
+
+    #[test]
+    fn newline_block_with_multiple_cursors() {
+        assert_eq!(
+            run("«|»\nif x:|", |e| e.newline()),
+            "«\n    |\n»\nif x:\n    |"
+        );
+        let mut e = editor("«|»\n[|]");
+        e.newline();
+        assert_eq!(e.selections().len(), 2);
+        assert_eq!(e.buffer.rope().to_string(), "{\n    \n}\n[\n    \n]");
+        assert_eq!(e.selections().newest().head, 15);
+    }
+
+    #[test]
+    fn newline_with_a_selection_replaces_it() {
+        assert_eq!(run("({x})", |e| e.newline()), "(\n    |\n)");
+        assert_eq!(run("a({x}b", |e| e.newline()), "a(\n    |b");
+    }
+
+    // Bracket matching
+
+    fn bracket(text: &str, offset: usize) -> Option<(usize, usize)> {
+        editor(text).matching_bracket(offset)
+    }
+
+    #[test]
+    fn matching_bracket_finds_the_partner() {
+        assert_eq!(bracket("(a)", 0), Some((0, 2)));
+        assert_eq!(bracket("(a)", 1), Some((0, 2)), "bracket before");
+        assert_eq!(bracket("(a)", 2), Some((2, 0)), "bracket after");
+        assert_eq!(bracket("(a)", 3), Some((2, 0)));
+        assert_eq!(bracket("(a)", 99), Some((2, 0)));
+        assert_eq!(bracket("a", 0), None);
+        assert_eq!(bracket("", 0), None);
+    }
+
+    #[test]
+    fn matching_bracket_counts_depth_per_kind() {
+        assert_eq!(bracket("f(a(b)c)", 1), Some((1, 7)));
+        assert_eq!(bracket("f(a(b)c)", 3), Some((3, 5)));
+        assert_eq!(bracket("«[(x)]»", 0), Some((0, 6)));
+        assert_eq!(bracket("«[(x)]»", 2), Some((1, 5)));
+        assert_eq!(bracket("(]]", 0), None);
+        assert_eq!(bracket("(a", 0), None);
+        assert_eq!(bracket("a)", 2), None);
+        assert_eq!(bracket("(a]b)", 0), Some((0, 4)), "other kinds are ignored");
+        assert_eq!(bracket("«\n«\n»\n»", 7), Some((6, 0)));
+    }
+
+    #[test]
+    fn matching_bracket_prefers_the_char_before_the_cursor() {
+        assert_eq!(bracket("(a)(b)", 3), Some((2, 0)));
+        assert_eq!(
+            bracket("a(b)", 1),
+            Some((1, 3)),
+            "falls back to the char after"
+        );
+        assert_eq!(bracket("](x)", 1), Some((1, 3)), "an unmatched one yields");
+        assert_eq!(bracket("é(😀)", 3), Some((2, 7)));
+        assert_eq!(bracket("é(😀)", 7), Some((7, 2)));
+        assert_eq!(bracket("é(😀)", 8), Some((7, 2)));
+    }
+
+    #[test]
+    fn matching_bracket_gives_up_after_the_scan_limit() {
+        let near = format!("({})", "a".repeat(99_998));
+        assert_eq!(bracket(&near, 0), Some((0, near.len() - 1)));
+        let far = format!("({})", "a".repeat(100_001));
+        assert_eq!(bracket(&far, 0), None);
+        assert_eq!(bracket(&far, far.len()), None);
+    }
+
+    #[test]
+    fn jump_to_bracket_mirrors_the_cursor() {
+        assert_eq!(run("(|a)", |e| e.jump_to_bracket()), "(a)|");
+        assert_eq!(run("(a)|", |e| e.jump_to_bracket()), "(|a)");
+        assert_eq!(run("|(a)", |e| e.jump_to_bracket()), "(a|)");
+        assert_eq!(run("(a|)", |e| e.jump_to_bracket()), "|(a)");
+        assert_eq!(run("a|b", |e| e.jump_to_bracket()), "a|b");
+        assert_eq!(run("f(x, g(y))|", |e| e.jump_to_bracket()), "f(|x, g(y))");
+        assert_eq!(run("é(|😀)", |e| e.jump_to_bracket()), "é(😀)|");
+    }
+
+    #[test]
+    fn jump_to_bracket_handles_many_cursors_and_selections() {
+        assert_eq!(run("(|a) [|b]", |e| e.jump_to_bracket()), "(a)| [b]|");
+        assert_eq!(run("(|a) x|y", |e| e.jump_to_bracket()), "(a)| x|y");
+        assert_eq!(run("(<a>)", |e| e.jump_to_bracket()), "(a)|");
+        assert_eq!(run("({a})", |e| e.jump_to_bracket()), "|(a)");
+    }
+
     #[derive(Debug, Clone)]
     enum Command {
         Insert(String),
@@ -1760,6 +2665,9 @@ ef"
         MoveUp,
         MoveDown,
         Comment,
+        TypeText(String),
+        JumpToBracket,
+        ReplaceAll(String),
         Copy,
         Cut,
         Paste(String, bool),
@@ -1800,6 +2708,23 @@ ef"
         .prop_map(|parts| parts.concat())
     }
 
+    fn typed_strategy() -> impl Strategy<Value = String> {
+        prop_oneof![
+            Just("("),
+            Just(")"),
+            Just("["),
+            Just("{"),
+            Just("}"),
+            Just("\""),
+            Just("'"),
+            Just("`"),
+            Just("a"),
+            Just("é"),
+            Just("ab"),
+        ]
+        .prop_map(str::to_owned)
+    }
+
     fn command_strategy() -> impl Strategy<Value = Command> {
         prop_oneof![
             text_strategy().prop_map(Command::Insert),
@@ -1826,6 +2751,10 @@ ef"
             Just(Command::MoveUp),
             Just(Command::MoveDown),
             Just(Command::Comment),
+            typed_strategy().prop_map(Command::TypeText),
+            Just(Command::JumpToBracket),
+            prop_oneof![Just("a"), Just("("), Just("")]
+                .prop_map(|r| Command::ReplaceAll(r.to_owned())),
             Just(Command::Copy),
             Just(Command::Cut),
             (text_strategy(), any::<bool>()).prop_map(|(t, l)| Command::Paste(t, l)),
@@ -1859,6 +2788,11 @@ ef"
             Command::MoveUp => e.move_lines_up(),
             Command::MoveDown => e.move_lines_down(),
             Command::Comment => e.toggle_line_comment("// "),
+            Command::TypeText(t) => e.type_text(t),
+            Command::JumpToBracket => e.jump_to_bracket(),
+            Command::ReplaceAll(r) => {
+                e.replace_all(&query("foo"), r);
+            }
             Command::Copy => {
                 e.copy();
             }

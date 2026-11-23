@@ -9729,6 +9729,7 @@ version = "0.0.0"
 dependencies = [
  "criterion",
  "proptest",
+ "regex",
  "ropey 1.6.1",
  "tempfile",
  "thiserror 2.0.21",
