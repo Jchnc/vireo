@@ -10,12 +10,13 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
-use alacritty_terminal::vte::ansi::{CursorStyle, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{CursorStyle, Processor, Rgb, StdSyncHandler};
 
 use crate::error::TerminalError;
 use crate::keys::{self, Key, KeyMode, Modifiers};
 use crate::listener::{Callback, Proxy, Shared, TerminalEvent, lock};
 use crate::options::{self, TerminalOptions};
+use crate::output::{self, Output, OutputReader};
 use crate::search::{self, SearchError, SearchMatch, SearchQuery};
 use crate::snapshot::{self, CursorShape, Snapshot};
 use crate::text::CellLine;
@@ -127,31 +128,10 @@ impl Terminal {
             cell_height: INITIAL_CELL_HEIGHT,
         };
 
-        let (program, args) = options::shell_command(options);
-        let mut env = HashMap::from([
-            ("TERM".to_owned(), "xterm-256color".to_owned()),
-            ("COLORTERM".to_owned(), "truecolor".to_owned()),
-        ]);
-        env.extend(options.env.iter().cloned());
-        let pty_options = tty::Options {
-            shell: Some(tty::Shell::new(program, args)),
-            working_directory: options.working_dir.clone(),
-            // The last output of a short-lived command must reach the screen.
-            drain_on_exit: true,
-            env,
-            #[cfg(windows)]
-            escape_args: true,
-        };
-
         let shared = Arc::new(Shared::new(Box::new(on_event), window_size));
         let scrollback = options.scrollback;
         let term = new_term(scrollback, options.cursor, columns, rows, &shared);
-        let pty = tty::new(&pty_options, window_size, 0).map_err(TerminalError::Spawn)?;
-        let event_loop = EventLoop::new(term.clone(), Proxy(shared.clone()), pty, true, false)
-            .map_err(TerminalError::EventLoop)?;
-        let sender = event_loop.channel();
-        shared.set_sender(sender.clone());
-        let thread = event_loop.spawn();
+        let (sender, thread) = start_shell(options, window_size, &term, &shared)?;
 
         Ok(Self {
             term,
@@ -162,6 +142,36 @@ impl Terminal {
             },
             scrollback,
         })
+    }
+
+    /// Ends the shell, if it still runs, and starts another with `options`
+    /// in the same terminal, which keeps its size, its event handler and,
+    /// unless `clear` is set, what it shows. The events that follow are
+    /// those of the new shell. Nothing happens to a headless terminal.
+    pub fn respawn(&mut self, options: &TerminalOptions, clear: bool) -> Result<(), TerminalError> {
+        if matches!(self.backend, Backend::Headless { .. }) {
+            return Ok(());
+        }
+        self.stop_loop();
+        self.shared.reset_for_new_shell();
+        {
+            let mut term = self.term.lock();
+            term.selection = None;
+            // A full reset drops the history too. Otherwise what was shown
+            // moves into the history, where a new pseudo-console would put
+            // it by clearing the screen itself, so the new shell starts on
+            // an empty screen either way.
+            let reset: &[u8] = if clear { b"\x1bc" } else { b"\x1b[2J\x1b[H" };
+            Processor::<StdSyncHandler>::default().advance(&mut *term, reset);
+        }
+        self.scroll_to_bottom();
+        let window_size = self.shared.window_size();
+        let (sender, thread) = start_shell(options, window_size, &self.term, &self.shared)?;
+        self.backend = Backend::Pty {
+            sender,
+            thread: Some(thread),
+        };
+        Ok(())
     }
 
     /// A terminal with no shell, fed with [`feed`](Self::feed). For tests and
@@ -352,6 +362,23 @@ impl Terminal {
         Some(CellLine::from_row(&grid[Line(line)], grid.columns()))
     }
 
+    /// A reader of the output that starts after what is shown now.
+    pub fn output_reader(&self) -> OutputReader {
+        output::reader_at_end(&*self.term.lock())
+    }
+
+    /// The lines printed since `reader` last looked, read once each and
+    /// without escape sequences; see [`Output`]. Lines above the one the
+    /// cursor is on are final; that one is taken too when `finished`. Reads
+    /// at most `limit` rows at a time, so a flood of output can be taken in
+    /// steps. Like [`snapshot`](Self::snapshot) it re-arms
+    /// [`TerminalEvent::Wakeup`], so a terminal nobody draws still reports
+    /// new output.
+    pub fn read_output(&self, reader: &mut OutputReader, limit: usize, finished: bool) -> Output {
+        self.shared.acknowledge_wakeup();
+        output::read(&*self.term.lock(), reader, limit, finished)
+    }
+
     /// Every match of `query` in the history and on the screen.
     ///
     /// Reads all the text, so call it when the query or the output changed,
@@ -494,6 +521,37 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         self.stop_loop();
     }
+}
+
+/// Starts the shell `options` ask for on a pseudo-terminal, with an I/O loop
+/// that feeds `term` and reports through `shared`.
+fn start_shell(
+    options: &TerminalOptions,
+    window_size: WindowSize,
+    term: &Arc<FairMutex<Term<Proxy>>>,
+    shared: &Arc<Shared>,
+) -> Result<(EventLoopSender, LoopThread), TerminalError> {
+    let (program, args) = options::shell_command(options);
+    let mut env = HashMap::from([
+        ("TERM".to_owned(), "xterm-256color".to_owned()),
+        ("COLORTERM".to_owned(), "truecolor".to_owned()),
+    ]);
+    env.extend(options.env.iter().cloned());
+    let pty_options = tty::Options {
+        shell: Some(tty::Shell::new(program, args)),
+        working_directory: options.working_dir.clone(),
+        // The last output of a short-lived command must reach the screen.
+        drain_on_exit: true,
+        env,
+        #[cfg(windows)]
+        escape_args: true,
+    };
+    let pty = tty::new(&pty_options, window_size, 0).map_err(TerminalError::Spawn)?;
+    let event_loop = EventLoop::new(term.clone(), Proxy(shared.clone()), pty, true, false)
+        .map_err(TerminalError::EventLoop)?;
+    let sender = event_loop.channel();
+    shared.set_sender(sender.clone());
+    Ok((sender, event_loop.spawn()))
 }
 
 fn config(scrollback: usize, cursor: CursorShape) -> Config {

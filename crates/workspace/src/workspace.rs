@@ -30,6 +30,7 @@ mod symbols;
 mod sync;
 mod tab_drag;
 mod tab_groups;
+mod tasks;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -64,6 +65,8 @@ use self::settings_tab::SettingsTab;
 use self::sidebar::Sidebar;
 use self::state::Remembered;
 pub(crate) use self::tab_groups::RENAME_CONTEXT;
+use self::tasks::TaskState;
+pub(crate) use self::tasks::{Phase, TaskStatus};
 use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
     OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview,
@@ -99,6 +102,8 @@ pub struct Workspace {
     area: EditorArea,
     project: Option<Project>,
     lsp: Lsp,
+    /// Tasks found, running and finished, and the problems they reported.
+    tasks: TaskState,
     /// Symbols of the open files, for the breadcrumbs.
     outlines: Outlines,
     git: Git,
@@ -197,6 +202,7 @@ impl Workspace {
             area: EditorArea::default(),
             project: None,
             lsp: Lsp::default(),
+            tasks: TaskState::default(),
             outlines: Outlines::default(),
             git: Git::default(),
             sidebar: Sidebar::new(cx),
@@ -332,6 +338,7 @@ impl Workspace {
         self.load_git_base(&view, cx);
         Self::apply_editor_settings(&view, window, cx);
         self.restore_file_state(&view, cx);
+        self.apply_task_diagnostics(&view, cx);
         Self::emit_extension_event(&view, false, cx);
         let key = TabKey::Editor(view.entity_id());
         let item = Item {
@@ -377,6 +384,7 @@ impl Workspace {
                 self.apply_terminal_settings(cx);
             }
             Self::keybindings_saved(&path, window, cx);
+            self.task_files_saved(&path);
             self.apply_view_settings(window, cx);
             self.apply_saved_inlay_setting(&path, window, cx);
         }
@@ -1243,6 +1251,7 @@ impl Workspace {
                 let mut summary = self.lsp_summary();
                 summary.extra = self.extension_status.values().cloned().collect();
                 summary.branch = self.branch_summary();
+                summary.task = self.task_status();
                 if let Some(activity) = self.remote_activity() {
                     summary.activity = Some(activity.to_string());
                 }
@@ -1259,6 +1268,7 @@ impl Workspace {
             &LspSummary {
                 activity: self.remote_activity().map(|activity| activity.to_string()),
                 branch: self.branch_summary(),
+                task: self.task_status(),
                 ..self.lsp_summary()
             },
             cx,
@@ -1340,7 +1350,7 @@ impl Render for Workspace {
 
         let root = Self::workbench_actions(
             Self::group_actions(
-                Self::layout_actions(Self::git_actions(v_flex(), cx), cx),
+                Self::layout_actions(Self::task_actions(Self::git_actions(v_flex(), cx), cx), cx),
                 cx,
             ),
             cx,

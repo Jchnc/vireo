@@ -12,13 +12,14 @@ use super::Workspace;
 use super::remote::QuickInputHooks;
 use crate::actions::{
     CheckoutBranch, CloseAllTabs, CloseBottomPanel, CloseOtherTabs, CloseTab, CloseTabsToRight,
-    CommandPalette, ConnectToHost, FocusActiveEditor, FocusNextPart, FocusPreviousPart,
-    FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull, GitPush, GitSync, GoToFile,
-    GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab, Open,
-    OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings,
-    OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs,
-    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer,
-    ShowKeybindings, ShowReplace, ShowSearch, ShowSourceControl, ToggleBreadcrumbs,
+    CommandPalette, ConfigureTasks, ConnectToHost, FocusActiveEditor, FocusNextPart,
+    FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull, GitPush,
+    GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal,
+    NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile,
+    OpenSettings, OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers,
+    RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAs, SelectIndentation,
+    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowReplace,
+    ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleBreadcrumbs,
     ToggleInlayHints, ToggleMaximizedPanel, TogglePreview, ToggleProblems, ToggleSidebar,
     ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
@@ -48,10 +49,15 @@ macro_rules! command {
 }
 
 fn commands() -> Vec<Command> {
-    [code_commands(), workbench_commands(), editor_commands()]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        code_commands(),
+        workbench_commands(),
+        task_commands(),
+        editor_commands(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Files, navigation, folding and language features.
@@ -139,6 +145,19 @@ fn workbench_commands() -> Vec<Command> {
         command!("Tabs: Add to New Group", AddTabToNewGroup),
         command!("Tabs: Remove from Group", RemoveTabFromGroup),
         command!("Tabs: Collapse/Expand Group", ToggleTabGroup),
+    ]
+}
+
+/// Running builds, tests and scripts.
+fn task_commands() -> Vec<Command> {
+    vec![
+        command!("Tasks: Run Task…", RunTask),
+        command!("Tasks: Run Build Task", RunBuildTask),
+        command!("Tasks: Run Test Task", RunTestTask),
+        command!("Tasks: Restart Running Task", RestartTask),
+        command!("Tasks: Terminate Task", TerminateTask),
+        command!("Tasks: Show Task Terminal", ShowTaskOutput),
+        command!("Tasks: Configure Tasks", ConfigureTasks),
     ]
 }
 

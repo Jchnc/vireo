@@ -312,6 +312,11 @@ pub(crate) fn new_entry(text: &str, command: &str) -> Option<NewEntry> {
     })
 }
 
+/// `text` as plain JSON: comments and trailing commas replaced by spaces.
+pub(crate) fn lenient_json(text: &str) -> String {
+    blank_trailing_commas(&blank_comments(text))
+}
+
 /// `text` with every comment replaced by spaces, so that offsets and
 /// lines stay where they were.
 fn blank_comments(text: &str) -> String {

@@ -47,6 +47,7 @@ icon_assets!(
         GitBranch,
         GitCompare,
         Group,
+        Hammer,
         Hash,
         Info,
         Keyboard,

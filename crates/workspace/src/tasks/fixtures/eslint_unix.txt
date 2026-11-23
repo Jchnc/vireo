@@ -1,0 +1,5 @@
+/home/dev/proj/src/index.js:3:7: 'unused' is assigned a value but never used. [Error/no-unused-vars]
+/home/dev/proj/src/index.js:10:3: Unexpected console statement. [Warning/no-console]
+/home/dev/proj/src/index.js:15:1: Parsing error: Unexpected token } [Error]
+
+3 problems

@@ -1,0 +1,40 @@
+    Checking fx v0.1.0 (C:\proj\fx)
+warning: this `if` has identical blocks
+ --> src\main.rs:6:13
+  |
+6 |     if flag { "yes" } else { "yes" }
+  |             ^^^^^^^^^
+  |
+note: same as this
+ --> src\main.rs:6:28
+  |
+6 |     if flag { "yes" } else { "yes" }
+  |                            ^^^^^^^^^
+  = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#if_same_then_else
+  = note: `#[warn(clippy::if_same_then_else)]` on by default
+
+warning: the loop variable `i` is only used to index `items`
+  --> src\main.rs:11:14
+   |
+11 |     for i in 0..items.len() {
+   |              ^^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#needless_range_loop
+   = note: `#[warn(clippy::needless_range_loop)]` on by default
+help: consider using an iterator
+   |
+11 -     for i in 0..items.len() {
+11 +     for <item> in &items {
+   |
+
+warning: useless use of `vec!`
+  --> src\main.rs:10:17
+   |
+10 |     let items = vec![1, 2, 3];
+   |                 ^^^^^^^^^^^^^ help: you can use an array directly: `[1, 2, 3]`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#useless_vec
+   = note: `#[warn(clippy::useless_vec)]` on by default
+
+warning: `fx` (bin "fx") generated 3 warnings (run `cargo clippy --fix --bin "fx" -p fx -- ` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.23s

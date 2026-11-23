@@ -35,6 +35,7 @@ mod links;
 mod menu;
 mod metrics;
 mod overlays;
+mod tasks;
 
 use find::FindBar;
 use links::HoverLink;
@@ -71,6 +72,20 @@ pub(crate) enum TerminalPanelEvent {
         line: Option<u32>,
         column: Option<u32>,
     },
+    /// The task `key` printed `lines`. `restarted` when the reader lost its
+    /// place and lines seen before come again.
+    TaskOutput {
+        key: String,
+        lines: Vec<String>,
+        restarted: bool,
+    },
+    /// The task `key` ended, with its exit code when known; it printed no
+    /// more than was reported.
+    TaskExited { key: String, code: Option<i32> },
+    /// The tab of the task `key` was closed, which ended it.
+    TaskClosed { key: String },
+    /// The task `key` was asked to run again from its terminal.
+    TaskRerun { key: String },
 }
 
 /// One shell of the panel.
@@ -85,11 +100,16 @@ struct Session {
     failure: Option<String>,
     /// Grid size the shell was last told.
     size: (u16, u16),
+    /// The task the session runs, if it is not a shell.
+    task: Option<tasks::TaskSession>,
     _events: Task<()>,
 }
 
 impl Session {
     fn title(&self) -> SharedString {
+        if let Some(run) = &self.task {
+            return run.task.label().into();
+        }
         match (&self.title, self.exited, self.exit_code) {
             (_, true, Some(code)) => format!("Exited ({code})").into(),
             (_, true, None) => "Exited".into(),
@@ -173,6 +193,11 @@ impl TerminalPanel {
 
     /// What the footer of a finished shell says.
     fn exit_notice(&self) -> SharedString {
+        if let Some(session) = self.session()
+            && let Some(run) = &session.task
+        {
+            return tasks::exit_notice(run, session);
+        }
         match self
             .session()
             .and_then(|session| session.failure.as_deref())
@@ -220,6 +245,7 @@ impl TerminalPanel {
         if let Some(terminal) = session.terminal.as_mut() {
             terminal.kill();
         }
+        Self::task_closed(&session, cx);
         if self.sessions.is_empty() {
             cx.emit(TerminalPanelEvent::Close);
             return;
@@ -258,10 +284,16 @@ impl TerminalPanel {
 
     /// Starts a shell in the panel's folder.
     fn spawn(&mut self, cx: &mut Context<Self>) -> Session {
+        let options = self.session_options(cx);
+        self.spawn_with(&options, cx)
+    }
+
+    /// Starts a shell as `options` say.
+    fn spawn_with(&mut self, options: &TerminalOptions, cx: &mut Context<Self>) -> Session {
         let id = self.next_id;
         self.next_id += 1;
         let (sender, mut receiver) = mpsc::unbounded();
-        let spawned = Terminal::spawn(&self.session_options(cx), move |event| {
+        let spawned = Terminal::spawn(options, move |event| {
             let _ = sender.unbounded_send(event);
         });
         let mut session = Session {
@@ -272,6 +304,7 @@ impl TerminalPanel {
             exit_code: None,
             failure: None,
             size: (0, 0),
+            task: None,
             _events: Task::ready(()),
         };
         match spawned {
@@ -307,6 +340,7 @@ impl TerminalPanel {
                         return;
                     };
                     let output = matches!(event, TerminalEvent::Wakeup);
+                    let mut happened = output.then_some(tasks::Happened::Output);
                     match event {
                         TerminalEvent::Wakeup | TerminalEvent::Bell => {}
                         TerminalEvent::Title(title) => session.title = Some(title),
@@ -317,10 +351,14 @@ impl TerminalPanel {
                         TerminalEvent::Exited(code) => {
                             session.exited = true;
                             session.exit_code = code;
+                            happened = Some(tasks::Happened::Exited(code));
                         }
                     }
                     if output && shown {
                         this.schedule_find_refresh(cx);
+                    }
+                    if let Some(happened) = happened {
+                        this.task_event(id, happened, cx);
                     }
                     cx.notify();
                 });
@@ -335,8 +373,12 @@ impl TerminalPanel {
         }
     }
 
-    /// Replaces the shown shell with a fresh one.
+    /// Replaces the shown shell with a fresh one; a task runs again.
     fn restart(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.shown_task() {
+            cx.emit(TerminalPanelEvent::TaskRerun { key });
+            return;
+        }
         let fresh = self.spawn(cx);
         if let Some(session) = self.sessions.get_mut(self.active) {
             if let Some(terminal) = session.terminal.as_mut() {

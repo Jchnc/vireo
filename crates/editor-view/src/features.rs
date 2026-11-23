@@ -142,9 +142,18 @@ struct Signature {
     active: Option<Range<usize>>,
 }
 
+/// The diagnostics one origin reported, for the text of one version.
+struct DiagnosticSet {
+    origin: String,
+    version: u64,
+    items: Vec<Diagnostic>,
+}
+
 #[derive(Default)]
 pub(crate) struct Features {
-    diagnostics: Option<(u64, Vec<Diagnostic>)>,
+    /// One set per origin, so that what a language server reports and what
+    /// a build reports do not replace each other.
+    diagnostics: Vec<DiagnosticSet>,
     signature: Option<Signature>,
     menu: Option<CompletionMenu>,
     pub(crate) hover: HoverState,
@@ -156,26 +165,58 @@ impl Features {
         self.menu.is_some()
     }
 
-    /// Diagnostics moved through the edits made since they were reported.
-    pub(crate) fn current(&self, buffer: &Buffer) -> Vec<Diagnostic> {
-        let Some((version, diagnostics)) = &self.diagnostics else {
-            return Vec::new();
-        };
-        if *version == buffer.version() {
-            return diagnostics.clone();
+    /// Replaces what `origin` reported; an empty list takes its set away.
+    pub(crate) fn set_diagnostics(
+        &mut self,
+        origin: &str,
+        version: u64,
+        mut items: Vec<Diagnostic>,
+    ) {
+        items.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.severity));
+        let position = self.diagnostics.iter().position(|set| set.origin == origin);
+        match (position, items.is_empty()) {
+            (Some(index), true) => {
+                self.diagnostics.remove(index);
+            }
+            (Some(index), false) => {
+                self.diagnostics[index] = DiagnosticSet {
+                    origin: origin.to_owned(),
+                    version,
+                    items,
+                };
+            }
+            (None, true) => {}
+            (None, false) => self.diagnostics.push(DiagnosticSet {
+                origin: origin.to_owned(),
+                version,
+                items,
+            }),
         }
-        let Some(changes) = buffer.changes_since(*version) else {
-            return Vec::new();
-        };
-        diagnostics
+    }
+
+    /// Every origin's diagnostics, moved through the edits made since they
+    /// were reported.
+    pub(crate) fn current(&self, buffer: &Buffer) -> Vec<Diagnostic> {
+        self.diagnostics
             .iter()
-            .map(|diagnostic| {
-                let start = map_forward(diagnostic.range.start, &changes);
-                let end = map_forward(diagnostic.range.end, &changes).max(start);
-                Diagnostic {
-                    range: start..end,
-                    ..diagnostic.clone()
+            .flat_map(|set| {
+                if set.version == buffer.version() {
+                    return set.items.clone();
                 }
+                let Some(changes) = buffer.changes_since(set.version) else {
+                    return Vec::new();
+                };
+                set.items
+                    .iter()
+                    .map(|diagnostic| {
+                        let start = map_forward(diagnostic.range.start, &changes);
+                        let end = map_forward(diagnostic.range.end, &changes).max(start);
+                        Diagnostic {
+                            range: start..end,
+                            ..diagnostic.clone()
+                        }
+                    })
+                    .collect()
             })
             .collect()
     }
@@ -298,16 +339,28 @@ fn filter(items: &[Completion], typed: &str) -> Vec<usize> {
 impl EditorView {
     // ---- diagnostics ----
 
-    /// Replaces the diagnostics. Ranges refer to the text at buffer
-    /// `version`; later edits move them along.
+    /// Replaces the diagnostics a language server reported. Ranges refer
+    /// to the text at buffer `version`; later edits move them along.
     pub fn set_diagnostics(
         &mut self,
         version: u64,
-        mut diagnostics: Vec<Diagnostic>,
+        diagnostics: Vec<Diagnostic>,
         cx: &mut Context<Self>,
     ) {
-        diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.severity));
-        self.features.diagnostics = Some((version, diagnostics));
+        self.set_diagnostics_from("", version, diagnostics, cx);
+    }
+
+    /// Replaces the diagnostics `origin` reported, such as a build, and
+    /// leaves those of other origins as they are. `set_diagnostics` is the
+    /// origin named by an empty string.
+    pub fn set_diagnostics_from(
+        &mut self,
+        origin: &str,
+        version: u64,
+        diagnostics: Vec<Diagnostic>,
+        cx: &mut Context<Self>,
+    ) {
+        self.features.set_diagnostics(origin, version, diagnostics);
         cx.notify();
     }
 
@@ -910,6 +963,71 @@ mod tests {
             replace: 0..0,
             tab_stops: Vec::new(),
         }
+    }
+
+    fn diagnostic(range: Range<usize>, message: &str) -> Diagnostic {
+        Diagnostic {
+            range,
+            severity: Severity::Error,
+            message: message.to_owned(),
+            source: None,
+            code: None,
+            code_url: None,
+        }
+    }
+
+    fn messages(features: &Features, buffer: &Buffer) -> Vec<String> {
+        let mut messages: Vec<String> = features
+            .current(buffer)
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        messages.sort();
+        messages
+    }
+
+    #[test]
+    fn origins_keep_their_own_diagnostics() {
+        let buffer = Buffer::new("let a = 1;\nlet b = 2;\n");
+        let version = buffer.version();
+        let mut features = Features::default();
+
+        features.set_diagnostics("", version, vec![diagnostic(0..3, "server")]);
+        features.set_diagnostics("build", version, vec![diagnostic(11..14, "build")]);
+        assert_eq!(messages(&features, &buffer), ["build", "server"]);
+
+        features.set_diagnostics("build", version, vec![diagnostic(4..5, "build again")]);
+        assert_eq!(messages(&features, &buffer), ["build again", "server"]);
+
+        features.set_diagnostics("", version, Vec::new());
+        assert_eq!(messages(&features, &buffer), ["build again"]);
+
+        features.set_diagnostics("build", version, Vec::new());
+        assert_eq!(messages(&features, &buffer), Vec::<String>::new());
+    }
+
+    #[test]
+    fn each_origin_follows_the_edits_made_since_its_own_version() {
+        let mut buffer = Buffer::new("let a = 1;\nlet b = 2;\n");
+        let before = buffer.version();
+        let mut features = Features::default();
+        features.set_diagnostics("build", before, vec![diagnostic(15..16, "b")]);
+        buffer
+            .edit([vireo_editor_core::Edit {
+                range: 0..0,
+                text: "// note
+"
+                .to_owned(),
+            }])
+            .expect("edit");
+        features.set_diagnostics("", buffer.version(), vec![diagnostic(8 + 4..8 + 5, "a")]);
+
+        let found = features.current(&buffer);
+
+        let b = found.iter().find(|d| d.message == "b").expect("kept");
+        assert_eq!(b.range, 23..24);
+        let a = found.iter().find(|d| d.message == "a").expect("kept");
+        assert_eq!(a.range, 12..13);
     }
 
     #[test]

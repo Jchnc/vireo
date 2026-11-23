@@ -95,6 +95,7 @@ impl Workspace {
                 |this, _, event, window, cx| match event {
                     TerminalPanelEvent::Close => {
                         this.terminal = None;
+                        this.tasks_lost_terminal(cx);
                         if this.bottom == Some(Tab::Terminal) {
                             this.hide_bottom_panel(window, cx);
                         } else {
@@ -106,6 +107,16 @@ impl Workspace {
                         this.panel.set_maximized(false, None);
                         this.open_terminal_file(path, *line, *column, window, cx);
                     }
+                    TerminalPanelEvent::TaskOutput {
+                        key,
+                        lines,
+                        restarted,
+                    } => this.task_output(key, lines, *restarted, cx),
+                    TerminalPanelEvent::TaskExited { key, code } => {
+                        this.task_exited(key, *code, cx);
+                    }
+                    TerminalPanelEvent::TaskClosed { key } => this.task_closed(key, cx),
+                    TerminalPanelEvent::TaskRerun { key } => this.rerun_task(key, window, cx),
                 },
             );
             self.terminal = Some((terminal, events));

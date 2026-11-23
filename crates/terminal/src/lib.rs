@@ -11,6 +11,7 @@ mod keys;
 mod links;
 mod listener;
 mod options;
+mod output;
 mod search;
 mod snapshot;
 mod terminal;
@@ -20,7 +21,8 @@ pub use error::TerminalError;
 pub use keys::{Key, KeyMode, Modifiers, encode_key};
 pub use links::{Link, LinkTarget, PathLink, find_links, link_at};
 pub use listener::TerminalEvent;
-pub use options::TerminalOptions;
+pub use options::{ShellKind, TerminalOptions, shell_kind};
+pub use output::{Output, OutputReader};
 pub use search::{SearchError, SearchMatch, SearchQuery, search};
 pub use snapshot::{
     CursorShape, Run, SelectionSpan, Snapshot, SnapshotCursor, SnapshotLine, TermColor,

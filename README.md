@@ -68,6 +68,7 @@ On macOS, Cmd replaces Ctrl.
 | Rename symbol / find references | F2 / Shift+F12 |
 | Format document | Shift+Alt+F |
 | Problems / terminal panel | Ctrl+Shift+M / Ctrl+` |
+| Run the default build task | Ctrl+Shift+B |
 | Focus next / previous part (sidebar, editor, panel) | F6 / Shift+F6 |
 
 ### Customizing shortcuts
@@ -148,6 +149,57 @@ Click a bar in the editor gutter (a red mark is a removal) to open a peek under 
 
 Once the cursor has rested on a line for half a second, who last changed it shows after the line in muted text: the author ("You" for yours), how long ago and the commit's subject, or "You, now • Uncommitted changes" for lines not committed. Rest the pointer on that text to open a card with the whole message, the date, the short hash with a button that copies the full one, and Open Changes, which shows what that commit changed in the file, as File History does. Blame is read in the background for the file as it is in the editor, so unsaved lines count as uncommitted, and read again when the file is saved or `HEAD` moves; edits made in between move it along. Files over 1 MB and files git does not know are not blamed. `git.inline_blame` turns it off.
 
+## Tasks
+
+Tasks run a build, a test or a script with one key and keep its output in the terminal panel, where the errors it prints become problems. Tasks: Run Task… in the command palette lists the tasks of the open folder with their command lines, the ones run lately first and the rest grouped by where they were found. Ctrl+Shift+B (Tasks: Run Build Task) runs the default build task and Tasks: Run Test Task the default test task; when the folder has none, or more than one, they ask which. Tasks only run in local folders.
+
+Tasks are found without any setup in the folder itself, read in the background the first time they are asked for and again after a manifest is saved:
+
+- **Cargo**: `cargo build`, `check`, `clippy` and `test`, and a `run` for each binary the packages have, from `cargo metadata` (named `run <binary>` when there are several, and run with `-p` for packages of a workspace). `build` and `test` are the defaults.
+- **package.json**: each script, run as `npm run <script>`; `pnpm` or `yarn` replace `npm` when `packageManager` names them or their lock file is there. The scripts called `build` and `test` are the defaults, and ones starting with `test:`, `test-` or `test_` belong to the test group.
+- **Makefile** and **justfile**: each target or recipe, run as `make <target>` or `just <recipe>`. Patterns, special targets, private recipes and recipes with required parameters are left out. `build` and `test` are the defaults, with `all` and `check` standing in when there are none.
+- **`.vireo/tasks.json`**: the project's own tasks, described below. Tasks: Configure Tasks creates the file with a starting point and opens it.
+
+`tasks.auto_detect` set to `false` leaves only `.vireo/tasks.json`. Only the folder's own manifests are read, not those of subfolders (Cargo workspaces are the exception, through `cargo metadata`).
+
+Each task runs in a terminal tab of its own, named after the task, in the user's shell (`terminal.shell`) with the command line quoted for it. A task run again reuses its tab, after ending the run that is still going; by default the earlier output stays above the new one in the scrollback, and `tasks.clear_terminal` set to `true` empties the tab first. Enter in a finished task's tab, or its restart button, runs it again. Tasks: Terminate Task ends the task that is running (it asks which when several are), and Tasks: Restart Running Task runs it again. While a task runs the status bar shows a spinner and its name; afterwards it shows a check or a cross, the name and how long it took, with the exit code in the tooltip. Click it to bring its terminal forward (Tasks: Show Task Terminal).
+
+The output is read as it streams, once the shell finishes a line, with escape sequences gone and lines the terminal wrapped joined. What a task reports goes into the Problems panel under the tool's name, such as `cargo`, and underlines the text in the editors with the message on hover. A new run replaces what the task reported before, and nothing a task reports touches what language servers report, or the other way round. The problems of tasks count in the status bar with the others, and they are placed on the file as it is now on disk, so a file edited since the task ran may show them a little off. The matchers are:
+
+| Matcher | Reads |
+| --- | --- |
+| `rustc`, `cargo` | `error[E0308]: …` with its `-->` place, warnings, notes (with their own places), clippy's lint names, the length of the marked span, and test panics |
+| `tsc` | `file(12,5): error TS2322: …` and the pretty form `file:12:5 - error TS…`, with the indented explanation |
+| `eslint` | the stylish format (a file name, then indented `3:7  error  message  rule` lines) and the unix format |
+| `gcc`, `clang` | `file:line:column: error: …`, warnings with their `[-W…]` flag, notes |
+| `python` | a traceback or syntax error, put at its last frame |
+| `generic` | any `path:line:column: message`, or `path:line: message`, where the message may begin with `error:` or `warning:` |
+| `auto` | all of the above together, the first to know a line winning |
+| `none` | nothing |
+
+Detected tasks use `cargo` for Cargo and `auto` for the others.
+
+`.vireo/tasks.json` holds the project's own tasks. Comments and trailing commas are allowed, and a task with a mistake is left out with a notification that says why, without affecting the others:
+
+```json
+{
+  "tasks": [
+    {
+      "name": "Serve docs",
+      "command": "mdbook",
+      "args": ["serve", "--port", "3001"],
+      "cwd": "docs",
+      "env": { "RUST_LOG": "debug" },
+      "group": "build",
+      "default": true,
+      "problem_matcher": "auto"
+    }
+  ]
+}
+```
+
+`name` (different for each task) and `command` are required. `command` is a program or a whole command line the shell runs as written (a program with spaces in its path has to be quoted for the shell, such as `& 'C:\Program Files\tool.exe'` in PowerShell), and each of `args` is added as one word, quoted for the shell. `cwd` is relative to the project's folder, which is also the default, and `env` adds environment variables. `group` is `build` or `test`, and `default` set to `true` makes the task the one Ctrl+Shift+B, or Tasks: Run Test Task, runs without asking. `problem_matcher` is one of the names above and is `auto` when left out. `${workspaceFolder}` stands for the project's folder in `command`, `args`, `cwd` and `env`. In the list the tasks of the file appear as `project: <name>`.
+
 ## Remote folders
 
 Connect to Host (Ctrl+K Ctrl+R) lists the hosts in `~/.ssh/config` and also accepts `user@host` or `user@host:port`. Vireo checks the host against `~/.ssh/known_hosts` and asks before trusting a new one; it refuses to connect when a known host presents a different key. It signs in with the SSH agent, then your key files (asking for a passphrase when needed), then a password, which it can keep in the system keychain. Files are read and written over SFTP; saves go through a temporary file so a dropped connection never truncates a file.
@@ -156,7 +208,7 @@ Not yet available for remote folders: project search, watching for outside chang
 
 ## Settings
 
-Preferences: Settings (Ctrl+,) opens the settings editor in a tab: a list of sections (Editor, Files, Terminal, Git, Window, Appearance for the color theme, Keyboard for the shortcuts) beside a row for every setting, with a search box that filters all of them by name, description or key. Each row has a switch, a number field, a dropdown or a text field, and a bar at its left edge when the value differs from the default; hover a row to reset it. Changes are written to `settings.json` at once (text and number fields after a short pause) and applied without a message; only values that differ from the defaults are written, and other keys in the file are kept. The tab waits and says so when the file has a mistake or has unsaved changes in an editor tab, and it follows the file when it changes on disk.
+Preferences: Settings (Ctrl+,) opens the settings editor in a tab: a list of sections (Editor, Files, Terminal, Tasks, Git, Window, Appearance for the color theme, Keyboard for the shortcuts) beside a row for every setting, with a search box that filters all of them by name, description or key. Each row has a switch, a number field, a dropdown or a text field, and a bar at its left edge when the value differs from the default; hover a row to reset it. Changes are written to `settings.json` at once (text and number fields after a short pause) and applied without a message; only values that differ from the defaults are written, and other keys in the file are kept. The tab waits and says so when the file has a mistake or has unsaved changes in an editor tab, and it follows the file when it changes on disk.
 
 Preferences: Open Settings (JSON), or the button in the settings tab's header, opens `settings.json` in the configuration directory; saving it applies it. Every key is optional:
 
@@ -200,6 +252,10 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
     "copy_on_select": false,
     "cursor_style": "block"
   },
+  "tasks": {
+    "auto_detect": true,
+    "clear_terminal": false
+  },
   "git": {
     "autofetch": true,
     "inline_blame": true
@@ -210,6 +266,8 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
 An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `word_wrap` set to `on` wraps long lines at the edge of the editor; Alt+Z switches it for the session. `breadcrumbs` set to `false` hides the bar of path and symbols above the editor. `inlay_hints` set to `off` hides the labels that language servers add to the code; the command palette switches them for the session. `cursor_style` is `line`, `block` (a box over the character, drawn as an outline while the window is inactive) or `underline`; `cursor_blinking` set to `false` keeps the cursor steady. `line_numbers` is `on`, `relative` (each line shows its distance from the cursor's line, which shows its own number) or `off`, which leaves only the marks of changed lines in the gutter. `render_whitespace` draws a dot for each space and an arrow for each tab: `none`, `boundary` (tabs, spaces at the ends of lines and runs of several), `selection` (inside the selection) or `all`. `highlight_active_line` and `indent_guides` set to `false` turn off the band behind the cursor's line and the vertical guides at the indentation levels. `folding` set to `false` removes the fold chevrons and unfolds everything. `sticky_scroll` set to `false` stops the headers of the surrounding blocks from staying pinned at the top, and `sticky_scroll_max_lines` (1 to 10) sets how many show at most. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files, and lays the window out as it was: the sidebar (shown or hidden, its width and view), the bottom panel (its view, height and whether it is maximized; the terminal starts a fresh shell), the width of the Markdown preview and the Settings tab. `restore_session` set to `false` turns that off. Each file also remembers where its cursors were, how far it was scrolled, which lines were folded and whether its Markdown preview was open, for the 500 files used last, and gets that back when it opens again, in this run or the next; text that changed too much to fit is opened as if new. This is kept in `state.json` next to `settings.json`, written a moment after changes settle and when the window closes; a damaged file or one from another version is ignored.
 
 In `terminal`, a `font_size` of 0 uses the editor's. An empty `shell` starts PowerShell 7 or else Windows PowerShell on Windows and `$SHELL` elsewhere; set it to a program name or path, such as `bash` or `C:\Program Files\Git\bin\bash.exe`, with its arguments in `shell_args` (empty keeps the default shell's own). `scrollback` is the number of lines kept above the screen, at most 100000. `copy_on_select` copies text to the clipboard as soon as it is selected. `cursor_style` is `block`, `bar` or `underline`; programs that ask for another shape get it. Saving the file applies the font size and cursor style to open terminals; the shell, its arguments and the scrollback apply to terminals started afterwards.
+
+In `tasks`, `auto_detect` set to `false` lists only the tasks of `.vireo/tasks.json` and `clear_terminal` set to `true` empties a task's terminal before it runs again.
 
 In `git`, `autofetch` set to `false` stops Vireo from fetching the open folder's remote every three minutes, and `inline_blame` set to `false` hides the blame after the cursor's line.
 
