@@ -60,7 +60,8 @@ impl Kind {
 /// What is being dragged over a strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Dragged {
-    /// A tab, with its position and tab group when it comes from this strip.
+    /// A tab, with its position and tab group when it comes from this strip
+    /// alone: tabs from another strip, or carried with others, always land.
     Tab {
         from: Option<(usize, Option<TabGroupId>)>,
     },

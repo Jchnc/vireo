@@ -18,11 +18,14 @@ use crate::workspace::{TabKey, file_name};
 /// How much of the dragged tab's own look its preview keeps.
 const PREVIEW_OPACITY: f32 = 0.92;
 
-/// A tab being dragged by its label.
+/// A tab being dragged by its label, with the tabs picked together with it.
 #[derive(Debug, Clone)]
 pub(crate) struct DraggedTab {
     pub group: GroupId,
     pub key: TabKey,
+    /// Every tab the drag carries, in strip order; only `key` unless it was
+    /// picked with others.
+    pub keys: Vec<TabKey>,
     pub label: SharedString,
     /// How wide the tab was where it was picked up, for a preview of the
     /// same size.
@@ -87,6 +90,8 @@ pub(crate) struct TabChip {
     label: SharedString,
     icon: IconName,
     width: Option<Pixels>,
+    /// How many tabs the drag carries.
+    count: usize,
 }
 
 impl TabChip {
@@ -99,6 +104,7 @@ impl TabChip {
             label: tab.label.clone(),
             icon,
             width: tab.width,
+            count: tab.keys.len(),
         }
     }
 }
@@ -135,6 +141,18 @@ impl Render for TabChip {
                     .text_ellipsis()
                     .child(self.label.clone()),
             )
+            .when(self.count > 1, |chip| {
+                chip.child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .rounded_full()
+                        .bg(theme.primary)
+                        .text_color(theme.primary_foreground)
+                        .text_size(px(10.5))
+                        .child(self.count.to_string()),
+                )
+            })
     }
 }
 

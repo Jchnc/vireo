@@ -74,15 +74,22 @@ impl<T> Group<T> {
         self.apply(&order);
     }
 
-    /// Moves the tab at `from` before the tab at `gap`, or to the end when
-    /// `gap` is the number of tabs. It joins the tab group it lands inside
-    /// of, or `join` when that is next to it, and leaves its own otherwise.
-    /// Returns the tab's new position.
-    pub(crate) fn move_tab(&mut self, from: usize, gap: usize, join: Option<TabGroupId>) -> usize {
-        let order = self.tab_groups.move_tab(from, gap, join);
-        let landed = order.iter().position(|&at| at == from).unwrap_or(from);
+    /// Moves the tabs at `selected` together, keeping their strip order, to
+    /// just before the tab at `gap`. They join the tab group they land
+    /// inside of, or `join` when that is next to the place. Returns where
+    /// each of them landed, in the order they were given.
+    pub(crate) fn move_tabs(
+        &mut self,
+        selected: &[usize],
+        gap: usize,
+        join: Option<TabGroupId>,
+    ) -> Vec<usize> {
+        let order = self.tab_groups.move_tabs(selected, gap, join);
         self.apply(&order);
-        landed
+        selected
+            .iter()
+            .map(|&from| order.iter().position(|&at| at == from).unwrap_or(from))
+            .collect()
     }
 
     /// Moves a whole tab group before the tab at `gap`.
@@ -184,9 +191,18 @@ mod tests {
     fn moving_a_tab_follows_the_pointer_and_the_tab_showing() {
         let mut g = group(&[1, 2, 3, 4]);
         g.active = 0;
-        assert_eq!(g.move_tab(0, 3, None), 2);
+        assert_eq!(g.move_tabs(&[0], 3, None), [2]);
         assert_eq!(g.tabs, [2, 3, 1, 4]);
         assert_eq!(g.active_tab(), Some(&1));
+    }
+
+    #[test]
+    fn moving_several_tabs_keeps_the_tab_showing_and_says_where_they_went() {
+        let mut g = group(&[1, 2, 3, 4, 5]);
+        g.active = 4;
+        assert_eq!(g.move_tabs(&[3, 0], 2, None), [2, 1]);
+        assert_eq!(g.tabs, [2, 1, 4, 3, 5]);
+        assert_eq!(g.active_tab(), Some(&5));
     }
 
     #[test]

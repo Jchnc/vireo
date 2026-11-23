@@ -386,21 +386,35 @@ impl TabGroups {
         self.prune();
     }
 
-    /// Moves the tab at `from` to just before the tab at `gap`, or to the
-    /// end when `gap` is the number of tabs, and into the group `join` when
-    /// that is next to it. Returns the new order of the tabs.
-    pub(crate) fn move_tab(&mut self, from: usize, gap: usize, join: Option<TabGroupId>) -> Order {
-        if from >= self.slots.len() {
+    /// Moves the tabs at `selected`, keeping their order, to just before the
+    /// tab at `gap`, or to the end when `gap` is the number of tabs. They
+    /// all land in the group they land inside of, or in `join` when that is
+    /// next to the place, and leave their own otherwise. Returns the new
+    /// order of the tabs.
+    pub(crate) fn move_tabs(
+        &mut self,
+        selected: &[usize],
+        gap: usize,
+        join: Option<TabGroupId>,
+    ) -> Order {
+        let mut moving: Vec<usize> = selected
+            .iter()
+            .copied()
+            .filter(|&at| at < self.slots.len())
+            .collect();
+        moving.sort_unstable();
+        moving.dedup();
+        if moving.is_empty() {
             return self.identity();
         }
-        let rest = self.others(&[from]);
-        let dest = landing(from, gap).min(rest.len());
+        let rest = self.others(&moving);
+        let dest = rest.partition_point(|&at| at < gap);
         let mut slots: Vec<_> = rest.iter().map(|&at| self.slots[at]).collect();
         let slot = slot_in(&slots, dest, join);
-        slots.insert(dest, slot);
+        slots.splice(dest..dest, moving.iter().map(|_| slot));
         self.slots = slots;
         self.prune();
-        splice(&rest, dest, &[from])
+        splice(&rest, dest, &moving)
     }
 
     /// Moves the whole group `id` to just before the tab at `gap`, or to the
@@ -770,7 +784,7 @@ mod tests {
     #[test]
     fn moving_a_tab_into_a_group_joins_it() {
         let mut g = groups(&[0, 1, 1, 0]);
-        let order = g.move_tab(0, 2, None);
+        let order = g.move_tabs(&[0], 2, None);
         assert_eq!(order, [1, 0, 2, 3]);
         assert_eq!(view(&g), [1, 1, 1, 0]);
     }
@@ -778,7 +792,7 @@ mod tests {
     #[test]
     fn moving_a_tab_out_of_a_group_leaves_it() {
         let mut g = groups(&[1, 1, 1, 0]);
-        let order = g.move_tab(1, 4, None);
+        let order = g.move_tabs(&[1], 4, None);
         assert_eq!(order, [0, 2, 3, 1]);
         assert_eq!(view(&g), [1, 1, 0, 0]);
     }
@@ -787,16 +801,58 @@ mod tests {
     fn moving_a_tab_beside_a_group_joins_it_only_when_asked() {
         let mut g = groups(&[1, 1, 0, 0]);
         let first = id(&g, 1);
-        g.move_tab(3, 2, None);
+        g.move_tabs(&[3], 2, None);
         assert_eq!(view(&g), [1, 1, 0, 0]);
-        g.move_tab(3, 2, Some(first));
+        g.move_tabs(&[3], 2, Some(first));
         assert_eq!(view(&g), [1, 1, 1, 0]);
+    }
+
+    #[test]
+    fn several_tabs_move_together_and_keep_their_order() {
+        let mut g = groups(&[0, 0, 0, 0, 0]);
+        // Picked in the order 3, 0: they land in strip order.
+        let order = g.move_tabs(&[3, 0], 2, None);
+        assert_eq!(order, [1, 0, 3, 2, 4]);
+        assert_eq!(view(&g), [0, 0, 0, 0, 0]);
+        // At the end of the strip, and past it.
+        assert_eq!(g.move_tabs(&[1, 2], 5, None), [0, 3, 4, 1, 2]);
+        assert_eq!(g.move_tabs(&[0, 1], 99, None), [2, 3, 4, 0, 1]);
+    }
+
+    #[test]
+    fn several_tabs_dropped_inside_a_group_all_join_it() {
+        let mut g = groups(&[0, 0, 1, 1, 0]);
+        let order = g.move_tabs(&[0, 1], 3, None);
+        assert_eq!(order, [2, 0, 1, 3, 4]);
+        assert_eq!(view(&g), [1, 1, 1, 1, 0]);
+    }
+
+    #[test]
+    fn several_tabs_leave_their_group_and_join_another_beside_the_place() {
+        let mut g = groups(&[1, 1, 0, 2, 2]);
+        let first = id(&g, 1);
+        // The group they land beside is joined only when asked.
+        assert_eq!(g.move_tabs(&[0, 1], 3, None), [2, 0, 1, 3, 4]);
+        assert_eq!(view(&g), [0, 0, 0, 1, 1]);
+        assert!(g.get(first).is_none());
+        let mut g = groups(&[1, 1, 0, 2, 2]);
+        let second = id(&g, 2);
+        g.move_tabs(&[0, 1], 3, Some(second));
+        assert_eq!(view(&g), [0, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn moving_no_tab_or_unknown_ones_changes_nothing() {
+        let mut g = groups(&[0, 1, 1]);
+        assert_eq!(g.move_tabs(&[], 2, None), [0, 1, 2]);
+        assert_eq!(g.move_tabs(&[7], 0, None), [0, 1, 2]);
+        assert_eq!(view(&g), [0, 1, 1]);
     }
 
     #[test]
     fn moving_the_only_tab_of_a_group_away_removes_the_group() {
         let mut g = groups(&[0, 1, 0]);
-        g.move_tab(1, 3, None);
+        g.move_tabs(&[1], 3, None);
         assert!(g.is_empty());
     }
 
@@ -804,7 +860,7 @@ mod tests {
     fn a_tab_that_stays_in_its_group_keeps_the_group() {
         let mut g = groups(&[1, 1, 1]);
         let first = id(&g, 1);
-        let order = g.move_tab(0, 2, Some(first));
+        let order = g.move_tabs(&[0], 2, Some(first));
         assert_eq!(order, [1, 0, 2]);
         assert_eq!(view(&g), [1, 1, 1]);
         assert!(g.get(first).is_some());

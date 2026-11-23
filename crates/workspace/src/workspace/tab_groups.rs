@@ -58,6 +58,22 @@ impl Workspace {
         }
     }
 
+    /// The tabs a drag that picks up `key` carries, in strip order: the ones
+    /// picked together if it is one of them, else only it.
+    pub(crate) fn drag_keys(&self, key: TabKey) -> Vec<TabKey> {
+        let mut keys = self.tabs_for(key);
+        keys.sort_by_key(|key| self.area.groups.locate(key).map(|(_, at)| at));
+        keys
+    }
+
+    /// Whether `key` is lifted out of its strip by the drag under way: it
+    /// is the tab dragged, or picked together with it.
+    pub(crate) fn is_picked_up(&self, key: TabKey) -> bool {
+        self.area.dragging.is_some_and(|dragging| {
+            dragging == key || (self.is_marked(dragging) && self.is_marked(key))
+        })
+    }
+
     /// Adds `key` to the tabs picked together, or takes it out. Picking
     /// starts from the tab showing, and is limited to one group's tabs.
     pub(crate) fn toggle_mark(&mut self, group: GroupId, key: TabKey, cx: &mut Context<Self>) {

@@ -63,6 +63,8 @@ struct Tab {
     group: GroupId,
     index: usize,
     key: TabKey,
+    /// What a drag of the tab carries.
+    carried: Vec<TabKey>,
     editor: Entity<EditorView>,
     path: Option<PathBuf>,
     hint: Option<SharedString>,
@@ -72,10 +74,10 @@ struct Tab {
 }
 
 /// What the tab of the settings editor, which has no file, depends on.
-#[derive(Clone, Copy)]
 struct SettingsTab {
     group: GroupId,
     index: usize,
+    carried: Vec<TabKey>,
     is_active: bool,
     styling: Styling,
 }
@@ -114,7 +116,6 @@ fn strip_children(
         })
         .collect();
     let hints = disambiguation_hints(&paths);
-    let picked_up = workspace.dragged_tab_key();
     for entry in data.tab_groups.entries() {
         match entry {
             Entry::Label(id) => {
@@ -146,19 +147,21 @@ fn strip_children(
                 let tab_group = data.tab_groups.of(index);
                 let styling = Styling {
                     marked: workspace.is_marked(key),
-                    picked_up: picked_up == Some(key),
+                    picked_up: workspace.is_picked_up(key),
                     underline: tab_group
                         .and_then(|id| data.tab_groups.get(id))
                         .map(|tab_group| palette::color(tab_group.color, dark)),
                     width: strip.and_then(|strip| strip.tab_width(index)),
                 };
                 let is_active = index == data.active;
+                let carried = workspace.drag_keys(key);
                 let element = match &editors[index] {
                     Some(editor) => render_tab(
                         Tab {
                             group,
                             index,
                             key,
+                            carried,
                             dirty: is_dirty(editor, cx),
                             path: paths[index].clone(),
                             hint: hints[index].clone(),
@@ -173,6 +176,7 @@ fn strip_children(
                         SettingsTab {
                             group,
                             index,
+                            carried,
                             is_active,
                             styling,
                         },
@@ -409,6 +413,7 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
         group,
         index,
         key,
+        carried,
         editor,
         path,
         hint,
@@ -443,6 +448,7 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
             DraggedTab {
                 group,
                 key,
+                keys: carried,
                 label,
                 width: styling.width,
             },
@@ -456,6 +462,7 @@ fn render_settings_tab(tab: SettingsTab, cx: &mut Context<Workspace>) -> impl In
     let SettingsTab {
         group,
         index,
+        carried,
         is_active,
         styling,
     } = tab;
@@ -473,6 +480,7 @@ fn render_settings_tab(tab: SettingsTab, cx: &mut Context<Workspace>) -> impl In
             DraggedTab {
                 group,
                 key: TabKey::Settings,
+                keys: carried,
                 label,
                 width: styling.width,
             },

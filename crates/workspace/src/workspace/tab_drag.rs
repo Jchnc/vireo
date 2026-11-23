@@ -4,17 +4,12 @@
 use vireo_ui::gpui::{Bounds, Context, KeyDownEvent, Pixels, Point, Window};
 
 use super::Workspace;
-use super::groups::TabKey;
+use super::groups::{Place, TabKey};
 use crate::drag::{DraggedTab, DraggedTabGroup};
 use crate::group::GroupId;
 use crate::tab_bar::Dragged;
 
 impl Workspace {
-    /// The tab being dragged, if one is.
-    pub(crate) fn dragged_tab_key(&self) -> Option<TabKey> {
-        self.area.dragging
-    }
-
     /// Notes that the tab `key` was picked up, so its strip shows it dimmed
     /// where it came from.
     pub(crate) fn pick_up_tab(&mut self, key: TabKey, cx: &mut Context<Self>) {
@@ -23,13 +18,14 @@ impl Workspace {
     }
 
     /// What the tab `tab` is, as far as strip `group` is concerned: the
-    /// place it has there if it comes from it.
+    /// place it has there if it comes from it alone. Tabs carried together
+    /// always land.
     fn dragged_tab(&self, tab: &DraggedTab, group: GroupId) -> Dragged {
         let from = self
             .area
             .groups
             .locate(&tab.key)
-            .filter(|(owner, _)| *owner == group)
+            .filter(|(owner, _)| *owner == group && tab.keys.len() < 2)
             .map(|(_, at)| (at, self.group(group).and_then(|g| g.tab_groups.of(at))));
         Dragged::Tab { from }
     }
@@ -111,8 +107,12 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let (index, join) = (aim.insertion.index, aim.insertion.join);
-        self.place_tab(tab.key, group, index, join, window, cx);
+        let place = Place {
+            group,
+            index: aim.insertion.index,
+            join: aim.insertion.join,
+        };
+        self.place_tabs(&tab.keys, tab.key, place, window, cx);
     }
 
     /// A tab group dropped on the strip it comes from, which moves it, with
