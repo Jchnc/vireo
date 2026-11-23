@@ -5,6 +5,7 @@
 mod trail;
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use vireo_lsp::lsp_types::SymbolKind;
 use vireo_ui::ActiveVireoTheme as _;
@@ -101,7 +102,7 @@ fn segments(workspace: &Workspace, cx: &App) -> Vec<Segment> {
             target: Target::Nothing,
         }];
     };
-    let parts = trail::path_segments(workspace.project_root(), &path);
+    let parts = trail::path_segments(workspace.project_root(), home_dir(), &path);
     let mut segments: Vec<Segment> = parts
         .iter()
         .enumerate()
@@ -276,6 +277,12 @@ fn render_segment(
         .when(is_symbol, |el| {
             el.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
         })
+}
+
+/// The user's home folder, looked up once.
+fn home_dir() -> Option<&'static Path> {
+    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    HOME.get_or_init(std::env::home_dir).as_deref()
 }
 
 #[cfg(test)]
