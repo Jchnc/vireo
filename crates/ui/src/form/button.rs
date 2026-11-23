@@ -11,6 +11,7 @@ use gpui_kit::{
 use super::frame::DISABLED_OPACITY;
 use super::icon_button::tooltip_builder;
 use super::size::FieldSize;
+use crate::anchored::anchored;
 
 /// What a button means, which decides how it is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -205,7 +206,7 @@ impl Styled for Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let paint = Paint::resolve(
             self.kind,
@@ -229,8 +230,8 @@ impl RenderOnce for Button {
         } else {
             paint.border
         };
-        div()
-            .id(self.id)
+        let button = div()
+            .id(self.id.clone())
             .flex()
             .flex_none()
             .items_center()
@@ -263,10 +264,9 @@ impl RenderOnce for Button {
                 self.icon
                     .map(|icon| icon.with_size(px(self.size.icon() - 1.0))),
             )
-            .child(self.label)
-            .when_some(tooltip_builder(self.tooltip, None), |el, build| {
-                el.tooltip(move |window, cx| build(window, cx))
-            })
+            .child(self.label);
+        let tip = tooltip_builder(self.tooltip, None);
+        anchored(button, &self.id, tip, window, cx)
             .when_some(self.on_click.filter(|_| !inert), |el, handler| {
                 el.on_click(move |event, window, cx| handler(event, window, cx))
             })

@@ -5,12 +5,13 @@ use std::rc::Rc;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyView, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, Window, div, px,
+    App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
+    div, px,
 };
 
 use super::size::FieldSize;
+use crate::anchored::{TooltipBuilder, anchored};
 use crate::keys::{shortcut_tooltip, tooltip};
 
 /// How much a disabled button fades.
@@ -103,7 +104,6 @@ impl Look {
 }
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-pub(super) type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 
 /// A ghost button with an icon, the one every toolbar, field and list row
 /// uses. With [`toggled`](Self::toggled) it is a switch, such as a find
@@ -237,7 +237,7 @@ pub(super) fn tooltip_builder(
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let look = Look::resolve(
             Tones {
@@ -266,8 +266,8 @@ impl RenderOnce for IconButton {
         let ring = theme.ring;
         let disabled = self.disabled;
         let tip = tooltip_builder(self.tooltip, self.shortcut);
-        div()
-            .id(self.id)
+        let button = div()
+            .id(self.id.clone())
             .flex()
             .flex_none()
             .items_center()
@@ -288,10 +288,8 @@ impl RenderOnce for IconButton {
                 el.tab_index(0)
                     .focus_visible(move |style| style.border_color(ring))
             })
-            .child(Icon::new(self.icon).with_size(px(self.fit.icon())))
-            .when_some(tip, |el, build| {
-                el.tooltip(move |window, cx| build(window, cx))
-            })
+            .child(Icon::new(self.icon).with_size(px(self.fit.icon())));
+        anchored(button, &self.id, tip, window, cx)
             .when_some(self.on_click.filter(|_| !disabled), |el, handler| {
                 el.on_click(move |event, window, cx| handler(event, window, cx))
             })
