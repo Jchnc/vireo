@@ -2,8 +2,9 @@
 
 use vireo_ui::gpui::component::{ActiveTheme as _, IconName, Theme, h_flex, v_flex};
 use vireo_ui::gpui::{
-    Action, AnyElement, Context, Focusable as _, FontWeight, IntoElement, MouseMoveEvent,
-    ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px,
+    Action, AnyElement, App, Context, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Pixels, SharedString,
+    Styled as _, Window, div, px,
 };
 
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
@@ -32,15 +33,18 @@ pub(super) struct Sidebar {
     pub(super) view: SidebarView,
     pub(super) width: Pixels,
     pub(super) resizing: bool,
+    /// Tracks whether the focus is anywhere inside the sidebar.
+    pub(super) focus: FocusHandle,
 }
 
-impl Default for Sidebar {
-    fn default() -> Self {
+impl Sidebar {
+    pub(super) fn new(cx: &mut App) -> Self {
         Self {
             visible: false,
             view: SidebarView::Explorer,
             width: px(SIDEBAR_WIDTH_DEFAULT),
             resizing: false,
+            focus: cx.focus_handle(),
         }
     }
 }
@@ -103,7 +107,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.sidebar.view {
             SidebarView::Explorer => {
                 if let Some(project) = &self.project {
@@ -201,6 +205,7 @@ impl Workspace {
 
         div()
             .relative()
+            .track_focus(&self.sidebar.focus)
             .flex_none()
             .h_full()
             .w(self.sidebar.width)

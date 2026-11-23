@@ -121,14 +121,20 @@ impl Workspace {
         }
     }
 
-    /// Registers the commands and pointer listeners of the sidebar and the
-    /// bottom panel on the workspace's root element.
+    /// Registers the commands and pointer listeners of the sidebar, the
+    /// bottom panel and the focus between the parts on the workspace's root
+    /// element.
     pub(super) fn layout_actions(root: Div, cx: &mut Context<Self>) -> Div {
         root.on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::toggle_problems))
             .on_action(cx.listener(Self::close_bottom_panel))
             .on_action(cx.listener(Self::toggle_maximized_panel))
+            .on_action(cx.listener(Self::focus_active_editor))
+            .on_action(cx.listener(Self::focus_terminal))
+            .on_action(cx.listener(Self::focus_problems))
+            .on_action(cx.listener(Self::focus_next_part))
+            .on_action(cx.listener(Self::focus_previous_part))
             .on_mouse_move(cx.listener(Self::resize_sidebar))
             .on_mouse_move(cx.listener(Self::resize_panel))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_resize))

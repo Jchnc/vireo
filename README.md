@@ -62,6 +62,7 @@ On macOS, Cmd replaces Ctrl.
 | Rename symbol / find references | F2 / Shift+F12 |
 | Format document | Shift+Alt+F |
 | Problems / terminal panel | Ctrl+Shift+M / Ctrl+` |
+| Focus next / previous part (sidebar, editor, panel) | F6 / Shift+F6 |
 
 ### Customizing shortcuts
 
@@ -114,6 +115,8 @@ Ctrl+` opens a terminal below the editor, in the open folder. On Windows it star
 Drag the top edge of the panel up or down to resize it, to at least 100 px and leaving 120 px for the editor; a double click on the edge restores the default height. The edge of the sidebar works the same way, and a double click resets its width. Both show an accent line under the pointer, and the editor follows as you drag.
 
 The maximize button in the panel header, or View: Toggle Maximized Panel in the command palette, makes the panel fill the window below the title bar and hides the editor; the same button restores the size it had. A maximized panel also gives way when you open another file or tab, click a problem or a link in the terminal, or drag its edge, and closing it brings the editor back. The window remembers whether the panel was maximized.
+
+Ctrl+` and Ctrl+Shift+M show their view of the panel and move the focus into it; pressed again while the focus is inside, they hide the panel, and while the panel is open but the focus is elsewhere they only move the focus. F6 and Shift+F6 move the focus between the sidebar, the editor and the panel, skipping what is hidden. The command palette also has View: Focus Active Editor, View: Focus Terminal and View: Focus Problems, which have no default keys; Ctrl+Shift+E focuses the file tree.
 
 Ctrl+F searches the terminal's output, scrollback included: a bar over the top right corner has match case, whole word and regular expression switches (Alt+C, Alt+W, Alt+R) and shows "3 of 12". Matches are highlighted and the current one is outlined and scrolled into view; Enter and Shift+Enter, or F3 and Shift+F3, step through them, and Escape closes the bar. While it is open it follows new output.
 

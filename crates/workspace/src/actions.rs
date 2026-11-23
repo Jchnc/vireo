@@ -43,6 +43,11 @@ actions!(
         ToggleProblems,
         CloseBottomPanel,
         ToggleMaximizedPanel,
+        FocusActiveEditor,
+        FocusTerminal,
+        FocusProblems,
+        FocusNextPart,
+        FocusPreviousPart,
         ShowSourceControl,
         OpenChanges,
         CheckoutBranch,
@@ -121,6 +126,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-~", NewTerminal, context),
         KeyBinding::new("ctrl-shift-~", NewTerminal, context),
         KeyBinding::new(secondary!("shift-m"), ToggleProblems, context),
+        KeyBinding::new("f6", FocusNextPart, context),
+        KeyBinding::new("shift-f6", FocusPreviousPart, context),
         KeyBinding::new("alt-z", ToggleWordWrap, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {

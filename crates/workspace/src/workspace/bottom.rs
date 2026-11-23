@@ -97,6 +97,9 @@ impl Workspace {
                         this.terminal = None;
                         if this.bottom == Some(Tab::Terminal) {
                             this.hide_bottom_panel(window, cx);
+                        } else {
+                            this.focus_active(window, cx);
+                            cx.notify();
                         }
                     }
                     TerminalPanelEvent::OpenFile { path, line, column } => {
@@ -148,7 +151,7 @@ impl Workspace {
         });
     }
 
-    fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.bottom = Some(Tab::Terminal);
         if let Some((terminal, _)) = &self.terminal {
             let handle = terminal.focus_handle(cx);
@@ -163,12 +166,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.bottom == Some(Tab::Problems) {
+        if self.bottom == Some(Tab::Problems)
+            && self
+                .problems
+                .0
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+        {
             self.hide_bottom_panel(window, cx);
         } else {
-            self.bottom = Some(Tab::Problems);
-            cx.notify();
+            self.show_problems(window, cx);
         }
+    }
+
+    /// Shows the problems and moves the focus into them.
+    pub(super) fn show_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bottom = Some(Tab::Problems);
+        self.focus_bottom(window, cx);
+        cx.notify();
     }
 
     pub(super) fn close_bottom_panel(
@@ -199,9 +214,7 @@ impl Workspace {
     ) {
         let editor = self.editor_id();
         self.panel.toggle_maximized(self.bottom.is_some(), editor);
-        if self.bottom.is_none() {
-            self.bottom = Some(Tab::Problems);
-        }
+        self.bottom.get_or_insert(Tab::Problems);
         // The editor is gone from the window while maximized, and so is
         // the focus in it.
         if self.panel.maximized {
@@ -212,15 +225,7 @@ impl Workspace {
 
     /// Moves the focus into the view the panel shows.
     pub(super) fn focus_bottom(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let handle = match self.bottom {
-            Some(Tab::Terminal) => self
-                .terminal
-                .as_ref()
-                .map(|(terminal, _)| terminal.focus_handle(cx)),
-            Some(Tab::Problems) => Some(self.problems.0.focus_handle(cx)),
-            None => None,
-        };
-        if let Some(handle) = handle {
+        if let Some(handle) = self.bottom_handle(cx) {
             window.focus(&handle, cx);
         }
     }

@@ -3,6 +3,7 @@ mod branches;
 mod commands;
 mod diff;
 mod extension_requests;
+mod focus;
 mod folds;
 mod git;
 mod history;
@@ -189,7 +190,7 @@ impl Workspace {
             lsp: Lsp::default(),
             outlines: Outlines::default(),
             git: Git::default(),
-            sidebar: Sidebar::default(),
+            sidebar: Sidebar::new(cx),
             search_panel,
             finder: None,
             quick_input: None,
