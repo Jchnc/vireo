@@ -19,6 +19,10 @@ pub struct Symbol {
     /// Where to land: the name of a symbol from a hierarchy, otherwise the
     /// range the server gave. Columns use the server's position encoding.
     pub range: Range,
+    /// Everything the symbol spans, body included, so that the symbols
+    /// holding a position can be told. Equal to `range` when the server
+    /// gives no more.
+    pub scope: Range,
 }
 
 /// The symbols of the document `uri` in the order they appear, nested ones
@@ -54,6 +58,7 @@ fn flatten(uri: &Uri, tree: Vec<DocumentSymbol>, parent: Option<&str>, out: &mut
             container: parent.map(str::to_owned),
             uri: uri.clone(),
             range: node.selection_range,
+            scope: node.range,
         });
         if let Some(children) = node.children {
             flatten(uri, children, Some(&node.name), out);
@@ -68,6 +73,7 @@ fn information(info: SymbolInformation) -> Symbol {
         container: info.container_name.filter(|name| !name.is_empty()),
         uri: info.location.uri,
         range: info.location.range,
+        scope: info.location.range,
     }
 }
 
@@ -82,6 +88,7 @@ fn workspace_symbol(symbol: WorkspaceSymbol) -> Symbol {
         container: symbol.container_name.filter(|name| !name.is_empty()),
         uri,
         range,
+        scope: range,
     }
 }
 
@@ -137,6 +144,7 @@ mod tests {
         );
         // The name is what to land on, not the whole item.
         assert_eq!(symbols[0].range.start.character, 7);
+        assert_eq!(symbols[0].scope.end.character, 9);
         assert_eq!(symbols[0].kind, SymbolKind::STRUCT);
         assert_eq!(symbols[0].uri, uri());
     }
@@ -150,10 +158,13 @@ mod tests {
             {"name": "bare", "kind": 12, "location": location(3), "containerName": ""},
         ]))
         .expect("response");
+        let symbols = document_symbols(&uri(), response);
         assert_eq!(
-            names(&document_symbols(&uri(), response)),
+            names(&symbols),
             [("early", Some("Shape")), ("bare", None), ("late", None)]
         );
+        // Without a separate name range, the scope is the location.
+        assert_eq!(symbols[0].scope, symbols[0].range);
     }
 
     #[test]
