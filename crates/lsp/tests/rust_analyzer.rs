@@ -43,17 +43,17 @@ fn diagnostics_hover_completion_and_definition() {
 
     // Syntax errors come first; the type mismatch follows once the crate
     // has been analyzed.
-    loop {
+    let reported = loop {
         match received.recv_timeout(TIMEOUT).expect("diagnostics arrive") {
             ServerEvent::Diagnostics { diagnostics, .. }
                 if diagnostics.iter().any(|d| d.range.start.line == 3) =>
             {
-                break;
+                break diagnostics;
             }
             ServerEvent::Exited { status } => panic!("server exited: {status:?}"),
             _ => {}
         }
-    }
+    };
 
     let hover = block_on(server.hover(&main, &rope, Point { row: 4, column: 6 }))
         .expect("hover answers")
@@ -106,6 +106,20 @@ fn diagnostics_hover_completion_and_definition() {
     // The file has a syntax error, which formatters may refuse; only the
     // round trip is checked.
     block_on(server.formatting(&main, 4, true)).expect("formatting answers");
+
+    // The mismatched string literal can be fixed by the server.
+    let on_line: Vec<_> = reported
+        .into_iter()
+        .filter(|d| d.range.start.line == 3)
+        .collect();
+    let actions = block_on(server.code_actions(
+        &main,
+        &rope,
+        Point { row: 3, column: 21 }..Point { row: 3, column: 21 },
+        on_line,
+    ))
+    .expect("code actions answer");
+    assert!(!actions.is_empty(), "no code actions offered");
 
     server.shutdown();
 }

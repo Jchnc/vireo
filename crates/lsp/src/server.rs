@@ -10,11 +10,12 @@ use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
 use lsp_types::{
-    CompletionItem, CompletionResponse, Diagnostic, DocumentChangeOperation, DocumentChanges,
-    GotoDefinitionResponse, Hover, Location, LogMessageParams, MessageType, NumberOrString, OneOf,
-    Position, ProgressParams, ProgressParamsValue, PublishDiagnosticsParams, ServerCapabilities,
-    ShowMessageParams, SignatureHelp, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextDocumentSyncSaveOptions, TextEdit, Uri, WorkDoneProgress, WorkspaceEdit,
+    CodeAction, CodeActionOrCommand, CompletionItem, CompletionResponse, Diagnostic,
+    DocumentChangeOperation, DocumentChanges, GotoDefinitionResponse, Hover, Location,
+    LogMessageParams, MessageType, NumberOrString, OneOf, Position, ProgressParams,
+    ProgressParamsValue, PublishDiagnosticsParams, ServerCapabilities, ShowMessageParams,
+    SignatureHelp, TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncSaveOptions,
+    TextEdit, Uri, WorkDoneProgress, WorkspaceEdit,
 };
 use ropey::Rope;
 use serde::de::DeserializeOwned;
@@ -22,7 +23,7 @@ use serde_json::{Value, json};
 use vireo_editor_core::{Point, TextChange};
 
 use crate::LspError;
-use crate::position::{PositionEncoding, lsp_position};
+use crate::position::{PositionEncoding, lsp_position, lsp_range};
 use crate::transport::{Callback, Handler, Transport};
 use crate::uri::uri_from_path;
 
@@ -557,6 +558,69 @@ impl LanguageServer {
         async move { Ok(answer.await?.unwrap_or_default()) }
     }
 
+    /// Fixes and refactorings for `range`, given the diagnostics there.
+    pub fn code_actions(
+        &self,
+        path: &Path,
+        rope: &Rope,
+        range: Range<Point>,
+        diagnostics: Vec<Diagnostic>,
+    ) -> impl Future<Output = Result<Vec<CodeAction>, LspError>> + Send + use<> {
+        let uri = uri_from_path(path);
+        let rope = rope.clone();
+        let answer = self.request::<Option<Vec<CodeActionOrCommand>>, _>(
+            "textDocument/codeAction",
+            move |negotiated| {
+                let range = lsp_range(&rope, range, negotiated.encoding);
+                Ok(json!({
+                    "textDocument": {"uri": uri?.as_str()},
+                    "range": serde_json::to_value(range)
+                        .map_err(|error| LspError::Protocol(error.to_string()))?,
+                    "context": {"diagnostics": diagnostics},
+                }))
+            },
+        );
+        async move {
+            Ok(answer
+                .await?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|item| match item {
+                    CodeActionOrCommand::CodeAction(action) => action,
+                    // A bare command is an action that only runs it.
+                    CodeActionOrCommand::Command(command) => CodeAction {
+                        title: command.title.clone(),
+                        command: Some(command),
+                        ..CodeAction::default()
+                    },
+                })
+                .collect())
+        }
+    }
+
+    /// Fills in the edit of an action the server sent without one.
+    pub fn resolve_code_action(
+        &self,
+        action: CodeAction,
+    ) -> impl Future<Output = Result<CodeAction, LspError>> + Send + use<> {
+        self.request("codeAction/resolve", move |_| {
+            serde_json::to_value(action).map_err(|error| LspError::Protocol(error.to_string()))
+        })
+    }
+
+    /// Runs a command of the server, such as one attached to a code action.
+    pub fn execute_command(
+        &self,
+        command: lsp_types::Command,
+    ) -> impl Future<Output = Result<Value, LspError>> + Send + use<> {
+        self.request("workspace/executeCommand", move |_| {
+            Ok(json!({
+                "command": command.command,
+                "arguments": command.arguments.unwrap_or_default(),
+            }))
+        })
+    }
+
     /// Asks the server to shut down and waits for it, killing the process if it lingers
     /// past about two seconds. Blocks, so call it off the UI thread.
     pub fn shutdown(self) {
@@ -673,7 +737,7 @@ fn client_capabilities() -> Value {
                 "dynamicRegistration": false,
                 "contextSupport": true,
                 "completionItem": {
-                    "snippetSupport": false,
+                    "snippetSupport": true,
                     "labelDetailsSupport": true,
                     "insertReplaceSupport": false,
                     "documentationFormat": ["markdown", "plaintext"],
@@ -688,6 +752,16 @@ fn client_capabilities() -> Value {
             "references": {"dynamicRegistration": false},
             "rename": {"dynamicRegistration": false, "prepareSupport": false},
             "formatting": {"dynamicRegistration": false},
+            "codeAction": {
+                "dynamicRegistration": false,
+                "isPreferredSupport": true,
+                "dataSupport": true,
+                "resolveSupport": {"properties": ["edit"]},
+                "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
+                    "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                    "refactor.rewrite", "source", "source.organizeImports",
+                ]}},
+            },
             "publishDiagnostics": {"relatedInformation": false, "versionSupport": true},
             "signatureHelp": {
                 "dynamicRegistration": false,
@@ -757,7 +831,7 @@ pub struct FileEdits {
 
 /// Flattens both shapes of a workspace edit into edits per file; file
 /// creations, renames and deletions are not supported and are skipped.
-fn file_edits(edit: WorkspaceEdit) -> Vec<FileEdits> {
+pub fn file_edits(edit: WorkspaceEdit) -> Vec<FileEdits> {
     let mut out: Vec<FileEdits> = Vec::new();
     if let Some(changes) = edit.document_changes {
         let documents = match changes {

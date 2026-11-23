@@ -14,6 +14,7 @@ mod error;
 mod position;
 mod registry;
 mod server;
+mod snippet;
 mod transport;
 mod uri;
 
@@ -26,5 +27,8 @@ pub use position::{
     PositionEncoding, lsp_position, lsp_range, offset_from_lsp, point_from_lsp, range_from_lsp,
 };
 pub use registry::{LanguageEntry, ServerRegistry};
-pub use server::{CompletionResult, FileEdits, LanguageServer, ServerConfig, ServerEvent};
+pub use server::{
+    CompletionResult, FileEdits, LanguageServer, ServerConfig, ServerEvent, file_edits,
+};
+pub use snippet::expand_snippet;
 pub use uri::{path_from_uri, uri_from_path};
