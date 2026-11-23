@@ -46,6 +46,7 @@ actions!(
         NewTerminal,
         ToggleWordWrap,
         ToggleBreadcrumbs,
+        ToggleInlayHints,
         RestartLanguageServers
     ]
 );

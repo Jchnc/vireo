@@ -120,6 +120,15 @@ fn client_capabilities_are_valid_lsp() {
         .expect("item");
     assert_eq!(item.snippet_support, Some(true));
     assert!(text_document.code_action.is_some());
+    assert!(text_document.inlay_hint.is_some());
+    assert_eq!(
+        capabilities
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.inlay_hint.as_ref())
+            .and_then(|inlay_hint| inlay_hint.refresh_support),
+        Some(true)
+    );
     assert_eq!(item.label_details_support, Some(true));
     assert_eq!(item.insert_replace_support, Some(false));
     assert_eq!(
@@ -881,6 +890,73 @@ fn document_symbols_are_flattened_and_null_means_none() {
 }
 
 #[test]
+fn inlay_hints_ask_for_a_range_and_normalize_the_answer() {
+    let harness = start(
+        json!({"inlayHintProvider": true}),
+        canned(vec![(
+            "textDocument/inlayHint",
+            vec![
+                json!([
+                    {"position": {"line": 0, "character": 5}, "label": ": u8", "kind": 1},
+                    {
+                        "position": {"line": 1, "character": 2},
+                        "label": [{"value": "len"}, {"value": ":"}],
+                        "kind": 2,
+                        "paddingRight": true,
+                    },
+                ]),
+                Value::Null,
+            ],
+        )]),
+    );
+    let path = file("a.rs");
+    // The accent is two bytes but one UTF-16 unit.
+    let rope = Rope::from_str("é = 1;\nf(2);\n");
+    let range = point(0, 0)..point(2, 0);
+
+    harness
+        .server
+        .did_open(&path, "rust", 1, &rope)
+        .expect("open");
+    let hints = block_on(harness.server.inlay_hints(&path, &rope, range.clone())).expect("hints");
+    assert!(harness.server.supports_inlay_hints());
+    assert_eq!(hints.len(), 2);
+    assert_eq!(hints[0].label, ": u8");
+    assert_eq!(hints[0].kind, crate::InlayKind::Type);
+    assert_eq!(hints[1].label, "len:");
+    assert_eq!(hints[1].kind, crate::InlayKind::Parameter);
+    assert!(hints[1].padding_right && !hints[1].padding_left);
+    assert_eq!(
+        block_on(harness.server.inlay_hints(&path, &rope, range)),
+        Ok(Vec::new())
+    );
+
+    let messages = harness.finish();
+    let request = messages
+        .iter()
+        .find(|m| m["method"] == "textDocument/inlayHint")
+        .expect("request");
+    let uri = uri_from_path(&path).expect("uri");
+    assert_eq!(request["params"]["textDocument"]["uri"], uri.as_str());
+    assert_eq!(
+        request["params"]["range"],
+        json!({"start": {"line": 0, "character": 0}, "end": {"line": 2, "character": 0}})
+    );
+}
+
+#[test]
+fn inlay_hints_are_unsupported_without_the_capability() {
+    let harness = start(
+        json!({}),
+        canned(vec![("workspace/symbol", vec![Value::Null])]),
+    );
+    // Any answer proves the handshake has finished.
+    block_on(harness.server.workspace_symbols("")).expect("symbols");
+    assert!(!harness.server.supports_inlay_hints());
+    harness.finish();
+}
+
+#[test]
 fn workspace_symbols_send_the_query_and_keep_the_servers_order() {
     let harness = start(
         json!({}),
@@ -994,6 +1070,32 @@ fn edits_the_server_asks_for_become_events_and_are_acknowledged() {
         .recv_timeout(Duration::from_secs(10))
         .expect("answer");
     assert_eq!(result, json!({"applied": true}));
+    harness.finish();
+}
+
+#[test]
+fn a_refresh_request_becomes_an_event_and_is_acknowledged() {
+    let (answered, answer) = mpsc::channel();
+    let harness = start(json!({}), move |message, peer| {
+        if message["method"] == "initialized" {
+            peer.send(&json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "workspace/inlayHint/refresh",
+            }));
+        } else if message["id"] == 5 {
+            let _ = answered.send(message["result"].clone());
+        }
+    });
+    let event = harness
+        .events
+        .recv_timeout(Duration::from_secs(10))
+        .expect("event");
+    assert!(matches!(event, ServerEvent::InlayHintsStale));
+    let result = answer
+        .recv_timeout(Duration::from_secs(10))
+        .expect("answer");
+    assert_eq!(result, Value::Null);
     harness.finish();
 }
 

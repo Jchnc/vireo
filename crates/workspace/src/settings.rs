@@ -50,6 +50,9 @@ pub struct EditorSettings {
     /// Show the path of the file and the symbols around the cursor above
     /// the editor.
     pub breadcrumbs: bool,
+    /// `on` shows what language servers infer, such as types and parameter
+    /// names, inside the code.
+    pub inlay_hints: InlayHints,
 }
 
 /// Whether long lines wrap.
@@ -65,6 +68,24 @@ pub enum WordWrap {
 
 impl WordWrap {
     /// Whether lines wrap.
+    pub fn is_on(self) -> bool {
+        self == Self::On
+    }
+}
+
+/// Whether language servers' inlay hints are shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InlayHints {
+    /// Hints are shown in the code.
+    #[default]
+    On,
+    /// The code is shown as it is.
+    Off,
+}
+
+impl InlayHints {
+    /// Whether hints are shown.
     pub fn is_on(self) -> bool {
         self == Self::On
     }
@@ -117,6 +138,7 @@ impl Default for EditorSettings {
             auto_close_brackets: true,
             word_wrap: WordWrap::Off,
             breadcrumbs: true,
+            inlay_hints: InlayHints::On,
         }
     }
 }
@@ -249,6 +271,14 @@ mod tests {
         assert!(Settings::parse(r#"{ "files": { "auto_save": "after_delay" } }"#).is_ok());
         let wrapped = Settings::parse(r#"{ "editor": { "word_wrap": "on" } }"#).expect("valid");
         assert!(wrapped.editor.word_wrap.is_on());
+    }
+
+    #[test]
+    fn inlay_hints_are_on_unless_turned_off() {
+        assert!(Settings::default().editor.inlay_hints.is_on());
+        let off = Settings::parse(r#"{ "editor": { "inlay_hints": "off" } }"#).expect("valid");
+        assert!(!off.editor.inlay_hints.is_on());
+        assert!(Settings::parse(r#"{ "editor": { "inlay_hints": "maybe" } }"#).is_err());
     }
 
     #[test]

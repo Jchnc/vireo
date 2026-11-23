@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use vireo_editor_core::{Point, TextChange};
 
 use crate::LspError;
+use crate::inlays::{self, InlayHint};
 use crate::position::{PositionEncoding, lsp_position, lsp_range};
 use crate::symbols::{self, Symbol};
 use crate::transport::{Callback, Handler, Transport};
@@ -101,6 +102,9 @@ pub enum ServerEvent {
         /// The edits.
         edit: WorkspaceEdit,
     },
+    /// The inlay hints the server gave are out of date, for instance once it
+    /// has finished indexing (`workspace/inlayHint/refresh`); ask again.
+    InlayHintsStale,
     /// The server stopped; every pending request has failed.
     Exited {
         /// Exit code, when the process was ours and reported one.
@@ -595,6 +599,36 @@ impl LanguageServer {
         }
     }
 
+    /// Whether the server announced inlay hints. False until the handshake
+    /// has finished.
+    pub fn supports_inlay_hints(&self) -> bool {
+        self.capabilities().is_some_and(inlays::supported)
+    }
+
+    /// The inlay hints within `range`. `rope` is the text the server
+    /// currently has; hint positions use the server's encoding.
+    pub fn inlay_hints(
+        &self,
+        path: &Path,
+        rope: &Rope,
+        range: Range<Point>,
+    ) -> impl Future<Output = Result<Vec<InlayHint>, LspError>> + Send + use<> {
+        let uri = uri_from_path(path);
+        let rope = rope.clone();
+        let answer = self.request::<Option<Vec<lsp_types::InlayHint>>, _>(
+            "textDocument/inlayHint",
+            move |negotiated| {
+                let range = lsp_range(&rope, range, negotiated.encoding);
+                Ok(json!({
+                    "textDocument": {"uri": uri?.as_str()},
+                    "range": serde_json::to_value(range)
+                        .map_err(|error| LspError::Protocol(error.to_string()))?,
+                }))
+            },
+        );
+        async move { Ok(inlays::inlay_hints(answer.await?.unwrap_or_default())) }
+    }
+
     /// Edits that format the whole document with the given indentation.
     pub fn formatting(
         &self,
@@ -811,6 +845,7 @@ fn client_capabilities() -> Value {
             "references": {"dynamicRegistration": false},
             "rename": {"dynamicRegistration": false, "prepareSupport": false},
             "formatting": {"dynamicRegistration": false},
+            "inlayHint": {"dynamicRegistration": false},
             "documentSymbol": {
                 "dynamicRegistration": false,
                 "hierarchicalDocumentSymbolSupport": true,
@@ -840,6 +875,7 @@ fn client_capabilities() -> Value {
             "configuration": true,
             "workspaceFolders": true,
             "workspaceEdit": {"documentChanges": true},
+            "inlayHint": {"refreshSupport": true},
             "symbol": {"dynamicRegistration": false, "symbolKind": symbol_kinds},
         },
     })
@@ -1085,6 +1121,10 @@ impl Handler for EventHandler {
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Option<Value> {
+        if method == "workspace/inlayHint/refresh" {
+            (self.on_event)(ServerEvent::InlayHintsStale);
+            return Some(Value::Null);
+        }
         if method != "workspace/applyEdit" {
             return None;
         }

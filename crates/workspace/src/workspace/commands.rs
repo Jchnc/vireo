@@ -18,8 +18,8 @@ use crate::actions::{
     Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings,
     PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs, SelectIndentation,
     SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowReplace,
-    ShowSearch, ShowSourceControl, ToggleBreadcrumbs, TogglePreview, ToggleSidebar, ToggleTerminal,
-    ToggleWordWrap,
+    ShowSearch, ShowSourceControl, ToggleBreadcrumbs, ToggleInlayHints, TogglePreview,
+    ToggleSidebar, ToggleTerminal, ToggleWordWrap,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -70,6 +70,7 @@ fn commands() -> Vec<Command> {
         command!("View: Toggle Sidebar", ToggleSidebar),
         command!("View: Toggle Word Wrap", ToggleWordWrap),
         command!("View: Toggle Breadcrumbs", ToggleBreadcrumbs),
+        command!("View: Toggle Inlay Hints", ToggleInlayHints),
         command!("View: Show Explorer", ShowExplorer),
         command!("View: Search in Folder", ShowSearch),
         command!("Replace in Folder…", ShowReplace),

@@ -3,6 +3,7 @@ mod commands;
 mod diff;
 mod extension_requests;
 mod git;
+mod inlays;
 mod lsp;
 mod outline;
 mod preferences;
@@ -81,6 +82,8 @@ pub struct Workspace {
     recent_commands: Vec<&'static str>,
     /// Pending saves of `auto_save = after_delay`, by editor.
     auto_saves: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
+    /// Pending inlay hint requests, by editor; a newer one replaces them.
+    inlay_tasks: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
     /// Set while a session is reopened, so it is not saved half done.
     restoring: bool,
     /// Status bar texts set by extensions, by extension and key.
@@ -169,6 +172,7 @@ impl Workspace {
             quick_input: None,
             recent_commands: Vec::new(),
             auto_saves: std::collections::HashMap::new(),
+            inlay_tasks: std::collections::HashMap::new(),
             restoring: false,
             extension_status: std::collections::BTreeMap::new(),
             terminal: None,
@@ -232,6 +236,7 @@ impl Workspace {
                     this.schedule_auto_save(editor, window, cx);
                     this.lsp_changed(editor, cx);
                     this.schedule_outline(editor, window, cx);
+                    this.schedule_inlay_hints(editor, inlays::SETTLE_DELAY, window, cx);
                     this.schedule_diff(editor, cx);
                     this.sync_window_title(window, cx);
                     cx.notify();
@@ -243,6 +248,7 @@ impl Workspace {
                         }
                         Self::keybindings_saved(&path, window, cx);
                         this.apply_word_wrap(cx);
+                        this.apply_saved_inlay_setting(&path, window, cx);
                     }
                     Self::emit_extension_event(editor, true, cx);
                     this.lsp_saved(editor, window, cx);
@@ -251,7 +257,7 @@ impl Workspace {
                     cx.notify();
                 }
                 EditorEvent::SelectionsChanged => cx.notify(),
-                EditorEvent::Scrolled => {}
+                EditorEvent::Scrolled => this.inlay_viewport_moved(editor, window, cx),
                 EditorEvent::CompletionRequested { offset, trigger } => {
                     this.lsp_complete(editor, offset, trigger, window, cx);
                 }
@@ -1228,6 +1234,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_word_wrap))
             .on_action(cx.listener(Self::toggle_breadcrumbs))
+            .on_action(cx.listener(Self::toggle_inlay_hints))
             .on_action(cx.listener(Self::restart_language_servers))
             .on_action(cx.listener(Self::show_explorer))
             .on_action(cx.listener(Self::show_search))

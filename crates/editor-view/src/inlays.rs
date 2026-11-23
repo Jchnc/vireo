@@ -1,0 +1,388 @@
+//! Inlay hints: text shown inside the code that is not part of the buffer,
+//! such as inferred types and parameter names.
+//!
+//! Hints are anchored at byte offsets of the text they were computed for and
+//! moved along as the text changes. [`LineHint`]s are what one line needs to
+//! shape and wrap itself.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use ropey::Rope;
+use unicode_width::UnicodeWidthStr;
+use vireo_editor_core::{Buffer, TextChange};
+
+use crate::geometry::MAX_SHAPED_BYTES;
+
+/// Longest label shown, in characters; longer ones end in an ellipsis.
+const MAX_LABEL_CHARS: usize = 60;
+
+/// What an [`InlayHint`] tells about, which decides where the caret sits
+/// beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlayKind {
+    /// The type of the code before it.
+    Type,
+    /// The name of the parameter the argument after it is passed to.
+    Parameter,
+    /// Anything else, such as the item a closing brace ends.
+    Other,
+}
+
+/// Text shown at a position of the document without being part of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlayHint {
+    /// Byte offset in the text of the version the hints were set for.
+    pub offset: usize,
+    /// The text of the hint.
+    pub label: String,
+    /// What the hint is about.
+    pub kind: InlayKind,
+    /// A space separates the hint from the text before it.
+    pub padding_left: bool,
+    /// A space separates the hint from the text after it.
+    pub padding_right: bool,
+}
+
+/// A hint as one line sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LineHint {
+    /// Byte column of the source line the hint is anchored at.
+    pub column: usize,
+    /// What is inserted in the line: the label with its padding.
+    pub text: String,
+    /// Byte range of `text` that the background is drawn behind.
+    pub pill: Range<usize>,
+    /// Display columns of `text`.
+    pub width: usize,
+    /// The hint follows the text before its anchor; otherwise it leads the
+    /// text after it.
+    pub trailing: bool,
+}
+
+impl LineHint {
+    fn new(hint: &InlayHint, column: usize) -> Self {
+        let left = usize::from(hint.padding_left);
+        let mut text = String::with_capacity(hint.label.len() + 2);
+        if hint.padding_left {
+            text.push(' ');
+        }
+        text.push_str(&hint.label);
+        let pill = left..text.len();
+        if hint.padding_right {
+            text.push(' ');
+        }
+        Self {
+            column,
+            width: text.width(),
+            text,
+            pill,
+            trailing: hint.kind != InlayKind::Parameter,
+        }
+    }
+}
+
+/// The hints of one view, kept in step with the text.
+#[derive(Clone, Default)]
+pub(crate) struct Inlays {
+    /// Sorted by offset, at the text of buffer `version`.
+    hints: Arc<[InlayHint]>,
+    version: u64,
+    /// Changes whenever the hints change other than by following edits, so
+    /// caches of shaped lines and wrapped rows can tell.
+    generation: u64,
+}
+
+impl Inlays {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Replaces the hints, given for buffer `version`. Returns whether
+    /// anything changed.
+    pub(crate) fn set(&mut self, buffer: &Buffer, version: u64, mut hints: Vec<InlayHint>) -> bool {
+        for hint in &mut hints {
+            hint.label = clean_label(&hint.label);
+        }
+        hints.retain(|hint| !hint.label.is_empty());
+        hints.sort_by_key(|hint| hint.offset);
+        self.sync(buffer);
+        let moved = Self {
+            hints: hints.into(),
+            version,
+            generation: self.generation,
+        }
+        .synced(buffer);
+        if moved.hints == self.hints {
+            return false;
+        }
+        *self = Self {
+            generation: self.generation + 1,
+            ..moved
+        };
+        true
+    }
+
+    /// Moves the hints along the edits made since they were set. Hints in
+    /// replaced text are dropped.
+    pub(crate) fn sync(&mut self, buffer: &Buffer) {
+        if self.version != buffer.version() {
+            *self = std::mem::take(self).synced(buffer);
+        }
+    }
+
+    fn synced(self, buffer: &Buffer) -> Self {
+        if self.version == buffer.version() {
+            return self;
+        }
+        let hints = if self.hints.is_empty() {
+            self.hints
+        } else if let Some(changes) = buffer.changes_since(self.version) {
+            self.hints
+                .iter()
+                .filter_map(|hint| {
+                    Some(InlayHint {
+                        offset: map_offset(hint.offset, &changes)?,
+                        ..hint.clone()
+                    })
+                })
+                .collect()
+        } else {
+            // The history is gone, so nothing says where they went.
+            Arc::default()
+        };
+        Self {
+            hints,
+            version: buffer.version(),
+            generation: self.generation,
+        }
+    }
+
+    /// The hints anchored in line `row` of `rope`, in the order they are
+    /// shown: by column, those that follow the text before them first.
+    pub(crate) fn line(&self, rope: &Rope, row: usize) -> Vec<LineHint> {
+        if self.hints.is_empty() || row >= rope.len_lines() {
+            return Vec::new();
+        }
+        let text = rope.line(row);
+        let start = rope.line_to_byte(row);
+        let len = text.len_bytes()
+            - usize::from(text.len_bytes() > 0 && text.byte(text.len_bytes() - 1) == b'\n');
+        // Hints in a line too long to shape in full would land at its cut.
+        if len > MAX_SHAPED_BYTES {
+            return Vec::new();
+        }
+        let first = self.hints.partition_point(|hint| hint.offset < start);
+        let mut out: Vec<LineHint> = self.hints[first..]
+            .iter()
+            .take_while(|hint| hint.offset <= start + len)
+            .map(|hint| LineHint::new(hint, hint.offset - start))
+            .collect();
+        out.sort_by_key(|hint| (hint.column, !hint.trailing));
+        out
+    }
+}
+
+/// The label on one line, shortened to a sensible length.
+fn clean_label(label: &str) -> String {
+    let mut out: String = label
+        .chars()
+        .take(MAX_LABEL_CHARS + 1)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if out.chars().count() > MAX_LABEL_CHARS {
+        out = out.chars().take(MAX_LABEL_CHARS - 1).collect();
+        out.push('…');
+    }
+    out.trim().to_owned()
+}
+
+/// Where a hint at `offset` is after `changes`, or `None` when an edit
+/// replaced the text it sat inside.
+fn map_offset(mut offset: usize, changes: &[TextChange]) -> Option<usize> {
+    for change in changes {
+        if offset > change.start && offset < change.old_end {
+            return None;
+        }
+        if offset >= change.old_end {
+            offset = offset - change.old_end + change.new_end;
+        }
+    }
+    Some(offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_editor_core::{Edit, Point};
+
+    use super::*;
+
+    fn hint(offset: usize, label: &str, kind: InlayKind) -> InlayHint {
+        InlayHint {
+            offset,
+            label: label.to_owned(),
+            kind,
+            padding_left: false,
+            padding_right: false,
+        }
+    }
+
+    #[test]
+    fn labels_are_one_line_and_bounded() {
+        assert_eq!(clean_label("a\nb\tc"), "a b c");
+        assert_eq!(clean_label("  : u8 "), ": u8");
+        let long = "x".repeat(200);
+        let clean = clean_label(&long);
+        assert_eq!(clean.chars().count(), MAX_LABEL_CHARS);
+        assert!(clean.ends_with('…'));
+    }
+
+    #[test]
+    fn line_hints_carry_padding_and_width() {
+        let mut parameter = hint(4, "len:", InlayKind::Parameter);
+        parameter.padding_right = true;
+        let line = LineHint::new(&parameter, 4);
+        assert_eq!(line.text, "len: ");
+        assert_eq!(line.pill, 0..4);
+        assert_eq!(line.width, 5);
+        assert!(!line.trailing);
+
+        let mut ty = hint(1, ": 日", InlayKind::Type);
+        ty.padding_left = true;
+        let line = LineHint::new(&ty, 1);
+        assert_eq!(line.text, " : 日");
+        assert_eq!(line.pill, 1..line.text.len());
+        assert_eq!(line.width, 5);
+        assert!(line.trailing);
+    }
+
+    #[test]
+    fn lines_get_their_hints_in_display_order() {
+        let buffer = Buffer::new("let x = f(1);\nlet y = 2;\n");
+        let mut inlays = Inlays::default();
+        let hints = vec![
+            hint(18, ": u8", InlayKind::Type),
+            hint(10, "n:", InlayKind::Parameter),
+            hint(5, ": u8", InlayKind::Type),
+            hint(10, ": f", InlayKind::Other),
+            hint(14, "// end", InlayKind::Other),
+        ];
+        assert!(inlays.set(&buffer, buffer.version(), hints));
+        let first: Vec<_> = inlays
+            .line(buffer.rope(), 0)
+            .into_iter()
+            .map(|hint| (hint.column, hint.text))
+            .collect();
+        assert_eq!(
+            first,
+            [
+                (5, ": u8".to_owned()),
+                (10, ": f".to_owned()),
+                (10, "n:".to_owned()),
+            ]
+        );
+        // The break itself belongs to the line it ends; the next starts after.
+        let second: Vec<_> = inlays
+            .line(buffer.rope(), 1)
+            .into_iter()
+            .map(|hint| (hint.column, hint.text))
+            .collect();
+        assert_eq!(second, [(0, "// end".to_owned()), (4, ": u8".to_owned())]);
+        assert_eq!(inlays.line(buffer.rope(), 2), Vec::new());
+    }
+
+    #[test]
+    fn a_hint_at_the_end_of_a_line_stays_on_it() {
+        let buffer = Buffer::new("ab\ncd");
+        let mut inlays = Inlays::default();
+        inlays.set(
+            &buffer,
+            buffer.version(),
+            vec![hint(2, ": x", InlayKind::Type)],
+        );
+        assert_eq!(inlays.line(buffer.rope(), 0).len(), 1);
+        assert_eq!(inlays.line(buffer.rope(), 1), Vec::new());
+    }
+
+    #[test]
+    fn setting_equal_hints_changes_nothing() {
+        let buffer = Buffer::new("let x = 1;");
+        let mut inlays = Inlays::default();
+        let hints = vec![hint(5, ": i32", InlayKind::Type)];
+        assert!(inlays.set(&buffer, buffer.version(), hints.clone()));
+        let generation = inlays.generation();
+        assert!(!inlays.set(&buffer, buffer.version(), hints));
+        assert_eq!(inlays.generation(), generation);
+        assert!(inlays.set(&buffer, buffer.version(), Vec::new()));
+        assert_eq!(inlays.generation(), generation + 1);
+    }
+
+    #[test]
+    fn hints_follow_edits_and_die_with_replaced_text() {
+        let mut buffer = Buffer::new("let a = 1;\nlet b = 2;\n");
+        let version = buffer.version();
+        let mut inlays = Inlays::default();
+        inlays.set(
+            &buffer,
+            version,
+            vec![
+                hint(5, ": a", InlayKind::Type),
+                hint(16, ": b", InlayKind::Type),
+            ],
+        );
+        // Typing before the first hint moves both.
+        buffer
+            .edit(vec![Edit {
+                range: 0..0,
+                text: "// c\n".to_owned(),
+            }])
+            .expect("edit");
+        inlays.sync(&buffer);
+        let offsets: Vec<_> = inlays.hints.iter().map(|hint| hint.offset).collect();
+        assert_eq!(offsets, [10, 21]);
+        // Replacing text around the first hint drops it.
+        buffer
+            .edit(vec![Edit {
+                range: 8..12,
+                text: "xyz".to_owned(),
+            }])
+            .expect("edit");
+        inlays.sync(&buffer);
+        let offsets: Vec<_> = inlays.hints.iter().map(|hint| hint.offset).collect();
+        assert_eq!(offsets, [20]);
+    }
+
+    #[test]
+    fn hints_for_an_older_text_are_moved_when_set() {
+        let mut buffer = Buffer::new("ab");
+        let old = buffer.version();
+        buffer
+            .edit(vec![Edit {
+                range: 0..0,
+                text: "xx".to_owned(),
+            }])
+            .expect("edit");
+        let mut inlays = Inlays::default();
+        inlays.set(&buffer, old, vec![hint(1, ": t", InlayKind::Type)]);
+        assert_eq!(inlays.hints[0].offset, 3);
+    }
+
+    #[test]
+    fn offsets_map_through_changes() {
+        let at = Point { row: 0, column: 0 };
+        let change = |start, old_end, new_end| TextChange {
+            start,
+            old_end,
+            new_end,
+            start_point: at,
+            old_end_point: at,
+            new_end_point: at,
+        };
+        assert_eq!(map_offset(5, &[change(0, 0, 3)]), Some(8));
+        assert_eq!(map_offset(5, &[change(5, 5, 7)]), Some(7));
+        assert_eq!(map_offset(5, &[change(5, 9, 6)]), Some(5));
+        assert_eq!(map_offset(6, &[change(5, 9, 6)]), None);
+        assert_eq!(map_offset(9, &[change(5, 9, 6)]), Some(6));
+        assert_eq!(map_offset(2, &[change(5, 9, 6)]), Some(2));
+    }
+}

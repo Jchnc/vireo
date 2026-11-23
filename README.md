@@ -83,6 +83,7 @@ Keys are written `ctrl-shift-d` or `Ctrl+Shift+D`; a chord is several keys separ
 - Ctrl+F finds in the file and Ctrl+H replaces, with case, whole word and regular expression options (Alt+C, Alt+W, Alt+R); regex replacements accept `$1` and `${name}`. Matches are highlighted in the text and Replace All is a single undo step.
 - With a language server: F2 renames a symbol across files (open files change in place, others on disk), Shift+F12 lists its references, Shift+Alt+F formats the document, Ctrl+. offers the server's quick fixes and refactorings (including those that run a server command which then edits files), and Ctrl+Shift+O lists the symbols of the file (functions, types, fields, nested ones under their parent) and scrolls to each as you move through the list, with Escape going back, Ctrl+T searches the symbols of the whole workspace as you type and opens the one you pick, and typing `(` or `,` shows the signature of the call with the current parameter highlighted. The Problems panel (Ctrl+Shift+M, or click the counts in the status bar) lists every error and warning by file; click one to jump to it.
 - Snippet completions (a `for` loop, a function call) select their first placeholder and outline the others; Tab and Shift+Tab move between placeholders and Escape leaves the snippet. If a language server stops, a notification says why, such as a Rust toolchain without the rust-analyzer component, and the status bar keeps a warning whose tooltip repeats the reason; click it, or run Language Servers: Restart, to start the servers again. Opening another folder restarts them for that folder.
+- Language servers' inlay hints, such as inferred types and parameter names, appear in the code as muted labels that are not part of the file: the cursor skips them, a click on one lands where it is anchored, and they count towards word wrap. View: Toggle Inlay Hints switches them for the session.
 - Word wrap (Alt+Z) breaks long lines between words at the edge of the editor; the arrow keys move through the wrapped rows, and the line keeps its place at the top when the width changes.
 - Breadcrumbs under the tabs show the folders of the file below the open folder, the file, and, with a language server, the symbols around the cursor, innermost last; they follow the cursor as you move and refresh a moment after edits pause. Click a folder to list its entries (folders first; choosing a folder lists its own, choosing a file opens it), the file to list the files next to it, and a symbol to list the symbols of the file starting on it. Long trails drop segments from the left behind an ellipsis, and hovering a symbol shows its full name. Folder listings work in remote folders too; symbols need a local file with a language server. View: Toggle Breadcrumbs switches them for the session.
 - Faint guides mark each indentation level, continuing through blank lines.
@@ -128,7 +129,8 @@ Preferences: Open Settings (Ctrl+,) opens `settings.json` in the configuration d
     "detect_indentation": true,
     "auto_close_brackets": true,
     "word_wrap": "off",
-    "breadcrumbs": true
+    "breadcrumbs": true,
+    "inlay_hints": "on"
   },
   "files": {
     "auto_save": "off",
@@ -142,7 +144,7 @@ Preferences: Open Settings (Ctrl+,) opens `settings.json` in the configuration d
 }
 ```
 
-An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `word_wrap` set to `on` wraps long lines at the edge of the editor; Alt+Z switches it for the session. `breadcrumbs` set to `false` hides the bar of path and symbols above the editor. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files.
+An empty font family and a font size or line height of 0 keep the theme's. `auto_save` is `off`, `after_delay` (a second after typing stops) or `on_focus_change`. With `detect_indentation`, files keep the indentation they already use. `word_wrap` set to `on` wraps long lines at the edge of the editor; Alt+Z switches it for the session. `breadcrumbs` set to `false` hides the bar of path and symbols above the editor. `inlay_hints` set to `off` hides the labels that language servers add to the code; the command palette switches them for the session. `format_on_save` formats with the file's language server before writing. Started without a file or folder, Vireo reopens the last folder and files.
 
 ## Extensions
 
