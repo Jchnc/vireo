@@ -1,20 +1,40 @@
 //! Settings applied to editors, auto save, and the saved session.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use vireo_editor_core::Edit;
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
-use crate::actions::{OpenSettings, ToggleBreadcrumbs, ToggleWordWrap};
+use crate::actions::{OpenKeybindingsFile, OpenSettings, ToggleBreadcrumbs, ToggleWordWrap};
+use crate::keybindings::{self, keybindings_path};
+use crate::keymap;
 use crate::session::Session;
 use crate::settings::{self, AutoSave, Settings, WordWrap, detect_indentation, settings_path};
 
 /// Pause after typing before a file saves itself with `after_delay`.
 const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
+
+/// Mistakes shown at most this many at a time.
+const PROBLEMS_SHOWN: usize = 6;
+
+/// An error naming the entries of the key bindings file that were left out.
+fn problems_notification(problems: &[String]) -> Notification {
+    let mut lines: Vec<String> = problems.iter().take(PROBLEMS_SHOWN).cloned().collect();
+    if problems.len() > PROBLEMS_SHOWN {
+        lines.push(format!("…and {} more.", problems.len() - PROBLEMS_SHOWN));
+    }
+    lines.push("The other entries were applied.".to_owned());
+    Notification::error(lines.join(
+        "
+",
+    ))
+    .title("The key bindings file has mistakes")
+}
 
 impl Workspace {
     /// Gives a newly opened editor the configured indentation, or the one
@@ -84,22 +104,46 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(path) = settings_path() else {
-            return;
-        };
+        if let Some(path) = settings_path() {
+            self.open_config_file(path, &Settings::default_file(), window, cx);
+        }
+    }
+
+    pub(super) fn open_keybindings_file(
+        &mut self,
+        _: &OpenKeybindingsFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = keybindings_path() {
+            self.open_config_file(path, keymap::TEMPLATE, window, cx);
+        }
+    }
+
+    /// Opens a file of the configuration folder, creating it from
+    /// `contents` first when it does not exist yet. False when it could
+    /// not be created.
+    pub(super) fn open_config_file(
+        &mut self,
+        path: PathBuf,
+        contents: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !path.exists() {
             let write = || -> std::io::Result<()> {
                 if let Some(dir) = path.parent() {
                     std::fs::create_dir_all(dir)?;
                 }
-                std::fs::write(&path, Settings::default_file())
+                std::fs::write(&path, contents)
             };
             if let Err(err) = write() {
                 window.push_notification(Notification::error(err.to_string()), cx);
-                return;
+                return false;
             }
         }
         self.open_path(path, window, cx);
+        true
     }
 
     /// Applies the settings file again after it was saved in the editor.
@@ -125,6 +169,71 @@ impl Workspace {
             }
         }
         true
+    }
+
+    /// Opens the key bindings file with a new entry for `command`, the
+    /// cursor in its empty key.
+    pub(super) fn add_keybinding_entry(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = keybindings_path() else {
+            return;
+        };
+        if !self.open_config_file(path, keymap::TEMPLATE, window, cx) {
+            return;
+        }
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        let text = editor.read(cx).editor().buffer().rope().to_string();
+        let Some(entry) = keymap::new_entry(&text, command) else {
+            let message =
+                "The file has no list of entries to add to. Put the entries between [ and ].";
+            window.push_notification(
+                Notification::error(message).title("The key bindings file cannot be extended"),
+                cx,
+            );
+            return;
+        };
+        editor.update(cx, |view, cx| {
+            let edit = Edit {
+                range: entry.at..entry.at,
+                text: entry.text,
+            };
+            if view.apply_edits(vec![edit], window, cx) {
+                view.select_range(entry.cursor..entry.cursor, window, cx);
+            }
+        });
+    }
+
+    /// Applies the key bindings file again after it was saved in the editor.
+    pub(super) fn keybindings_saved(path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if !keybindings::is_keybindings_file(path) {
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let problems = keybindings::reload(&text, cx);
+        if problems.is_empty() {
+            window.push_notification(Notification::success("Key bindings applied."), cx);
+        } else {
+            window.push_notification(problems_notification(&problems), cx);
+        }
+    }
+
+    /// Reports mistakes in the key bindings file found at startup.
+    pub(super) fn report_key_problems(window: &mut Window, cx: &mut Context<Self>) {
+        let problems = keybindings::take_startup_problems(cx);
+        if !problems.is_empty() {
+            // The window has no root to show notifications in yet.
+            window.defer(cx, move |window, cx| {
+                window.push_notification(problems_notification(&problems), cx);
+            });
+        }
     }
 
     /// Saves `editor` a moment after typing stops, when so configured.

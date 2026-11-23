@@ -5,7 +5,7 @@ use vireo_ui::gpui::component::{
 };
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, CursorStyle, Focusable as _, FontWeight, InteractiveElement as _,
+    Action, AnyElement, Context, CursorStyle, Focusable as _, FontWeight, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
@@ -13,8 +13,8 @@ use vireo_ui::gpui::{
 use super::Workspace;
 use crate::actions::{
     OpenFolder, ShowExplorer, ShowReplace, ShowSearch, ShowSourceControl, ToggleSidebar,
-    shortcut_label,
 };
+use crate::keybindings::with_shortcut;
 use crate::scm_panel::ScmPanel;
 use crate::search_panel::SearchPanel;
 use crate::tab_bar;
@@ -237,7 +237,7 @@ struct Switch {
     icon: Lucide,
     target: SidebarView,
     tip: &'static str,
-    keys: &'static str,
+    action: fn() -> Box<dyn Action>,
 }
 
 fn switcher(
@@ -251,7 +251,7 @@ fn switcher(
         icon,
         target,
         tip,
-        keys,
+        action,
     } = switch;
     let active = current == target;
     let hover = theme.list_hover;
@@ -270,10 +270,7 @@ fn switcher(
         .when(active, |el| el.bg(theme.list_active))
         .when(!active, |el| el.hover(move |style| style.bg(hover)))
         .child(Icon::new(icon).with_size(px(15.0)))
-        .tooltip(vireo_ui::tooltip(format!(
-            "{tip} ({})",
-            shortcut_label(keys)
-        )))
+        .tooltip(vireo_ui::tooltip(with_shortcut(tip, &*action(), cx)))
         .on_click(cx.listener(move |this, _, window, cx| this.show_view(target, window, cx)))
 }
 
@@ -320,7 +317,7 @@ fn switchers(
                 icon: IconName::FolderClosed.into(),
                 target: SidebarView::Explorer,
                 tip: "Explorer",
-                keys: "shift-e",
+                action: || Box::new(ShowExplorer),
             },
             view,
             theme,
@@ -332,7 +329,7 @@ fn switchers(
                 icon: IconName::Search.into(),
                 target: SidebarView::Search,
                 tip: "Search",
-                keys: "shift-f",
+                action: || Box::new(ShowSearch),
             },
             view,
             theme,
@@ -344,7 +341,7 @@ fn switchers(
                 icon: Lucide::GitBranch,
                 target: SidebarView::SourceControl,
                 tip: "Source Control",
-                keys: "shift-g",
+                action: || Box::new(ShowSourceControl),
             },
             view,
             theme,

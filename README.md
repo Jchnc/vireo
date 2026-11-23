@@ -38,6 +38,7 @@ On macOS, Cmd replaces Ctrl.
 | Find / replace in the file | Ctrl+F / Ctrl+H (F3, Shift+F3 for next and previous) |
 | Go to matching bracket | Ctrl+Shift+\\ |
 | Settings | Ctrl+, |
+| Keyboard shortcuts | Ctrl+K Ctrl+S |
 | Close all tabs | Ctrl+K Ctrl+W |
 | Rename / delete in the file tree | F2 / Delete |
 | Save / save as | Ctrl+S / Ctrl+Shift+S |
@@ -56,6 +57,26 @@ On macOS, Cmd replaces Ctrl.
 | Rename symbol / find references | F2 / Shift+F12 |
 | Format document | Shift+Alt+F |
 | Problems / terminal panel | Ctrl+Shift+M / Ctrl+` |
+
+### Customizing shortcuts
+
+Preferences: Keyboard Shortcuts (Ctrl+K Ctrl+S) lists every command with its current keys; type a command name or some keys to search, and choose a command to add an entry for it to `keybindings.json`, with the cursor in the empty `key`. Preferences: Open Keyboard Shortcuts File opens the file itself, in the configuration directory next to `settings.json`. Saving it applies it at once, and the command palette and tooltips show the keys now in use.
+
+The file is a list of entries, in the style of VS Code; comments and trailing commas are allowed:
+
+```json
+[
+  // Run a command on other keys.
+  { "key": "ctrl-shift-d", "command": "editor::DuplicateLines" },
+  // A leading "-" removes the default keys of a command, or only the given key.
+  { "key": "ctrl-b", "command": "-workspace::ToggleSidebar" },
+  { "command": "-workspace::ToggleWordWrap" },
+  // null frees a key; "context" limits where an entry applies.
+  { "key": "ctrl-k ctrl-o", "command": null, "context": "Workspace" }
+]
+```
+
+Keys are written `ctrl-shift-d` or `Ctrl+Shift+D`; a chord is several keys separated by spaces, as in `ctrl-k ctrl-o`. A command is named as in the shortcut list: `workspace::` for window commands and `editor::` for text editing. Without a `context`, an entry applies where the command's own keys do (`Workspace` or `Editor`). Entries that are wrong are reported with their line and left out; the rest still apply.
 
 ## Everyday use
 

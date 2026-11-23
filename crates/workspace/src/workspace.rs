@@ -40,10 +40,11 @@ use self::project::{Project, ProjectSource};
 use self::sidebar::Sidebar;
 use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
-    OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview, shortcut_label,
+    OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview,
 };
 use crate::breadcrumbs;
 use crate::file_finder::{FileFinder, FileFinderEvent};
+use crate::keybindings::shortcut;
 use crate::markdown_preview::MarkdownPreview;
 use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
@@ -184,6 +185,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             close_confirmed: false,
         };
+        Self::report_key_problems(window, cx);
         match path {
             Some(path) if path.is_dir() => {
                 this.set_project(path, window, cx);
@@ -239,6 +241,7 @@ impl Workspace {
                         if Self::settings_saved(&path, window, cx) {
                             this.sync_outlines(window, cx);
                         }
+                        Self::keybindings_saved(&path, window, cx);
                         this.apply_word_wrap(cx);
                     }
                     Self::emit_extension_event(editor, true, cx);
@@ -972,21 +975,21 @@ impl Workspace {
         )
     }
 
-    /// Actions offered on the welcome page, as label, shortcut and action.
-    fn start_actions(&self) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
-        let mut start: Vec<(&'static str, &'static str, Box<dyn Action>)> = vec![
-            ("New File", "n", Box::new(NewFile)),
-            ("Open File…", "o", Box::new(Open)),
-            ("Open Folder…", "k o", Box::new(OpenFolder)),
-            ("Connect to Host…", "k r", Box::new(ConnectToHost)),
+    /// Actions offered on the welcome page, as label and action.
+    fn start_actions(&self) -> Vec<(&'static str, Box<dyn Action>)> {
+        let mut start: Vec<(&'static str, Box<dyn Action>)> = vec![
+            ("New File", Box::new(NewFile)),
+            ("Open File…", Box::new(Open)),
+            ("Open Folder…", Box::new(OpenFolder)),
+            ("Connect to Host…", Box::new(ConnectToHost)),
         ];
         if self.project.is_some() {
             start.extend([
-                ("Go to File…", "p", Box::new(GoToFile) as Box<dyn Action>),
-                ("Search in Folder", "shift-f", Box::new(ShowSearch)),
+                ("Go to File…", Box::new(GoToFile) as Box<dyn Action>),
+                ("Search in Folder", Box::new(ShowSearch)),
             ]);
         }
-        start.push(("Show All Commands", "shift-p", Box::new(CommandPalette)));
+        start.push(("Show All Commands", Box::new(CommandPalette)));
         start
     }
 
@@ -994,7 +997,11 @@ impl Workspace {
     /// folders opened recently.
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let start = self.start_actions();
+        let start: Vec<_> = self
+            .start_actions()
+            .into_iter()
+            .map(|(label, action)| (label, shortcut(&*action, cx).unwrap_or_default(), action))
+            .collect();
 
         let heading = |text: &'static str| {
             div()
@@ -1032,7 +1039,7 @@ impl Workspace {
                 row(
                     format!("start-{index}").into(),
                     label.into(),
-                    vireo_ui::Shortcut::new(&shortcut_label(keys)).into_any_element(),
+                    vireo_ui::Shortcut::new(&keys).into_any_element(),
                 )
                 .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
             });
@@ -1248,6 +1255,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_extensions_folder))
             .on_action(cx.listener(Self::reload_extensions))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::open_keybindings_file))
+            .on_action(cx.listener(Self::show_keybindings))
             .on_mouse_move(cx.listener(Self::resize_sidebar))
             .on_mouse_move(cx.listener(Self::resize_preview))
             .relative()
