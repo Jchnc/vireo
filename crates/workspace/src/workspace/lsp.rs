@@ -26,6 +26,7 @@ use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, EntityId, Task, Window};
 
 use super::Workspace;
+use crate::actions::RestartLanguageServers;
 
 /// Text versions kept per document so late diagnostics can be placed on
 /// the text they were computed for.
@@ -41,6 +42,8 @@ pub(super) enum ServerStatus {
 struct Server {
     handle: Arc<LanguageServer>,
     status: ServerStatus,
+    /// Why the server stopped, once it has.
+    failure: Option<String>,
     progress: Option<String>,
     /// Running operations by token, with their titles: later reports only
     /// send a message, and several operations can overlap.
@@ -73,7 +76,10 @@ pub(super) struct Lsp {
     /// The diagnostics as the server sent them, for code action requests.
     pub(super) raw_diagnostics: HashMap<PathBuf, Vec<lsp_types::Diagnostic>>,
     events: Option<Task<()>>,
-    sender: Option<mpsc::UnboundedSender<(String, ServerEvent)>>,
+    sender: Option<mpsc::UnboundedSender<(String, u64, ServerEvent)>>,
+    /// Counts restarts, so events from servers already replaced are
+    /// dropped.
+    generation: u64,
     extensions_applied: bool,
 }
 
@@ -82,6 +88,8 @@ pub(crate) struct LspSummary {
     pub errors: usize,
     pub warnings: usize,
     pub activity: Option<String>,
+    /// A server that stopped, by name, with why.
+    pub stopped: Option<(String, String)>,
     /// Short texts extensions put in the status bar.
     pub extra: Vec<String>,
     /// The checked out branch of the open folder.
@@ -158,16 +166,18 @@ impl Workspace {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> mpsc::UnboundedSender<(String, ServerEvent)> {
+    ) -> mpsc::UnboundedSender<(String, u64, ServerEvent)> {
         if let Some(sender) = &self.lsp.sender {
             return sender.clone();
         }
-        let (sender, mut receiver) = mpsc::unbounded::<(String, ServerEvent)>();
+        let (sender, mut receiver) = mpsc::unbounded::<(String, u64, ServerEvent)>();
         self.lsp.events = Some(cx.spawn_in(window, async move |this, cx| {
-            while let Some((language, event)) = receiver.next().await {
+            while let Some((language, generation, event)) = receiver.next().await {
                 if this
                     .update_in(cx, |this, window, cx| {
-                        this.server_event(&language, event, window, cx);
+                        if generation == this.lsp.generation {
+                            this.server_event(&language, event, window, cx);
+                        }
                     })
                     .is_err()
                 {
@@ -200,8 +210,9 @@ impl Workspace {
             .or_else(|| path.parent().map(Path::to_path_buf))?;
         let sender = self.lsp_events(window, cx);
         let name = language.to_owned();
+        let generation = self.lsp.generation;
         let started = LanguageServer::start(&config, &root, move |event| {
-            let _ = sender.unbounded_send((name.clone(), event));
+            let _ = sender.unbounded_send((name.clone(), generation, event));
         });
         match started {
             Ok(server) => {
@@ -212,6 +223,7 @@ impl Workspace {
                     Server {
                         handle: Arc::clone(&server),
                         status: ServerStatus::Starting,
+                        failure: None,
                         progress: None,
                         tasks: Vec::new(),
                     },
@@ -224,6 +236,48 @@ impl Workspace {
                 None
             }
         }
+    }
+
+    /// Stops every language server and starts the ones the open documents
+    /// need again, as after a folder change or when one stopped.
+    pub(super) fn lsp_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lsp.servers.is_empty() {
+            return;
+        }
+        self.lsp.generation += 1;
+        let servers: Vec<Server> = self.lsp.servers.drain().map(|(_, server)| server).collect();
+        // Shutting down waits for each server, so it runs off the UI thread;
+        // a server still held by a request is killed when that ends.
+        cx.background_executor()
+            .spawn(async move {
+                for server in servers {
+                    if let Ok(server) = Arc::try_unwrap(server.handle) {
+                        server.shutdown();
+                    }
+                }
+            })
+            .detach();
+        self.lsp.documents.clear();
+        self.lsp.problems.clear();
+        self.lsp.raw_diagnostics.clear();
+        let editors: Vec<_> = self.tabs().cloned().collect();
+        for editor in &editors {
+            editor.update(cx, |view, cx| {
+                let version = view.editor().buffer().version();
+                view.set_diagnostics(version, Vec::new(), cx);
+            });
+            self.lsp_open(editor, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn restart_language_servers(
+        &mut self,
+        _: &RestartLanguageServers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lsp_restart(window, cx);
     }
 
     /// Applies servers contributed by extensions again, after a reload.
@@ -574,28 +628,30 @@ impl Workspace {
         &mut self,
         language: &str,
         status: Option<i32>,
-        stderr: Option<String>,
+        stderr: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         tracing::warn!(language, ?status, "language server exited");
-        // A server that fails says why on its error output; a clean exit,
-        // as when the folder closes, needs no message.
+        let failure = match (stderr, status) {
+            (Some(stderr), _) if !stderr.trim().is_empty() => exit_message(stderr),
+            (_, Some(code)) => format!("It exited with code {code}."),
+            _ => "It exited.".to_owned(),
+        };
+        // A server that fails says why on its error output.
         if status != Some(0)
-            && let Some(stderr) = stderr
             && let Some(server) = self.lsp.servers.get(language)
         {
             let title = format!("{} stopped", server.handle.name());
-            window.push_notification(
-                Notification::warning(exit_message(&stderr)).title(title),
-                cx,
-            );
+            window.push_notification(Notification::warning(failure.clone()).title(title), cx);
         }
         if let Some(server) = self.lsp.servers.get_mut(language) {
             server.status = ServerStatus::Exited;
+            server.failure = Some(failure);
             server.progress = None;
             server.tasks.clear();
         }
+        cx.notify();
     }
 
     fn server_event(
@@ -683,7 +739,7 @@ impl Workspace {
                 }
             }
             ServerEvent::Exited { status, stderr } => {
-                self.server_exited(language, status, stderr, window, cx);
+                self.server_exited(language, status, stderr.as_deref(), window, cx);
             }
             ServerEvent::LogMessage { message, .. } | ServerEvent::ShowMessage { message, .. } => {
                 tracing::debug!(language, "{message}");
@@ -757,17 +813,26 @@ impl Workspace {
             let name = server.handle.name();
             match server.status {
                 ServerStatus::Starting => Some(format!("{name}: starting")),
-                ServerStatus::Exited => Some(format!("{name}: stopped")),
+                ServerStatus::Exited => None,
                 ServerStatus::Ready => server
                     .progress
                     .as_ref()
                     .map(|progress| format!("{name}: {progress}")),
             }
         });
+        let stopped = self.lsp.servers.values().find_map(|server| {
+            (server.status == ServerStatus::Exited).then(|| {
+                (
+                    server.handle.name().to_owned(),
+                    server.failure.clone().unwrap_or_default(),
+                )
+            })
+        });
         LspSummary {
             errors,
             warnings,
             activity,
+            stopped,
             extra: Vec::new(),
             branch: None,
         }

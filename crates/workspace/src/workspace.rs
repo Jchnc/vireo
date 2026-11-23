@@ -1175,6 +1175,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_word_wrap))
+            .on_action(cx.listener(Self::restart_language_servers))
             .on_action(cx.listener(Self::show_explorer))
             .on_action(cx.listener(Self::show_search))
             .on_action(cx.listener(Self::show_source_control))

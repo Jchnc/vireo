@@ -1,6 +1,7 @@
 use vireo_editor_core::{Editor, LineEnding};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use vireo_ui::gpui::component::tooltip::Tooltip;
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -135,6 +136,9 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
                 .iter()
                 .map(|text| div().px_2().whitespace_nowrap().child(text.clone())),
         )
+        .when_some(summary.stopped.clone(), |el, (name, reason)| {
+            el.child(stopped_server(&name, &reason, cx))
+        })
         .when_some(summary.activity.clone(), |el, activity| {
             el.child(
                 div()
@@ -148,6 +152,44 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
             )
         })
         .into_any_element()
+}
+
+/// A language server that stopped: why, on hover, and a restart on click.
+fn stopped_server(name: &str, reason: &str, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let hover = theme.list_hover;
+    let reason = SharedString::from(reason.to_owned());
+    h_flex()
+        .id("stopped-server")
+        .h_full()
+        .px_2()
+        .gap_1()
+        .whitespace_nowrap()
+        .hover(move |style| style.bg(hover))
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .with_size(px(13.0))
+                .text_color(theme.warning),
+        )
+        .child(format!("{name} stopped"))
+        .tooltip(move |window, cx| {
+            let reason = reason.clone();
+            Tooltip::element(move |_, cx| {
+                v_flex()
+                    .max_w(px(380.0))
+                    .gap_1()
+                    .when(!reason.is_empty(), |el| el.child(reason.clone()))
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Click to restart the language servers"),
+                    )
+            })
+            .build(window, cx)
+        })
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(crate::actions::RestartLanguageServers), cx);
+        })
 }
 
 fn bar(cx: &App) -> Div {

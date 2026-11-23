@@ -13,9 +13,10 @@ use super::Workspace;
 use crate::actions::{
     CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
     GoToFile, GoToLine, NewFile, NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder,
-    OpenFolder, OpenSettings, PreviousTab, ReloadExtensions, Save, SaveAs, SelectIndentation,
-    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowSearch, ShowSourceControl,
-    TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap, shortcut_label,
+    OpenFolder, OpenSettings, PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs,
+    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowSearch,
+    ShowSourceControl, TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap,
+    shortcut_label,
 };
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -74,6 +75,7 @@ fn commands() -> Vec<Command> {
         command!("Go to Definition", editor::GoToDefinition, literal "F12"),
         command!("Go to Matching Bracket", editor::JumpToBracket, keys "shift-\\"),
         command!("Rename Symbol", editor::RenameSymbol, literal "F2"),
+        command!("Language Servers: Restart", RestartLanguageServers),
         command!("Find All References", editor::FindReferences, literal "Shift+F12"),
         command!("Format Document", editor::FormatDocument, literal "Shift+Alt+F"),
         command!("Quick Fix…", editor::CodeActions, keys "."),
