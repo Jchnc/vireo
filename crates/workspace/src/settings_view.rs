@@ -14,7 +14,7 @@ use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::button::{Button, ButtonVariants as _};
 use vireo_ui::gpui::component::input::{
-    Input, InputEvent, InputState, NumberInput, NumberInputEvent, StepAction,
+    Input, InputEvent, InputState, NumberInputEvent, StepAction,
 };
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
 use vireo_ui::gpui::component::searchable_list::SearchableListItem;
@@ -25,18 +25,23 @@ use vireo_ui::gpui::component::{
 };
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action, AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Action, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
     px,
 };
 
 use crate::actions::{OpenKeybindingsFile, OpenSettingsJson, SelectTheme, ShowKeybindings};
-use crate::settings::catalogue::{
-    CATALOGUE, Kind, Section, SettingSpec, in_section, matches_query,
-};
+use crate::settings::catalogue::{CATALOGUE, Kind, Section, SettingSpec, groups, matches_query};
 use crate::settings::document::{Document, default_of};
 use crate::settings::settings_path;
+
+mod controls;
+
+use controls::{
+    CONTROL_HEIGHT, SettingRow, empty_state, field_frame, group_card, group_title, nav_item,
+    number_field, page_header, select_field, text_field,
+};
 
 /// Pause after the last keystroke in a field before it is written.
 const WRITE_DELAY: Duration = Duration::from_millis(400);
@@ -44,8 +49,11 @@ const WRITE_DELAY: Duration = Duration::from_millis(400);
 /// How often the file is looked at for changes made by other programs.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
-const NAV_WIDTH: f32 = 188.0;
+const NAV_WIDTH: f32 = 200.0;
 const ROW_TEXT: f32 = 13.0;
+
+/// Widest the content of a page grows, so rows stay readable on big windows.
+const CONTENT_WIDTH: f32 = 816.0;
 
 /// What the view tells the workspace.
 pub(crate) enum SettingsEvent {
@@ -76,6 +84,26 @@ impl Page {
             Self::Section(section) => section.title(),
             Self::Appearance => "Appearance",
             Self::Keyboard => "Keyboard",
+        }
+    }
+
+    /// One line telling what the page covers.
+    fn summary(self) -> &'static str {
+        match self {
+            Self::Section(section) => section.summary(),
+            Self::Appearance => "Colors of the window and the editor.",
+            Self::Keyboard => "The keys of every command, and how to change them.",
+        }
+    }
+
+    fn icon(self) -> Lucide {
+        match self {
+            Self::Section(Section::Editor) => Lucide::Code,
+            Self::Section(Section::Files) => Lucide::FileText,
+            Self::Section(Section::Terminal) => Lucide::SquareTerminal,
+            Self::Section(Section::Window) => Lucide::AppWindow,
+            Self::Appearance => Lucide::Palette,
+            Self::Keyboard => Lucide::Keyboard,
         }
     }
 }
@@ -126,17 +154,6 @@ enum Row {
 }
 
 impl Row {
-    fn of(page: Page) -> Vec<Self> {
-        match page {
-            Page::Section(section) => in_section(section).map(Self::Setting).collect(),
-            _ => LINKS
-                .iter()
-                .filter(|link| link.page == page)
-                .map(Self::Link)
-                .collect(),
-        }
-    }
-
     fn matches(self, query: &str) -> bool {
         match self {
             Self::Setting(spec) => spec.matches(query),
@@ -145,22 +162,51 @@ impl Row {
     }
 }
 
-/// The rows to list: those of `page`, or with a search every matching row of
-/// every page, grouped by page.
-fn listing(page: Page, query: &str) -> Vec<(Page, Vec<Row>)> {
+/// Rows listed together under one title.
+struct Group {
+    title: Option<&'static str>,
+    rows: Vec<Row>,
+}
+
+impl Group {
+    /// The groups of `page`.
+    fn of(page: Page) -> Vec<Self> {
+        match page {
+            Page::Section(section) => groups(section)
+                .into_iter()
+                .map(|group| Self {
+                    title: Some(group.title),
+                    rows: group.settings.into_iter().map(Row::Setting).collect(),
+                })
+                .collect(),
+            _ => vec![Self {
+                title: None,
+                rows: LINKS
+                    .iter()
+                    .filter(|link| link.page == page)
+                    .map(Row::Link)
+                    .collect(),
+            }],
+        }
+    }
+}
+
+/// What to list: the groups of `page`, or with a search every matching row
+/// of every page, one untitled group per page.
+fn listing(page: Page, query: &str) -> Vec<(Page, Vec<Group>)> {
     if query.trim().is_empty() {
-        return vec![(page, Row::of(page))];
+        return vec![(page, Group::of(page))];
     }
     Page::ALL
         .into_iter()
-        .map(|page| {
-            let rows = Row::of(page)
+        .filter_map(|page| {
+            let rows: Vec<Row> = Group::of(page)
                 .into_iter()
+                .flat_map(|group| group.rows)
                 .filter(|row| row.matches(query))
                 .collect();
-            (page, rows)
+            (!rows.is_empty()).then(|| (page, vec![Group { title: None, rows }]))
         })
-        .filter(|(_, rows): &(Page, Vec<Row>)| !rows.is_empty())
         .collect()
 }
 
@@ -255,6 +301,10 @@ pub(crate) struct SettingsView {
     errors: HashMap<&'static str, String>,
     /// Focus handles of the reset buttons' holders, by key.
     resets: HashMap<&'static str, FocusHandle>,
+    /// Focus handles of the frames around fields, by key; a frame shows its
+    /// ring while anything inside has the focus.
+    frames: HashMap<&'static str, FocusHandle>,
+    search_frame: FocusHandle,
     /// Changes not yet written.
     write_pending: bool,
     write: Task<()>,
@@ -282,11 +332,19 @@ impl SettingsView {
         let mut inputs = HashMap::new();
         let mut selects = HashMap::new();
         let mut resets = HashMap::new();
+        let mut frames = HashMap::new();
         for spec in CATALOGUE {
             resets.insert(spec.key, cx.focus_handle());
+            if !matches!(spec.kind, Kind::Bool) {
+                frames.insert(spec.key, cx.focus_handle().tab_stop(false));
+            }
             match spec.kind {
-                Kind::Text | Kind::Number { .. } => {
-                    let input = cx.new(|cx| InputState::new(window, cx));
+                Kind::Text { .. } | Kind::Number { .. } => {
+                    let placeholder = match spec.kind {
+                        Kind::Text { placeholder } => placeholder,
+                        _ => "",
+                    };
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
                     subscriptions.push(cx.subscribe_in(
                         &input,
                         window,
@@ -345,6 +403,8 @@ impl SettingsView {
             selects,
             errors: HashMap::new(),
             resets,
+            frames,
+            search_frame: cx.focus_handle().tab_stop(false),
             write_pending: false,
             write: Task::ready(()),
             focus_handle: cx.focus_handle(),
@@ -606,72 +666,89 @@ impl SettingsView {
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let buttons = Page::ALL.into_iter().enumerate().map(|(index, page)| {
-            let selected = page == self.page;
-            let hover = theme.list_hover;
-            div()
-                .id(("settings-page", index))
-                .w_full()
-                .h(px(28.0))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded(px(4.0))
-                .text_size(px(13.0))
-                .cursor_pointer()
-                .when(selected, |el| {
-                    el.bg(theme.list_active).text_color(theme.foreground)
-                })
-                .when(!selected, |el| {
-                    el.text_color(theme.muted_foreground)
-                        .hover(move |style| style.bg(hover))
-                })
-                .child(page.title())
-                .on_click(cx.listener(move |this, _, window, cx| {
+        let items = Page::ALL.into_iter().enumerate().map(|(index, page)| {
+            let select = cx.listener(move |this, _, window, cx| {
+                this.select_page(page, window, cx);
+            });
+            nav_item(
+                ("settings-page", index),
+                page.icon(),
+                page.title(),
+                page == self.page,
+                &theme,
+            )
+            .on_click(select)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                     this.select_page(page, window, cx);
-                }))
+                    cx.stop_propagation();
+                }
+            }))
         });
         v_flex()
             .flex_none()
             .w(px(NAV_WIDTH))
             .h_full()
-            .p_2()
+            .p_3()
             .gap_0p5()
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
-            .children(buttons)
+            .child(
+                div()
+                    .px_2p5()
+                    .pt_1()
+                    .pb_2()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child("SETTINGS"),
+            )
+            .children(items)
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let border = cx.theme().border;
+        let theme = cx.theme().clone();
+        let search = field_frame("settings-search", &self.search_frame, false, &theme)
+            .flex_1()
+            .w_auto()
+            .h(px(32.0))
+            .child(
+                Input::new(&self.query)
+                    .small()
+                    .appearance(false)
+                    .text_size(px(ROW_TEXT))
+                    .prefix(Icon::new(Lucide::Search).small())
+                    .cleanable(true),
+            );
         h_flex()
             .flex_none()
-            .h(px(48.0))
-            .px_4()
-            .gap_2()
+            .h(px(56.0))
+            .px_6()
+            .justify_center()
             .items_center()
             .border_b_1()
-            .border_color(border)
+            .border_color(theme.border)
             .child(
-                div().flex_1().max_w(px(520.0)).child(
-                    Input::new(&self.query)
-                        .small()
-                        .prefix(Icon::new(Lucide::Search).small())
-                        .cleanable(true),
-                ),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("settings-open-json")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(Lucide::Braces))
-                    .cursor_pointer()
-                    .tooltip("Open Settings (JSON)")
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(OpenSettingsJson), cx);
-                    }),
+                h_flex()
+                    .w_full()
+                    .max_w(px(CONTENT_WIDTH - 48.0))
+                    .gap_3()
+                    .items_center()
+                    .child(search)
+                    .child(
+                        Button::new("settings-open-json")
+                            .ghost()
+                            .small()
+                            .h(px(32.0))
+                            .icon(Icon::new(Lucide::Braces))
+                            .label("Open JSON")
+                            .tooltip("Open settings.json")
+                            .cursor_pointer()
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(OpenSettingsJson), cx);
+                            }),
+                    ),
             )
     }
 
@@ -692,96 +769,95 @@ impl SettingsView {
                 "Open settings.json",
             ),
         };
-        h_flex()
-            .flex_none()
-            .mx_4()
-            .mt_3()
-            .px_3()
-            .py_2()
-            .gap_3()
-            .items_center()
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(theme.warning.opacity(0.5))
-            .bg(theme.warning.opacity(0.12))
-            .text_size(px(12.5))
-            .child(
-                Icon::new(Lucide::TriangleAlert)
-                    .small()
-                    .text_color(theme.warning),
-            )
-            .child(div().flex_1().min_w_0().child(message))
-            .child(
-                Button::new("settings-notice")
-                    .small()
-                    .label(button)
-                    .cursor_pointer()
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(OpenSettingsJson), cx);
-                    }),
-            )
+        h_flex().flex_none().px_6().pt_4().justify_center().child(
+            h_flex()
+                .w_full()
+                .max_w(px(CONTENT_WIDTH - 48.0))
+                .px_3()
+                .py_2()
+                .gap_3()
+                .items_center()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(theme.warning.opacity(0.5))
+                .bg(theme.warning.opacity(0.12))
+                .text_size(px(12.5))
+                .child(
+                    Icon::new(Lucide::TriangleAlert)
+                        .small()
+                        .text_color(theme.warning),
+                )
+                .child(div().flex_1().min_w_0().child(message))
+                .child(
+                    Button::new("settings-notice")
+                        .small()
+                        .label(button)
+                        .cursor_pointer()
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenSettingsJson), cx);
+                        }),
+                ),
+        )
     }
 
-    fn render_rows(
-        &mut self,
-        locked: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_rows(&self, locked: bool, cx: &mut Context<Self>) -> AnyElement {
         let query = self.query.read(cx).value().to_string();
         let searching = !query.trim().is_empty();
-        let groups = listing(self.page, &query);
+        let listed = listing(self.page, &query);
         let theme = cx.theme().clone();
-        let mut content = v_flex().w_full().max_w(px(780.0)).py_2();
-        if groups.is_empty() {
-            content = content.child(
-                div()
-                    .px_4()
-                    .py_6()
-                    .text_size(px(ROW_TEXT))
-                    .text_color(theme.muted_foreground)
-                    .child("No settings match your search."),
-            );
-        }
-        for (page, rows) in groups {
+        let mut content = v_flex()
+            .w_full()
+            .max_w(px(CONTENT_WIDTH))
+            .px_6()
+            .pb_10()
+            .when(!searching, |el| {
+                el.child(page_header(self.page.title(), self.page.summary(), &theme))
+            })
+            .when(searching && listed.is_empty(), |el| {
+                el.child(empty_state(&query, &theme))
+            });
+        for (page, groups) in listed {
             if searching {
-                content = content.child(
-                    div()
-                        .px_4()
-                        .pt_4()
-                        .pb_1()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted_foreground)
-                        .child(page.title().to_uppercase()),
-                );
+                content = content.child(group_title(page.title(), &theme));
             }
-            for row in rows {
-                content = content.child(match row {
-                    Row::Setting(spec) => self.render_setting(spec, locked, window, cx),
-                    Row::Link(link) => Self::render_link(link, &theme, cx),
-                });
+            for group in groups {
+                if let Some(title) = group.title {
+                    content = content.child(group_title(title, &theme));
+                }
+                let count = group.rows.len();
+                let rows = group
+                    .rows
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, row)| {
+                        let row = match row {
+                            Row::Setting(spec) => self.setting_row(spec, locked, cx),
+                            Row::Link(link) => Self::link_row(link, &theme, cx),
+                        };
+                        row.edges(index == 0, index + 1 == count).render(&theme)
+                    })
+                    .collect();
+                content = content.child(group_card(rows, &theme));
             }
         }
         div()
             .id("settings-rows")
             .flex_1()
             .min_h_0()
-            .child(content)
+            .child(h_flex().w_full().justify_center().child(content))
             .overflow_y_scrollbar()
             .into_any_element()
     }
 
-    fn render_setting(
-        &mut self,
+    fn setting_row(
+        &self,
         spec: &'static SettingSpec,
         locked: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> SettingRow {
         let theme = cx.theme().clone();
         let value = self.document.value(spec);
-        let control = self.render_control(spec, &value, locked, window, cx);
+        let control = self.render_control(spec, &value, locked, &theme, cx);
         let modified = self.document.is_modified(spec);
         let reset = modified.then(|| {
             let holder = self.resets.get(spec.key).cloned();
@@ -802,19 +878,13 @@ impl SettingsView {
                             this.reset(spec, window, cx);
                         })),
                 )
+                .into_any_element()
         });
-        let error = self.errors.get(spec.key).cloned();
-        row_frame(
-            spec.key,
-            spec.title,
-            Some(spec.key),
-            spec.description,
-            modified,
-            error,
-            control,
-            reset,
-            &theme,
-        )
+        SettingRow::new(spec.key, spec.title, spec.description, control)
+            .key(spec.key)
+            .modified(modified)
+            .error(self.errors.get(spec.key).cloned())
+            .reset(reset)
     }
 
     fn render_control(
@@ -822,11 +892,13 @@ impl SettingsView {
         spec: &'static SettingSpec,
         value: &Value,
         locked: bool,
-        _: &mut Window,
+        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        match spec.kind {
-            Kind::Bool => Switch::new(spec.key)
+        let id = SharedString::from(format!("field-{}", spec.key));
+        let frame = self.frames.get(spec.key);
+        match (spec.kind, frame) {
+            (Kind::Bool, _) => Switch::new(spec.key)
                 .small()
                 .cursor_pointer()
                 .checked(value.as_bool().unwrap_or_default())
@@ -836,48 +908,33 @@ impl SettingsView {
                     this.commit(spec, Value::Bool(*checked), true, window, cx);
                 }))
                 .into_any_element(),
-            Kind::Number { .. } => self.inputs.get(spec.key).map_or_else(
+            (Kind::Number { .. }, Some(frame)) => self.inputs.get(spec.key).map_or_else(
                 || div().into_any_element(),
-                |input| {
-                    div()
-                        .w(px(132.0))
-                        .child(
-                            NumberInput::new(input)
-                                .small()
-                                .disabled(locked)
-                                .accessibility_label(spec.title),
-                        )
-                        .into_any_element()
-                },
+                |input| number_field(id, input, spec.title, frame, locked, theme),
             ),
-            Kind::Text => self.inputs.get(spec.key).map_or_else(
+            (Kind::Text { .. }, Some(frame)) => self.inputs.get(spec.key).map_or_else(
                 || div().into_any_element(),
-                |input| {
-                    div()
-                        .w(px(220.0))
-                        .child(Input::new(input).small().disabled(locked))
-                        .into_any_element()
-                },
+                |input| text_field(id, input, frame, locked, theme),
             ),
-            Kind::Enum(_) => self.selects.get(spec.key).map_or_else(
+            (Kind::Enum(_), Some(frame)) => self.selects.get(spec.key).map_or_else(
                 || div().into_any_element(),
                 |select| {
-                    div()
-                        .w(px(180.0))
-                        .cursor_pointer()
-                        .child(
-                            Select::new(select)
-                                .small()
-                                .disabled(locked)
-                                .accessibility_label(spec.title),
-                        )
-                        .into_any_element()
+                    let dropdown = Select::new(select)
+                        .small()
+                        .appearance(false)
+                        .disabled(locked)
+                        .accessibility_label(spec.title)
+                        .icon(Icon::new(Lucide::ChevronDown))
+                        .h_full()
+                        .text_size(px(ROW_TEXT));
+                    select_field(id, dropdown, frame, locked, theme)
                 },
             ),
+            _ => div().into_any_element(),
         }
     }
 
-    fn render_link(link: &'static Link, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn link_row(link: &'static Link, theme: &Theme, cx: &mut Context<Self>) -> SettingRow {
         let current = link.current.and_then(|current| current(cx));
         let action = link.action;
         let control = h_flex()
@@ -894,6 +951,8 @@ impl SettingsView {
             .child(
                 Button::new(link.title)
                     .small()
+                    .outline()
+                    .h(px(CONTROL_HEIGHT))
                     .label(link.button)
                     .cursor_pointer()
                     .on_click(move |_, window, cx| {
@@ -901,110 +960,8 @@ impl SettingsView {
                     }),
             )
             .into_any_element();
-        row_frame(
-            link.title,
-            link.title,
-            None,
-            link.description,
-            false,
-            None,
-            control,
-            None::<AnyElement>,
-            theme,
-        )
+        SettingRow::new(link.title, link.title, link.description, control)
     }
-}
-
-/// The layout every row shares: title, key and description on the left,
-/// the control on the right, and a bar at the edge when the value is not
-/// the default.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the parts of one row, built by two callers"
-)]
-fn row_frame(
-    id: &'static str,
-    title: &'static str,
-    key: Option<&'static str>,
-    description: &'static str,
-    modified: bool,
-    error: Option<String>,
-    control: AnyElement,
-    reset: Option<impl IntoElement>,
-    theme: &Theme,
-) -> AnyElement {
-    let hover = theme.list_hover.opacity(0.5);
-    h_flex()
-        .id(ElementId::from(id))
-        .group(id)
-        .relative()
-        .items_start()
-        .gap_4()
-        .px_4()
-        .py_2p5()
-        .text_size(px(ROW_TEXT))
-        .hover(move |style| style.bg(hover))
-        .when(modified, |el| {
-            el.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(8.0))
-                    .bottom(px(8.0))
-                    .w(px(2.0))
-                    .rounded_full()
-                    .bg(theme.primary),
-            )
-        })
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_baseline()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.foreground)
-                                .child(title),
-                        )
-                        .when_some(key, |el, key| {
-                            el.child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.muted_foreground)
-                                    .child(key),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.muted_foreground)
-                        .child(description),
-                )
-                .when_some(error, |el, error| {
-                    el.child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.danger)
-                            .child(error),
-                    )
-                }),
-        )
-        .child(
-            h_flex()
-                .flex_none()
-                .items_center()
-                .gap_1()
-                .child(control)
-                .child(div().flex_none().w(px(24.0)).children(reset)),
-        )
-        .into_any_element()
 }
 
 /// The settings file's text, when there is a file.
@@ -1013,14 +970,14 @@ fn read_file() -> Option<String> {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let notice = self.notice();
         let locked = notice.as_ref().is_some_and(Notice::locks);
         let background = vireo_ui::color(cx.vireo_theme().colors.editor_background);
         let nav = self.render_nav(cx);
         let header = self.render_header(cx);
         let banner = notice.map(|notice| Self::render_notice(&notice, cx));
-        let rows = self.render_rows(locked, window, cx);
+        let rows = self.render_rows(locked, cx);
         h_flex()
             .id("settings-view")
             .key_context("SettingsView")
@@ -1044,8 +1001,10 @@ impl Render for SettingsView {
 mod tests {
     use super::*;
 
-    fn keys(rows: &[Row]) -> Vec<&'static str> {
-        rows.iter()
+    fn keys(groups: &[Group]) -> Vec<&'static str> {
+        groups
+            .iter()
+            .flat_map(|group| &group.rows)
             .map(|row| match row {
                 Row::Setting(spec) => spec.key,
                 Row::Link(link) => link.title,
@@ -1071,6 +1030,21 @@ mod tests {
             keys(&keyboard[0].1),
             ["Keyboard Shortcuts", "Keyboard Shortcuts File"]
         );
+    }
+
+    #[test]
+    fn a_page_lists_titled_groups_and_a_search_does_not() {
+        let editor = listing(Page::Section(Section::Editor), "");
+        let titles: Vec<_> = editor[0].1.iter().map(|group| group.title).collect();
+        assert_eq!(titles.first(), Some(&Some("Font")));
+        assert!(titles.iter().all(Option::is_some));
+        let keyboard = listing(Page::Keyboard, "");
+        assert_eq!(keyboard[0].1.len(), 1);
+        assert_eq!(keyboard[0].1[0].title, None);
+
+        let found = listing(Page::Section(Section::Editor), "cursor");
+        assert!(found.iter().all(|(_, groups)| groups.len() == 1));
+        assert!(found.iter().all(|(_, groups)| groups[0].title.is_none()));
     }
 
     #[test]
