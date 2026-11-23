@@ -26,5 +26,5 @@ pub use position::{
     PositionEncoding, lsp_position, lsp_range, offset_from_lsp, point_from_lsp, range_from_lsp,
 };
 pub use registry::{LanguageEntry, ServerRegistry};
-pub use server::{CompletionResult, LanguageServer, ServerConfig, ServerEvent};
+pub use server::{CompletionResult, FileEdits, LanguageServer, ServerConfig, ServerEvent};
 pub use uri::{path_from_uri, uri_from_path};

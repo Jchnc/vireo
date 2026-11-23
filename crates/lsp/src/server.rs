@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
 use lsp_types::{
-    CompletionItem, CompletionResponse, Diagnostic, GotoDefinitionResponse, Hover, Location,
-    LogMessageParams, MessageType, NumberOrString, Position, ProgressParams, ProgressParamsValue,
-    PublishDiagnosticsParams, ServerCapabilities, ShowMessageParams, SignatureHelp,
-    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncSaveOptions, Uri,
-    WorkDoneProgress,
+    CompletionItem, CompletionResponse, Diagnostic, DocumentChangeOperation, DocumentChanges,
+    GotoDefinitionResponse, Hover, Location, LogMessageParams, MessageType, NumberOrString, OneOf,
+    Position, ProgressParams, ProgressParamsValue, PublishDiagnosticsParams, ServerCapabilities,
+    ShowMessageParams, SignatureHelp, TextDocumentSyncCapability, TextDocumentSyncKind,
+    TextDocumentSyncSaveOptions, TextEdit, Uri, WorkDoneProgress, WorkspaceEdit,
 };
 use ropey::Rope;
 use serde::de::DeserializeOwned;
@@ -507,6 +507,56 @@ impl LanguageServer {
         )
     }
 
+    /// Every place the symbol at `point` is used, the declaration included.
+    pub fn references(
+        &self,
+        path: &Path,
+        rope: &Rope,
+        point: Point,
+    ) -> impl Future<Output = Result<Vec<Location>, LspError>> + Send + use<> {
+        let answer = self.request::<Option<Vec<Location>>, _>(
+            "textDocument/references",
+            position_params(path, rope, point, Some(json!({"includeDeclaration": true}))),
+        );
+        async move { Ok(answer.await?.unwrap_or_default()) }
+    }
+
+    /// The edits that rename the symbol at `point` to `new_name`, by file.
+    pub fn rename(
+        &self,
+        path: &Path,
+        rope: &Rope,
+        point: Point,
+        new_name: &str,
+    ) -> impl Future<Output = Result<Vec<FileEdits>, LspError>> + Send + use<> {
+        let params = position_params(path, rope, point, None);
+        let new_name = new_name.to_owned();
+        let answer = self.request::<Option<WorkspaceEdit>, _>("textDocument/rename", move |n| {
+            let mut value = params(n)?;
+            value["newName"] = Value::String(new_name);
+            Ok(value)
+        });
+        async move { Ok(answer.await?.map(file_edits).unwrap_or_default()) }
+    }
+
+    /// Edits that format the whole document with the given indentation.
+    pub fn formatting(
+        &self,
+        path: &Path,
+        tab_size: u32,
+        insert_spaces: bool,
+    ) -> impl Future<Output = Result<Vec<TextEdit>, LspError>> + Send + use<> {
+        let uri = uri_from_path(path);
+        let answer =
+            self.request::<Option<Vec<TextEdit>>, _>("textDocument/formatting", move |_| {
+                Ok(json!({
+                    "textDocument": {"uri": uri?.as_str()},
+                    "options": {"tabSize": tab_size, "insertSpaces": insert_spaces},
+                }))
+            });
+        async move { Ok(answer.await?.unwrap_or_default()) }
+    }
+
     /// Asks the server to shut down and waits for it, killing the process if it lingers
     /// past about two seconds. Blocks, so call it off the UI thread.
     pub fn shutdown(self) {
@@ -635,6 +685,9 @@ fn client_capabilities() -> Value {
                 "contentFormat": ["markdown", "plaintext"],
             },
             "definition": {"dynamicRegistration": false, "linkSupport": true},
+            "references": {"dynamicRegistration": false},
+            "rename": {"dynamicRegistration": false, "prepareSupport": false},
+            "formatting": {"dynamicRegistration": false},
             "publishDiagnostics": {"relatedInformation": false, "versionSupport": true},
             "signatureHelp": {
                 "dynamicRegistration": false,
@@ -644,7 +697,11 @@ fn client_capabilities() -> Value {
             },
         },
         "window": {"workDoneProgress": true},
-        "workspace": {"configuration": true, "workspaceFolders": true},
+        "workspace": {
+            "configuration": true,
+            "workspaceFolders": true,
+            "workspaceEdit": {"documentChanges": true},
+        },
     })
 }
 
@@ -686,6 +743,54 @@ fn position_params(
         }
         Ok(params)
     }
+}
+
+/// Text edits for one file, from a rename or another workspace edit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileEdits {
+    /// The file the edits apply to.
+    pub uri: Uri,
+    /// Edits in the server's position encoding, against the file as the
+    /// server last saw it.
+    pub edits: Vec<TextEdit>,
+}
+
+/// Flattens both shapes of a workspace edit into edits per file; file
+/// creations, renames and deletions are not supported and are skipped.
+fn file_edits(edit: WorkspaceEdit) -> Vec<FileEdits> {
+    let mut out: Vec<FileEdits> = Vec::new();
+    if let Some(changes) = edit.document_changes {
+        let documents = match changes {
+            DocumentChanges::Edits(edits) => edits,
+            DocumentChanges::Operations(operations) => operations
+                .into_iter()
+                .filter_map(|operation| match operation {
+                    DocumentChangeOperation::Edit(edit) => Some(edit),
+                    DocumentChangeOperation::Op(_) => None,
+                })
+                .collect(),
+        };
+        for document in documents {
+            out.push(FileEdits {
+                uri: document.text_document.uri,
+                edits: document
+                    .edits
+                    .into_iter()
+                    .map(|edit| match edit {
+                        OneOf::Left(edit) => edit,
+                        OneOf::Right(annotated) => annotated.text_edit,
+                    })
+                    .collect(),
+            });
+        }
+    } else if let Some(changes) = edit.changes {
+        out.extend(
+            changes
+                .into_iter()
+                .map(|(uri, edits)| FileEdits { uri, edits }),
+        );
+    }
+    out
 }
 
 fn definition_locations(value: Value) -> Result<Vec<Location>, LspError> {

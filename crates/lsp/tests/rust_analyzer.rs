@@ -87,5 +87,25 @@ fn diagnostics_hover_completion_and_definition() {
             .collect::<Vec<_>>()
     );
 
+    let references = block_on(server.references(&main, &rope, Point { row: 0, column: 3 }))
+        .expect("references answer");
+    let rows: Vec<u32> = references.iter().map(|l| l.range.start.line).collect();
+    assert!(rows.contains(&0) && rows.contains(&4), "{rows:?}");
+
+    let renamed = block_on(server.rename(&main, &rope, Point { row: 0, column: 3 }, "assist"))
+        .expect("rename answers");
+    let edits: usize = renamed.iter().map(|file| file.edits.len()).sum();
+    assert_eq!(edits, 2, "{renamed:?}");
+    assert!(
+        renamed
+            .iter()
+            .flat_map(|file| &file.edits)
+            .all(|edit| edit.new_text == "assist")
+    );
+
+    // The file has a syntax error, which formatters may refuse; only the
+    // round trip is checked.
+    block_on(server.formatting(&main, 4, true)).expect("formatting answers");
+
     server.shutdown();
 }
