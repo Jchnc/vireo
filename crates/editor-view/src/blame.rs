@@ -327,6 +327,8 @@ impl EditorView {
                 id: commit.id.clone(),
             });
         }
+        // One popup at a time: the hover gives way.
+        self.clear_hover();
         self.blame.card = Some(Card {
             commit,
             copied: false,

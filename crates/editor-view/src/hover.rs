@@ -11,6 +11,7 @@ mod render;
 use std::ops::Range;
 use std::rc::Rc;
 
+use vireo_language::{Documentation, SYMBOL_LINK};
 use vireo_ui::OnLink;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
@@ -35,6 +36,36 @@ const POPUP_MAX_HEIGHT: f32 = 360.0;
 /// Pixels an arrow key scrolls the popup by.
 const SCROLL_STEP: f32 = 40.0;
 
+/// What the source itself documents about the hovered word, for when a
+/// language server has nothing to add.
+struct Local {
+    docs: Documentation,
+    /// Name of the language, for highlighting the signature.
+    language: String,
+}
+
+impl Local {
+    /// The signature and the documentation.
+    fn content(&self) -> Content {
+        let docs = &self.docs;
+        Content::parse(&format!(
+            "```{}
+{}
+```
+
+---
+
+{}",
+            self.language, docs.signature, docs.markdown
+        ))
+    }
+
+    /// The documentation alone.
+    fn prose(&self) -> Content {
+        Content::parse(&self.docs.markdown)
+    }
+}
+
 pub(crate) struct Hover {
     /// Tells this popup from earlier ones, so none inherits another's
     /// scroll position or text selection.
@@ -43,6 +74,7 @@ pub(crate) struct Hover {
     range: Range<usize>,
     diagnostics: Vec<Diagnostic>,
     content: Content,
+    local: Option<Local>,
 }
 
 impl Hover {
@@ -243,6 +275,9 @@ impl EditorView {
                     && range.start < diagnostic.range.end.max(diagnostic.range.start + 1)
             })
             .collect();
+        let local = self.local_docs(range.start);
+        // One popup at a time: the blame card gives way.
+        self.dismiss_blame_card();
         let state = &mut self.features.hover;
         state.serial += 1;
         state.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -251,6 +286,7 @@ impl EditorView {
             range: range.clone(),
             diagnostics,
             content: Content::default(),
+            local,
         });
         cx.emit(EditorEvent::HoverRequested {
             offset: range.start,
@@ -258,18 +294,84 @@ impl EditorView {
         cx.notify();
     }
 
+    /// What the source documents about the word at `offset`, when the syntax
+    /// tree is up to date.
+    fn local_docs(&self, offset: usize) -> Option<Local> {
+        let (syntax, rope, version) = self.syntax.snapshot()?;
+        (version == self.editor().buffer().version()).then_some(())?;
+        Some(Local {
+            docs: syntax.documentation_at(&rope, offset)?,
+            language: syntax.language().name().to_lowercase(),
+        })
+    }
+
     /// Shows `text` (Markdown) for the hover requested at `offset`. Late
-    /// answers for a word the pointer already left are dropped.
+    /// answers for a word the pointer already left are dropped. An answer
+    /// with a signature but no documentation gets what the source says
+    /// about the word under it.
     pub fn show_hover(&mut self, offset: usize, text: &str, cx: &mut Context<Self>) {
+        let snapshot = self.syntax.snapshot();
+        let current = self.editor().buffer().version();
+        // References in the text that no server resolved may be defined in
+        // this file.
+        let resolve = |name: &str| {
+            let (syntax, rope, _) = snapshot
+                .as_ref()
+                .filter(|(_, _, version)| *version == current)?;
+            let simple = name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '$');
+            let at = syntax
+                .definition_of(rope, name, offset)
+                .filter(|_| simple)?;
+            Some(format!("{SYMBOL_LINK}{at}"))
+        };
+        let Some(hover) = self.features.hover.hover.as_mut() else {
+            return;
+        };
+        if !(hover.range.start <= offset && offset <= hover.range.end) {
+            return;
+        }
+        let mut content = Content::parse_with(text, &resolve);
+        if content.is_empty() {
+            return;
+        }
+        if !content.has_docs()
+            && let Some(local) = &hover.local
+        {
+            content.append(local.prose());
+        }
+        hover.content = content;
+        cx.notify();
+    }
+
+    /// The hover requested at `offset` got no answer: the popup shows what
+    /// the source documents, if anything.
+    pub fn hover_unanswered(&mut self, offset: usize, cx: &mut Context<Self>) {
         if let Some(hover) = self.features.hover.hover.as_mut()
             && hover.range.start <= offset
             && offset <= hover.range.end
+            && hover.content.is_empty()
+            && let Some(local) = &hover.local
         {
-            let content = Content::parse(text);
-            if !content.is_empty() {
-                hover.content = content;
-                cx.notify();
-            }
+            hover.content = local.content();
+            cx.notify();
+        }
+    }
+
+    /// Goes to the symbol named at `offset` in a doc comment: its definition
+    /// in this file, or wherever the language server says it is.
+    pub fn follow_symbol(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let buffer = self.editor().buffer();
+        let name = buffer.slice(word_at(buffer, offset)).to_string();
+        let found = self
+            .syntax
+            .snapshot()
+            .filter(|(_, _, version)| *version == buffer.version())
+            .and_then(|(syntax, rope, _)| syntax.definition_of(&rope, &name, offset));
+        match found {
+            Some(at) => self.select_range(at..at, window, cx),
+            None => cx.emit(EditorEvent::DefinitionRequested { offset }),
         }
     }
 
@@ -488,4 +590,56 @@ pub(crate) fn hover_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> S
     .on_action(cx.listener(|this, _: &ShowHover, window, cx| {
         this.show_hover_at_cursor(window, cx);
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_markdown::Block;
+
+    use super::*;
+
+    fn local() -> Local {
+        Local {
+            docs: Documentation {
+                signature: "export const f = (a: string) =>".to_owned(),
+                markdown: "Does f.\n\n*@param* `a` \u{2014} one".to_owned(),
+                name: 13..14,
+            },
+            language: "typescript".to_owned(),
+        }
+    }
+
+    #[test]
+    fn source_docs_show_the_signature_above_the_prose() {
+        let content = local().content();
+        assert!(matches!(
+            &content.blocks[0],
+            Block::Code { language, code, .. }
+                if language.as_deref() == Some("typescript") && code == "export const f = (a: string) =>"
+        ));
+        assert!(matches!(content.blocks[1], Block::Rule { .. }));
+        assert!(content.has_docs());
+    }
+
+    #[test]
+    fn the_prose_alone_has_no_signature() {
+        let prose = local().prose();
+        assert!(prose.has_docs());
+        assert!(
+            !prose
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Code { .. }))
+        );
+    }
+
+    #[test]
+    fn a_server_signature_takes_the_source_prose_under_a_divider() {
+        let mut served = Content::parse("```typescript\nconst f: (a: string) => string\n```");
+        assert!(!served.has_docs());
+        served.append(local().prose());
+        assert!(served.has_docs());
+        assert!(matches!(served.blocks[1], Block::Rule { .. }));
+        assert_eq!(served.blocks.len(), 4);
+    }
 }
