@@ -26,7 +26,7 @@ use vireo_lsp::{
 };
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::component::notification::Notification;
-use vireo_ui::gpui::{Context, Entity, EntityId, Task, Window};
+use vireo_ui::gpui::{App, Context, Entity, EntityId, Task, Window};
 
 use super::Workspace;
 use crate::actions::RestartLanguageServers;
@@ -617,23 +617,27 @@ impl Workspace {
     ) {
         self.lsp_changed(editor, cx);
         let Some((path, server)) = self.document_server(editor) else {
+            go_to_local_definition(editor, offset, window, cx);
             return;
         };
         let buffer = editor.read(cx).editor().buffer();
         let request = server.definition(&path, buffer.rope(), buffer.offset_to_point(offset));
         let encoding = server.position_encoding();
+        let editor = editor.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(locations) = request.await else {
-                return;
-            };
-            let Some(location) = locations.into_iter().next() else {
-                return;
-            };
-            let Some(target) = path_from_uri(&location.uri) else {
-                return;
-            };
+            let location = request
+                .await
+                .ok()
+                .and_then(|locations| locations.into_iter().next());
             let _ = this.update_in(cx, |this, window, cx| {
-                this.open_lsp_location(&target, location.range, encoding, window, cx);
+                match location.and_then(|location| {
+                    path_from_uri(&location.uri).map(|target| (target, location.range))
+                }) {
+                    Some((target, range)) => {
+                        this.open_lsp_location(&target, range, encoding, window, cx);
+                    }
+                    None => go_to_local_definition(&editor, offset, window, cx),
+                }
             });
         })
         .detach();
@@ -1079,6 +1083,20 @@ fn names_a_path(text: &str) -> bool {
                     .flatten()
                     .any(|near| bytes.get(near).is_some_and(u8::is_ascii_alphabetic))
         })
+}
+
+/// Goes to the definition of the name at `offset` in `editor`'s own file:
+/// without a server, or when it knows of nothing, a definition in the same
+/// file still is one.
+fn go_to_local_definition(
+    editor: &Entity<EditorView>,
+    offset: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    editor.update(cx, |view, cx| {
+        view.go_to_local_definition(offset, window, cx);
+    });
 }
 
 #[cfg(test)]
