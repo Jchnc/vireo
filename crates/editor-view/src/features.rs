@@ -6,29 +6,27 @@
 
 use std::ops::Range;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
 use vireo_editor_core::{Buffer, TextChange};
 use vireo_language::Syntax;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Anchor, AnyElement, App, Bounds, Context, FontStyle, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Task,
-    UniformListScrollHandle, Window, anchored, deferred, div, font, point, px, size, uniform_list,
+    AnyElement, App, Context, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Point, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Task, UniformListScrollHandle,
+    Window, anchored, deferred, div, font, point, px, uniform_list,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use crate::hover::Hover;
 use crate::syntax::{Languages, map_forward};
 use crate::view::{EditorEvent, EditorView};
 
-const HOVER_DELAY: Duration = Duration::from_millis(350);
 const MENU_ROWS: usize = 10;
 const MENU_ROW_HEIGHT: f32 = 24.0;
 const MENU_WIDTH: f32 = 420.0;
 const POPUP_MAX_WIDTH: f32 = 560.0;
-const POPUP_MAX_HEIGHT: f32 = 340.0;
 
 /// How serious a [`Diagnostic`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,6 +52,10 @@ pub struct Diagnostic {
     pub message: String,
     /// Tool that reported it, such as `rustc` or `clippy`.
     pub source: Option<String>,
+    /// The tool's code for it, such as `E0308`.
+    pub code: Option<String>,
+    /// Page that explains the code, opened from the popup.
+    pub code_url: Option<String>,
 }
 
 /// What a [`Completion`] inserts, which picks its color in the menu.
@@ -129,13 +131,6 @@ struct CompletionMenu {
     scroll: UniformListScrollHandle,
 }
 
-struct Hover {
-    /// Text range the popup describes; moving off it closes the popup.
-    range: Range<usize>,
-    diagnostics: Vec<Diagnostic>,
-    info: Option<SharedString>,
-}
-
 /// The signature of the call around the cursor.
 struct Signature {
     /// Where the popup hangs from.
@@ -152,11 +147,12 @@ pub(crate) struct Features {
     /// Changed rows against version control, drawn in the gutter.
     pub(crate) line_changes: Vec<(Range<u32>, LineChangeKind)>,
     menu: Option<CompletionMenu>,
-    hover: Option<Hover>,
+    pub(crate) hover: Option<Hover>,
     /// Offset the pending hover request was made for.
-    hover_pending: Option<usize>,
-    hover_over_popup: bool,
-    hover_timer: Option<Task<()>>,
+    pub(crate) hover_pending: Option<usize>,
+    pub(crate) hover_over_popup: bool,
+    pub(crate) hover_serial: u64,
+    pub(crate) hover_timer: Option<Task<()>>,
     snippet: Option<Snippet>,
 }
 
@@ -166,7 +162,7 @@ impl Features {
     }
 
     /// Diagnostics moved through the edits made since they were reported.
-    fn current(&self, buffer: &Buffer) -> Vec<Diagnostic> {
+    pub(crate) fn current(&self, buffer: &Buffer) -> Vec<Diagnostic> {
         let Some((version, diagnostics)) = &self.diagnostics else {
             return Vec::new();
         };
@@ -679,106 +675,6 @@ impl EditorView {
         self.features.snippet.take().is_some()
     }
 
-    // ---- hover ----
-
-    /// Starts or cancels the hover delay for the pointer at `position`.
-    pub(crate) fn hover_moved(
-        &mut self,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target = self.hover_target(position, window);
-        if let Some(hover) = &self.features.hover {
-            let inside = target.as_ref().is_some_and(|range| {
-                range.start < hover.range.end && hover.range.start < range.end
-            });
-            if inside || self.features.hover_over_popup {
-                return;
-            }
-            self.features.hover = None;
-            cx.notify();
-        }
-        let Some(range) = target else {
-            self.features.hover_timer = None;
-            self.features.hover_pending = None;
-            return;
-        };
-        if self.features.hover_pending == Some(range.start) {
-            return;
-        }
-        self.features.hover_pending = Some(range.start);
-        self.features.hover_timer = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(HOVER_DELAY).await;
-            let _ = this.update(cx, |this, cx| this.open_hover(range, cx));
-        }));
-    }
-
-    /// The word or diagnostic under the pointer, if the pointer is over text.
-    fn hover_target(&mut self, position: Point<Pixels>, window: &Window) -> Option<Range<usize>> {
-        let offset = self.offset_for_position(position, window)?;
-        let buffer = self.editor().buffer();
-        let diagnostic = self
-            .features
-            .current(buffer)
-            .into_iter()
-            .find(|diagnostic| diagnostic.range.start <= offset && offset < diagnostic.range.end)
-            .map(|diagnostic| diagnostic.range);
-        let word = word_at(buffer, offset);
-        let range = diagnostic.or((!word.is_empty()).then_some(word))?;
-        // The offset under the pointer is the nearest one, even past the
-        // end of a line; only a pointer actually over the range counts.
-        let left = self.position_of(range.start, window)?;
-        let right = self.position_of(range.end, window)?;
-        let on_row = (left.y..=left.y + px(self.layout?.line_height)).contains(&position.y)
-            || left.y != right.y;
-        (on_row && position.x >= left.x && (position.x <= right.x || left.y != right.y))
-            .then_some(range)
-    }
-
-    fn open_hover(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        let buffer = self.editor().buffer();
-        let diagnostics: Vec<Diagnostic> = self
-            .features
-            .current(buffer)
-            .into_iter()
-            .filter(|diagnostic| {
-                diagnostic.range.start < range.end.max(range.start + 1)
-                    && range.start < diagnostic.range.end.max(diagnostic.range.start + 1)
-            })
-            .collect();
-        self.features.hover = Some(Hover {
-            range: range.clone(),
-            diagnostics,
-            info: None,
-        });
-        cx.emit(EditorEvent::HoverRequested {
-            offset: range.start,
-        });
-        cx.notify();
-    }
-
-    /// Shows `text` (Markdown) for the hover requested at `offset`. Late
-    /// answers for a word the pointer already left are dropped.
-    pub fn show_hover(&mut self, offset: usize, text: String, cx: &mut Context<Self>) {
-        if let Some(hover) = self.features.hover.as_mut()
-            && hover.range.start <= offset
-            && offset <= hover.range.end
-            && !text.trim().is_empty()
-        {
-            hover.info = Some(SharedString::from(text));
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn hover_left(&mut self, cx: &mut Context<Self>) {
-        if !self.features.hover_over_popup && self.features.hover.take().is_some() {
-            cx.notify();
-        }
-        self.features.hover_pending = None;
-        self.features.hover_timer = None;
-    }
-
     // ---- rendering ----
 
     /// The completion menu and the hover popup, drawn above everything.
@@ -814,12 +710,12 @@ impl EditorView {
         {
             popups.push(self.render_signature(origin, cx));
         }
-        if let Some(start) = self.features.hover.as_ref().map(|hover| hover.range.start)
-            && self
-                .features
-                .hover
-                .as_ref()
-                .is_some_and(|hover| hover.info.is_some() || !hover.diagnostics.is_empty())
+        if let Some(start) = self
+            .features
+            .hover
+            .as_ref()
+            .filter(|hover| hover.has_content())
+            .map(Hover::range_start)
             && let Some(origin) = self.position_of(start, window)
         {
             popups.push(self.render_hover(origin, cx));
@@ -985,81 +881,6 @@ impl EditorView {
         .with_priority(1)
         .into_any_element()
     }
-
-    fn render_hover(&mut self, origin: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let Some(hover) = self.features.hover.as_ref() else {
-            return div().into_any_element();
-        };
-        let mut sections: Vec<AnyElement> = Vec::new();
-        for diagnostic in &hover.diagnostics {
-            let tone = severity_color(diagnostic.severity, cx);
-            let source = diagnostic.source.clone();
-            sections.push(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().flex_none().w(px(3.0)).rounded(px(1.5)).bg(tone))
-                    .child(div().flex_1().child(diagnostic.message.clone()).when_some(
-                        source,
-                        |el, source| {
-                            el.child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(theme.muted_foreground)
-                                    .child(source),
-                            )
-                        },
-                    ))
-                    .into_any_element(),
-            );
-        }
-        if let Some(info) = hover.info.clone() {
-            if !sections.is_empty() {
-                sections.push(div().h(px(1.0)).bg(theme.border).into_any_element());
-            }
-            sections.extend(render_markdown(&info, cx));
-        }
-
-        let line_height = self.layout.map_or(20.0, |layout| layout.line_height);
-        // Below the hovered line, or above it when the window ends first.
-        let line = Bounds::new(origin, size(px(1.0), px(line_height)));
-        deferred(
-            anchored()
-                .attach(line, Anchor::BottomLeft)
-                .anchor(Anchor::TopLeft)
-                .offset(point(px(-8.0), px(2.0)))
-                .snap_to_window_with_margin(px(8.0))
-                .child(
-                    div()
-                        .id("hover-popup")
-                        .occlude()
-                        .max_w(px(POPUP_MAX_WIDTH))
-                        .max_h(px(POPUP_MAX_HEIGHT))
-                        .overflow_y_scroll()
-                        .p_2()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .border_1()
-                        .border_color(theme.border)
-                        .rounded(px(6.0))
-                        .shadow_lg()
-                        .text_size(px(13.0))
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            this.features.hover_over_popup = *hovered;
-                            if !*hovered {
-                                this.hover_left(cx);
-                            }
-                        }))
-                        .children(sections),
-                ),
-        )
-        .with_priority(1)
-        .into_any_element()
-    }
 }
 
 /// Menu label color per completion kind, from the syntax theme.
@@ -1080,275 +901,6 @@ fn kind_colors(cx: &Context<EditorView>) -> impl Fn(CompletionKind) -> Option<Hs
             .and_then(|style| style.color)
             .map(|value| color(value).into())
     }
-}
-
-/// A small Markdown renderer for hover text: paragraphs, and fenced code
-/// blocks highlighted with the editor's languages. Inline markers are
-/// dropped rather than styled.
-fn render_markdown(text: &str, cx: &Context<EditorView>) -> Vec<AnyElement> {
-    let theme = cx.theme().clone();
-    let mut out = Vec::new();
-    let mut paragraph = String::new();
-    let mut code: Option<(String, String)> = None;
-
-    let flush = |paragraph: &mut String, out: &mut Vec<AnyElement>| {
-        let text = paragraph.trim();
-        if !text.is_empty() {
-            out.push(div().child(styled_prose(text, cx)).into_any_element());
-        }
-        paragraph.clear();
-    };
-
-    for line in text.lines() {
-        if let Some((language, body)) = code.as_mut() {
-            if line.trim_start().starts_with("```") {
-                out.push(render_code(language, body.trim_end_matches('\n'), cx));
-                code = None;
-            } else {
-                body.push_str(line);
-                body.push('\n');
-            }
-            continue;
-        }
-        let trimmed = line.trim_start();
-        if let Some(info) = trimmed.strip_prefix("```") {
-            flush(&mut paragraph, &mut out);
-            code = Some((info.trim().to_owned(), String::new()));
-        } else if trimmed.is_empty() {
-            flush(&mut paragraph, &mut out);
-        } else if trimmed.chars().all(|c| c == '-' || c == '_' || c == '*') && trimmed.len() >= 3 {
-            flush(&mut paragraph, &mut out);
-            out.push(div().h(px(1.0)).bg(theme.border).into_any_element());
-        } else if let Some(item) = list_item(trimmed) {
-            flush(&mut paragraph, &mut out);
-            out.push(
-                div()
-                    .flex()
-                    .gap_1p5()
-                    .pl_1()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(theme.muted_foreground)
-                            .child("\u{2022}"),
-                    )
-                    .child(div().flex_1().min_w_0().child(styled_prose(item, cx)))
-                    .into_any_element(),
-            );
-        } else if let Some(heading) = trimmed.strip_prefix('#') {
-            flush(&mut paragraph, &mut out);
-            let heading = heading.trim_start_matches('#').trim();
-            out.push(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(styled_prose(heading, cx))
-                    .into_any_element(),
-            );
-        } else {
-            if !paragraph.is_empty() {
-                paragraph.push(' ');
-            }
-            paragraph.push_str(trimmed);
-        }
-    }
-    if let Some((language, body)) = code {
-        out.push(render_code(&language, body.trim_end_matches('\n'), cx));
-    }
-    flush(&mut paragraph, &mut out);
-    out
-}
-
-/// The text of a list item line (`- `, `* `, `+ ` or `1. `).
-fn list_item(line: &str) -> Option<&str> {
-    if let Some(rest) = line
-        .strip_prefix("- ")
-        .or_else(|| line.strip_prefix("* "))
-        .or_else(|| line.strip_prefix("+ "))
-    {
-        return Some(rest);
-    }
-    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-    (digits > 0)
-        .then(|| line[digits..].strip_prefix(". "))
-        .flatten()
-}
-
-/// How a piece of inline Markdown is shown: a set of the flags below.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-struct Inline(u8);
-
-impl Inline {
-    const CODE: u8 = 1;
-    const BOLD: u8 = 2;
-    const ITALIC: u8 = 4;
-    const LINK: u8 = 8;
-
-    fn has(self, flag: u8) -> bool {
-        self.0 & flag != 0
-    }
-
-    fn with(self, flag: u8) -> Self {
-        Self(self.0 | flag)
-    }
-
-    fn toggle(&mut self, flag: u8) {
-        self.0 ^= flag;
-    }
-}
-
-type Styles = Vec<(Range<usize>, Inline)>;
-
-fn push_styled(out: &mut String, styles: &mut Styles, piece: &str, style: Inline) {
-    let start = out.len();
-    out.push_str(piece);
-    if style != Inline::default() && !piece.is_empty() {
-        styles.push((start..out.len(), style));
-    }
-}
-
-/// Plain text of inline Markdown with the style of each byte range: the
-/// markers go, link text stays without its target, escapes are resolved.
-/// Markers without a partner are kept as text.
-fn parse_inline(text: &str) -> (String, Styles) {
-    let mut out = String::with_capacity(text.len());
-    let mut styles = Styles::new();
-    let mut current = Inline::default();
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let after = &rest[c.len_utf8()..];
-        rest = match c {
-            '\\' if after.starts_with(|n: char| n.is_ascii_punctuation()) => {
-                let next = after.chars().next().map_or(0, char::len_utf8);
-                push_styled(&mut out, &mut styles, &after[..next], current);
-                &after[next..]
-            }
-            '`' => {
-                let ticks = rest.bytes().take_while(|b| *b == b'`').count();
-                let fence = &rest[..ticks];
-                if let Some(end) = rest[ticks..].find(fence) {
-                    let code = rest[ticks..ticks + end].trim();
-                    push_styled(&mut out, &mut styles, code, current.with(Inline::CODE));
-                    &rest[ticks + end + ticks..]
-                } else {
-                    push_styled(&mut out, &mut styles, fence, current);
-                    &rest[ticks..]
-                }
-            }
-            '[' => {
-                if let Some((label, used)) = link(rest) {
-                    push_link(&mut out, &mut styles, label, current);
-                    &rest[used..]
-                } else {
-                    push_styled(&mut out, &mut styles, "[", current);
-                    after
-                }
-            }
-            '*' | '_' => {
-                let run = rest.bytes().take_while(|b| *b == c as u8).count().min(2);
-                let marker = &rest[..run];
-                let flag = if run == 2 {
-                    Inline::BOLD
-                } else {
-                    Inline::ITALIC
-                };
-                let word_inside = c == '_'
-                    && out.ends_with(|p: char| p.is_alphanumeric())
-                    && rest[run..].starts_with(|n: char| n.is_alphanumeric());
-                let unpaired = !current.has(flag) && !rest[run..].contains(marker);
-                if word_inside || unpaired {
-                    push_styled(&mut out, &mut styles, marker, current);
-                } else {
-                    current.toggle(flag);
-                }
-                &rest[run..]
-            }
-            _ => {
-                let len = rest
-                    .find(['\\', '`', '[', '*', '_'])
-                    .filter(|at| *at > 0)
-                    .unwrap_or(c.len_utf8());
-                push_styled(&mut out, &mut styles, &rest[..len], current);
-                &rest[len..]
-            }
-        };
-    }
-    (out, styles)
-}
-
-/// Appends a link label in link style, keeping its own code or emphasis.
-fn push_link(out: &mut String, styles: &mut Styles, label: &str, current: Inline) {
-    let (inner, inner_styles) = parse_inline(label);
-    let base = out.len();
-    out.push_str(&inner);
-    let mut cuts = vec![0, inner.len()];
-    for (range, _) in &inner_styles {
-        cuts.extend([range.start, range.end]);
-    }
-    cuts.sort_unstable();
-    cuts.dedup();
-    for pair in cuts.windows(2) {
-        let own = inner_styles
-            .iter()
-            .find(|(range, _)| range.contains(&pair[0]))
-            .map_or(0, |(_, style)| style.0);
-        let style = Inline(current.0 | own).with(Inline::LINK);
-        styles.push((base + pair[0]..base + pair[1], style));
-    }
-}
-
-/// A `[label](target)` link, or a `[label]` reference written with code
-/// inside, at the start of `text`: its label and the bytes it spans.
-fn link(text: &str) -> Option<(&str, usize)> {
-    let mut depth = 0;
-    let close = text.char_indices().find_map(|(at, c)| {
-        match c {
-            '[' => depth += 1,
-            ']' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(at);
-                }
-            }
-            _ => {}
-        }
-        None
-    })?;
-    let label = &text[1..close];
-    let after = &text[close + 1..];
-    if let Some(target) = after.strip_prefix('(') {
-        let end = target.find(')')?;
-        return Some((label, close + 2 + end + 1));
-    }
-    // Rustdoc intra-doc links such as [`Vec`] that the server left as is.
-    (label.starts_with('`') && label.ends_with('`')).then_some((label, close + 1))
-}
-
-/// A paragraph of hover text with its inline Markdown styled.
-fn styled_prose(text: &str, cx: &App) -> StyledText {
-    let theme = cx.theme();
-    let link = theme.link;
-    let code_background = theme.muted;
-    let (plain, styles) = parse_inline(text);
-    let highlights: Vec<(Range<usize>, HighlightStyle)> = styles
-        .into_iter()
-        .map(|(range, inline)| {
-            let mut style = HighlightStyle::default();
-            if inline.has(Inline::CODE) {
-                style.background_color = Some(code_background);
-            }
-            if inline.has(Inline::BOLD) {
-                style.font_weight = Some(FontWeight::SEMIBOLD);
-            }
-            if inline.has(Inline::ITALIC) {
-                style.font_style = Some(FontStyle::Italic);
-            }
-            if inline.has(Inline::LINK) {
-                style.color = Some(link);
-            }
-            (range, style)
-        })
-        .collect();
-    StyledText::new(plain).with_highlights(highlights)
 }
 
 /// Syntax highlights for a code snippet in `language` (a name or a common
@@ -1397,18 +949,6 @@ pub fn code_highlights(
             )
         })
         .unwrap_or_default()
-}
-
-fn render_code(language: &str, code: &str, cx: &Context<EditorView>) -> AnyElement {
-    let theme = cx.vireo_theme().clone();
-    let highlights = code_highlights(language, code, cx);
-    let mono = cx.theme().mono_font_family.clone();
-    div()
-        .font(font(mono))
-        .text_size(px(12.5))
-        .text_color(color(theme.colors.editor_foreground))
-        .child(StyledText::new(SharedString::from(code.to_owned())).with_highlights(highlights))
-        .into_any_element()
 }
 
 #[cfg(test)]
@@ -1494,40 +1034,5 @@ mod tests {
         assert_eq!(word_at(&buffer, 12), 5..12);
         assert_eq!(word_at(&buffer, 13), 13..13);
         assert_eq!(word_at(&buffer, buffer.len()), 15..17);
-    }
-
-    fn plain(text: &str) -> String {
-        parse_inline(text).0
-    }
-
-    #[test]
-    fn inline_markers_are_dropped() {
-        assert_eq!(plain("**bold** and `code`"), "bold and code");
-        assert_eq!(plain(r"a \* b"), "a * b");
-        assert_eq!(plain("snake_case_name"), "snake_case_name");
-        assert_eq!(plain("2 * 3"), "2 * 3");
-    }
-
-    #[test]
-    fn links_keep_their_text_and_style() {
-        let (text, styles) =
-            parse_inline("calls [snapshot](https://docs.rs/x#method.snapshot) once");
-        assert_eq!(text, "calls snapshot once");
-        assert_eq!(styles.len(), 1);
-        assert_eq!(styles[0].0, 6..14);
-        assert!(styles[0].1.has(Inline::LINK));
-
-        let (text, styles) = parse_inline("see [`Vec`] and `len`");
-        assert_eq!(text, "see Vec and len");
-        assert!(styles[0].1.has(Inline::LINK) && styles[0].1.has(Inline::CODE));
-        assert_eq!(styles[1], (12..15, Inline(Inline::CODE)));
-    }
-
-    #[test]
-    fn list_items_and_their_markers() {
-        assert_eq!(list_item("- one"), Some("one"));
-        assert_eq!(list_item("12. twelve"), Some("twelve"));
-        assert_eq!(list_item("-not"), None);
-        assert_eq!(list_item("2024 was"), None);
     }
 }

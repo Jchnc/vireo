@@ -9,6 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use ropey::Rope;
 use vireo_editor_view::{Completion, CompletionKind, Diagnostic, EditorView, Severity};
 use vireo_lsp::lsp_types::{
     self, CompletionItemKind, CompletionTextEdit, DiagnosticSeverity, HoverContents, MarkedString,
+    NumberOrString,
 };
 use vireo_lsp::{
     LanguageServer, PositionEncoding, ServerEvent, ServerRegistry, offset_from_lsp, path_from_uri,
@@ -596,7 +598,7 @@ impl Workspace {
         cx.spawn_in(window, async move |_, cx| {
             if let Ok(Some(hover)) = request.await {
                 let text = hover_markdown(hover.contents);
-                editor.update(cx, |view, cx| view.show_hover(offset, text, cx));
+                editor.update(cx, |view, cx| view.show_hover(offset, &text, cx));
             }
         })
         .detach();
@@ -653,6 +655,60 @@ impl Workspace {
             let range = lsp_range_to_offsets(view.editor().buffer().rope(), range, encoding);
             // Land on the start of the symbol rather than selecting it.
             view.select_range(range.start..range.start, window, cx);
+        });
+    }
+
+    /// Follows a link clicked in a hover popup: web pages open in the
+    /// browser, `file://` URIs and paths relative to the document in a tab,
+    /// at the line a `#L12` fragment names.
+    pub(super) fn open_editor_link(
+        &mut self,
+        editor: &Entity<EditorView>,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ["http://", "https://", "mailto:"]
+            .iter()
+            .any(|scheme| target.starts_with(scheme))
+        {
+            cx.open_url(target);
+            return;
+        }
+        let (location, fragment) = target.split_once('#').unwrap_or((target, ""));
+        let path = if let Some(rest) = location.strip_prefix("file://") {
+            lsp_types::Uri::from_str(&format!("file://{rest}"))
+                .ok()
+                .and_then(|uri| path_from_uri(&uri))
+        } else if location.contains("://") {
+            None
+        } else {
+            let base = editor
+                .read(cx)
+                .path()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf);
+            base.map(|base| base.join(crate::markdown_preview::percent_decode(location)))
+        };
+        let Some(path) = path.filter(|path| path.is_file()) else {
+            return;
+        };
+        self.open_path(path.clone(), window, cx);
+        let line = fragment
+            .strip_prefix('L')
+            .and_then(|digits| digits.split(['-', ',', 'C']).next())
+            .and_then(|digits| digits.parse::<usize>().ok())
+            .map(|line| line.saturating_sub(1));
+        let (Some(line), Some(editor)) = (line, self.active_editor().cloned()) else {
+            return;
+        };
+        if editor.read(cx).path() != Some(path.as_path()) {
+            return;
+        }
+        editor.update(cx, |view, cx| {
+            let rope = view.editor().buffer().rope();
+            let start = rope.line_to_byte(line.min(rope.len_lines().saturating_sub(1)));
+            view.select_range(start..start, window, cx);
         });
     }
 
@@ -887,6 +943,14 @@ impl Workspace {
                     severity: severity(diagnostic.severity),
                     message: diagnostic.message.clone(),
                     source: diagnostic.source.clone(),
+                    code: diagnostic.code.as_ref().map(|code| match code {
+                        NumberOrString::Number(number) => number.to_string(),
+                        NumberOrString::String(text) => text.clone(),
+                    }),
+                    code_url: diagnostic
+                        .code_description
+                        .as_ref()
+                        .map(|description| description.href.as_str().to_owned()),
                 })
                 .collect();
             let buffer_version = *buffer_version;

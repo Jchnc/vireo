@@ -15,6 +15,7 @@ mod element;
 mod features;
 mod find;
 mod geometry;
+mod hover;
 mod inlays;
 mod input;
 mod lines;

@@ -317,7 +317,7 @@ fn slug(text: &str) -> String {
 }
 
 /// `%20` and other escapes in a link target turned back into characters.
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;

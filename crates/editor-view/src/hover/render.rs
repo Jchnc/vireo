@@ -1,0 +1,619 @@
+//! The contents of the hover popup as elements: diagnostics, the signature
+//! and the Markdown documentation, with selectable text and live links.
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::rc::Rc;
+
+use vireo_markdown::{Align, Block, Inline, ListItem, Style};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    AnyElement, App, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, StrikethroughStyle,
+    Styled as _, TextRun, UnderlineStyle, div, font, px,
+};
+use vireo_ui::{ActiveVireoTheme as _, OnLink, SelectableText, color};
+
+use super::content::{Content, message_inline};
+use crate::features::{Diagnostic, Severity, code_highlights};
+
+/// Size of prose; code is a little smaller.
+const TEXT_SIZE: f32 = 13.0;
+const CODE_SIZE: f32 = 12.5;
+const SMALL_SIZE: f32 = 11.5;
+/// Gap between blocks and between sections.
+const GAP: f32 = 8.0;
+
+/// Colors, fonts and callbacks for one popup, gathered once per frame.
+pub(super) struct Painter {
+    ui_font: SharedString,
+    mono_font: SharedString,
+    text: Hsla,
+    muted: Hsla,
+    border: Hsla,
+    code_background: Hsla,
+    link: Hsla,
+    selection: Hsla,
+    error: Hsla,
+    warning: Hsla,
+    info: Hsla,
+    success: Hsla,
+    accent: Hsla,
+    /// Reading order of the next piece of text, for selection.
+    order: Cell<u64>,
+    on_link: OnLink,
+}
+
+impl Painter {
+    pub(super) fn new(on_link: OnLink, cx: &App) -> Self {
+        let theme = cx.theme();
+        let colors = &cx.vireo_theme().colors;
+        let to_hsla = |value| Hsla::from(color(value));
+        Self {
+            ui_font: theme.font_family.clone(),
+            mono_font: theme.mono_font_family.clone(),
+            text: theme.popover_foreground,
+            muted: theme.muted_foreground,
+            border: theme.border,
+            code_background: to_hsla(colors.surface),
+            link: to_hsla(colors.accent),
+            selection: to_hsla(colors.selection),
+            error: to_hsla(colors.error),
+            warning: to_hsla(colors.warning),
+            info: to_hsla(colors.info),
+            success: to_hsla(colors.success),
+            accent: to_hsla(colors.accent),
+            order: Cell::new(0),
+            on_link,
+        }
+    }
+
+    fn next_order(&self) -> u64 {
+        let order = self.order.get();
+        self.order.set(order + 1);
+        order
+    }
+
+    fn severity(&self, severity: Severity) -> (IconName, Hsla) {
+        match severity {
+            Severity::Error => (IconName::CircleX, self.error),
+            Severity::Warning => (IconName::TriangleAlert, self.warning),
+            Severity::Information | Severity::Hint => (IconName::Info, self.info),
+        }
+    }
+
+    /// The popup's sections, separated by hairlines: diagnostics first,
+    /// then the signature, then the documentation.
+    pub(super) fn sections(
+        &self,
+        diagnostics: &[Diagnostic],
+        content: &Content,
+        cx: &App,
+    ) -> Vec<AnyElement> {
+        let mut out: Vec<AnyElement> = Vec::new();
+        if !diagnostics.is_empty() {
+            out.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(GAP))
+                    .children(
+                        diagnostics
+                            .iter()
+                            .map(|diagnostic| self.diagnostic(diagnostic)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let mut group: Vec<AnyElement> = Vec::new();
+        if let Some(path) = &content.path {
+            group.push(self.small(path, true));
+        }
+        // A divider in the text starts a section of its own.
+        for block in &content.blocks {
+            if matches!(block, Block::Rule { .. }) {
+                Self::push_group(&mut out, std::mem::take(&mut group));
+            } else {
+                group.push(self.block(block, cx));
+            }
+        }
+        Self::push_group(&mut out, group);
+        if let Some(footer) = &content.footer {
+            out.push(self.small(footer, true));
+        }
+        let mut spaced = Vec::with_capacity(out.len() * 2);
+        for (index, section) in out.into_iter().enumerate() {
+            if index > 0 {
+                spaced.push(self.divider());
+            }
+            spaced.push(section);
+        }
+        spaced
+    }
+
+    fn push_group(out: &mut Vec<AnyElement>, group: Vec<AnyElement>) {
+        if !group.is_empty() {
+            out.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(GAP))
+                    .children(group)
+                    .into_any_element(),
+            );
+        }
+    }
+
+    fn divider(&self) -> AnyElement {
+        div().h(px(1.0)).w_full().bg(self.border).into_any_element()
+    }
+
+    /// One line of small muted text.
+    fn small(&self, text: &str, mono: bool) -> AnyElement {
+        let family = if mono { &self.mono_font } else { &self.ui_font };
+        let run = TextRun {
+            len: text.len(),
+            font: font(family.clone()),
+            color: self.muted,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        div()
+            .text_size(px(SMALL_SIZE))
+            .line_height(px(SMALL_SIZE * 1.5))
+            .child(self.text_element(text, vec![run], Vec::new(), false))
+            .into_any_element()
+    }
+
+    fn text_element(
+        &self,
+        text: &str,
+        runs: Vec<TextRun>,
+        links: Vec<(Range<usize>, SharedString)>,
+        underline: bool,
+    ) -> AnyElement {
+        let order = self.next_order();
+        let element = SelectableText::new(
+            ("hover-text", order),
+            order,
+            SharedString::from(text.to_owned()),
+            runs,
+            links,
+            Rc::clone(&self.on_link),
+            self.selection,
+        );
+        if underline {
+            element
+                .underline_links_on_hover(self.link)
+                .into_any_element()
+        } else {
+            element.into_any_element()
+        }
+    }
+
+    // ---- diagnostics ----
+
+    fn diagnostic(&self, diagnostic: &Diagnostic) -> AnyElement {
+        let (icon, tone) = self.severity(diagnostic.severity);
+        let mut origin = String::new();
+        let mut links = Vec::new();
+        if let Some(source) = &diagnostic.source {
+            origin.push_str(source);
+        }
+        if let Some(code) = &diagnostic.code {
+            let wrap = !origin.is_empty();
+            if wrap {
+                origin.push('(');
+            }
+            let start = origin.len();
+            origin.push_str(code);
+            if let Some(url) = &diagnostic.code_url {
+                links.push((start..origin.len(), SharedString::from(url.clone())));
+            }
+            if wrap {
+                origin.push(')');
+            }
+        }
+        let message = message_inline(&diagnostic.message);
+        div()
+            .flex()
+            .items_start()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_none()
+                    .mt(px(3.0))
+                    .child(Icon::new(icon).with_size(px(14.0)).text_color(tone)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.inline(&message, None, false))
+                    .when(!origin.is_empty(), |el| {
+                        let run = |len: usize, fill: Hsla| TextRun {
+                            len,
+                            font: font(self.ui_font.clone()),
+                            color: fill,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        el.child(div().text_size(px(12.0)).line_height(px(17.0)).child(
+                            self.text_element(
+                                &origin,
+                                origin_runs(&origin, &links, run, self.muted, self.link),
+                                links.clone(),
+                                true,
+                            ),
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    // ---- blocks ----
+
+    fn block(&self, block: &Block, cx: &App) -> AnyElement {
+        match block {
+            Block::Heading { level, content, .. } => {
+                let size = match level {
+                    1 => 15.0,
+                    2 => 14.0,
+                    _ => TEXT_SIZE,
+                };
+                div()
+                    .text_size(px(size))
+                    .line_height(px(size * 1.4))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(*level >= 5, |el| el.text_color(self.muted))
+                    .child(self.inline(content, Some(FontWeight::SEMIBOLD), true))
+                    .into_any_element()
+            }
+            Block::Paragraph { content, .. } => self.inline(content, None, true),
+            Block::Code { language, code, .. } => self.code(language.as_deref(), code, cx),
+            Block::Quote { alert, blocks, .. } => self.quote(alert.as_deref(), blocks, cx),
+            Block::List { start, items, .. } => div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .children(items.iter().enumerate().map(|(index, item)| {
+                    let number = start.map(|start| start + index as u64);
+                    self.item(item, number, cx)
+                }))
+                .into_any_element(),
+            Block::Table {
+                alignments,
+                header,
+                rows,
+                ..
+            } => self.table(alignments, header, rows),
+            Block::Rule { .. } => self.divider(),
+            Block::Html { html, .. } => self.plain_block(html),
+            Block::Image { url, alt, .. } => self.image(url, alt),
+        }
+    }
+
+    /// Raw source shown as muted code.
+    fn plain_block(&self, text: &str) -> AnyElement {
+        let run = TextRun {
+            len: text.len(),
+            font: font(self.mono_font.clone()),
+            color: self.muted,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        div()
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .bg(self.code_background)
+            .text_size(px(CODE_SIZE))
+            .child(self.text_element(text, vec![run], Vec::new(), false))
+            .into_any_element()
+    }
+
+    /// An image shown by its description, which opens the image.
+    fn image(&self, url: &str, alt: &str) -> AnyElement {
+        let label = if alt.is_empty() { url } else { alt };
+        let run = TextRun {
+            len: label.len(),
+            font: font(self.ui_font.clone()),
+            color: self.link,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let links = vec![(0..label.len(), SharedString::from(url.to_owned()))];
+        self.text_element(label, vec![run], links, true)
+    }
+
+    fn code(&self, language: Option<&str>, code: &str, cx: &App) -> AnyElement {
+        let highlights = language
+            .map(|language| code_highlights(language, code, cx))
+            .unwrap_or_default();
+        let runs = self.code_runs(code, &highlights);
+        let order = self.order.get();
+        div()
+            .id(("hover-code", order))
+            .w_full()
+            .overflow_x_scroll()
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(6.0))
+            .bg(self.code_background)
+            .text_size(px(CODE_SIZE))
+            .line_height(px(CODE_SIZE * 1.5))
+            .child(div().whitespace_nowrap().child(self.text_element(
+                code,
+                runs,
+                Vec::new(),
+                false,
+            )))
+            .into_any_element()
+    }
+
+    /// Runs covering all of `code`: highlighted where `highlights` say so
+    /// and in the plain color elsewhere.
+    fn code_runs(
+        &self,
+        code: &str,
+        highlights: &[(Range<usize>, vireo_ui::gpui::HighlightStyle)],
+    ) -> Vec<TextRun> {
+        let mono = font(self.mono_font.clone());
+        let plain = |len: usize| TextRun {
+            len,
+            font: mono.clone(),
+            color: self.text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let mut runs = Vec::new();
+        let mut at = 0;
+        for (range, style) in highlights {
+            if range.start < at || range.end > code.len() {
+                continue;
+            }
+            if range.start > at {
+                runs.push(plain(range.start - at));
+            }
+            let mut run = plain(range.len());
+            if let Some(fill) = style.color {
+                run.color = fill;
+            }
+            if let Some(weight) = style.font_weight {
+                run.font.weight = weight;
+            }
+            if let Some(slant) = style.font_style {
+                run.font.style = slant;
+            }
+            runs.push(run);
+            at = range.end;
+        }
+        if at < code.len() {
+            runs.push(plain(code.len() - at));
+        }
+        runs
+    }
+
+    fn quote(&self, alert: Option<&str>, blocks: &[Block], cx: &App) -> AnyElement {
+        let tone = alert.and_then(|kind| match kind {
+            "note" => Some(self.info),
+            "tip" => Some(self.success),
+            "important" => Some(self.accent),
+            "warning" => Some(self.warning),
+            "caution" => Some(self.error),
+            _ => None,
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .pl(px(10.0))
+            .border_l(px(3.0))
+            .border_color(tone.unwrap_or(self.border))
+            .when(tone.is_none(), |el| el.text_color(self.muted))
+            .when_some(alert.zip(tone), |el, (kind, tone)| {
+                let mut title = kind.to_owned();
+                if let Some(first) = title.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                el.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tone)
+                        .child(title),
+                )
+            })
+            .children(blocks.iter().map(|block| self.block(block, cx)))
+            .into_any_element()
+    }
+
+    fn item(&self, item: &ListItem, number: Option<u64>, cx: &App) -> AnyElement {
+        let marker: AnyElement = match (item.task, number) {
+            (Some(checked), _) => div()
+                .mt(px(3.0))
+                .size(px(13.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(if checked { self.accent } else { self.border })
+                .when(checked, |el| {
+                    el.bg(self.accent)
+                        .child(Icon::new(IconName::Check).with_size(px(10.0)))
+                })
+                .into_any_element(),
+            (None, Some(number)) => div()
+                .text_color(self.muted)
+                .child(format!("{number}."))
+                .into_any_element(),
+            (None, None) => div()
+                .text_color(self.muted)
+                .child("\u{2022}")
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .items_start()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(20.0))
+                    .flex()
+                    .justify_end()
+                    .child(marker),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .children(item.blocks.iter().map(|block| self.block(block, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn table(&self, alignments: &[Align], header: &[Inline], rows: &[Vec<Inline>]) -> AnyElement {
+        let columns = header.len().max(1);
+        let empty = Inline::default();
+        let row = |cells: &[Inline], bold: bool| {
+            div().flex().w_full().children((0..columns).map(|column| {
+                let align = alignments.get(column).copied().unwrap_or(Align::None);
+                div()
+                    .flex_1()
+                    .min_w(px(48.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .when(column + 1 < columns, |el| {
+                        el.border_r_1().border_color(self.border)
+                    })
+                    .map(|el| match align {
+                        Align::Center => el.text_center(),
+                        Align::Right => el.text_right(),
+                        Align::None | Align::Left => el,
+                    })
+                    .child(self.inline(
+                        cells.get(column).unwrap_or(&empty),
+                        bold.then_some(FontWeight::SEMIBOLD),
+                        true,
+                    ))
+            }))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .border_1()
+            .border_color(self.border)
+            .rounded(px(6.0))
+            .overflow_hidden()
+            .child(
+                row(header, true)
+                    .bg(self.code_background)
+                    .border_b_1()
+                    .border_color(self.border),
+            )
+            .children(rows.iter().enumerate().map(|(index, cells)| {
+                row(cells, false).when(index + 1 < rows.len(), |el| {
+                    el.border_b_1().border_color(self.border)
+                })
+            }))
+            .into_any_element()
+    }
+
+    /// Inline text with its styles as text runs; links open when clicked.
+    fn inline(&self, content: &Inline, weight: Option<FontWeight>, underline: bool) -> AnyElement {
+        if content.text.is_empty() {
+            return div().into_any_element();
+        }
+        let base = weight.unwrap_or(FontWeight::NORMAL);
+        let run = |len: usize, style: Option<&Style>| {
+            let style = style.cloned().unwrap_or_default();
+            let mut run_font = font(if style.code {
+                self.mono_font.clone()
+            } else {
+                self.ui_font.clone()
+            });
+            run_font.weight = if style.bold {
+                FontWeight::SEMIBOLD
+            } else {
+                base
+            };
+            if style.italic {
+                run_font.style = FontStyle::Italic;
+            }
+            TextRun {
+                len,
+                font: run_font,
+                color: if style.link.is_some() {
+                    self.link
+                } else {
+                    self.text
+                },
+                background_color: style.code.then_some(self.code_background),
+                underline: (style.link.is_some() && !underline).then_some(UnderlineStyle {
+                    color: Some(self.link.opacity(0.5)),
+                    thickness: px(1.0),
+                    wavy: false,
+                }),
+                strikethrough: style.strikethrough.then_some(StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(self.text),
+                }),
+            }
+        };
+
+        let mut runs = Vec::new();
+        let mut links: Vec<(Range<usize>, SharedString)> = Vec::new();
+        let mut at = 0;
+        for span in &content.spans {
+            if span.range.start > at {
+                runs.push(run(span.range.start - at, None));
+            }
+            runs.push(run(span.range.len(), Some(&span.style)));
+            if let Some(url) = &span.style.link {
+                links.push((span.range.clone(), SharedString::from(url.clone())));
+            }
+            at = span.range.end;
+        }
+        if at < content.text.len() {
+            runs.push(run(content.text.len() - at, None));
+        }
+        self.text_element(&content.text, runs, links, underline)
+    }
+}
+
+/// Runs for the origin of a diagnostic: muted, with the linked part in the
+/// link color.
+fn origin_runs(
+    origin: &str,
+    links: &[(Range<usize>, SharedString)],
+    run: impl Fn(usize, Hsla) -> TextRun,
+    muted: Hsla,
+    link: Hsla,
+) -> Vec<TextRun> {
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for (range, _) in links {
+        if range.start > at {
+            runs.push(run(range.start - at, muted));
+        }
+        runs.push(run(range.len(), link));
+        at = range.end;
+    }
+    if at < origin.len() {
+        runs.push(run(origin.len() - at, muted));
+    }
+    runs
+}

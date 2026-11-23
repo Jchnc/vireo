@@ -238,63 +238,64 @@ impl Workspace {
             view.set_path(path, cx);
             view
         });
-        let events = cx.subscribe_in(
-            &view,
-            window,
-            |this, editor, event, window, cx| match *event {
-                EditorEvent::Changed => {
-                    this.sync_settings_guard(cx);
-                    this.schedule_auto_save(editor, window, cx);
-                    this.lsp_changed(editor, cx);
-                    this.schedule_outline(editor, window, cx);
-                    this.schedule_inlay_hints(editor, inlays::SETTLE_DELAY, window, cx);
-                    this.schedule_diff(editor, cx);
-                    this.sync_window_title(window, cx);
-                    cx.notify();
-                }
-                EditorEvent::Saved => {
-                    if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
-                        if Self::settings_saved(&path, window, cx) {
-                            this.sync_outlines(window, cx);
-                            this.settings_file_saved(window, cx);
-                            this.apply_terminal_settings(cx);
-                        }
-                        Self::keybindings_saved(&path, window, cx);
-                        this.apply_view_settings(window, cx);
-                        this.apply_saved_inlay_setting(&path, window, cx);
+        let events = cx.subscribe_in(&view, window, |this, editor, event, window, cx| match event
+            .clone()
+        {
+            EditorEvent::Changed => {
+                this.sync_settings_guard(cx);
+                this.schedule_auto_save(editor, window, cx);
+                this.lsp_changed(editor, cx);
+                this.schedule_outline(editor, window, cx);
+                this.schedule_inlay_hints(editor, inlays::SETTLE_DELAY, window, cx);
+                this.schedule_diff(editor, cx);
+                this.sync_window_title(window, cx);
+                cx.notify();
+            }
+            EditorEvent::Saved => {
+                if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
+                    if Self::settings_saved(&path, window, cx) {
+                        this.sync_outlines(window, cx);
+                        this.settings_file_saved(window, cx);
+                        this.apply_terminal_settings(cx);
                     }
-                    Self::emit_extension_event(editor, true, cx);
-                    this.lsp_saved(editor, window, cx);
-                    this.refresh_git(cx);
-                    this.sync_window_title(window, cx);
-                    cx.notify();
+                    Self::keybindings_saved(&path, window, cx);
+                    this.apply_view_settings(window, cx);
+                    this.apply_saved_inlay_setting(&path, window, cx);
                 }
-                EditorEvent::SelectionsChanged => cx.notify(),
-                EditorEvent::Scrolled => this.inlay_viewport_moved(editor, window, cx),
-                EditorEvent::CompletionRequested { offset, trigger } => {
-                    this.lsp_complete(editor, offset, trigger, window, cx);
-                }
-                EditorEvent::HoverRequested { offset } => {
-                    this.lsp_hover(editor, offset, window, cx);
-                }
-                EditorEvent::DefinitionRequested { offset } => {
-                    this.lsp_definition(editor, offset, window, cx);
-                }
-                EditorEvent::RenameRequested { offset } => {
-                    this.lsp_rename(editor, offset, window, cx);
-                }
-                EditorEvent::ReferencesRequested { offset } => {
-                    this.lsp_references(editor, offset, window, cx);
-                }
-                EditorEvent::FormatRequested => this.lsp_format(editor, window, cx, None),
-                EditorEvent::CodeActionsRequested { start, end } => {
-                    this.lsp_code_actions(editor, start..end, window, cx);
-                }
-                EditorEvent::SignatureHelpRequested { offset } => {
-                    this.lsp_signature_help(editor, offset, window, cx);
-                }
-            },
-        );
+                Self::emit_extension_event(editor, true, cx);
+                this.lsp_saved(editor, window, cx);
+                this.refresh_git(cx);
+                this.sync_window_title(window, cx);
+                cx.notify();
+            }
+            EditorEvent::SelectionsChanged => cx.notify(),
+            EditorEvent::Scrolled => this.inlay_viewport_moved(editor, window, cx),
+            EditorEvent::CompletionRequested { offset, trigger } => {
+                this.lsp_complete(editor, offset, trigger, window, cx);
+            }
+            EditorEvent::HoverRequested { offset } => {
+                this.lsp_hover(editor, offset, window, cx);
+            }
+            EditorEvent::LinkClicked { target } => {
+                this.open_editor_link(editor, &target, window, cx);
+            }
+            EditorEvent::DefinitionRequested { offset } => {
+                this.lsp_definition(editor, offset, window, cx);
+            }
+            EditorEvent::RenameRequested { offset } => {
+                this.lsp_rename(editor, offset, window, cx);
+            }
+            EditorEvent::ReferencesRequested { offset } => {
+                this.lsp_references(editor, offset, window, cx);
+            }
+            EditorEvent::FormatRequested => this.lsp_format(editor, window, cx, None),
+            EditorEvent::CodeActionsRequested { start, end } => {
+                this.lsp_code_actions(editor, start..end, window, cx);
+            }
+            EditorEvent::SignatureHelpRequested { offset } => {
+                this.lsp_signature_help(editor, offset, window, cx);
+            }
+        });
         self.lsp_open(&view, window, cx);
         self.schedule_outline(&view, window, cx);
         self.load_git_base(&view, cx);

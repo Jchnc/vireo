@@ -51,7 +51,7 @@ const MENU_PAGE: isize = 8;
 const LINE_MODE: &str = "vireo-line-mode";
 
 /// Changes of an [`EditorView`] that the surrounding UI may want to show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
     /// The text changed. A [`EditorEvent::SelectionsChanged`] follows.
     Changed,
@@ -72,6 +72,12 @@ pub enum EditorEvent {
     HoverRequested {
         /// Byte offset of the start of the hovered word.
         offset: usize,
+    },
+    /// A link in the hover popup was clicked. Web pages are for the browser;
+    /// file URIs and relative paths are for the workspace to open.
+    LinkClicked {
+        /// The link target as written.
+        target: String,
     },
     /// The user asked to go to the definition of the symbol at `offset`.
     DefinitionRequested {
