@@ -12,10 +12,10 @@ use vireo_ui::gpui::{Action, Context, Entity, Window};
 use super::Workspace;
 use crate::actions::{
     CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
-    GoToFile, GoToLine, NewFile, NextTab, Open, OpenExtensionsFolder, OpenFolder, PreviousTab,
-    ReloadExtensions, Save, SaveAs, SelectIndentation, SelectLanguage, SelectLineEnding,
-    SelectTheme, ShowExplorer, ShowSearch, TogglePreview, ToggleSidebar, ToggleTerminal,
-    shortcut_label,
+    GoToFile, GoToLine, NewFile, NextTab, Open, OpenExtensionsFolder, OpenFolder, OpenSettings,
+    PreviousTab, ReloadExtensions, Save, SaveAs, SelectIndentation, SelectLanguage,
+    SelectLineEnding, SelectTheme, ShowExplorer, ShowSearch, TogglePreview, ToggleSidebar,
+    ToggleTerminal, shortcut_label,
 };
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -72,6 +72,9 @@ fn commands() -> Vec<Command> {
         command!("Go to File…", GoToFile, keys "p"),
         command!("Go to Line…", GoToLine, literal "Ctrl+G"),
         command!("Go to Definition", editor::GoToDefinition, literal "F12"),
+        command!("Go to Matching Bracket", editor::JumpToBracket, keys "shift-\\"),
+        command!("Find…", editor::Find, keys "f"),
+        command!("Replace…", editor::FindReplace, keys "h"),
         command!("Remote: Connect to Host…", ConnectToHost, keys "k r"),
         command!("Markdown: Toggle Preview", TogglePreview, keys "k v"),
         command!("View: Toggle Sidebar", ToggleSidebar, keys "b"),
@@ -79,6 +82,7 @@ fn commands() -> Vec<Command> {
         command!("View: Search in Folder", ShowSearch, keys "shift-f"),
         command!("View: Toggle Terminal", ToggleTerminal, literal "Ctrl+`"),
         command!("Preferences: Color Theme…", SelectTheme, keys "k t"),
+        command!("Preferences: Open Settings", OpenSettings, keys ","),
         command!("Extensions: Open Extensions Folder", OpenExtensionsFolder),
         command!("Extensions: Reload Extensions", ReloadExtensions),
         command!("Tabs: Close Tab", CloseTab, keys "w"),

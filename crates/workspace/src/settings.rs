@@ -1,0 +1,234 @@
+//! User settings, read from `settings.json` in the configuration folder.
+//!
+//! Every key is optional; missing ones keep their defaults, so the file
+//! only needs what the user changes. Saving it from the editor applies it.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use vireo_ui::gpui::{App, Global};
+
+const SETTINGS_FILE: &str = "settings.json";
+
+/// All settings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// How text is edited and drawn.
+    pub editor: EditorSettings,
+    /// What happens when files are saved.
+    pub files: FileSettings,
+    /// How the window starts.
+    pub window: WindowSettings,
+}
+
+/// How text is edited and drawn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorSettings {
+    /// Font family; empty keeps the theme's.
+    pub font_family: String,
+    /// Font size in points; 0 keeps the theme's.
+    pub font_size: f32,
+    /// Line height as a multiple of the font size; 0 keeps the theme's.
+    pub line_height: f32,
+    /// Width of a tab stop and of one indent level.
+    pub tab_size: usize,
+    /// Indent with spaces rather than tabs.
+    pub insert_spaces: bool,
+    /// Follow the indentation a file already uses when it is opened.
+    pub detect_indentation: bool,
+    /// Type closing brackets and quotes along with opening ones.
+    pub auto_close_brackets: bool,
+}
+
+/// What happens when files are saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FileSettings {
+    /// `off`, `after_delay` (a second after typing stops) or
+    /// `on_focus_change` (when the window loses focus).
+    pub auto_save: AutoSave,
+    /// Remove spaces and tabs at the ends of lines on save.
+    pub trim_trailing_whitespace: bool,
+    /// End the file with a line break on save.
+    pub insert_final_newline: bool,
+}
+
+/// When files save themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoSave {
+    /// Files save only when asked to.
+    Off,
+    /// A second after typing stops.
+    AfterDelay,
+    /// When the window loses focus.
+    OnFocusChange,
+}
+
+/// How the window starts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowSettings {
+    /// Reopen the last folder and files when started without arguments.
+    pub restore_session: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            font_family: String::new(),
+            font_size: 0.0,
+            line_height: 0.0,
+            tab_size: 4,
+            insert_spaces: true,
+            detect_indentation: true,
+            auto_close_brackets: true,
+        }
+    }
+}
+
+impl Default for FileSettings {
+    fn default() -> Self {
+        Self {
+            auto_save: AutoSave::Off,
+            trim_trailing_whitespace: false,
+            insert_final_newline: false,
+        }
+    }
+}
+
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self {
+            restore_session: true,
+        }
+    }
+}
+
+impl Global for Settings {}
+
+/// Where the settings file lives.
+pub fn settings_path() -> Option<PathBuf> {
+    vireo_platform::config_dir().map(|dir| dir.join(SETTINGS_FILE))
+}
+
+impl Settings {
+    /// Parses settings; the error names the line.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).map_err(|err| err.to_string())
+    }
+
+    /// The settings on disk, or the defaults when there are none. A broken
+    /// file is reported and the defaults are used.
+    pub fn load() -> (Self, Option<String>) {
+        let Some(text) = settings_path().and_then(|path| std::fs::read_to_string(path).ok()) else {
+            return (Self::default(), None);
+        };
+        match Self::parse(&text) {
+            Ok(settings) => (settings, None),
+            Err(err) => (Self::default(), Some(err)),
+        }
+    }
+
+    /// The defaults as a file to start editing from.
+    pub fn default_file() -> String {
+        serde_json::to_string_pretty(&Self::default()).unwrap_or_default() + "\n"
+    }
+
+    /// Applies what takes effect application-wide: fonts.
+    pub fn apply(&self, cx: &mut App) {
+        let editor = &self.editor;
+        let overrides = vireo_ui::FontOverrides {
+            editor_family: (!editor.font_family.trim().is_empty())
+                .then(|| editor.font_family.trim().to_owned()),
+            editor_size: (editor.font_size > 0.0).then_some(editor.font_size),
+            editor_line_height: (editor.line_height > 0.0).then_some(editor.line_height),
+            ui_size: None,
+        };
+        vireo_ui::set_font_overrides(overrides, cx);
+        cx.set_global(self.clone());
+    }
+}
+
+/// The settings in effect.
+pub fn settings(cx: &App) -> Settings {
+    cx.try_global::<Settings>().cloned().unwrap_or_default()
+}
+
+/// Indentation a text already uses, judged from its indented lines:
+/// `(insert_spaces, tab_size)`, or `None` when it has too few to tell.
+pub fn detect_indentation(text: &str) -> Option<(bool, usize)> {
+    let mut tabs = 0_usize;
+    let mut spaces = 0_usize;
+    let mut widths = [0_usize; 9];
+    let mut previous = 0_usize;
+    for line in text.lines().take(2000) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.starts_with('\t') {
+            tabs += 1;
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent > 0 {
+            spaces += 1;
+        }
+        // The step between consecutive indent levels reveals the width.
+        let step = indent.abs_diff(previous);
+        if (2..=8).contains(&step) {
+            widths[step] += 1;
+        }
+        previous = indent;
+    }
+    if tabs + spaces < 3 {
+        return None;
+    }
+    if tabs > spaces {
+        return Some((false, 4));
+    }
+    let width = (2..=8).max_by_key(|&width| (widths[width], width == 4))?;
+    (widths[width] > 0).then_some((true, width))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_files_keep_defaults() {
+        let settings = Settings::parse(r#"{ "editor": { "tab_size": 2 } }"#).expect("valid");
+        assert_eq!(settings.editor.tab_size, 2);
+        assert!(settings.editor.insert_spaces);
+        assert_eq!(settings.files.auto_save, AutoSave::Off);
+        assert!(settings.window.restore_session);
+    }
+
+    #[test]
+    fn unknown_keys_are_errors() {
+        let err = Settings::parse(r#"{ "editor": { "tab_sise": 2 } }"#).expect_err("typo");
+        assert!(err.contains("tab_sise"), "{err}");
+        assert!(Settings::parse(r#"{ "files": { "auto_save": "after_delay" } }"#).is_ok());
+    }
+
+    #[test]
+    fn default_file_parses_back() {
+        assert_eq!(
+            Settings::parse(&Settings::default_file()).expect("valid"),
+            Settings::default()
+        );
+    }
+
+    #[test]
+    fn indentation_is_detected() {
+        let two = "fn a() {\n  if x {\n    y();\n  }\n}\nfn b() {\n  z();\n}\n";
+        assert_eq!(detect_indentation(two), Some((true, 2)));
+        let four = "a:\n    b\n        c\n    d\ne:\n    f\n";
+        assert_eq!(detect_indentation(four), Some((true, 4)));
+        let tabs = "a {\n\tb\n\t\tc\n\td\n}\n";
+        assert_eq!(detect_indentation(tabs), Some((false, 4)));
+        assert_eq!(detect_indentation("plain\ntext\n"), None);
+    }
+}

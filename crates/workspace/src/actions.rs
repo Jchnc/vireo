@@ -32,7 +32,8 @@ actions!(
         ToggleTerminal,
         SelectTheme,
         OpenExtensionsFolder,
-        ReloadExtensions
+        ReloadExtensions,
+        OpenSettings
     ]
 );
 
@@ -86,6 +87,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(secondary!("shift-p"), CommandPalette, context),
         KeyBinding::new("f1", CommandPalette, context),
         KeyBinding::new("ctrl-g", GoToLine, context),
+        KeyBinding::new(secondary!(","), OpenSettings, context),
         KeyBinding::new("ctrl-`", ToggleTerminal, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {

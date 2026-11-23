@@ -209,6 +209,7 @@ impl Workspace {
         });
         self.sidebar.visible = true;
         self.refresh_git(cx);
+        self.save_session(cx);
         self.sync_window_title(window, cx);
         cx.notify();
     }

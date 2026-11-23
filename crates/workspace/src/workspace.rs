@@ -2,6 +2,7 @@ mod commands;
 mod extension_requests;
 mod git;
 mod lsp;
+mod preferences;
 mod project;
 mod remote;
 mod sidebar;
@@ -68,6 +69,10 @@ pub struct Workspace {
     finder: Option<(Entity<FileFinder>, Subscription)>,
     quick_input: Option<(Entity<QuickInput>, Subscription)>,
     recent_commands: Vec<&'static str>,
+    /// Pending saves of `auto_save = after_delay`, by editor.
+    auto_saves: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
+    /// Set while a session is reopened, so it is not saved half done.
+    restoring: bool,
     /// Status bar texts set by extensions, by extension and key.
     extension_status: std::collections::BTreeMap<(String, String), String>,
     terminal: Option<(Entity<TerminalPanel>, Subscription)>,
@@ -87,6 +92,12 @@ impl Workspace {
     /// A file path that does not exist yet opens as an empty file saved
     /// there.
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.save_all_on_blur(window, cx);
+            }
+        })
+        .detach();
         let workspace = cx.entity().downgrade();
         crate::extensions::set_target(window.window_handle(), workspace.clone(), cx);
         window.on_window_should_close(cx, move |window, cx| {
@@ -117,6 +128,8 @@ impl Workspace {
             finder: None,
             quick_input: None,
             recent_commands: Vec::new(),
+            auto_saves: std::collections::HashMap::new(),
+            restoring: false,
             extension_status: std::collections::BTreeMap::new(),
             terminal: None,
             terminal_visible: false,
@@ -133,7 +146,10 @@ impl Workspace {
                 this.focus_active(window, cx);
             }
             Some(path) => this.open_path(path, window, cx),
-            None => this.focus_active(window, cx),
+            None => {
+                this.restore_session(window, cx);
+                this.focus_active(window, cx);
+            }
         }
         this.sync_window_title(window, cx);
         this
@@ -167,12 +183,16 @@ impl Workspace {
             window,
             |this, editor, event, window, cx| match *event {
                 EditorEvent::Changed => {
+                    this.schedule_auto_save(editor, window, cx);
                     this.lsp_changed(editor, cx);
                     this.schedule_diff(editor, cx);
                     this.sync_window_title(window, cx);
                     cx.notify();
                 }
                 EditorEvent::Saved => {
+                    if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
+                        Self::settings_saved(&path, window, cx);
+                    }
                     Self::emit_extension_event(editor, true, cx);
                     this.lsp_saved(editor, window, cx);
                     this.refresh_git(cx);
@@ -193,6 +213,7 @@ impl Workspace {
         );
         self.lsp_open(&view, window, cx);
         self.load_git_base(&view, cx);
+        Self::apply_editor_settings(&view, cx);
         Self::emit_extension_event(&view, false, cx);
         let item = Item {
             editor: view,
@@ -220,6 +241,7 @@ impl Workspace {
         self.sync_preview(window, cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
+        self.save_session(cx);
         cx.notify();
     }
 
@@ -309,6 +331,7 @@ impl Workspace {
         };
         self.lsp_close(editor);
         self.forget_git(editor);
+        self.auto_saves.remove(&editor.entity_id());
         self.items.remove(index);
         if self
             .preview
@@ -317,6 +340,7 @@ impl Workspace {
         {
             self.preview = None;
         }
+        self.save_session(cx);
         if index < self.active || self.active >= self.items.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -643,6 +667,15 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: Then,
     ) {
+        let files = crate::settings::settings(cx).files;
+        editor.update(cx, |view, cx| {
+            view.prepare_for_save(
+                files.trim_trailing_whitespace,
+                files.insert_final_newline,
+                window,
+                cx,
+            );
+        });
         let remote = editor
             .read(cx)
             .path()
@@ -1057,6 +1090,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::select_theme))
             .on_action(cx.listener(Self::open_extensions_folder))
             .on_action(cx.listener(Self::reload_extensions))
+            .on_action(cx.listener(Self::open_settings))
             .on_mouse_move(cx.listener(Self::resize_sidebar))
             .relative()
             .size_full()

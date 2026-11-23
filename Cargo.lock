@@ -9917,6 +9917,7 @@ dependencies = [
  "anyhow",
  "futures",
  "ropey 1.6.1",
+ "serde",
  "serde_json",
  "tempfile",
  "tracing",

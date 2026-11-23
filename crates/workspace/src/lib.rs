@@ -10,6 +10,8 @@ mod markdown_preview;
 mod project_panel;
 mod quick_input;
 mod search_panel;
+mod session;
+mod settings;
 mod status_bar;
 mod tab_bar;
 mod terminal_panel;
@@ -26,10 +28,16 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, window_background};
 
 pub use extensions::{extensions_dir, load_extensions};
+pub use settings::{Settings, settings_path};
 pub use workspace::Workspace;
 
 /// Registers workspace and editor key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
+    let (settings, problem) = Settings::load();
+    if let Some(problem) = problem {
+        tracing::warn!("settings.json has a mistake, using defaults: {problem}");
+    }
+    settings.apply(cx);
     vireo_editor_view::init(cx);
     actions::init(cx);
     project_panel::init(cx);
