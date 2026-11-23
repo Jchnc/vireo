@@ -2,11 +2,13 @@
 //! `cargo test -p vireo-editor-view --release -- --ignored --nocapture
 //! timing`.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::hint::black_box;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use vireo_editor_core::{Buffer, Edit};
+use vireo_editor_core::{Buffer, Edit, Editor, FindQuery};
 use vireo_language::{FoldKind, FoldRange};
 
 use crate::appearance::{Whitespace, whitespace_marks};
@@ -156,6 +158,70 @@ fn timing_of_inlay_sync() {
             },
         );
         report(&format!("inlay sync of 10k hints, {label}"), time);
+    }
+}
+
+#[test]
+#[ignore = "timing report"]
+fn timing_of_find() {
+    let buffer = Buffer::new(&code(700_000));
+    let editor = Editor::new(buffer.clone());
+    println!("text of {} MB", buffer.len() >> 20);
+    for (label, query) in [
+        ("literal", find_query("return doubled;", false)),
+        ("regular expression", find_query(r"value\s*\*\s*2\b", true)),
+    ] {
+        let matches = editor.find_all(&query).expect("valid").len();
+        report(
+            &format!("find all {matches} matches, {label}, as it ran on the UI thread"),
+            median(|| (), |()| drop(black_box(editor.find_all(&query)))),
+        );
+        report(
+            &format!("start a search, {label}: compile and snapshot the text"),
+            median(
+                || (),
+                |()| {
+                    black_box(query.finder().expect("valid"));
+                    black_box(buffer.rope().clone());
+                },
+            ),
+        );
+        let finder = query.finder().expect("valid").expect("not empty");
+        let rope = buffer.rope();
+        let groups = Cell::new(0);
+        let first = Cell::new(Duration::ZERO);
+        let total = median(
+            || (),
+            |()| {
+                let start = Instant::now();
+                groups.set(0);
+                finder.scan(rope, &AtomicBool::new(false), |_| {
+                    if groups.replace(groups.get() + 1) == 0 {
+                        first.set(start.elapsed());
+                    }
+                });
+            },
+        );
+        report(
+            &format!(
+                "search in the background, {label}: first group of {} found after",
+                groups.get()
+            ),
+            first.get(),
+        );
+        report(
+            &format!("search in the background, {label}: all of them found after"),
+            total,
+        );
+    }
+}
+
+fn find_query(text: &str, regex: bool) -> FindQuery {
+    FindQuery {
+        text: text.to_owned(),
+        regex,
+        case_sensitive: true,
+        ..FindQuery::default()
     }
 }
 

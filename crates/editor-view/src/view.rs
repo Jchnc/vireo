@@ -539,7 +539,7 @@ impl EditorView {
                 self.schedule_fold_ranges(cx);
             }
             if changed && self.find.is_some() {
-                self.refresh_find(false, cx);
+                self.refresh_find(false, false, window, cx);
             }
             self.features_after_edit(changed);
             self.marked = None;

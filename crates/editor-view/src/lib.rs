@@ -18,6 +18,7 @@ mod fenwick;
 mod find;
 mod folding;
 mod folds;
+mod found;
 mod geometry;
 mod hover;
 mod inlays;
