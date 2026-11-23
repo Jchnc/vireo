@@ -16,7 +16,7 @@ use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -24,18 +24,20 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled, Subscription, Task, UniformListScrollHandle, Window,
     actions, div, px, uniform_list,
 };
+use vireo_ui::list::{Disclosure, ListRow};
 
 mod replace;
 
-use replace::{ROW_GROUP, hover_overlay, row_button};
 pub(crate) use replace::{ReplaceReport, ReplaceRequest, ReplaceScope, describe};
 
 const KEY_CONTEXT: &str = "SearchPanel";
 const DEBOUNCE: Duration = Duration::from_millis(150);
 // How often results found on the worker thread are pulled into the view.
 const POLL: Duration = Duration::from_millis(40);
-const ROW_HEIGHT: f32 = 22.0;
 const TEXT_SIZE: f32 = 12.5;
+/// Space that sets a result line in under the name of its file: the icon and
+/// its gap.
+const LINE_INDENT: f32 = 20.0;
 // Context kept before the first match when a line is cut for display.
 const LEAD_CONTEXT: usize = 24;
 const ELLIPSIS: &str = "\u{2026}";
@@ -510,86 +512,40 @@ impl SearchPanel {
             .filter_map(|index| {
                 let row = *self.rows.get(index)?;
                 Some(match row {
-                    Row::File(file) => self.render_file(index, file, &theme, cx),
+                    Row::File(file) => self.render_file(index, file, cx),
                     Row::Line { file, line } => self.render_line(index, file, line, &theme, cx),
                 })
             })
             .collect()
     }
 
-    fn render_file(
-        &self,
-        index: usize,
-        file: usize,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_file(&self, index: usize, file: usize, cx: &mut Context<Self>) -> AnyElement {
         let group = &self.files[file];
-        let hover = theme.list_hover;
         let replace = self.show_replace.then(|| {
-            let button = row_button(
-                ("replace-file", index),
-                IconName::ReplaceAll,
-                "Replace in File",
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.replace_file(file, cx);
-            }));
-            hover_overlay(button, hover)
+            IconButton::new(("replace-file", index), IconName::ReplaceAll)
+                .tooltip("Replace in File")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.replace_file(file, cx);
+                }))
         });
-        let chevron = if group.collapsed {
-            IconName::ChevronRight
-        } else {
-            IconName::ChevronDown
-        };
-
-        h_flex()
-            .id(("file", index))
-            .group(ROW_GROUP)
-            .relative()
-            .h(px(ROW_HEIGHT))
+        ListRow::new(("file", index))
             .w_full()
-            .px_2()
-            .gap_1()
-            .overflow_hidden()
-            .cursor_pointer()
-            .text_size(px(TEXT_SIZE))
-            .hover(move |style| style.bg(hover))
-            .child(
-                Icon::new(chevron)
-                    .with_size(px(14.0))
-                    .text_color(theme.muted_foreground),
-            )
-            .child(
-                Icon::new(IconName::File)
-                    .with_size(px(14.0))
-                    .text_color(theme.muted_foreground),
-            )
-            .child(
+            .disclosure(if group.collapsed {
+                Disclosure::Collapsed
+            } else {
+                Disclosure::Expanded
+            })
+            .icon(IconName::File)
+            .label(group.name.clone())
+            .detail(group.directory.clone())
+            .trailing(
                 div()
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .child(group.name.clone()),
-            )
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .truncate()
                     .text_size(px(11.5))
-                    .text_color(theme.muted_foreground)
-                    .child(group.directory.clone()),
-            )
-            .child(
-                div()
-                    .ml_auto()
-                    .pl_2()
-                    .flex_none()
-                    .text_size(px(11.5))
-                    .text_color(theme.muted_foreground)
+                    .text_color(cx.theme().muted_foreground)
                     .child(group.occurrences().to_string()),
             )
-            .children(replace)
+            .actions(replace)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(file, cx)))
             .into_any_element()
     }
@@ -608,43 +564,22 @@ impl SearchPanel {
             .selected
             .as_ref()
             .is_some_and(|(path, number)| path == &group.path && *number == hit.line);
-        let hover = theme.list_hover;
-        let text = self.line_text(hit, theme);
         let replace = self.show_replace.then(|| {
-            let button = row_button(("replace-line", index), IconName::Replace, "Replace")
+            IconButton::new(("replace-line", index), IconName::Replace)
+                .tooltip("Replace")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.replace_line(file, line, cx);
-                }));
-            let background = if is_selected {
-                theme.list_active
-            } else {
-                hover
-            };
-            hover_overlay(button, background)
+                }))
         });
-
-        h_flex()
-            .id(("line", index))
-            .group(ROW_GROUP)
-            .relative()
-            .h(px(ROW_HEIGHT))
+        ListRow::new(("line", index))
             .w_full()
             // Lines sit under the file name, past the chevron and icon.
-            .pl(px(38.0))
-            .pr_2()
-            .cursor_pointer()
-            .text_size(px(TEXT_SIZE))
-            .when(is_selected, |el| el.bg(theme.list_active))
-            .when(!is_selected, |el| el.hover(move |style| style.bg(hover)))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .text_color(theme.foreground)
-                    .child(text),
-            )
-            .children(replace)
+            .disclosure(Disclosure::Leaf)
+            .indent(LINE_INDENT)
+            .selected(is_selected)
+            .label(div().text_color(theme.foreground).child(self.line_text(hit, theme)))
+            .actions(replace)
             .on_click(cx.listener(move |this, _, _, cx| this.open_line(file, line, cx)))
             .into_any_element()
     }

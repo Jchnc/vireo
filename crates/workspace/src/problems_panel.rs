@@ -7,16 +7,16 @@ use std::path::PathBuf;
 use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types;
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
 use vireo_ui::gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
-use crate::bottom_tabs;
+use vireo_ui::list::{CountBadge, Disclosure, ListRow};
 
-const ROW_HEIGHT: f32 = 22.0;
+use crate::bottom_tabs;
 
 /// How serious a problem is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -139,46 +139,14 @@ impl ProblemsPanel {
         let theme = cx.theme().clone();
         range
             .filter_map(|index| {
-                let hover = theme.list_hover;
-                let row = h_flex()
-                    .id(("problem-row", index))
-                    .w_full()
-                    .h(px(ROW_HEIGHT))
-                    .px_3()
-                    .gap_1p5()
-                    .hover(move |style| style.bg(hover));
+                let row = ListRow::new(("problem-row", index)).w_full();
                 Some(match self.rows.get(index)? {
                     Row::File { name, dir, count } => row
-                        .child(
-                            Icon::new(IconName::File)
-                                .with_size(px(13.0))
-                                .text_color(theme.muted_foreground),
-                        )
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(name.clone()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_color(theme.muted_foreground)
-                                .child(dir.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .px_1p5()
-                                .rounded(px(8.0))
-                                .bg(theme.secondary)
-                                .text_size(px(11.0))
-                                .text_color(theme.muted_foreground)
-                                .child(count.to_string()),
-                        )
+                        .clickable(false)
+                        .icon(IconName::File)
+                        .label(div().font_weight(FontWeight::MEDIUM).child(name.clone()))
+                        .detail(dir.clone())
+                        .trailing(CountBadge::new(*count))
                         .into_any_element(),
                     Row::Problem { file, index } => {
                         let (path, problems) = &self.files[*file];
@@ -188,33 +156,23 @@ impl ProblemsPanel {
                             Level::Warning => (IconName::TriangleAlert, theme.warning),
                             Level::Info => (IconName::Info, theme.info),
                         };
-                        let place = problem.place();
                         let (path, range, encoding) =
                             (path.clone(), problem.range, problem.encoding);
-                        row.pl(px(30.0))
-                            .cursor_pointer()
-                            .child(Icon::new(icon).with_size(px(13.0)).text_color(color))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(
-                                        problem
-                                            .message
-                                            .lines()
-                                            .next()
-                                            .unwrap_or_default()
-                                            .to_owned(),
-                                    ),
+                        row.disclosure(Disclosure::Leaf)
+                            .icon(icon)
+                            .icon_color(color)
+                            .label(
+                                problem
+                                    .message
+                                    .lines()
+                                    .next()
+                                    .unwrap_or_default()
+                                    .to_owned(),
                             )
-                            .child(
+                            .trailing(
                                 div()
-                                    .flex_none()
-                                    .whitespace_nowrap()
                                     .text_color(theme.muted_foreground)
-                                    .child(place),
+                                    .child(problem.place()),
                             )
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(ProblemsEvent::Open {
@@ -262,6 +220,6 @@ impl Render for ProblemsPanel {
                 None,
                 cx,
             ))
-            .child(div().flex_1().min_h_0().py_1().child(body))
+            .child(div().flex_1().min_h_0().p_1().child(body))
     }
 }

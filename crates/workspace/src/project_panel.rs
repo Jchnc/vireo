@@ -20,7 +20,7 @@ use vireo_ui::form::{FieldSize, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, IconName, Theme};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
@@ -29,6 +29,7 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
     WeakEntity, Window, actions, deferred, div, px, uniform_list,
 };
+use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 
 use self::names::{
@@ -956,19 +957,15 @@ impl ProjectPanel {
             } => IconName::Folder,
             _ => IconName::File,
         };
-        let theme = cx.theme();
-        let (muted, foreground) = (theme.muted_foreground, theme.sidebar_foreground);
-        h_flex()
-            .id("new-row")
-            .h(px(ROW_HEIGHT))
+        let foreground = cx.theme().sidebar_foreground;
+        ListRow::new("new-row")
             .w_full()
-            .pl(px(row_indent(depth)))
-            .pr_2()
-            .gap_1()
+            .passive()
+            .indent(row_indent(depth))
+            .disclosure(Disclosure::Leaf)
+            .icon(icon)
+            .field(edit_field(edit, cx))
             .text_color(foreground)
-            .child(div().flex_none().w(px(14.0)))
-            .child(Icon::new(icon).with_size(px(14.0)).text_color(muted))
-            .child(edit_field(edit, cx))
             .into_any_element()
     }
 
@@ -983,10 +980,10 @@ impl ProjectPanel {
         let theme = cx.theme().clone();
         let selected = self.selected.as_ref() == Some(&row.path);
         let active = self.active_file.as_ref() == Some(&row.path);
-        let chevron = if row.expanded {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
+        let disclosure = match (row.is_dir, row.expanded) {
+            (false, _) => Disclosure::Leaf,
+            (true, true) => Disclosure::Expanded,
+            (true, false) => Disclosure::Collapsed,
         };
         let icon = match (row.is_dir, row.expanded) {
             (true, true) => IconName::FolderOpen,
@@ -1004,45 +1001,26 @@ impl ProjectPanel {
         } else {
             theme.sidebar_foreground.opacity(0.9)
         };
-        let hover = theme.list_hover;
         let renaming = self.edit.as_ref().filter(
             |edit| matches!(&edit.kind, EditKind::Rename { path, .. } if *path == row.path),
         );
 
-        let base = h_flex()
-            .id(("row", index))
-            .h(px(ROW_HEIGHT))
+        let base = ListRow::new(("row", index))
             .w_full()
-            .pl(px(row_indent(row.depth)))
-            .pr_2()
-            .gap_1()
-            .text_color(text_color)
-            .when(selected && focused, |el| {
-                el.bg(theme.list_active)
-                    .border_1()
-                    .border_color(theme.ring.opacity(0.6))
-            })
-            .when(selected && !focused, |el| el.bg(theme.list_active))
-            .when(!selected, |el| el.hover(move |style| style.bg(hover)))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(14.0))
-                    .text_color(theme.muted_foreground)
-                    .when(row.is_dir, |el| {
-                        el.child(Icon::new(chevron).with_size(px(14.0)))
-                    }),
-            )
-            .child(
-                Icon::new(icon)
-                    .with_size(px(14.0))
-                    .text_color(theme.muted_foreground),
-            );
+            .indent(row_indent(row.depth))
+            .disclosure(disclosure)
+            .icon(icon)
+            .selected(selected)
+            .focused(focused)
+            .text_color(text_color);
 
         if let Some(edit) = renaming {
             // No click or menu here: a click inside the input must not
             // count as a click on the row.
-            return base.child(edit_field(edit, cx)).into_any_element();
+            return base
+                .passive()
+                .field(edit_field(edit, cx))
+                .into_any_element();
         }
 
         let path = row.path.clone();
@@ -1056,31 +1034,22 @@ impl ProjectPanel {
         let badge = git
             .filter(|_| !row.is_dir)
             .map(|state| git_badge(state, git_color.unwrap_or(theme.muted_foreground)));
-        base.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(row.name),
-        )
-        .children(badge)
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, event, window, cx| {
-            window.focus(&this.focus_handle, cx);
-            this.click_row(index, event, cx);
-        }))
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, _, window, cx| {
-                this.selected = Some(path.clone());
+        base.label(row.name)
+            .when_some(badge, ListRow::trailing)
+            .on_click(cx.listener(move |this, event, window, cx| {
                 window.focus(&this.focus_handle, cx);
-                cx.notify();
-            }),
-        )
-        .context_menu(move |_, _| build_menu(&panel, &target, remote))
-        .into_any_element()
+                this.click_row(index, event, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    this.selected = Some(path.clone());
+                    window.focus(&this.focus_handle, cx);
+                    cx.notify();
+                }),
+            )
+            .context_menu(move |_, _| build_menu(&panel, &target, remote))
+            .into_any_element()
     }
 }
 
@@ -1098,8 +1067,6 @@ fn git_color(state: vireo_git::FileStatus, theme: &Theme) -> Hsla {
 /// The state letter at the right of a file's row.
 fn git_badge(state: vireo_git::FileStatus, color: Hsla) -> impl IntoElement {
     div()
-        .flex_none()
-        .pl_1()
         .text_size(px(11.0))
         .text_color(color)
         .child(git_letter(state))
@@ -1161,6 +1128,7 @@ impl Render for ProjectPanel {
                     cx.processor(Self::render_rows),
                 )
                 .size_full()
+                .px_1()
                 .py_1()
                 .track_scroll(&self.scroll),
             )
@@ -1170,10 +1138,11 @@ impl Render for ProjectPanel {
     }
 }
 
+/// How far a row of `depth` is set in.
 fn row_indent(depth: usize) -> f32 {
     #[expect(clippy::cast_precision_loss, reason = "tree depth is small")]
     let depth = depth as f32;
-    8.0 + depth * INDENT
+    depth * INDENT
 }
 
 /// The input for a name, with the problem with it hanging below.
@@ -1204,7 +1173,7 @@ fn edit_field(edit: &Edit, cx: &App) -> AnyElement {
                         .max_w(px(320.0))
                         .px_2()
                         .py_1()
-                        .rounded(px(3.0))
+                        .rounded((theme.radius - px(2.0)).max(px(2.0)))
                         .border_1()
                         .border_color(theme.danger)
                         .bg(theme.popover)

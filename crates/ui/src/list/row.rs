@@ -1,0 +1,442 @@
+//! The row of a list.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    RenderOnce, Stateful, Styled, Window, div, px,
+};
+
+use super::delegate_element;
+use crate::form::{FieldSize, IconButton};
+
+/// Name of the group the actions of a row appear with.
+const GROUP: &str = "vireo-list-row";
+
+/// How strongly the ring of a selected row shows while its list has the
+/// focus.
+const RING_OPACITY: f32 = 0.6;
+
+/// The chevron slot at the start of a row of a tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disclosure {
+    /// A branch showing its children.
+    Expanded,
+    /// A branch hiding its children.
+    Collapsed,
+    /// A leaf: an empty slot that keeps its label level with its siblings'.
+    Leaf,
+}
+
+/// What a row is for, which decides how it reacts to the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// Can be opened: tints and shows a hand.
+    Item,
+    /// Tints but shows no hand.
+    Display,
+    /// A section header: does not react.
+    Header,
+}
+
+/// Where the detail of a row is aligned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Align {
+    Start,
+    End,
+}
+
+/// The colors a row is drawn from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tones {
+    pub hover: Hsla,
+    pub active: Hsla,
+    pub ring: Hsla,
+}
+
+/// What a row looks like at rest and under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Look {
+    pub background: Hsla,
+    pub hover_background: Hsla,
+    pub border: Hsla,
+}
+
+impl Look {
+    /// A selected row keeps its tint under the pointer and rings while its
+    /// list has the focus; a passive one never reacts to the pointer.
+    pub(crate) fn resolve(tones: Tones, selected: bool, focused: bool, passive: bool) -> Self {
+        let clear = Hsla::transparent_black();
+        if selected {
+            Self {
+                background: tones.active,
+                hover_background: tones.active,
+                border: if focused {
+                    tones.ring.opacity(RING_OPACITY)
+                } else {
+                    clear
+                },
+            }
+        } else {
+            Self {
+                background: clear,
+                hover_background: if passive { clear } else { tones.hover },
+                border: clear,
+            }
+        }
+    }
+}
+
+/// Gap between the parts of a row.
+const fn gap(size: FieldSize) -> f32 {
+    size.gap() + 2.0
+}
+
+/// A row of a tree, a result list, a list of changes or a picker: a chevron
+/// slot, an icon, a label, a detail, a trailing part, and buttons that show
+/// while the pointer is on the row.
+///
+/// ```ignore
+/// ListRow::new(("row", index))
+///     .indent(depth as f32 * 12.0)
+///     .disclosure(Disclosure::Collapsed)
+///     .icon(IconName::Folder)
+///     .label(name)
+///     .selected(selected)
+///     .focused(list_has_focus)
+///     .on_click(cx.listener(move |this, _, _, cx| this.open(index, cx)))
+/// ```
+///
+/// Rows are 24 px (the default) or 28 px tall, see [`FieldSize`], with the
+/// radius of the theme. With a [`detail`](Self::detail) the label keeps its
+/// width and the detail gives way; without one the label is truncated. Style
+/// calls such as `w_full` are for the layout; the colors belong to the row.
+#[derive(IntoElement)]
+pub struct ListRow {
+    base: Stateful<Div>,
+    size: FieldSize,
+    indent: f32,
+    selected: bool,
+    focused: bool,
+    role: Role,
+    focusable: bool,
+    disclosure: Option<Disclosure>,
+    icon: Option<Icon>,
+    icon_color: Option<Hsla>,
+    label: Option<AnyElement>,
+    field: Option<AnyElement>,
+    detail: Option<AnyElement>,
+    detail_align: Align,
+    trailing: Option<AnyElement>,
+    actions: Vec<IconButton>,
+}
+
+delegate_element!(ListRow);
+
+impl ListRow {
+    /// A row; `id` must be unique among the rows of a window.
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            base: div().id(id),
+            size: FieldSize::Small,
+            indent: 0.0,
+            selected: false,
+            focused: false,
+            role: Role::Item,
+            focusable: false,
+            disclosure: None,
+            icon: None,
+            icon_color: None,
+            label: None,
+            field: None,
+            detail: None,
+            detail_align: Align::Start,
+            trailing: None,
+            actions: Vec::new(),
+        }
+    }
+
+    /// 24 px (`Small`, the default) or 28 px (`Medium`) tall.
+    #[must_use]
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Space added before the content, as the depth of a tree asks.
+    #[must_use]
+    pub fn indent(mut self, indent: f32) -> Self {
+        self.indent = indent;
+        self
+    }
+
+    /// Tints the row as the selected one.
+    #[must_use]
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Rings the selected row, for a list that has the keyboard focus.
+    #[must_use]
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    /// A row that is not an item: it neither tints nor shows a pointer under
+    /// the pointer, and its buttons sit in the row instead of over it. For
+    /// section headers.
+    #[must_use]
+    pub fn passive(mut self) -> Self {
+        self.role = Role::Header;
+        self
+    }
+
+    /// Whether the pointer shows a hand over the row. Rows that cannot be
+    /// opened still tint under the pointer.
+    #[must_use]
+    pub fn clickable(mut self, clickable: bool) -> Self {
+        if self.role == Role::Item && !clickable {
+            self.role = Role::Display;
+        }
+        self
+    }
+
+    /// Lets Tab reach the row, which then rings when focused from the
+    /// keyboard.
+    #[must_use]
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    /// The chevron slot of a tree.
+    #[must_use]
+    pub fn disclosure(mut self, disclosure: Disclosure) -> Self {
+        self.disclosure = Some(disclosure);
+        self
+    }
+
+    /// The icon before the label, muted.
+    #[must_use]
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// Draws the icon in `color` instead of the muted one.
+    #[must_use]
+    pub fn icon_color(mut self, color: Hsla) -> Self {
+        self.icon_color = Some(color);
+        self
+    }
+
+    /// The main text. Anything that draws as text will do, such as a
+    /// string or a `StyledText` with highlights.
+    #[must_use]
+    pub fn label(mut self, label: impl IntoElement) -> Self {
+        self.label = Some(label.into_any_element());
+        self
+    }
+
+    /// An inline field, such as the box a name is typed into, in place of
+    /// the label. It is not cut off, so what it opens below it shows.
+    #[must_use]
+    pub fn field(mut self, field: impl IntoElement) -> Self {
+        self.field = Some(field.into_any_element());
+        self
+    }
+
+    /// Smaller, muted text after the label that is cut off before the rest
+    /// gives way, such as the folder of a file.
+    #[must_use]
+    pub fn detail(mut self, detail: impl IntoElement) -> Self {
+        self.detail = Some(detail.into_any_element());
+        self
+    }
+
+    /// Aligns the detail to the end of the row instead of to the label.
+    #[must_use]
+    pub fn detail_end(mut self) -> Self {
+        self.detail_align = Align::End;
+        self
+    }
+
+    /// What stays at the end of the row: a count, a status letter, a
+    /// shortcut.
+    #[must_use]
+    pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
+        self.trailing = Some(trailing.into_any_element());
+        self
+    }
+
+    /// Buttons shown while the pointer is on the row, over its end.
+    #[must_use]
+    pub fn actions(mut self, actions: impl IntoIterator<Item = IconButton>) -> Self {
+        self.actions.extend(actions);
+        self
+    }
+}
+
+impl RenderOnce for ListRow {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let tones = Tones {
+            hover: theme.list_hover,
+            active: theme.list_active,
+            ring: theme.ring,
+        };
+        let passive = self.role == Role::Header;
+        let look = Look::resolve(tones, self.selected, self.focused, passive);
+        let (size, radius) = (self.size, theme.radius);
+        let (muted, ring) = (theme.muted_foreground, theme.ring);
+        let icon_side = px(size.icon());
+        let has_detail = self.detail.is_some();
+        // What the buttons sit on, so the row's text does not show through.
+        let hover = look.hover_background;
+        let buttons: Vec<_> = self.actions.into_iter().map(IconButton::row).collect();
+        let tray = (!buttons.is_empty()).then(|| {
+            let tray = div()
+                .flex()
+                .items_center()
+                .gap_0p5()
+                .invisible()
+                .group_hover(GROUP, Styled::visible)
+                .children(buttons);
+            if passive {
+                tray.flex_none()
+            } else {
+                tray.absolute()
+                    .top_0()
+                    .right_0()
+                    .h_full()
+                    .px_1()
+                    .rounded(radius)
+                    .bg(hover)
+            }
+        });
+        let (inline, over) = if passive { (tray, None) } else { (None, tray) };
+
+        self.base
+            .group(GROUP)
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(size.height()))
+            .pl(px(size.inset() + self.indent))
+            .pr(px(size.inset()))
+            .gap(px(gap(size)))
+            .rounded(radius)
+            .border_1()
+            .border_color(look.border)
+            .bg(look.background)
+            .text_size(px(size.text()))
+            .when(!passive, |el| el.hover(move |style| style.bg(hover)))
+            .when(self.role == Role::Item, Styled::cursor_pointer)
+            .when(self.focusable, |el| {
+                el.tab_index(0)
+                    .focus_visible(move |style| style.border_color(ring))
+            })
+            .when_some(self.disclosure, |el, disclosure| {
+                el.child(disclosure_slot(disclosure, icon_side, muted))
+            })
+            .when_some(self.icon, |el, icon| {
+                el.child(
+                    icon.with_size(icon_side)
+                        .flex_none()
+                        .text_color(self.icon_color.unwrap_or(muted)),
+                )
+            })
+            .when_some(self.field, ParentElement::child)
+            .when_some(self.label, |el, label| {
+                el.child(if has_detail {
+                    div().flex_none().whitespace_nowrap().child(label)
+                } else {
+                    truncated(div().flex_1().child(label))
+                })
+            })
+            .when_some(self.detail, |el, detail| {
+                let detail = truncated(div().flex_1())
+                    .text_size(px(size.text() - 1.0))
+                    .text_color(muted)
+                    .when(self.detail_align == Align::End, Styled::text_right)
+                    .child(detail);
+                el.child(detail)
+            })
+            .when_some(inline, ParentElement::child)
+            .when_some(self.trailing, |el, trailing| {
+                el.child(div().flex_none().whitespace_nowrap().child(trailing))
+            })
+            .when_some(over, ParentElement::child)
+    }
+}
+
+/// One line that is cut off with an ellipsis instead of wrapping.
+fn truncated(el: Div) -> Div {
+    el.min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+}
+
+/// The chevron of a branch, or the space of one for a leaf.
+fn disclosure_slot(disclosure: Disclosure, side: gpui_kit::Pixels, color: Hsla) -> Div {
+    let slot = div().flex_none().size(side).text_color(color);
+    match disclosure {
+        Disclosure::Expanded => slot.child(Icon::new(IconName::ChevronDown).with_size(side)),
+        Disclosure::Collapsed => slot.child(Icon::new(IconName::ChevronRight).with_size(side)),
+        Disclosure::Leaf => slot,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::hsla;
+
+    use super::*;
+
+    fn tones() -> Tones {
+        Tones {
+            hover: hsla(0.0, 0.0, 0.2, 1.0),
+            active: hsla(0.0, 0.0, 0.3, 1.0),
+            ring: hsla(0.6, 0.8, 0.5, 1.0),
+        }
+    }
+
+    #[test]
+    fn a_resting_row_tints_under_the_pointer() {
+        let look = Look::resolve(tones(), false, false, false);
+        assert_eq!(look.background, Hsla::transparent_black());
+        assert_eq!(look.hover_background, tones().hover);
+        assert_eq!(look.border, Hsla::transparent_black());
+    }
+
+    #[test]
+    fn a_selected_row_keeps_its_tint_under_the_pointer() {
+        let look = Look::resolve(tones(), true, false, false);
+        assert_eq!(look.background, tones().active);
+        assert_eq!(look.hover_background, tones().active);
+        assert_eq!(look.border, Hsla::transparent_black());
+    }
+
+    #[test]
+    fn only_a_selected_row_of_a_focused_list_rings() {
+        let ringed = Look::resolve(tones(), true, true, false);
+        assert_eq!(ringed.border, tones().ring.opacity(RING_OPACITY));
+        let rest = Look::resolve(tones(), false, true, false);
+        assert_eq!(rest.border, Hsla::transparent_black());
+    }
+
+    #[test]
+    fn a_passive_row_does_not_react() {
+        let look = Look::resolve(tones(), false, false, true);
+        assert_eq!(look.hover_background, look.background);
+    }
+
+    #[test]
+    fn the_gap_follows_the_size() {
+        assert!(gap(FieldSize::Small) < gap(FieldSize::Medium));
+    }
+}

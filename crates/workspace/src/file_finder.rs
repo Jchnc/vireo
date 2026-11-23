@@ -6,23 +6,24 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use vireo_search::PathMatcher;
+use vireo_ui::form::FieldSize;
 use vireo_ui::gpui;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
-use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::component::{ActiveTheme as _, IconName, v_flex};
 use vireo_ui::gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, StyledText,
     Subscription, Task, UniformListScrollHandle, Window, actions, div, px, uniform_list,
 };
+use vireo_ui::list::ListRow;
 
 use crate::quick_input::palette_field;
 
 const KEY_CONTEXT: &str = "FileFinder";
 const WIDTH: f32 = 560.0;
 const INPUT_HEIGHT: f32 = 36.0;
-const ROW_HEIGHT: f32 = 28.0;
+const ROW_HEIGHT: f32 = FieldSize::Medium.height();
 // Inset of the list from the panel edge, so the selected row floats free of
 // the border.
 const LIST_INSET: f32 = 4.0;
@@ -242,8 +243,7 @@ impl FileFinder {
         cx: &mut Context<Self>,
     ) -> Vec<impl IntoElement + use<>> {
         let theme = cx.theme();
-        let (foreground, muted) = (theme.popover_foreground, theme.muted_foreground);
-        let (active, hover) = (theme.list_active, theme.list_hover);
+        let foreground = theme.popover_foreground;
         let matched = HighlightStyle {
             color: Some(theme.primary),
             font_weight: Some(FontWeight::SEMIBOLD),
@@ -264,44 +264,13 @@ impl FileFinder {
                 let dir = StyledText::new(entry.dir.clone())
                     .with_highlights(highlights(&entry.dir_ranges));
 
-                h_flex()
-                    .id(("result", ix))
-                    .h(px(ROW_HEIGHT))
+                ListRow::new(("result", ix))
+                    .size(FieldSize::Medium)
                     .w_full()
-                    .flex_none()
-                    .px_2()
-                    .gap_2()
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .when(ix == self.selected, |row| row.bg(active))
-                    .when(ix != self.selected, |row| {
-                        row.hover(move |style| style.bg(hover))
-                    })
-                    .child(
-                        Icon::new(IconName::File)
-                            .with_size(px(14.0))
-                            .flex_none()
-                            .text_color(muted),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .text_size(px(13.0))
-                            .text_color(foreground)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(12.0))
-                            .text_color(muted)
-                            .child(dir),
-                    )
+                    .selected(ix == self.selected)
+                    .icon(IconName::File)
+                    .label(div().text_color(foreground).child(name))
+                    .detail(dir)
                     .on_click(cx.listener(move |this, _, _, cx| this.confirm_at(ix, cx)))
             })
             .collect()
