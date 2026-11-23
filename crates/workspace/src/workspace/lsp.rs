@@ -18,11 +18,11 @@ use futures::channel::mpsc;
 use ropey::Rope;
 use vireo_editor_view::{Completion, CompletionKind, Diagnostic, EditorView, Severity};
 use vireo_lsp::lsp_types::{
-    self, CompletionItemKind, CompletionTextEdit, DiagnosticSeverity, HoverContents, MarkedString,
-    NumberOrString,
+    self, CompletionItemKind, CompletionTextEdit, DiagnosticSeverity, NumberOrString,
 };
 use vireo_lsp::{
-    LanguageServer, PositionEncoding, ServerEvent, ServerRegistry, offset_from_lsp, path_from_uri,
+    LanguageServer, PositionEncoding, ServerEvent, ServerRegistry, hover_markdown, offset_from_lsp,
+    path_from_uri,
 };
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::component::notification::Notification;
@@ -134,25 +134,6 @@ fn severity(severity: Option<DiagnosticSeverity>) -> Severity {
         Some(DiagnosticSeverity::INFORMATION) => Severity::Information,
         Some(DiagnosticSeverity::HINT) => Severity::Hint,
         _ => Severity::Error,
-    }
-}
-
-/// Hover contents as Markdown.
-fn hover_markdown(contents: HoverContents) -> String {
-    let marked = |marked: MarkedString| match marked {
-        MarkedString::String(text) => text,
-        MarkedString::LanguageString(code) => {
-            format!("```{}\n{}\n```", code.language, code.value)
-        }
-    };
-    match contents {
-        HoverContents::Markup(markup) => markup.value,
-        HoverContents::Scalar(scalar) => marked(scalar),
-        HoverContents::Array(parts) => parts
-            .into_iter()
-            .map(marked)
-            .collect::<Vec<_>>()
-            .join("\n\n---\n\n"),
     }
 }
 
@@ -595,16 +576,25 @@ impl Workspace {
     ) {
         self.lsp_changed(editor, cx);
         let Some((path, server)) = self.document_server(editor) else {
+            editor.update(cx, |view, cx| view.hover_unanswered(offset, cx));
             return;
         };
         let buffer = editor.read(cx).editor().buffer();
         let request = server.hover(&path, buffer.rope(), buffer.offset_to_point(offset));
         let editor = editor.clone();
         cx.spawn_in(window, async move |_, cx| {
-            if let Ok(Some(hover)) = request.await {
-                let text = hover_markdown(hover.contents);
-                editor.update(cx, |view, cx| view.show_hover(offset, &text, cx));
-            }
+            // A server that has nothing to say, or fails, leaves the popup to what the source
+            // itself documents.
+            let text = request
+                .await
+                .ok()
+                .flatten()
+                .map(|hover| hover_markdown(hover.contents))
+                .filter(|text| !text.trim().is_empty());
+            editor.update(cx, |view, cx| match text {
+                Some(text) => view.show_hover(offset, &text, cx),
+                None => view.hover_unanswered(offset, cx),
+            });
         })
         .detach();
     }
@@ -680,7 +670,16 @@ impl Workspace {
             cx.open_url(target);
             return;
         }
+        if let Some(offset) = target
+            .strip_prefix(vireo_editor_view::SYMBOL_LINK)
+            .and_then(|digits| digits.parse::<usize>().ok())
+        {
+            editor.update(cx, |view, cx| view.follow_symbol(offset, window, cx));
+            return;
+        }
         let (location, fragment) = target.split_once('#').unwrap_or((target, ""));
+        // Servers write the line and column of a link as `L12%2C5`.
+        let fragment = crate::markdown_preview::percent_decode(fragment);
         let path = if let Some(rest) = location.strip_prefix("file://") {
             lsp_types::Uri::from_str(&format!("file://{rest}"))
                 .ok()

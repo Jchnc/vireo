@@ -28,6 +28,7 @@ mod input;
 mod lines;
 mod occurrences;
 mod peek;
+mod popup;
 mod rows;
 mod sticky;
 mod syntax;
@@ -45,7 +46,7 @@ pub use features::{
 pub use inlays::{InlayHint, InlayKind};
 pub use syntax::languages;
 pub use view::{EditorEvent, EditorView};
-pub use vireo_language::{FoldKind, FoldRange, Language, LanguageRegistry};
+pub use vireo_language::{FoldKind, FoldRange, Language, LanguageRegistry, SYMBOL_LINK};
 
 /// Registers the key bindings and the bundled languages. Call once at
 /// startup.

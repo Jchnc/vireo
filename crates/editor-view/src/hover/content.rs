@@ -5,7 +5,7 @@
 use vireo_markdown::{Block, Document, Inline, Span};
 
 /// Parsed hover text.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Content {
     /// Where the item lives, such as `core::option::Option<T>`, when the
     /// server sent it as a code block of its own ahead of the signature.
@@ -17,13 +17,23 @@ pub(super) struct Content {
     pub footer: Option<String>,
 }
 
+/// Turns the name in a reference such as ``[`Foo`]`` into a link target.
+pub(super) type Resolve<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 impl Content {
+    /// Content for `text`, with references that name nothing left as code.
     pub(super) fn parse(text: &str) -> Self {
+        Self::parse_with(text, &|_| None)
+    }
+
+    /// Content for `text`; `resolve` finds targets for the references the
+    /// server left unresolved.
+    pub(super) fn parse_with(text: &str, resolve: Resolve<'_>) -> Self {
         // A blank first line keeps a leading divider from reading as front matter.
         let Document { mut blocks } = vireo_markdown::parse(&format!(
             "
 {}",
-            resolve_references(text)
+            resolve_references(text, resolve)
         ));
         let path = take_path(&mut blocks);
         let footer = take_footer(&mut blocks);
@@ -43,6 +53,22 @@ impl Content {
 
     pub(super) fn is_empty(&self) -> bool {
         self.path.is_none() && self.blocks.is_empty() && self.footer.is_none()
+    }
+
+    /// Whether more than a signature is said: prose, a list, an example.
+    pub(super) fn has_docs(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| !matches!(block, Block::Code { .. } | Block::Rule { .. }))
+    }
+
+    /// Adds `docs` after what is said, under a divider.
+    pub(super) fn append(&mut self, docs: Self) {
+        if !self.blocks.is_empty() && !docs.blocks.is_empty() {
+            self.blocks.push(Block::Rule { line: 0 });
+        }
+        self.blocks.extend(docs.blocks);
+        trim_rules(&mut self.blocks);
     }
 }
 
@@ -143,9 +169,9 @@ pub(super) fn message_inline(message: &str) -> Inline {
 }
 
 /// Turns the rustdoc references `[`Vec`]` that a server left unresolved into
-/// plain inline code, since they have no target to open. Code blocks stay
-/// as they are.
-fn resolve_references(text: &str) -> String {
+/// links when `resolve` knows where they go and into plain inline code when
+/// it does not. Code blocks stay as they are.
+fn resolve_references(text: &str, resolve: Resolve<'_>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut fenced = false;
     for line in text.split_inclusive('\n') {
@@ -155,13 +181,13 @@ fn resolve_references(text: &str) -> String {
         if fenced || !line.contains("[`") {
             out.push_str(line);
         } else {
-            out.push_str(&resolve_line(line));
+            out.push_str(&resolve_line(line, resolve));
         }
     }
     out
 }
 
-fn resolve_line(line: &str) -> String {
+fn resolve_line(line: &str, resolve: Resolve<'_>) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
     while let Some(open) = rest.find("[`") {
@@ -172,7 +198,18 @@ fn resolve_line(line: &str) -> String {
             *close > 2 && !after[*close..].starts_with(['(', '[', ':'])
         });
         if let Some(close) = reference {
-            out.push_str(&after[..close - 1]);
+            let code = &after[..close - 1];
+            let target = resolve(code.trim_matches('`'));
+            match target {
+                Some(target) => {
+                    out.push('[');
+                    out.push_str(code);
+                    out.push_str("](");
+                    out.push_str(&target);
+                    out.push(')');
+                }
+                None => out.push_str(code),
+            }
             rest = &after[close..];
         } else {
             out.push('[');
@@ -260,19 +297,31 @@ mod tests {
     #[test]
     fn unresolved_references_become_code() {
         assert_eq!(
-            resolve_references("see [`Vec`] and [`Vec::len`]."),
+            resolve_references("see [`Vec`] and [`Vec::len`].", &|_| None),
             "see `Vec` and `Vec::len`."
         );
         assert_eq!(
-            resolve_references("[`Vec`](https://x.y) stays"),
+            resolve_references("[`Vec`](https://x.y) stays", &|_| None),
             "[`Vec`](https://x.y) stays"
         );
-        assert_eq!(resolve_references("[`a`][b] stays"), "[`a`][b] stays");
         assert_eq!(
-            resolve_references("```\n[`x`]\n```\n[`y`]"),
+            resolve_references("[`a`][b] stays", &|_| None),
+            "[`a`][b] stays"
+        );
+        assert_eq!(
+            resolve_references("```\n[`x`]\n```\n[`y`]", &|_| None),
             "```\n[`x`]\n```\n`y`"
         );
-        assert_eq!(resolve_references("an [array[0]] ["), "an [array[0]] [");
+        // A reference the file can resolve becomes a link.
+        let resolve = |name: &str| (name == "Vec").then(|| "symbol:12".to_owned());
+        assert_eq!(
+            resolve_references("see [`Vec`] and [`Map`].", &resolve),
+            "see [`Vec`](symbol:12) and `Map`."
+        );
+        assert_eq!(
+            resolve_references("an [array[0]] [", &|_| None),
+            "an [array[0]] ["
+        );
     }
 
     #[test]
@@ -295,5 +344,107 @@ note: see x"
     #[test]
     fn empty_text_has_no_content() {
         assert!(Content::parse("  \n").is_empty());
+    }
+
+    // The Markdown real servers send for a documented function, as
+    // `vireo_lsp::hover_markdown` hands it over.
+    const TSSERVER: &str = "```typescript\nconst loggedUrl: (url: string) => string\n```\n\nA request's address as logs show it.\n\n*@param* `url` \u{2014} the address as received\n\n*@returns* \u{2014} the address that is safe to log";
+    const TSSERVER_DIVIDED: &str = "```typescript\nfunction add(a: number, b: number): number\n```\n---\nAdds two numbers.\n\n@param a \u{2014} the first";
+    const PYRIGHT: &str = "```python\n(function) def add(a: int, b: int) -> int\n```\n---\nAdds two numbers.\n\n#### Parameters\n\n- `a`: the first";
+    const GOPLS: &str = "```go\nfunc Add(a int, b int) int\n```\n\n---\n\nAdd returns the sum.\n\n\n[`p.Add` on pkg.go.dev](https://pkg.go.dev/example.com/p#Add)";
+    const RUST_ANALYZER: &str = "```rust\nsnip::lexer\n```\n\n```rust\npub fn add(a: u32, b: u32) -> u32\n```\n\n---\n\nAdds two numbers.\n\n# Examples\n\n```rust\nassert_eq!(add(1, 2), 3);\n```\n\n---\n\nsize = 0, align = 0x1";
+
+    #[test]
+    fn typescript_hover_keeps_the_jsdoc_and_its_tags() {
+        let content = Content::parse(TSSERVER);
+        assert!(content.has_docs());
+        assert!(
+            matches!(&content.blocks[0], Block::Code { language, .. } if language.as_deref() == Some("typescript"))
+        );
+        assert!(is_rule(&content.blocks[1]));
+        assert_eq!(
+            paragraph_text(&content.blocks[2]),
+            "A request's address as logs show it."
+        );
+        let texts: Vec<&str> = content
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Paragraph { content, .. } => Some(content.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 3);
+        assert!(texts[1].starts_with("@param url"), "{texts:?}");
+        assert!(texts[2].starts_with("@returns"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_divider_straight_after_the_signature_is_kept() {
+        for text in [TSSERVER_DIVIDED, PYRIGHT] {
+            let content = Content::parse(text);
+            assert!(content.has_docs(), "{text}");
+            assert!(is_rule(&content.blocks[1]), "{:?}", content.blocks);
+            assert_eq!(paragraph_text(&content.blocks[2]), "Adds two numbers.");
+        }
+    }
+
+    #[test]
+    fn gopls_hover_keeps_the_text_and_the_link() {
+        let content = Content::parse(GOPLS);
+        assert!(content.has_docs());
+        assert_eq!(paragraph_text(&content.blocks[2]), "Add returns the sum.");
+        assert!(matches!(
+            content.blocks.last(),
+            Some(Block::Paragraph { content, .. })
+                if content.spans.iter().any(|span| span.style.link.is_some())
+        ));
+    }
+
+    #[test]
+    fn rust_analyzer_hover_with_examples_keeps_everything() {
+        let content = Content::parse(RUST_ANALYZER);
+        assert_eq!(content.path.as_deref(), Some("snip::lexer"));
+        assert!(content.has_docs());
+        assert!(content.blocks.iter().any(
+            |block| matches!(block, Block::Code { code, .. } if code.starts_with("assert_eq!"))
+        ));
+    }
+
+    #[test]
+    fn a_signature_alone_has_no_docs() {
+        assert!(!Content::parse("```typescript\nconst x: number\n```").has_docs());
+        assert!(!Content::parse("```rust\nsnip::lexer\n```\n\n```rust\nfn f()\n```").has_docs());
+        assert!(!Content::parse("").has_docs());
+    }
+
+    #[test]
+    fn docs_from_the_source_go_under_a_signature_without_any() {
+        let mut content = Content::parse("```typescript\nconst x: number\n```");
+        content.append(Content::parse("A number.\n\n*@param* `a` \u{2014} one"));
+        assert_eq!(content.blocks.len(), 4);
+        assert!(is_rule(&content.blocks[1]));
+        assert_eq!(paragraph_text(&content.blocks[2]), "A number.");
+        assert!(content.has_docs());
+        // With nothing before them they stand alone.
+        let mut empty = Content::default();
+        empty.append(Content::parse("Docs."));
+        assert_eq!(empty.blocks.len(), 1);
+    }
+
+    #[test]
+    fn references_the_file_resolves_become_links() {
+        let resolve = |name: &str| (name == "Foo").then(|| "symbol:7".to_owned());
+        let content = Content::parse_with("See [`Foo`] and [`Bar`].", &resolve);
+        let Block::Paragraph { content, .. } = &content.blocks[0] else {
+            panic!("a paragraph");
+        };
+        assert_eq!(content.text, "See Foo and Bar.");
+        let links: Vec<_> = content
+            .spans
+            .iter()
+            .filter_map(|span| span.style.link.as_deref())
+            .collect();
+        assert_eq!(links, ["symbol:7"]);
     }
 }

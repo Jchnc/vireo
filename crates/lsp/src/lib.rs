@@ -13,6 +13,7 @@
 
 mod error;
 mod folding;
+mod hover;
 mod inlays;
 mod position;
 mod registry;
@@ -27,6 +28,7 @@ mod testing;
 
 pub use error::LspError;
 pub use folding::{FoldingKind, FoldingRange};
+pub use hover::hover_markdown;
 pub use inlays::{InlayHint, InlayKind};
 pub use lsp_types;
 pub use position::{

@@ -12,8 +12,8 @@ use vireo_language::HighlightSpan;
 use vireo_ui::gpui::{
     App, Bounds, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable, HitboxId,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, point, px, size,
+    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Stateful, Styled as _,
+    Subscription, Task, Window, div, point, px, size,
 };
 
 use crate::actions::{
@@ -37,7 +37,7 @@ use crate::geometry::{
     Granularity, clamp_scroll, count_f32, drag_scroll_speed, floor_index, max_scroll_left,
     max_scroll_top, scroll_for_thumb, thumb,
 };
-use crate::hover::hover_keys;
+use crate::hover::{hover_keys, hover_pointer};
 use crate::inlays::{InlayHint, Inlays};
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
 use crate::rows::RowMap;
@@ -88,6 +88,12 @@ pub enum EditorEvent {
     /// The user asked to go to the definition of the symbol at `offset`.
     DefinitionRequested {
         /// Byte offset in the text.
+        offset: usize,
+    },
+    /// The source of the definition of the symbol at `offset` is wanted for the hover popup,
+    /// as Ctrl is held; answer with [`EditorView::show_peek`].
+    DefinitionPeekRequested {
+        /// Byte offset of the start of the hovered word.
         offset: usize,
     },
     /// The user asked to rename the symbol at `offset`.
@@ -647,6 +653,7 @@ impl EditorView {
         self.scroll_left = left;
         if moved {
             self.clear_hover();
+            self.dismiss_blame_card();
         }
         moved
     }
@@ -941,7 +948,7 @@ impl EditorView {
                 }
                 self.track_gutter_hover(event.position, cx);
                 self.track_change_hover(Some(event.position), cx);
-                self.blame_pointer(event.position, cx);
+                self.blame_pointer(event.position, window, cx);
                 if hover.is_none() && event.pressed_button.is_none() {
                     self.hover_moved(event.position, window, cx);
                 }
@@ -1190,18 +1197,11 @@ impl Render for EditorView {
         let popups = self.render_popups(window, cx);
         let find_bar = self.render_find(cx);
         let peek = self.render_peek(cx);
-        let blame_card = self.render_blame_card(cx);
-        let root = feature_keys(div().id("editor"), cx)
+        let blame_card = self.render_blame_card(window, cx);
+        let root = hover_pointer(feature_keys(div().id("editor"), cx), cx)
             .size_full()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
-            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-                if !*hovered {
-                    this.hover_left(window, cx);
-                    this.track_change_hover(None, cx);
-                    this.blame_pointer_left(window, cx);
-                }
-            }))
             .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
                 this.request_completions(None, cx);
             }))

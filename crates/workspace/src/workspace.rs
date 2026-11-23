@@ -2,6 +2,7 @@ mod blame;
 mod bottom;
 mod branches;
 mod commands;
+mod definition_peek;
 mod diff;
 mod dnd;
 mod editor_area;
@@ -308,6 +309,9 @@ impl Workspace {
             }
             EditorEvent::DefinitionRequested { offset } => {
                 this.lsp_definition(editor, offset, window, cx);
+            }
+            EditorEvent::DefinitionPeekRequested { offset } => {
+                this.lsp_definition_peek(editor, offset, window, cx);
             }
             EditorEvent::RenameRequested { offset } => {
                 this.lsp_rename(editor, offset, window, cx);

@@ -7,35 +7,64 @@
 
 mod content;
 mod render;
-mod tracker;
 
 use std::ops::Range;
 use std::rc::Rc;
 
+use vireo_language::{Documentation, SYMBOL_LINK};
 use vireo_ui::OnLink;
-use vireo_ui::gpui::base::TextSelection;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
-    Anchor, AnyElement, App, Bounds, ClipboardItem, Context, Div, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Point, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    anchored, canvas, deferred, div, point, px, size,
+    Anchor, AnyElement, Bounds, Context, Div, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, ParentElement as _, Pixels,
+    Point, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored,
+    canvas, deferred, div, point, px, size,
 };
 
 use self::content::Content;
-use self::render::Painter;
-use self::tracker::{Delay, Pointer, Step, Tracker, corridor};
+pub(crate) use self::render::{Painter, Tone};
 use crate::actions::{
     CollapseSelections, Copy as CopyAction, End, Home, MoveDown, MoveUp, PageDown, PageUp,
     ShowHover,
 };
 use crate::features::{Diagnostic, word_at};
+use crate::popup::{Delay, Pointer, Step, Sticky, copy_selection};
 use crate::view::{EditorEvent, EditorView};
 
 const POPUP_MAX_WIDTH: f32 = 560.0;
 const POPUP_MAX_HEIGHT: f32 = 360.0;
 /// Pixels an arrow key scrolls the popup by.
 const SCROLL_STEP: f32 = 40.0;
+
+/// What the source itself documents about the hovered word, for when a
+/// language server has nothing to add.
+struct Local {
+    docs: Documentation,
+    /// Name of the language, for highlighting the signature.
+    language: String,
+}
+
+impl Local {
+    /// The signature and the documentation.
+    fn content(&self) -> Content {
+        let docs = &self.docs;
+        Content::parse(&format!(
+            "```{}
+{}
+```
+
+---
+
+{}",
+            self.language, docs.signature, docs.markdown
+        ))
+    }
+
+    /// The documentation alone.
+    fn prose(&self) -> Content {
+        Content::parse(&self.docs.markdown)
+    }
+}
 
 pub(crate) struct Hover {
     /// Tells this popup from earlier ones, so none inherits another's
@@ -45,6 +74,11 @@ pub(crate) struct Hover {
     range: Range<usize>,
     diagnostics: Vec<Diagnostic>,
     content: Content,
+    local: Option<Local>,
+    /// The source of the definition, while Ctrl is held.
+    peek: Option<Content>,
+    /// Whether the definition was asked for.
+    peeked: bool,
 }
 
 impl Hover {
@@ -54,20 +88,25 @@ impl Hover {
 
     /// Whether there is anything to show yet.
     pub(crate) fn has_content(&self) -> bool {
-        !self.content.is_empty() || !self.diagnostics.is_empty()
+        !self.content.is_empty() || !self.diagnostics.is_empty() || self.peek.is_some()
+    }
+
+    /// What the popup says, with the definition below it.
+    fn shown_content(&self) -> Content {
+        let mut content = self.content.clone();
+        if let Some(peek) = &self.peek {
+            content.append(peek.clone());
+        }
+        content
     }
 }
 
 /// Everything the view keeps about the hover popup.
 #[derive(Default)]
 pub(crate) struct HoverState {
-    tracker: Tracker,
+    sticky: Sticky<Range<usize>>,
     hover: Option<Hover>,
     serial: u64,
-    /// The running delay: before opening, or before closing.
-    timer: Option<Task<()>>,
-    /// Where the popup was drawn last frame.
-    bounds: Option<Bounds<Pixels>>,
     /// The last pointer position over the editor.
     pointer: Option<Point<Pixels>>,
     focus: Option<FocusHandle>,
@@ -89,15 +128,9 @@ impl HoverState {
 
     /// Removes the popup and forgets what led to it; whether it was open.
     pub(crate) fn dismiss(&mut self) -> bool {
-        self.tracker.dismiss();
-        self.timer = None;
-        self.bounds = None;
+        self.sticky.reset();
         self.focus_pending = false;
         self.hover.take().is_some()
-    }
-
-    fn over_popup(&self, position: Point<Pixels>) -> bool {
-        self.bounds.is_some_and(|bounds| bounds.contains(&position))
     }
 
     fn focused(&self, window: &Window) -> bool {
@@ -117,7 +150,7 @@ impl EditorView {
     ) {
         self.features.hover.pointer = Some(position);
         let pointer = self.classify_pointer(position, window);
-        let step = self.features.hover.tracker.pointer(pointer);
+        let step = self.features.hover.sticky.tracker.pointer(pointer);
         self.hover_step(step, window, cx);
     }
 
@@ -127,20 +160,29 @@ impl EditorView {
             self.fold_ui.hovered = false;
             cx.notify();
         }
-        let pointer = if self.features.hover.over_popup(window.mouse_position()) {
+        let pointer = if self
+            .features
+            .hover
+            .sticky
+            .over_popup(window.mouse_position())
+        {
             Pointer::Popup
         } else {
             Pointer::Away
         };
-        let step = self.features.hover.tracker.pointer(pointer);
+        let step = self.features.hover.sticky.tracker.pointer(pointer);
         self.hover_step(step, window, cx);
     }
 
-    fn classify_pointer(&mut self, position: Point<Pixels>, window: &Window) -> Pointer {
-        if self.features.hover.over_popup(position) {
+    fn classify_pointer(
+        &mut self,
+        position: Point<Pixels>,
+        window: &Window,
+    ) -> Pointer<Range<usize>> {
+        if self.features.hover.sticky.over_popup(position) {
             Pointer::Popup
         } else if let Some(word) = self.hover_target(position, window) {
-            Pointer::Word(word)
+            Pointer::Over(word)
         } else if self.in_corridor(position, window) {
             Pointer::Corridor
         } else {
@@ -150,9 +192,8 @@ impl EditorView {
 
     /// Whether `position` is between the open popup and the word it is for.
     fn in_corridor(&mut self, position: Point<Pixels>, window: &Window) -> bool {
-        let (Some(range), Some(popup), Some(layout)) = (
-            self.features.hover.tracker.range().cloned(),
-            self.features.hover.bounds,
+        let (Some(range), Some(layout)) = (
+            self.features.hover.sticky.tracker.target().cloned(),
             self.layout,
         ) else {
             return false;
@@ -170,27 +211,30 @@ impl EditorView {
                 left.y + px(layout.line_height),
             ),
         );
-        corridor(word, popup).contains(&position)
+        self.features.hover.sticky.in_corridor(position, word)
     }
 
     /// Does what the tracker asked for.
-    fn hover_step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        match step {
-            Step::Nothing => {}
-            Step::CancelWait => self.features.hover.timer = None,
-            Step::Wait(delay) => {
-                self.features.hover.timer = Some(cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(delay.duration()).await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        this.hover_elapsed(delay, window, cx);
-                    });
-                }));
-            }
-            Step::Open(range) => {
-                self.features.hover.timer = None;
+    fn hover_step(
+        &mut self,
+        step: Step<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_elapsed = Self::hover_elapsed;
+        match self
+            .features
+            .hover
+            .sticky
+            .settle(step, window, cx, on_elapsed)
+        {
+            Some(Step::Open(range)) => {
                 self.open_hover(range, cx);
+                if window.modifiers().secondary(cx) {
+                    self.request_peek(cx);
+                }
             }
-            Step::Close => {
+            Some(Step::Close) => {
                 self.features.hover.dismiss();
                 cx.notify();
                 // The pointer may already rest on another word.
@@ -198,13 +242,16 @@ impl EditorView {
                     self.hover_moved(position, window, cx);
                 }
             }
+            _ => {}
         }
     }
 
     fn hover_elapsed(&mut self, delay: Delay, window: &mut Window, cx: &mut Context<Self>) {
-        self.features.hover.timer = None;
-        let over_popup = self.features.hover.over_popup(window.mouse_position());
-        let step = self.features.hover.tracker.elapsed(delay, over_popup);
+        let step = self
+            .features
+            .hover
+            .sticky
+            .elapsed(delay, window.mouse_position());
         self.hover_step(step, window, cx);
     }
 
@@ -246,6 +293,9 @@ impl EditorView {
                     && range.start < diagnostic.range.end.max(diagnostic.range.start + 1)
             })
             .collect();
+        let local = self.local_docs(range.start);
+        // One popup at a time: the blame card gives way.
+        self.dismiss_blame_card();
         let state = &mut self.features.hover;
         state.serial += 1;
         state.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -254,6 +304,9 @@ impl EditorView {
             range: range.clone(),
             diagnostics,
             content: Content::default(),
+            local,
+            peek: None,
+            peeked: false,
         });
         cx.emit(EditorEvent::HoverRequested {
             offset: range.start,
@@ -261,18 +314,122 @@ impl EditorView {
         cx.notify();
     }
 
+    /// What the source documents about the word at `offset`, when the syntax
+    /// tree is up to date.
+    fn local_docs(&self, offset: usize) -> Option<Local> {
+        let (syntax, rope, version) = self.syntax.snapshot()?;
+        (version == self.editor().buffer().version()).then_some(())?;
+        Some(Local {
+            docs: syntax.documentation_at(&rope, offset)?,
+            language: syntax.language().name().to_lowercase(),
+        })
+    }
+
     /// Shows `text` (Markdown) for the hover requested at `offset`. Late
-    /// answers for a word the pointer already left are dropped.
+    /// answers for a word the pointer already left are dropped. An answer
+    /// with a signature but no documentation gets what the source says
+    /// about the word under it.
     pub fn show_hover(&mut self, offset: usize, text: &str, cx: &mut Context<Self>) {
+        let snapshot = self.syntax.snapshot();
+        let current = self.editor().buffer().version();
+        // References in the text that no server resolved may be defined in
+        // this file.
+        let resolve = |name: &str| {
+            let (syntax, rope, _) = snapshot
+                .as_ref()
+                .filter(|(_, _, version)| *version == current)?;
+            let simple = name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '$');
+            let at = syntax
+                .definition_of(rope, name, offset)
+                .filter(|_| simple)?;
+            Some(format!("{SYMBOL_LINK}{at}"))
+        };
+        let Some(hover) = self.features.hover.hover.as_mut() else {
+            return;
+        };
+        if !(hover.range.start <= offset && offset <= hover.range.end) {
+            return;
+        }
+        let mut content = Content::parse_with(text, &resolve);
+        if content.is_empty() {
+            return;
+        }
+        if !content.has_docs()
+            && let Some(local) = &hover.local
+        {
+            content.append(local.prose());
+        }
+        hover.content = content;
+        cx.notify();
+    }
+
+    /// The hover requested at `offset` got no answer: the popup shows what
+    /// the source documents, if anything.
+    pub fn hover_unanswered(&mut self, offset: usize, cx: &mut Context<Self>) {
         if let Some(hover) = self.features.hover.hover.as_mut()
+            && hover.range.start <= offset
+            && offset <= hover.range.end
+            && hover.content.is_empty()
+            && let Some(local) = &hover.local
+        {
+            hover.content = local.content();
+            cx.notify();
+        }
+    }
+
+    /// Ctrl went down or up: the definition of the hovered word shows below the popup while it is
+    /// held.
+    pub(crate) fn peek_modifiers(&mut self, held: bool, cx: &mut Context<Self>) {
+        if held {
+            self.request_peek(cx);
+        } else if let Some(hover) = self.features.hover.hover.as_mut()
+            && (hover.peek.take().is_some() || std::mem::take(&mut hover.peeked))
+        {
+            cx.notify();
+        }
+    }
+
+    fn request_peek(&mut self, cx: &mut Context<Self>) {
+        if let Some(hover) = self.features.hover.hover.as_mut()
+            && !std::mem::replace(&mut hover.peeked, true)
+        {
+            cx.emit(EditorEvent::DefinitionPeekRequested {
+                offset: hover.range.start,
+            });
+        }
+    }
+
+    /// Shows `text` (Markdown), the source of the definition of the word hovered at `offset`,
+    /// below the popup while Ctrl is still held.
+    pub fn show_peek(&mut self, offset: usize, text: &str, cx: &mut Context<Self>) {
+        if let Some(hover) = self.features.hover.hover.as_mut()
+            && hover.peeked
             && hover.range.start <= offset
             && offset <= hover.range.end
         {
             let content = Content::parse(text);
             if !content.is_empty() {
-                hover.content = content;
+                hover.peek = Some(content);
                 cx.notify();
             }
+        }
+    }
+
+    /// Goes to the symbol named at `offset` in a doc comment: its definition
+    /// in this file, or wherever the language server says it is.
+    pub fn follow_symbol(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let buffer = self.editor().buffer();
+        let name = buffer.slice(word_at(buffer, offset)).to_string();
+        let found = self
+            .syntax
+            .snapshot()
+            .filter(|(_, _, version)| *version == buffer.version())
+            .and_then(|(syntax, rope, _)| syntax.definition_of(&rope, &name, offset));
+        match found {
+            Some(at) => self.select_range(at..at, window, cx),
+            None => cx.emit(EditorEvent::DefinitionRequested { offset }),
         }
     }
 
@@ -286,7 +443,7 @@ impl EditorView {
     pub(crate) fn show_hover_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let head = self.editor().selections().newest().head;
         let range = self.hover_range_at(head).unwrap_or(head..head);
-        let step = self.features.hover.tracker.show_now(range);
+        let step = self.features.hover.sticky.tracker.show_now(range);
         self.hover_step(step, window, cx);
         self.features.hover.focus_pending = true;
     }
@@ -308,7 +465,7 @@ impl EditorView {
 
     /// A click in the popup: it takes the focus and stays until dismissed.
     fn hover_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let step = self.features.hover.tracker.pin();
+        let step = self.features.hover.sticky.tracker.pin();
         self.hover_step(step, window, cx);
         if let Some(focus) = &self.features.hover.focus {
             window.focus(focus, cx);
@@ -337,14 +494,6 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Copies what is selected in the popup.
-    fn copy_hover(window: &mut Window, cx: &mut App) {
-        let text = TextSelection::selected_text(window, cx);
-        if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
-    }
-
     pub(crate) fn render_hover(
         &mut self,
         origin: Point<Pixels>,
@@ -362,7 +511,11 @@ impl EditorView {
                 let _ = view.update(cx, |this, cx| this.open_link(target, cx));
             }
         });
-        let sections = Painter::new(on_link, cx).sections(&hover.diagnostics, &hover.content, cx);
+        let sections = Painter::new("hover-text", on_link, cx).sections(
+            &hover.diagnostics,
+            &hover.shown_content(),
+            cx,
+        );
         let focus = self
             .features
             .hover
@@ -373,7 +526,9 @@ impl EditorView {
         let probe = canvas(
             |_, _, _| {},
             move |bounds, (), _, cx| {
-                let _ = view.update(cx, |this, _| this.features.hover.bounds = Some(bounds));
+                let _ = view.update(cx, |this, _| {
+                    this.features.hover.sticky.set_bounds(Some(bounds));
+                });
             },
         )
         .absolute()
@@ -438,7 +593,7 @@ impl EditorView {
 
 /// Whether a key pressed in the popup is for the text instead: the popup
 /// gives way to the editor.
-fn replaces_popup(event: &KeyDownEvent) -> bool {
+pub(crate) fn replaces_popup(event: &KeyDownEvent) -> bool {
     let keystroke = &event.keystroke;
     let modifiers = keystroke.modifiers;
     if modifiers.control || modifiers.platform || modifiers.alt {
@@ -449,6 +604,22 @@ fn replaces_popup(event: &KeyDownEvent) -> bool {
             keystroke.key.as_str(),
             "left" | "right" | "backspace" | "delete" | "enter" | "tab"
         )
+}
+
+/// The pointer leaving the editor, which the popups and the gutter need to hear of, and Ctrl
+/// going down or up, which shows the definition below the hover popup.
+pub(crate) fn hover_pointer(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
+    root.on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+        let held = event.modifiers.secondary(cx);
+        this.peek_modifiers(held, cx);
+    }))
+    .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+        if !*hovered {
+            this.hover_left(window, cx);
+            this.track_change_hover(None, cx);
+            this.blame_pointer_left(window, cx);
+        }
+    }))
 }
 
 /// While the popup is up, Escape closes it; once it has the focus, the keys
@@ -486,11 +657,63 @@ pub(crate) fn hover_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> S
     .capture_action(cx.listener(move |this, _: &End, window, cx| bottom(this, window, cx)))
     .capture_action(cx.listener(|this, _: &CopyAction, window, cx| {
         if this.features.hover.focused(window) {
-            EditorView::copy_hover(window, cx);
+            copy_selection(window, cx);
             cx.stop_propagation();
         }
     }))
     .on_action(cx.listener(|this, _: &ShowHover, window, cx| {
         this.show_hover_at_cursor(window, cx);
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_markdown::Block;
+
+    use super::*;
+
+    fn local() -> Local {
+        Local {
+            docs: Documentation {
+                signature: "export const f = (a: string) =>".to_owned(),
+                markdown: "Does f.\n\n*@param* `a` \u{2014} one".to_owned(),
+                name: 13..14,
+            },
+            language: "typescript".to_owned(),
+        }
+    }
+
+    #[test]
+    fn source_docs_show_the_signature_above_the_prose() {
+        let content = local().content();
+        assert!(matches!(
+            &content.blocks[0],
+            Block::Code { language, code, .. }
+                if language.as_deref() == Some("typescript") && code == "export const f = (a: string) =>"
+        ));
+        assert!(matches!(content.blocks[1], Block::Rule { .. }));
+        assert!(content.has_docs());
+    }
+
+    #[test]
+    fn the_prose_alone_has_no_signature() {
+        let prose = local().prose();
+        assert!(prose.has_docs());
+        assert!(
+            !prose
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Code { .. }))
+        );
+    }
+
+    #[test]
+    fn a_server_signature_takes_the_source_prose_under_a_divider() {
+        let mut served = Content::parse("```typescript\nconst f: (a: string) => string\n```");
+        assert!(!served.has_docs());
+        served.append(local().prose());
+        assert!(served.has_docs());
+        assert!(matches!(served.blocks[1], Block::Rule { .. }));
+        assert_eq!(served.blocks.len(), 4);
+    }
 }

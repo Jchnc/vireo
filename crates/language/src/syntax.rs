@@ -14,6 +14,7 @@ use tree_sitter::{self as ts, StreamingIterator};
 use vireo_editor_core::TextChange;
 
 use crate::{
+    docs::{self, Documentation},
     folds::{self, FoldRange},
     highlight::{HighlightSpan, RawSpan, flatten},
     language::{InjectionQuery, Language},
@@ -140,6 +141,21 @@ impl Syntax {
     /// was parsed from.
     pub fn fold_ranges(&self, rope: &Rope) -> Vec<FoldRange> {
         folds::from_tree(&self.tree, rope)
+    }
+
+    /// The documentation of the declaration at `offset`, or of the definition
+    /// in this file of the identifier there: the declaration up to its body
+    /// and the comment above it as Markdown. `rope` must be the text this
+    /// syntax was parsed from.
+    pub fn documentation_at(&self, rope: &Rope, offset: usize) -> Option<Documentation> {
+        docs::documentation_at(&self.tree, rope, self.language.name(), offset)
+    }
+
+    /// Where `name` is defined in this file, as seen from `near`: the start
+    /// of the name in its declaration. `rope` must be the text this syntax
+    /// was parsed from.
+    pub fn definition_of(&self, rope: &Rope, name: &str, near: usize) -> Option<usize> {
+        docs::definition_of(&self.tree, rope, name, near)
     }
 
     #[cfg(test)]
