@@ -29,12 +29,8 @@ pub(crate) fn render(
         LineEnding::Lf => "LF",
         LineEnding::CrLf => "CRLF",
     };
-    // Columns count characters, as Go to Line takes them.
-    let column = editor
-        .buffer()
-        .line(cursor.row)
-        .byte_slice(..cursor.column)
-        .len_chars();
+    // `cursor_point` counts characters, as Go to Line takes them.
+    let column = cursor.column;
     let items: [(SharedString, Option<Box<dyn Action>>); 5] = [
         (
             format!("Ln {}, Col {}", cursor.row + 1, column + 1).into(),
