@@ -102,6 +102,9 @@ pub enum ServerEvent {
         /// The edits.
         edit: WorkspaceEdit,
     },
+    /// The inlay hints the server gave are out of date, for instance once it
+    /// has finished indexing (`workspace/inlayHint/refresh`); ask again.
+    InlayHintsStale,
     /// The server stopped; every pending request has failed.
     Exited {
         /// Exit code, when the process was ours and reported one.
@@ -872,6 +875,7 @@ fn client_capabilities() -> Value {
             "configuration": true,
             "workspaceFolders": true,
             "workspaceEdit": {"documentChanges": true},
+            "inlayHint": {"refreshSupport": true},
             "symbol": {"dynamicRegistration": false, "symbolKind": symbol_kinds},
         },
     })
@@ -1117,6 +1121,10 @@ impl Handler for EventHandler {
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Option<Value> {
+        if method == "workspace/inlayHint/refresh" {
+            (self.on_event)(ServerEvent::InlayHintsStale);
+            return Some(Value::Null);
+        }
         if method != "workspace/applyEdit" {
             return None;
         }

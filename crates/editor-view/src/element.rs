@@ -491,6 +491,13 @@ impl EditorView {
         (style, layout)
     }
 
+    /// Lines with a row in the viewport as of the last frame, or none
+    /// before the first.
+    pub fn viewport_lines(&self) -> Range<usize> {
+        self.layout
+            .map_or(0..0, |layout| self.visible_lines(layout))
+    }
+
     /// Lines with a row in the viewport.
     fn visible_lines(&self, layout: Layout) -> Range<usize> {
         let line_count = self.editor().buffer().line_count();

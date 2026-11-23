@@ -121,6 +121,14 @@ fn client_capabilities_are_valid_lsp() {
     assert_eq!(item.snippet_support, Some(true));
     assert!(text_document.code_action.is_some());
     assert!(text_document.inlay_hint.is_some());
+    assert_eq!(
+        capabilities
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.inlay_hint.as_ref())
+            .and_then(|inlay_hint| inlay_hint.refresh_support),
+        Some(true)
+    );
     assert_eq!(item.label_details_support, Some(true));
     assert_eq!(item.insert_replace_support, Some(false));
     assert_eq!(
@@ -1061,6 +1069,32 @@ fn edits_the_server_asks_for_become_events_and_are_acknowledged() {
         .recv_timeout(Duration::from_secs(10))
         .expect("answer");
     assert_eq!(result, json!({"applied": true}));
+    harness.finish();
+}
+
+#[test]
+fn a_refresh_request_becomes_an_event_and_is_acknowledged() {
+    let (answered, answer) = mpsc::channel();
+    let harness = start(json!({}), move |message, peer| {
+        if message["method"] == "initialized" {
+            peer.send(&json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "workspace/inlayHint/refresh",
+            }));
+        } else if message["id"] == 5 {
+            let _ = answered.send(message["result"].clone());
+        }
+    });
+    let event = harness
+        .events
+        .recv_timeout(Duration::from_secs(10))
+        .expect("event");
+    assert!(matches!(event, ServerEvent::InlayHintsStale));
+    let result = answer
+        .recv_timeout(Duration::from_secs(10))
+        .expect("answer");
+    assert_eq!(result, Value::Null);
     harness.finish();
 }
 

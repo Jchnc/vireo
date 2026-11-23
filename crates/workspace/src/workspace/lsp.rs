@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -265,6 +266,7 @@ impl Workspace {
             editor.update(cx, |view, cx| {
                 let version = view.editor().buffer().version();
                 view.set_diagnostics(version, Vec::new(), cx);
+                view.set_inlay_hints(version, Vec::new(), cx);
             });
             self.lsp_open(editor, window, cx);
         }
@@ -366,9 +368,24 @@ impl Workspace {
                 versions: VecDeque::from([(1, version, rope)]),
             },
         );
+        self.schedule_inlay_hints(editor, Duration::ZERO, window, cx);
+    }
+
+    /// The language of the document of `editor`, when a server has it open.
+    pub(super) fn document_language(&self, editor: &Entity<EditorView>) -> Option<&str> {
+        let document = self.lsp.documents.get(&editor.entity_id())?;
+        Some(&document.language)
+    }
+
+    /// The text the server has of the document of `editor`, with the buffer
+    /// version it is from.
+    pub(super) fn document_text(&self, editor: &Entity<EditorView>) -> Option<(u64, Rope)> {
+        let (_, version, rope) = self.lsp.documents.get(&editor.entity_id())?.latest();
+        Some((*version, rope.clone()))
     }
 
     pub(super) fn lsp_close(&mut self, editor: &Entity<EditorView>) {
+        self.inlay_tasks.remove(&editor.entity_id());
         let Some(document) = self.lsp.documents.remove(&editor.entity_id()) else {
             return;
         };
@@ -664,6 +681,7 @@ impl Workspace {
             server.progress = None;
             server.tasks.clear();
         }
+        self.clear_inlay_hints_of(language, cx);
         cx.notify();
     }
 
@@ -696,6 +714,54 @@ impl Workspace {
         }
     }
 
+    /// Records the diagnostics of a file and puts them on the editors that
+    /// have it open.
+    fn server_diagnostics(
+        &mut self,
+        language: &str,
+        uri: &lsp_types::Uri,
+        version: Option<i32>,
+        diagnostics: &[lsp_types::Diagnostic],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = path_from_uri(uri) else {
+            return;
+        };
+        let encoding = self
+            .lsp
+            .servers
+            .get(language)
+            .map_or(PositionEncoding::Utf16, |server| {
+                server.handle.position_encoding()
+            });
+        let problems = diagnostics
+            .iter()
+            .map(|d| crate::problems_panel::Problem {
+                level: match severity(d.severity) {
+                    Severity::Error => crate::problems_panel::Level::Error,
+                    Severity::Warning => crate::problems_panel::Level::Warning,
+                    Severity::Information | Severity::Hint => crate::problems_panel::Level::Info,
+                },
+                message: d.message.clone(),
+                source: d.source.clone(),
+                range: d.range,
+                encoding,
+            })
+            .collect();
+        self.lsp.problems.insert(path.clone(), problems);
+        self.lsp
+            .raw_diagnostics
+            .insert(path.clone(), diagnostics.to_vec());
+        let all = self
+            .lsp
+            .problems
+            .iter()
+            .map(|(path, problems)| (path.clone(), problems.clone()))
+            .collect();
+        self.refresh_problems(all, cx);
+        self.apply_diagnostics(language, &path, version, diagnostics, cx);
+    }
+
     fn server_event(
         &mut self,
         language: &str,
@@ -703,51 +769,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_starting = self
+            .lsp
+            .servers
+            .get(language)
+            .is_some_and(|server| server.status == ServerStatus::Starting);
         match event {
             ServerEvent::Diagnostics {
                 uri,
                 version,
                 diagnostics,
-            } => {
-                let Some(path) = path_from_uri(&uri) else {
-                    return;
-                };
-                let encoding = self
-                    .lsp
-                    .servers
-                    .get(language)
-                    .map_or(PositionEncoding::Utf16, |server| {
-                        server.handle.position_encoding()
-                    });
-                let problems = diagnostics
-                    .iter()
-                    .map(|d| crate::problems_panel::Problem {
-                        level: match severity(d.severity) {
-                            Severity::Error => crate::problems_panel::Level::Error,
-                            Severity::Warning => crate::problems_panel::Level::Warning,
-                            Severity::Information | Severity::Hint => {
-                                crate::problems_panel::Level::Info
-                            }
-                        },
-                        message: d.message.clone(),
-                        source: d.source.clone(),
-                        range: d.range,
-                        encoding,
-                    })
-                    .collect();
-                self.lsp.problems.insert(path.clone(), problems);
-                self.lsp
-                    .raw_diagnostics
-                    .insert(path.clone(), diagnostics.clone());
-                let all = self
-                    .lsp
-                    .problems
-                    .iter()
-                    .map(|(path, problems)| (path.clone(), problems.clone()))
-                    .collect();
-                self.refresh_problems(all, cx);
-                self.apply_diagnostics(language, &path, version, &diagnostics, cx);
-            }
+            } => self.server_diagnostics(language, &uri, version, &diagnostics, cx),
             ServerEvent::Progress {
                 token,
                 title,
@@ -783,6 +815,7 @@ impl Workspace {
             ServerEvent::ApplyEdit { label, edit } => {
                 self.server_edit(language, label, edit, window, cx);
             }
+            ServerEvent::InlayHintsStale => self.refresh_inlay_hints(language, window, cx),
             ServerEvent::Exited { status, stderr } => {
                 self.server_exited(language, status, stderr.as_deref(), window, cx);
             }
@@ -795,6 +828,16 @@ impl Workspace {
             && server.handle.capabilities().is_some()
         {
             server.status = ServerStatus::Ready;
+        }
+        // It can answer questions now, so the open documents get their hints.
+        if was_starting
+            && self
+                .lsp
+                .servers
+                .get(language)
+                .is_some_and(|server| server.status == ServerStatus::Ready)
+        {
+            self.refresh_inlay_hints(language, window, cx);
         }
         cx.notify();
     }

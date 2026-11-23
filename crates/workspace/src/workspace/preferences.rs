@@ -9,9 +9,11 @@ use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
-use crate::actions::{OpenSettings, ToggleWordWrap};
+use crate::actions::{OpenSettings, ToggleInlayHints, ToggleWordWrap};
 use crate::session::Session;
-use crate::settings::{self, AutoSave, Settings, WordWrap, detect_indentation, settings_path};
+use crate::settings::{
+    self, AutoSave, InlayHints, Settings, WordWrap, detect_indentation, settings_path,
+};
 
 /// Pause after typing before a file saves itself with `after_delay`.
 const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -62,6 +64,34 @@ impl Workspace {
         let wrap = settings::settings(cx).editor.word_wrap.is_on();
         for editor in self.tabs() {
             editor.update(cx, |view, cx| view.set_soft_wrap(wrap, cx));
+        }
+    }
+
+    pub(super) fn toggle_inlay_hints(
+        &mut self,
+        _: &ToggleInlayHints,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = settings::settings(cx);
+        settings.editor.inlay_hints = if settings.editor.inlay_hints.is_on() {
+            InlayHints::Off
+        } else {
+            InlayHints::On
+        };
+        cx.set_global(settings);
+        self.apply_inlay_hints(window, cx);
+    }
+
+    /// Applies the inlay hint setting once the settings file was saved.
+    pub(super) fn apply_saved_inlay_setting(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if settings_path().as_deref() == Some(path) {
+            self.apply_inlay_hints(window, cx);
         }
     }
 
