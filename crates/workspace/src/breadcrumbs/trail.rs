@@ -27,15 +27,31 @@ pub(super) struct PathSegment {
     pub path: PathBuf,
 }
 
+/// `base` and the rest of `file` after it, when `file` is under `base`.
+fn below<'a>(base: Option<&'a Path>, file: &'a Path) -> Option<(&'a Path, &'a Path)> {
+    base.and_then(|base| Some((base, file.strip_prefix(base).ok()?)))
+}
+
 /// The segments of `file`'s path: the folders below `root` and the file.
-/// A file outside `root`, or without one, shows its whole path.
-pub(super) fn path_segments(root: Option<&Path>, file: &Path) -> Vec<PathSegment> {
-    let (mut walked, rest) = match root.and_then(|root| Some((root, file.strip_prefix(root).ok()?)))
-    {
-        Some((root, rest)) => (root.to_path_buf(), rest),
-        None => (PathBuf::new(), file),
-    };
+/// A file outside `root` starts from `~` when it is under `home`, and shows
+/// its whole path otherwise.
+pub(super) fn path_segments(
+    root: Option<&Path>,
+    home: Option<&Path>,
+    file: &Path,
+) -> Vec<PathSegment> {
     let mut segments = Vec::new();
+    let (mut walked, rest) = if let Some((root, rest)) = below(root, file) {
+        (root.to_path_buf(), rest)
+    } else if let Some((home, rest)) = below(home, file) {
+        segments.push(PathSegment {
+            name: "~".to_owned(),
+            path: home.to_path_buf(),
+        });
+        (home.to_path_buf(), rest)
+    } else {
+        (PathBuf::new(), file)
+    };
     let mut parts = rest.components().peekable();
     while let Some(part) = parts.next() {
         walked.push(part);
@@ -166,7 +182,7 @@ mod tests {
     fn a_path_shows_its_folders_below_the_root_and_the_file() {
         let root = Path::new("/work/vireo");
         let file = Path::new("/work/vireo/crates/ui/src/lib.rs");
-        let segments = path_segments(Some(root), file);
+        let segments = path_segments(Some(root), None, file);
         assert_eq!(names(&segments), ["crates", "ui", "src", "lib.rs"]);
         assert_eq!(segments[1].path, Path::new("/work/vireo/crates/ui"));
         assert_eq!(segments[3].path, file);
@@ -174,18 +190,22 @@ mod tests {
 
     #[test]
     fn a_file_in_the_root_is_a_single_segment() {
-        let segments = path_segments(Some(Path::new("/work")), Path::new("/work/Cargo.toml"));
+        let segments = path_segments(
+            Some(Path::new("/work")),
+            None,
+            Path::new("/work/Cargo.toml"),
+        );
         assert_eq!(names(&segments), ["Cargo.toml"]);
     }
 
     #[test]
     fn a_file_outside_the_root_shows_its_whole_path() {
-        let segments = path_segments(Some(Path::new("/work/a")), Path::new("/work/b/x.rs"));
+        let segments = path_segments(Some(Path::new("/work/a")), None, Path::new("/work/b/x.rs"));
         assert_eq!(names(&segments), ["work", "b", "x.rs"]);
         assert_eq!(segments[0].path, Path::new("/work"));
         assert_eq!(segments[1].path, Path::new("/work/b"));
         assert_eq!(
-            names(&path_segments(None, Path::new("/work/b/x.rs"))),
+            names(&path_segments(None, None, Path::new("/work/b/x.rs"))),
             ["work", "b", "x.rs"]
         );
     }
@@ -193,11 +213,15 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_drive_keeps_its_root() {
-        let segments = path_segments(None, Path::new(r"F:\Dev\main.rs"));
+        let segments = path_segments(None, None, Path::new(r"F:\Dev\main.rs"));
         assert_eq!(names(&segments), ["F:", "Dev", "main.rs"]);
         assert_eq!(segments[0].path, Path::new(r"F:\"));
         assert_eq!(segments[1].path, Path::new(r"F:\Dev"));
-        let inside = path_segments(Some(Path::new(r"F:\Dev")), Path::new(r"F:\Dev\src\main.rs"));
+        let inside = path_segments(
+            Some(Path::new(r"F:\Dev")),
+            None,
+            Path::new(r"F:\Dev\src\main.rs"),
+        );
         assert_eq!(names(&inside), ["src", "main.rs"]);
         assert_eq!(inside[0].path, Path::new(r"F:\Dev\src"));
     }
@@ -315,5 +339,23 @@ mod tests {
     fn the_last_segment_is_always_kept() {
         assert_eq!(hidden_count(&[60.0, 60.0, 400.0], 12.0, 100.0), 2);
         assert_eq!(hidden_count(&[400.0], 12.0, 100.0), 0);
+    }
+
+    #[test]
+    fn files_under_home_start_from_a_tilde() {
+        let home = Path::new("/home/me");
+        let segments = path_segments(
+            Some(Path::new("/work")),
+            Some(home),
+            Path::new("/home/me/.config/vireo/settings.json"),
+        );
+        assert_eq!(names(&segments), ["~", ".config", "vireo", "settings.json"]);
+        assert_eq!(segments[0].path, home);
+        let inside = path_segments(
+            Some(Path::new("/home/me/work")),
+            Some(home),
+            Path::new("/home/me/work/a.rs"),
+        );
+        assert_eq!(names(&inside), ["a.rs"]);
     }
 }
