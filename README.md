@@ -4,7 +4,7 @@ Vireo is a fast, light desktop IDE written in Rust on top of GPUI. It targets Wi
 
 ## Status
 
-Early development, Phase 9: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal and git status. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Sixteen languages are highlighted with tree-sitter, and installed language servers provide errors, completion, hover and go to definition for local files. Extensions are planned.
+Early development, Phase 10: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal, git status and extensions. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Sixteen languages are highlighted with tree-sitter, installed language servers provide errors, completion, hover and go to definition, and extensions add themes, file associations, language servers and Luau commands.
 
 ## Requirements
 
@@ -32,6 +32,7 @@ On macOS, Cmd replaces Ctrl.
 | Markdown preview | Ctrl+K V or Ctrl+Shift+V |
 | Command palette | Ctrl+Shift+P or F1 |
 | Terminal | Ctrl+` |
+| Color theme | Ctrl+K Ctrl+T |
 | Go to line | Ctrl+G |
 | Close all tabs | Ctrl+K Ctrl+W |
 | Rename / delete in the file tree | F2 / Delete |
@@ -66,9 +67,36 @@ Connect to Host (Ctrl+K Ctrl+R) lists the hosts in `~/.ssh/config` and also acce
 
 Not yet available for remote folders: project search, watching for outside changes, language servers, and `ProxyJump` hosts.
 
+## Extensions
+
+An extension is a folder in the user extension directory (`%APPDATA%\Vireo\extensions` on Windows, `~/Library/Application Support/Vireo/extensions` on macOS, `~/.config/vireo/extensions` on Linux) with an `extension.toml` manifest. It can contribute themes, file associations for the bundled languages, language servers and commands; commands and event handlers are written in Luau:
+
+```toml
+id = "acme.word-count"
+name = "Word Count"
+version = "1.0.0"
+main = "init.luau"
+
+[[commands]]
+id = "acme.word-count.count"
+title = "Count Words"
+```
+
+```lua
+vireo.commands.register("acme.word-count.count", function(ctx)
+	local words = 0
+	for _ in string.gmatch(ctx.selection ~= "" and ctx.selection or (ctx.text or ""), "%S+") do
+		words += 1
+	end
+	vireo.window.show_message(string.format("%d words", words))
+end)
+```
+
+Commands appear in the command palette as "Word Count: Count Words". Each extension runs in its own sandboxed Luau VM on its own thread, with a time budget per call and a memory limit, so a slow or broken script cannot freeze the editor; scripts have no file or network access and reach Vireo only through the `vireo` API. The full manifest format and API are in [crates/extensions/README.md](crates/extensions/README.md), and [examples/extensions](examples/extensions) has a command extension and a theme extension. "Extensions: Open Extensions Folder" and "Extensions: Reload Extensions" are in the command palette.
+
 ## Themes
 
-Vireo ships Vireo Dark and Vireo Light and follows the system appearance. Custom themes are TOML files in the user theme directory:
+Vireo ships Vireo Dark and Vireo Light and follows the system appearance until you pick a theme with Preferences: Color Theme (Ctrl+K Ctrl+T), which previews each theme as you move through the list and is remembered. Custom themes are TOML files in the user theme directory:
 
 - Windows: `%APPDATA%\Vireo\themes`
 - macOS: `~/Library/Application Support/Vireo/themes`
