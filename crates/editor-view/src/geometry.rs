@@ -146,6 +146,22 @@ pub(crate) fn gutter_width(line_count: usize, digit_width: f32) -> f32 {
     GUTTER_PADDING_LEFT + count_f32(digits) * digit_width + GUTTER_PADDING_RIGHT
 }
 
+/// Display width of a line's leading spaces and tabs, or `None` for a
+/// line that is blank.
+pub(crate) fn indent_columns(chars: impl Iterator<Item = char>, tab_width: usize) -> Option<usize> {
+    let tab_width = tab_width.max(1);
+    let mut column = 0;
+    for ch in chars {
+        match ch {
+            ' ' => column += 1,
+            '\t' => column += tab_width - column % tab_width,
+            '\n' | '\r' => return None,
+            _ => return Some(column),
+        }
+    }
+    None
+}
+
 /// Narrowest wrap, so a thin view still shows words rather than letters.
 const MIN_WRAP_COLUMNS: usize = 20;
 
@@ -304,6 +320,15 @@ mod tests {
         let (text, _) = expand_tabs(&line, 4);
         assert!(text.len() <= MAX_SHAPED_BYTES);
         assert!(line.starts_with(&text));
+    }
+
+    #[test]
+    fn indentation_is_measured_in_columns() {
+        assert_eq!(indent_columns("    x".chars(), 4), Some(4));
+        assert_eq!(indent_columns("\t  x".chars(), 4), Some(6));
+        assert_eq!(indent_columns("x".chars(), 4), Some(0));
+        assert_eq!(indent_columns("   \n".chars(), 4), None);
+        assert_eq!(indent_columns("".chars(), 4), None);
     }
 
     #[test]

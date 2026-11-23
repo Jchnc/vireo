@@ -16,7 +16,8 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::features::{LineChangeKind, severity_color};
 use crate::geometry::{
-    GUTTER_PADDING_RIGHT, count_f32, gutter_width, reveal, visible_rows, wrap_columns,
+    GUTTER_PADDING_RIGHT, count_f32, gutter_width, indent_columns, reveal, visible_rows,
+    wrap_columns,
 };
 use crate::lines::{ShapedRow, TextStyle};
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
@@ -29,6 +30,9 @@ const MARKER_WIDTH: f32 = 3.0;
 const MARKER_GAP: f32 = 6.0;
 /// Distance of diagnostic squiggles above the bottom of their row.
 const UNDERLINE_INSET: f32 = 3.0;
+/// Lines searched above and below a blank line for the indentation its
+/// guides continue.
+const GUIDE_SEARCH_LINES: usize = 100;
 /// Lines kept between the cursor and the viewport edge after autoscroll.
 const REVEAL_MARGIN_LINES: f32 = 3.0;
 /// Columns kept between the cursor and the side edges after autoscroll.
@@ -151,6 +155,9 @@ impl Element for EditorElement {
                     } else {
                         quad
                     });
+                }
+                for guide in &frame.annotations.guides {
+                    window.paint_quad(fill(*guide, frame.annotations.guide_color));
                 }
                 let placeholder = frame.annotations.placeholder_color;
                 for bounds in &frame.annotations.placeholders {
@@ -510,6 +517,7 @@ impl EditorView {
             markers: self.change_markers(rows, grid, gutter, cx),
             matches: self.match_boxes(rows, shaped, grid),
             brackets: self.bracket_boxes(rows, shaped, grid),
+            guides: self.indent_guides(rows, grid, digit_width),
             placeholders: self
                 .snippet_placeholders()
                 .into_iter()
@@ -517,8 +525,45 @@ impl EditorView {
                 .collect(),
             match_color: Hsla::from(color(colors.accent)).opacity(0.22),
             placeholder_color: Hsla::from(color(colors.accent)),
+            guide_color: Hsla::from(color(colors.text_muted)).opacity(0.16),
             bracket_color: Hsla::from(color(colors.text_muted)).opacity(0.6),
         }
+    }
+
+    /// One line per indentation level of each visible line, left of its
+    /// text. Blank lines continue the guides of the lines around them.
+    fn indent_guides(
+        &self,
+        rows: &Range<usize>,
+        grid: &Grid,
+        digit_width: f32,
+    ) -> Vec<Bounds<Pixels>> {
+        let buffer = self.editor().buffer();
+        let tab_width = self.editor().settings().tab_width.max(1);
+        let indent = |row: usize| indent_columns(buffer.line(row).chars(), tab_width);
+        let nearest = |mut lines: Box<dyn Iterator<Item = usize> + '_>| {
+            lines
+                .by_ref()
+                .take(GUIDE_SEARCH_LINES)
+                .find_map(indent)
+                .unwrap_or(0)
+        };
+        let line_count = buffer.line_count();
+        let mut out = Vec::new();
+        for row in rows.clone() {
+            let columns = indent(row).unwrap_or_else(|| {
+                nearest(Box::new((0..row).rev())).min(nearest(Box::new(row + 1..line_count)))
+            });
+            let band = grid.band(row);
+            for level in (0..columns).step_by(tab_width) {
+                let x = grid.origin_x + px(count_f32(level) * digit_width);
+                out.push(Bounds::new(
+                    point(x, band.top()),
+                    size(px(1.0), band.size.height),
+                ));
+            }
+        }
+        out
     }
 
     /// Boxes of byte range `range` on the visible rows, one per row it
@@ -874,9 +919,12 @@ struct Annotations {
     matches: Vec<(Bounds<Pixels>, bool)>,
     /// The bracket at the cursor and its partner.
     brackets: Vec<Bounds<Pixels>>,
+    /// Indentation guides, one pixel wide.
+    guides: Vec<Bounds<Pixels>>,
     /// Snippet placeholders still to fill in.
     placeholders: Vec<Bounds<Pixels>>,
     match_color: Hsla,
     placeholder_color: Hsla,
     bracket_color: Hsla,
+    guide_color: Hsla,
 }
