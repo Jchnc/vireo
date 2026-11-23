@@ -333,7 +333,7 @@ fn render_editor(
     };
     let crumbs = diff
         .is_none()
-        .then(|| breadcrumbs::render(workspace, editor, editor_width, cx))
+        .then(|| breadcrumbs::render(workspace, editor, focused, editor_width, cx))
         .flatten();
     let preview = previewing.then(|| render_preview(workspace, cx)).flatten();
     h_flex()

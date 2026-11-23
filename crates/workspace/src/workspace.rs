@@ -2,6 +2,7 @@ mod blame;
 mod bottom;
 mod branches;
 mod commands;
+mod crumbs;
 mod diff;
 mod dnd;
 mod editor_area;
@@ -122,6 +123,8 @@ pub struct Workspace {
     restoring: bool,
     /// The folders the welcome page offers, read in the background.
     recent: recent::Recent,
+    /// Where the keyboard is in the breadcrumbs.
+    crumbs: crumbs::Crumbs,
     /// How files were left, kept for the next time they open.
     remembered: Remembered,
     /// Status bar texts set by extensions, by extension and key.
@@ -217,6 +220,7 @@ impl Workspace {
             fold_tasks: std::collections::HashMap::new(),
             restoring: false,
             recent: recent::Recent::default(),
+            crumbs: crumbs::Crumbs::new(window, cx),
             remembered: Remembered::default(),
             extension_status: std::collections::BTreeMap::new(),
             terminal: None,
@@ -1320,6 +1324,7 @@ impl Workspace {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_word_wrap))
             .on_action(cx.listener(Self::toggle_breadcrumbs))
+            .on_action(cx.listener(Self::focus_breadcrumbs))
             .on_action(cx.listener(Self::toggle_inlay_hints))
             .on_action(cx.listener(Self::restart_language_servers))
             .on_action(cx.listener(Self::show_explorer))
@@ -1365,6 +1370,7 @@ fn picker_overlay(picker: impl IntoElement) -> Div {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_panel(cx);
+        self.crumbs.measure_with(window);
         self.watch_layout(cx);
         let title = self.render_title(cx);
         let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
