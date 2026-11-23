@@ -1,26 +1,19 @@
-//! How the settings tab looks: page headers, grouped cards, rows and the
-//! controls in them.
+//! How the settings tab is laid out: page headers, grouped cards and rows.
 //!
-//! Every control sits in the same frame (one height, radius, border and
-//! focus ring) and in a column of one width, so the controls of a page line
-//! up whatever their kind.
+//! The controls in the rows are the shared form controls, set in a column of
+//! one width so the controls of a page line up whatever their kind.
 
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::base::NumberInput as StepField;
-use vireo_ui::gpui::component::input::{Input, InputState};
-use vireo_ui::gpui::component::{Icon, Sizable as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::component::{Icon, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, TextAlign, div, px,
+    AnyElement, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled,
+    div, px,
 };
 
 /// Width of the column the controls of a page share.
 pub(super) const CONTROL_WIDTH: f32 = 208.0;
-
-/// Height of every control.
-pub(super) const CONTROL_HEIGHT: f32 = 28.0;
 
 /// Room kept beside a control for the reset button.
 const RESET_SLOT: f32 = 24.0;
@@ -30,131 +23,6 @@ const TEXT: f32 = 13.0;
 
 /// Corner radius of the cards.
 const CARD_RADIUS: Pixels = px(8.0);
-
-/// Width of the stepper column of a number field.
-const STEPPER_WIDTH: f32 = 22.0;
-
-/// The frame of a field: the border, background and focus ring shared by
-/// text, number and choice fields. The ring shows while `focus` or anything
-/// inside the frame has the focus.
-pub(super) fn field_frame(
-    id: impl Into<ElementId>,
-    focus: &FocusHandle,
-    locked: bool,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let ring = theme.ring;
-    let hover = theme.muted_foreground.opacity(0.5);
-    div()
-        .id(id)
-        .track_focus(focus)
-        .flex_none()
-        .flex()
-        .items_center()
-        .w(px(CONTROL_WIDTH))
-        .h(px(CONTROL_HEIGHT))
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.input)
-        .bg(theme.background)
-        .text_size(px(TEXT))
-        .text_color(theme.foreground)
-        .when(locked, |el| el.opacity(0.5))
-        .when(!locked, |el| {
-            el.hover(move |style| style.border_color(hover))
-        })
-        .in_focus(move |style| style.border_color(ring))
-}
-
-/// A one-line text field.
-pub(super) fn text_field(
-    id: impl Into<ElementId>,
-    input: &Entity<InputState>,
-    focus: &FocusHandle,
-    locked: bool,
-    theme: &Theme,
-) -> AnyElement {
-    field_frame(id, focus, locked, theme)
-        .child(
-            Input::new(input)
-                .small()
-                .appearance(false)
-                .disabled(locked)
-                .text_size(px(TEXT)),
-        )
-        .into_any_element()
-}
-
-/// A field for a number: the value right-aligned, with small steppers in
-/// the frame. The arrow keys step it too.
-pub(super) fn number_field(
-    id: impl Into<ElementId>,
-    input: &Entity<InputState>,
-    label: &'static str,
-    focus: &FocusHandle,
-    locked: bool,
-    theme: &Theme,
-) -> AnyElement {
-    let (muted, foreground) = (theme.muted_foreground, theme.foreground);
-    let (hover, border) = (theme.list_hover, theme.border);
-    let corner = (theme.radius - px(1.0)).max(px(0.0));
-    let stepper = StepField::new(input)
-        .disabled(locked)
-        .accessibility_label(label)
-        .controls_right()
-        .size_full()
-        .input(
-            Input::new(input)
-                .small()
-                .appearance(false)
-                .disabled(locked)
-                .text_size(px(TEXT))
-                .text_align(TextAlign::Right),
-        )
-        .increment_button(move |button| {
-            button
-                .w(px(STEPPER_WIDTH))
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_l_1()
-                .border_b_1()
-                .border_color(border)
-                .rounded_tr(corner)
-                .text_color(muted)
-                .hover(move |style| style.bg(hover).text_color(foreground))
-                .child(Icon::new(Lucide::ChevronUp).size(px(10.0)))
-        })
-        .decrement_button(move |button| {
-            button
-                .w(px(STEPPER_WIDTH))
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_l_1()
-                .border_color(border)
-                .rounded_br(corner)
-                .text_color(muted)
-                .hover(move |style| style.bg(hover).text_color(foreground))
-                .child(Icon::new(Lucide::ChevronDown).size(px(10.0)))
-        });
-    field_frame(id, focus, locked, theme)
-        .child(stepper)
-        .into_any_element()
-}
-
-/// A dropdown: `select` is the library's, drawn without a frame of its own.
-pub(super) fn select_field(
-    id: impl Into<ElementId>,
-    select: impl IntoElement,
-    focus: &FocusHandle,
-    locked: bool,
-    theme: &Theme,
-) -> AnyElement {
-    field_frame(id, focus, locked, theme)
-        .child(select)
-        .into_any_element()
-}
 
 /// The title and summary at the top of a page.
 pub(super) fn page_header(title: &'static str, summary: &'static str, theme: &Theme) -> Div {

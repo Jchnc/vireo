@@ -16,9 +16,10 @@ use std::sync::Arc;
 use vireo_fs::Fs;
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list_dir_with};
 // The derive inside `actions!` expands to `gpui::...` paths.
+use vireo_ui::form::{FieldSize, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -1178,29 +1179,17 @@ fn row_indent(depth: usize) -> f32 {
 /// The input for a name, with the problem with it hanging below.
 fn edit_field(edit: &Edit, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let border = if edit.error.is_some() {
-        theme.danger
-    } else {
-        theme.ring
-    };
     div()
         .relative()
         .flex_1()
         .min_w_0()
         .h(px(ROW_HEIGHT - 4.0))
-        .rounded(px(2.0))
-        .border_1()
-        .border_color(border)
-        .bg(theme.background)
         .child(
-            div().size_full().overflow_hidden().child(
-                Input::new(&edit.input)
-                    .appearance(false)
-                    .bordered(false)
-                    .focus_bordered(false)
-                    .h_full()
-                    .text_size(px(13.0)),
-            ),
+            TextField::new("project-edit", &edit.input)
+                .size(FieldSize::Small)
+                .invalid(edit.error.is_some())
+                .text_size(px(13.0))
+                .h_full(),
         )
         .when_some(edit.error.clone(), |el, error| {
             // Deferred so that it draws over the rows below, which are

@@ -11,18 +11,16 @@ use std::time::Duration;
 
 use serde_json::{Number, Value};
 use vireo_ui::ActiveVireoTheme as _;
-use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::button::{Button, ButtonVariants as _};
-use vireo_ui::gpui::component::input::{
-    Input, InputEvent, InputState, NumberInputEvent, StepAction,
+use vireo_ui::form::{
+    Button, ButtonKind, FieldSize, IconButton, NumberField, SearchField, SelectField, SwitchField,
+    TextField,
 };
+use vireo_ui::gpui::assets::IconName as Lucide;
+use vireo_ui::gpui::component::input::{InputEvent, InputState, NumberInputEvent, StepAction};
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
 use vireo_ui::gpui::component::searchable_list::SearchableListItem;
-use vireo_ui::gpui::component::select::{Select, SelectEvent, SelectState};
-use vireo_ui::gpui::component::switch::Switch;
-use vireo_ui::gpui::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex,
-};
+use vireo_ui::gpui::component::select::{SelectEvent, SelectState};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
@@ -39,8 +37,7 @@ use crate::settings::settings_path;
 mod controls;
 
 use controls::{
-    CONTROL_HEIGHT, SettingRow, empty_state, field_frame, group_card, group_title, nav_item,
-    number_field, page_header, select_field, text_field,
+    CONTROL_WIDTH, SettingRow, empty_state, group_card, group_title, nav_item, page_header,
 };
 
 /// Pause after the last keystroke in a field before it is written.
@@ -303,10 +300,6 @@ pub(crate) struct SettingsView {
     errors: HashMap<&'static str, String>,
     /// Focus handles of the reset buttons' holders, by key.
     resets: HashMap<&'static str, FocusHandle>,
-    /// Focus handles of the frames around fields, by key; a frame shows its
-    /// ring while anything inside has the focus.
-    frames: HashMap<&'static str, FocusHandle>,
-    search_frame: FocusHandle,
     /// Changes not yet written.
     write_pending: bool,
     write: Task<()>,
@@ -334,12 +327,8 @@ impl SettingsView {
         let mut inputs = HashMap::new();
         let mut selects = HashMap::new();
         let mut resets = HashMap::new();
-        let mut frames = HashMap::new();
         for spec in CATALOGUE {
             resets.insert(spec.key, cx.focus_handle());
-            if !matches!(spec.kind, Kind::Bool) {
-                frames.insert(spec.key, cx.focus_handle().tab_stop(false));
-            }
             match spec.kind {
                 Kind::Text { .. } | Kind::Number { .. } => {
                     let placeholder = match spec.kind {
@@ -405,8 +394,6 @@ impl SettingsView {
             selects,
             errors: HashMap::new(),
             resets,
-            frames,
-            search_frame: cx.focus_handle().tab_stop(false),
             write_pending: false,
             write: Task::ready(()),
             focus_handle: cx.focus_handle(),
@@ -711,18 +698,10 @@ impl SettingsView {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let search = field_frame("settings-search", &self.search_frame, false, &theme)
+        let search = SearchField::new("settings-search", &self.query)
+            .size(FieldSize::Large)
             .flex_1()
-            .w_auto()
-            .h(px(32.0))
-            .child(
-                Input::new(&self.query)
-                    .small()
-                    .appearance(false)
-                    .text_size(px(ROW_TEXT))
-                    .prefix(Icon::new(Lucide::Search).small())
-                    .cleanable(true),
-            );
+            .text_size(px(ROW_TEXT));
         h_flex()
             .flex_none()
             .h(px(56.0))
@@ -739,14 +718,11 @@ impl SettingsView {
                     .items_center()
                     .child(search)
                     .child(
-                        Button::new("settings-open-json")
-                            .ghost()
-                            .small()
-                            .h(px(32.0))
-                            .icon(Icon::new(Lucide::Braces))
-                            .label("Open JSON")
+                        Button::new("settings-open-json", "Open JSON")
+                            .kind(ButtonKind::Ghost)
+                            .size(FieldSize::Large)
+                            .icon(Lucide::Braces)
                             .tooltip("Open settings.json")
-                            .cursor_pointer()
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(OpenSettingsJson), cx);
                             }),
@@ -791,10 +767,8 @@ impl SettingsView {
                 )
                 .child(div().flex_1().min_w_0().child(message))
                 .child(
-                    Button::new("settings-notice")
-                        .small()
-                        .label(button)
-                        .cursor_pointer()
+                    Button::new("settings-notice", button)
+                        .size(FieldSize::Small)
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(OpenSettingsJson), cx);
                         }),
@@ -857,9 +831,8 @@ impl SettingsView {
         locked: bool,
         cx: &mut Context<Self>,
     ) -> SettingRow {
-        let theme = cx.theme().clone();
         let value = self.document.value(spec);
-        let control = self.render_control(spec, &value, locked, &theme, cx);
+        let control = self.render_control(spec, &value, locked, cx);
         let modified = self.document.is_modified(spec);
         let reset = modified.then(|| {
             let holder = self.resets.get(spec.key).cloned();
@@ -869,16 +842,17 @@ impl SettingsView {
                 .group_hover(spec.key, Styled::visible)
                 .in_focus(Styled::visible)
                 .child(
-                    Button::new(SharedString::from(format!("reset-{}", spec.key)))
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(Lucide::RotateCcw))
-                        .cursor_pointer()
-                        .tooltip("Reset to Default")
-                        .disabled(locked)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.reset(spec, window, cx);
-                        })),
+                    IconButton::new(
+                        SharedString::from(format!("reset-{}", spec.key)),
+                        Lucide::RotateCcw,
+                    )
+                    .size(FieldSize::Small)
+                    .tooltip("Reset to Default")
+                    .focusable(true)
+                    .disabled(locked)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.reset(spec, window, cx);
+                    })),
                 )
                 .into_any_element()
         });
@@ -894,45 +868,47 @@ impl SettingsView {
         spec: &'static SettingSpec,
         value: &Value,
         locked: bool,
-        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = SharedString::from(format!("field-{}", spec.key));
-        let frame = self.frames.get(spec.key);
-        match (spec.kind, frame) {
-            (Kind::Bool, _) => Switch::new(spec.key)
-                .small()
-                .cursor_pointer()
-                .checked(value.as_bool().unwrap_or_default())
+        let invalid = self.errors.contains_key(spec.key);
+        match spec.kind {
+            Kind::Bool => SwitchField::new(spec.key, value.as_bool().unwrap_or_default())
+                .name(spec.title)
                 .disabled(locked)
-                .accessibility_label(spec.title)
                 .on_change(cx.listener(move |this, checked: &bool, window, cx| {
                     this.commit(spec, Value::Bool(*checked), true, window, cx);
                 }))
                 .into_any_element(),
-            (Kind::Number { .. }, Some(frame)) => self.inputs.get(spec.key).map_or_else(
+            Kind::Number { .. } => self.inputs.get(spec.key).map_or_else(
                 || div().into_any_element(),
-                |input| number_field(id, input, spec.title, frame, locked, theme),
-            ),
-            (Kind::Text { .. }, Some(frame)) => self.inputs.get(spec.key).map_or_else(
-                || div().into_any_element(),
-                |input| text_field(id, input, frame, locked, theme),
-            ),
-            (Kind::Enum(_), Some(frame)) => self.selects.get(spec.key).map_or_else(
-                || div().into_any_element(),
-                |select| {
-                    let dropdown = Select::new(select)
-                        .small()
-                        .appearance(false)
+                |input| {
+                    NumberField::new(id, spec.title, input)
+                        .w(px(CONTROL_WIDTH))
+                        .invalid(invalid)
                         .disabled(locked)
-                        .accessibility_label(spec.title)
-                        .icon(Icon::new(Lucide::ChevronDown))
-                        .h_full()
-                        .text_size(px(ROW_TEXT));
-                    select_field(id, dropdown, frame, locked, theme)
+                        .into_any_element()
                 },
             ),
-            _ => div().into_any_element(),
+            Kind::Text { .. } => self.inputs.get(spec.key).map_or_else(
+                || div().into_any_element(),
+                |input| {
+                    TextField::new(id, input)
+                        .w(px(CONTROL_WIDTH))
+                        .invalid(invalid)
+                        .disabled(locked)
+                        .into_any_element()
+                },
+            ),
+            Kind::Enum(_) => self.selects.get(spec.key).map_or_else(
+                || div().into_any_element(),
+                |select| {
+                    SelectField::new(id, spec.title, select)
+                        .w(px(CONTROL_WIDTH))
+                        .disabled(locked)
+                        .into_any_element()
+                },
+            ),
         }
     }
 
@@ -951,15 +927,9 @@ impl SettingsView {
                 )
             })
             .child(
-                Button::new(link.title)
-                    .small()
-                    .outline()
-                    .h(px(CONTROL_HEIGHT))
-                    .label(link.button)
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(action(), cx);
-                    }),
+                Button::new(link.title, link.button).on_click(move |_, window, cx| {
+                    window.dispatch_action(action(), cx);
+                }),
             )
             .into_any_element();
         SettingRow::new(link.title, link.title, link.description, control)

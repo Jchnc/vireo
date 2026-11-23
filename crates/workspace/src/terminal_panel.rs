@@ -10,6 +10,7 @@ use vireo_terminal::{
     Key, Modifiers, SelectionKind, Snapshot, TermColor, Terminal, TerminalEvent, TerminalOptions,
     ViewportPoint,
 };
+use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -594,19 +595,9 @@ impl TerminalPanel {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let button = |id: &'static str, icon: Lucide, tip: &'static str| {
-            let hover = theme.list_hover;
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.0))
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .text_color(theme.muted_foreground)
-                .hover(move |style| style.bg(hover))
-                .child(Icon::new(icon).with_size(px(14.0)))
-                .tooltip(vireo_ui::tooltip(tip))
+            IconButton::new(id, icon)
+                .size(FieldSize::Small)
+                .tooltip(tip)
         };
         let active = self.active;
         let chips: Vec<_> = session_labels(&self.sessions)

@@ -4,9 +4,10 @@
 
 use std::ops::Range;
 
+use vireo_ui::form::{CheckField, FieldSize, SearchField, TextField};
 use vireo_ui::gpui;
-use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
+use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -559,61 +560,60 @@ impl QuickInput {
     fn render_remember(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let theme = cx.theme().clone();
         self.options.remember.is_some().then(|| {
-            let checked = self.remember;
             h_flex()
-                .id("quick-remember")
-                .cursor_pointer()
                 .px_3()
                 .py_2()
-                .gap_2()
                 .border_t_1()
                 .border_color(theme.border)
-                .text_size(px(12.5))
-                .text_color(theme.muted_foreground)
                 .child(
-                    div()
-                        .size(px(14.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(3.0))
-                        .border_1()
-                        .border_color(if checked { theme.primary } else { theme.border })
-                        .when(checked, |el| {
-                            el.bg(theme.primary).child(
-                                Icon::new(IconName::Check)
-                                    .with_size(px(11.0))
-                                    .text_color(theme.primary_foreground),
-                            )
-                        }),
+                    CheckField::new("quick-remember", self.remember)
+                        .label("Remember in the system keychain")
+                        .size(FieldSize::Small)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            this.remember = *checked;
+                            cx.notify();
+                        })),
                 )
-                .child("Remember in the system keychain")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.remember = !this.remember;
-                    cx.notify();
-                }))
         })
+    }
+}
+
+/// The text field of a palette, `height` tall: no frame, since the palette
+/// is the frame. A magnifier leads it when `search` is set; a field for a
+/// secret has none.
+pub(crate) fn palette_field(
+    id: &'static str,
+    input: &Entity<InputState>,
+    search: bool,
+    height: f32,
+) -> AnyElement {
+    if search {
+        SearchField::new(id, input)
+            .size(FieldSize::Large)
+            .bare(true)
+            .clearable(false)
+            .text_size(px(13.5))
+            .h(px(height))
+            .into_any_element()
+    } else {
+        TextField::new(id, input)
+            .size(FieldSize::Large)
+            .bare(true)
+            .text_size(px(13.5))
+            .h(px(height))
+            .into_any_element()
     }
 }
 
 impl Render for QuickInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let input = Styled::h(
-            Input::new(&self.input)
-                .appearance(false)
-                .bordered(false)
-                .focus_bordered(false)
-                .when(!self.options.masked, |input| {
-                    input.prefix(
-                        Icon::new(IconName::Search)
-                            .with_size(px(14.0))
-                            .text_color(theme.muted_foreground),
-                    )
-                }),
-            px(INPUT_HEIGHT - 1.0),
-        )
-        .text_size(px(13.5));
+        let input = palette_field(
+            "quick-input",
+            &self.input,
+            !self.options.masked,
+            INPUT_HEIGHT - 1.0,
+        );
 
         let list = self.render_list(cx);
         let remember = self.render_remember(cx);

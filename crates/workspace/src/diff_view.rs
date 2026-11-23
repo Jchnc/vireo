@@ -16,16 +16,17 @@ use ropey::Rope;
 use vireo_editor_view::{EditorEvent, EditorView, Language};
 use vireo_git::{DiffRow, FileCommit, Repository, RowKind, aligned_rows, changed_span};
 use vireo_language::{Highlight, Syntax};
+use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DispatchPhase, Div, Entity,
     EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, HitboxBehavior, Hsla,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollEvent,
-    ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Subscription, Task, TextRun, UniformListScrollHandle, Window, actions, canvas, div,
-    font, px, uniform_list,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Subscription, Task, TextRun, UniformListScrollHandle, Window, actions, canvas, div, font, px,
+    uniform_list,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
@@ -737,18 +738,18 @@ impl DiffView {
                 h_flex()
                     .gap_0p5()
                     .child(
-                        header_button("diff-previous", IconName::ArrowUp, &theme)
-                            .tooltip(vireo_ui::tooltip("Previous Change (Shift+F7)"))
+                        header_button("diff-previous", IconName::ArrowUp)
+                            .tooltip("Previous Change (Shift+F7)")
                             .on_click(cx.listener(|this, _, _, cx| this.go_to_change(false, cx))),
                     )
                     .child(
-                        header_button("diff-next", IconName::ArrowDown, &theme)
-                            .tooltip(vireo_ui::tooltip("Next Change (F7)"))
+                        header_button("diff-next", IconName::ArrowDown)
+                            .tooltip("Next Change (F7)")
                             .on_click(cx.listener(|this, _, _, cx| this.go_to_change(true, cx))),
                     )
                     .child(
-                        header_button("diff-open-file", IconName::FileText, &theme)
-                            .tooltip(vireo_ui::tooltip("Open File (Escape)"))
+                        header_button("diff-open-file", IconName::FileText)
+                            .tooltip("Open File (Escape)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.close(&CloseDiff, window, cx);
                             })),
@@ -838,19 +839,8 @@ fn half(
         )
 }
 
-fn header_button(id: &'static str, icon: IconName, theme: &Theme) -> Stateful<Div> {
-    let (hover, foreground) = (theme.list_hover, theme.foreground);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(24.0))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .text_color(theme.muted_foreground)
-        .hover(move |s| s.bg(hover).text_color(foreground))
-        .child(Icon::new(icon).with_size(px(14.0)))
+fn header_button(id: &'static str, icon: IconName) -> IconButton {
+    IconButton::new(id, icon).size(FieldSize::Small)
 }
 
 impl DiffView {

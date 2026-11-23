@@ -60,6 +60,27 @@ build(repo): pin rust toolchain to 1.99.1
 - Code, identifiers, comments, commits and UI text are in English.
 - Anything that handles a click gets `.cursor_pointer()`; text inputs keep the I-beam and plain labels the arrow. Popups, menus and modals call `.occlude()` so clicks, hovers and the wheel never reach what they cover.
 
+## UI components
+
+Inputs and buttons come from `vireo_ui::form`. Do not style a component-library input, select, switch or button by hand in a panel; use the shared control, or extend it so every panel gets the change.
+
+| Need | Component |
+| --- | --- |
+| One-line text | `TextField` (leading icon, trailing slot, error message) |
+| Search with options | `SearchField` with `IconButton::toggled` options |
+| Number | `NumberField` (steppers; the caller applies `NumberInputEvent::Step`) |
+| Dropdown | `SelectField` |
+| On/off | `SwitchField`; `CheckField` for a labelled box in a dense panel |
+| Several lines | `TextArea` (`TextareaState::auto_grow(min, max)` sets how far it grows) |
+| Text button | `Button` with `ButtonKind::{Primary, Secondary, Ghost, Danger}` |
+| Icon button | `IconButton` (`.toggled`, `.tooltip`, `.shortcut`, `.disabled`) |
+
+- Every field sits in one `FieldFrame`: height, radius, 1 px border, lighter border on hover, focus color while anything inside has the focus, error color when invalid, faded when disabled. A new kind of field builds on `FieldFrame` instead of drawing its own border.
+- Pick the size with `FieldSize`: `Small` (24 px) in dense bars and panels, `Medium` (28 px) in forms and the sidebar, `Large` (32 px) for a prominent field. Buttons share the heights; use `IconButton::inside` in a field and `IconButton::row` in a list row.
+- The components draw only. The caller keeps the state (`InputState`, `SelectState`, ...), subscribes to its events and owns focus, so key handling stays in the panel.
+- Put a shortcut in a tooltip with `.shortcut("Alt+C")`, not in the label text, so it is drawn as key caps.
+- An icon a component draws must be listed in `icon_assets!` in `crates/ui/src/assets.rs`; a test checks it.
+
 ## Dependencies
 
 Add a dependency only when the phase that needs it begins. Every dependency must pass `cargo deny check`; GPL and AGPL licenses are not allowed. Declare shared versions in `[workspace.dependencies]`.
