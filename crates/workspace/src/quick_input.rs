@@ -227,8 +227,15 @@ fn filter(items: &[QuickItem], query: &str) -> Vec<(usize, Vec<Range<usize>>)> {
             if let Some((score, ranges)) = match_text(query, &item.label) {
                 Some((score, index, ranges))
             } else {
-                // The detail can still find a choice, without highlights.
-                match_text(query, &item.detail).map(|(score, _)| (score - 20, index, Vec::new()))
+                // The detail or the shortcut can still find a choice,
+                // without highlights.
+                let detail = match_text(query, &item.detail).map(|(score, _)| score - 20);
+                let keys = item
+                    .keys
+                    .as_ref()
+                    .and_then(|keys| match_text(query, keys))
+                    .map(|(score, _)| score - 30);
+                detail.max(keys).map(|score| (score, index, Vec::new()))
             }
         })
         .collect();
@@ -706,6 +713,16 @@ mod tests {
             item("prod", "root@example.com"),
         ];
         assert_eq!(filter(&items, "example"), [(1, Vec::new())]);
+    }
+
+    #[test]
+    fn shortcuts_find_their_choice() {
+        let mut duplicate = item("Editor: Duplicate Lines", "");
+        duplicate.keys = Some("Ctrl+Shift+D".into());
+        let items = [item("Editor: Undo", ""), duplicate];
+        assert_eq!(filter(&items, "ctrl+shift+d"), [(1, Vec::new())]);
+        assert_eq!(filter(&items, "ctrl shift d"), [(1, Vec::new())]);
+        assert_eq!(filter(&items, "undo")[0].0, 0);
     }
 
     #[test]

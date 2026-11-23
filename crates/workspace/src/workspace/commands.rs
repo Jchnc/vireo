@@ -2,12 +2,13 @@
 //! go to line, language and indentation pickers, closing tabs in bulk and
 //! the list of recent folders.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use vireo_editor_core::{LineEnding, Point};
 use vireo_editor_view::actions as editor;
 use vireo_editor_view::{EditorView, languages};
-use vireo_ui::gpui::{Action, Context, Entity, Window};
+use vireo_ui::gpui::{Action, App, Context, Entity, Window};
 
 use super::Workspace;
 use super::remote::QuickInputHooks;
@@ -16,8 +17,8 @@ use crate::actions::{
     GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab,
     Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings,
     PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs, SelectIndentation,
-    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowReplace, ShowSearch,
-    ShowSourceControl, TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap,
+    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowReplace,
+    ShowSearch, ShowSourceControl, TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -76,6 +77,7 @@ fn commands() -> Vec<Command> {
         command!("Terminal: New Terminal", NewTerminal),
         command!("Preferences: Color Theme…", SelectTheme),
         command!("Preferences: Open Settings", OpenSettings),
+        command!("Preferences: Keyboard Shortcuts", ShowKeybindings),
         command!(
             "Preferences: Open Keyboard Shortcuts File",
             OpenKeybindingsFile
@@ -179,6 +181,28 @@ impl Workspace {
             // the workspace, so focus returns there first.
             this.focus_active(window, cx);
             window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+        });
+    }
+
+    /// Lists every command with its keys; choosing one starts an entry for
+    /// it in the key bindings file.
+    pub(super) fn show_keybindings(
+        &mut self,
+        _: &ShowKeybindings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (items, names) = shortcut_items(cx);
+        let options = QuickInputOptions {
+            placeholder: "Search by command or keys, choose one to change its keys".into(),
+            items,
+            empty_text: Some("No matching commands".into()),
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            if let Some(command) = item.and_then(|index| names.get(index)) {
+                this.add_keybinding_entry(command, window, cx);
+            }
         });
     }
 
@@ -556,6 +580,47 @@ pub(super) fn recent_folders() -> Vec<PathBuf> {
         }
     }
     folders
+}
+
+/// Every command that can be bound to keys, with its current keys, and
+/// the action names the items stand for. Palette commands come first.
+fn shortcut_items(cx: &App) -> (Vec<QuickItem>, Vec<&'static str>) {
+    let mut palette: Vec<(&'static str, &'static str)> = commands()
+        .iter()
+        .map(|command| (command.label, (command.action)().name()))
+        .collect();
+    palette.sort_unstable();
+    let known: HashSet<&str> = palette.iter().map(|(_, name)| *name).collect();
+    let mut others: Vec<&'static str> = cx
+        .all_action_names()
+        .iter()
+        .copied()
+        .filter(|name| {
+            matches!(name.split_once("::"), Some(("workspace" | "editor", _)))
+                && !known.contains(name)
+        })
+        .collect();
+    others.sort_unstable();
+    others.dedup();
+    // Commands outside the palette are listed by their name alone.
+    let rows = palette
+        .into_iter()
+        .map(|(label, name)| (label, name, true))
+        .chain(others.into_iter().map(|name| (name, name, false)));
+    let mut items = Vec::new();
+    let mut ids = Vec::new();
+    for (label, name, show_name) in rows {
+        let Ok(action) = cx.build_action(name, None) else {
+            continue;
+        };
+        items.push(QuickItem {
+            label: label.into(),
+            detail: if show_name { name.into() } else { "".into() },
+            keys: shortcut(&*action, cx).map(Into::into),
+        });
+        ids.push(name);
+    }
+    (items, ids)
 }
 
 /// `"12"` or `"12:5"` (1-based) as a 0-based row and character column.

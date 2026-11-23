@@ -38,6 +38,7 @@ actions!(
         ReloadExtensions,
         OpenSettings,
         OpenKeybindingsFile,
+        ShowKeybindings,
         ToggleProblems,
         CloseBottomPanel,
         ShowSourceControl,
@@ -117,6 +118,15 @@ pub(crate) fn init(cx: &mut App) {
                 "ctrl-k ctrl-t"
             },
             SelectTheme,
+            context,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-s"
+            } else {
+                "ctrl-k ctrl-s"
+            },
+            ShowKeybindings,
             context,
         ),
         KeyBinding::new(

@@ -1221,6 +1221,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::reload_extensions))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_keybindings_file))
+            .on_action(cx.listener(Self::show_keybindings))
             .on_mouse_move(cx.listener(Self::resize_sidebar))
             .on_mouse_move(cx.listener(Self::resize_preview))
             .relative()

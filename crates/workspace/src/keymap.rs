@@ -268,6 +268,48 @@ pub(crate) fn stroke_label(modifiers: Modifiers, key: &str) -> String {
     parts.join("+")
 }
 
+/// The edit that adds an entry for a command.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NewEntry {
+    /// Offset the text goes to: right after the last entry.
+    pub at: usize,
+    pub text: String,
+    /// Offset in the edited file of the empty key, between its quotes.
+    pub cursor: usize,
+}
+
+/// An entry for `command` with an empty key, ready to be filled in, added
+/// at the end of the list in `text`. `None` when `text` has no list.
+pub(crate) fn new_entry(text: &str, command: &str) -> Option<NewEntry> {
+    let blanked = blank_comments(text);
+    let bytes = blanked.as_bytes();
+    let close = code_indices(bytes)
+        .into_iter()
+        .rev()
+        .find(|&index| bytes[index] == b']')?;
+    let previous = (0..close)
+        .rev()
+        .find(|&index| !bytes[index].is_ascii_whitespace())?;
+    let at = previous + 1;
+    let separator = if matches!(bytes[previous], b'[' | b',') {
+        "\n"
+    } else {
+        ",\n"
+    };
+    let opening = "    { \"key\": \"";
+    let name = serde_json::to_string(command).ok()?;
+    let mut text = format!("{separator}{opening}\", \"command\": {name} }}");
+    // The closing bracket stays on a line of its own.
+    if !blanked[at..close].contains('\n') {
+        text.push('\n');
+    }
+    Some(NewEntry {
+        at,
+        cursor: at + separator.len() + opening.len(),
+        text,
+    })
+}
+
 /// `text` with every comment replaced by spaces, so that offsets and
 /// lines stay where they were.
 fn blank_comments(text: &str) -> String {
@@ -549,10 +591,58 @@ mod tests {
         assert_eq!(print("ctrl-pageup"), "Ctrl+Pageup");
     }
 
+    fn applied(text: &str, entry: &NewEntry) -> String {
+        let mut out = text.to_owned();
+        out.insert_str(entry.at, &entry.text);
+        out
+    }
+
+    #[test]
+    fn new_entries_extend_the_list() {
+        let new = r#"{ "key": "", "command": "editor::Undo" }"#;
+        let old = r#"{ "key": "f1", "command": "editor::Redo" }"#;
+        for (text, expected) in [
+            ("[]\n".to_owned(), format!("[\n    {new}\n]\n")),
+            (
+                "// c\n[\n]\n".to_owned(),
+                format!("// c\n[\n    {new}\n]\n"),
+            ),
+            (
+                format!("[\n    {old}\n]\n"),
+                format!("[\n    {old},\n    {new}\n]\n"),
+            ),
+            (
+                format!("[\n    {old},\n]\n"),
+                format!("[\n    {old},\n    {new}\n]\n"),
+            ),
+            (format!("[ {old} ]"), format!("[ {old},\n    {new}\n ]")),
+        ] {
+            let entry = new_entry(&text, "editor::Undo").expect("a list");
+            let edited = applied(&text, &entry);
+            assert_eq!(edited, expected);
+            assert_eq!(&edited[entry.cursor - 1..=entry.cursor], "\"\"");
+            // What is written reads back, with the key still to be typed.
+            let parsed = parse(&edited, |_| true);
+            assert!(parsed.entries.len() <= 2, "{:?}", parsed.problems);
+        }
+        assert!(new_entry("{}", "editor::Undo").is_none());
+        assert!(new_entry("", "editor::Undo").is_none());
+    }
+
+    #[test]
+    fn a_closing_bracket_in_a_comment_or_string_is_ignored() {
+        let text = "[\n  { \"key\": \"]\", \"command\": \"x\" }\n  // ]\n]\n";
+        let entry = new_entry(text, "editor::Undo").expect("a list");
+        let edited = applied(text, &entry);
+        assert!(edited.contains("\"x\" },\n    { \"key\": \"\""), "{edited}");
+        assert!(edited.ends_with("// ]\n]\n"), "{edited}");
+    }
+
     #[test]
     fn the_template_is_an_empty_list() {
         let parsed = parse(TEMPLATE, known);
         assert_eq!(parsed.entries.len(), 0);
         assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+        assert!(new_entry(TEMPLATE, "editor::Undo").is_some());
     }
 }
