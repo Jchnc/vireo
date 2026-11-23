@@ -10,13 +10,14 @@ use vireo_editor_view::{EditorView, languages};
 use vireo_ui::gpui::{Action, Context, Entity, Window};
 
 use super::Workspace;
+use super::remote::QuickInputHooks;
 use crate::actions::{
     CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
-    GoToFile, GoToLine, NewFile, NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder,
-    OpenFolder, OpenSettings, PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs,
-    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowSearch,
-    ShowSourceControl, TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap,
-    shortcut_label,
+    GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab,
+    Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenSettings, PreviousTab,
+    ReloadExtensions, RestartLanguageServers, Save, SaveAs, SelectIndentation, SelectLanguage,
+    SelectLineEnding, SelectTheme, ShowExplorer, ShowSearch, ShowSourceControl, TogglePreview,
+    ToggleSidebar, ToggleTerminal, ToggleWordWrap, shortcut_label,
 };
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -72,6 +73,8 @@ fn commands() -> Vec<Command> {
         command!("File: Save As…", SaveAs, keys "shift-s"),
         command!("Go to File…", GoToFile, keys "p"),
         command!("Go to Line…", GoToLine, literal "Ctrl+G"),
+        command!("Go to Symbol in Editor…", GoToSymbolInFile, keys "shift-o"),
+        command!("Go to Symbol in Workspace…", GoToSymbolInWorkspace, keys "t"),
         command!("Go to Definition", editor::GoToDefinition, literal "F12"),
         command!("Go to Matching Bracket", editor::JumpToBracket, keys "shift-\\"),
         command!("Rename Symbol", editor::RenameSymbol, literal "F2"),
@@ -411,18 +414,21 @@ impl Workspace {
                 this.focus_active(window, cx);
                 cx.notify();
             },
-            move |_, _, cx| {
-                if let Some(name) = &original {
-                    vireo_ui::select_theme(name, cx);
-                }
-                cx.refresh_windows();
+            QuickInputHooks {
+                dismissed: Some(Box::new(move |_, _, cx| {
+                    if let Some(name) = &original {
+                        vireo_ui::select_theme(name, cx);
+                    }
+                    cx.refresh_windows();
+                })),
+                highlighted: Some(Box::new(move |_, index, window, cx| {
+                    if let Some(name) = preview_names.get(index) {
+                        vireo_ui::select_theme(name, cx);
+                        window.refresh();
+                    }
+                })),
+                typed: None,
             },
-            Some(Box::new(move |_, index, window, cx| {
-                if let Some(name) = preview_names.get(index) {
-                    vireo_ui::select_theme(name, cx);
-                    window.refresh();
-                }
-            })),
         );
     }
 

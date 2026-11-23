@@ -25,6 +25,24 @@ use super::project::ProjectSource;
 use crate::actions::ConnectToHost;
 use crate::quick_input::{QuickInput, QuickInputEvent, QuickInputOptions, QuickItem};
 
+/// Runs when the quick input closes without an answer.
+type DismissedHook = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+/// Runs with the index of the choice that became highlighted.
+type HighlightedHook = Box<dyn Fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)>;
+/// Runs with the text typed so far.
+pub(super) type TypedHook = Box<dyn Fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)>;
+
+/// What a quick input reports besides its answer.
+#[derive(Default)]
+pub(super) struct QuickInputHooks {
+    /// The panel closed without an answer.
+    pub dismissed: Option<DismissedHook>,
+    /// The highlighted choice changed, for live previews.
+    pub highlighted: Option<HighlightedHook>,
+    /// The typed text changed, for choices that depend on it.
+    pub typed: Option<TypedHook>,
+}
+
 /// A question from an SSH session waiting for the user.
 enum Question {
     HostKey {
@@ -163,12 +181,14 @@ impl Workspace {
         + 'static,
         dismissed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.show_quick_input_full(options, window, cx, then, dismissed, None);
+        let hooks = QuickInputHooks {
+            dismissed: Some(Box::new(dismissed)),
+            ..QuickInputHooks::default()
+        };
+        self.show_quick_input_full(options, window, cx, then, hooks);
     }
 
-    /// The quick input with every hook: `highlighted` runs as the
-    /// highlighted choice changes, for live previews.
-    #[allow(clippy::type_complexity)]
+    /// The quick input with every hook.
     pub(super) fn show_quick_input_full(
         &mut self,
         options: QuickInputOptions,
@@ -176,18 +196,30 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, String, Option<usize>, bool, &mut Window, &mut Context<Self>)
         + 'static,
-        dismissed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        highlighted: Option<Box<dyn Fn(&mut Self, usize, &mut Window, &mut Context<Self>)>>,
+        hooks: QuickInputHooks,
     ) {
         let input = cx.new(|cx| QuickInput::new(options, window, cx));
         let mut then = Some(then);
-        let mut dismissed = Some(dismissed);
+        let QuickInputHooks {
+            mut dismissed,
+            highlighted,
+            typed,
+        } = hooks;
         let events = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
-            if let QuickInputEvent::Highlighted(item) = event {
-                if let Some(highlighted) = &highlighted {
-                    highlighted(this, *item, window, cx);
+            match event {
+                QuickInputEvent::Highlighted(item) => {
+                    if let Some(highlighted) = &highlighted {
+                        highlighted(this, *item, window, cx);
+                    }
+                    return;
                 }
-                return;
+                QuickInputEvent::Changed(text) => {
+                    if let Some(typed) = &typed {
+                        typed(this, text, window, cx);
+                    }
+                    return;
+                }
+                QuickInputEvent::Confirmed { .. } | QuickInputEvent::Dismissed => {}
             }
             this.quick_input = None;
             match event {
@@ -205,7 +237,7 @@ impl Workspace {
                         dismissed(this, window, cx);
                     }
                 }
-                QuickInputEvent::Highlighted(_) => {}
+                QuickInputEvent::Highlighted(_) | QuickInputEvent::Changed(_) => {}
             }
             if this.quick_input.is_none() {
                 this.focus_active(window, cx);

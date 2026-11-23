@@ -151,7 +151,7 @@ fn hover_markdown(contents: HoverContents) -> String {
     }
 }
 
-fn lsp_range_to_offsets(
+pub(super) fn lsp_range_to_offsets(
     rope: &Rope,
     range: lsp_types::Range,
     encoding: PositionEncoding,
@@ -447,6 +447,19 @@ impl Workspace {
         let server = self.lsp.servers.get(&document.language)?;
         (server.status != ServerStatus::Exited)
             .then(|| (document.path.clone(), Arc::clone(&server.handle)))
+    }
+
+    /// The language servers that are running, by name.
+    pub(super) fn running_servers(&self) -> Vec<Arc<LanguageServer>> {
+        let mut servers: Vec<_> = self
+            .lsp
+            .servers
+            .values()
+            .filter(|server| server.status != ServerStatus::Exited)
+            .map(|server| Arc::clone(&server.handle))
+            .collect();
+        servers.sort_by(|a, b| a.name().cmp(b.name()));
+        servers
     }
 
     pub(super) fn lsp_complete(

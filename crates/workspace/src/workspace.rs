@@ -9,6 +9,7 @@ mod project;
 mod refactor;
 mod remote;
 mod sidebar;
+mod symbols;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -1186,6 +1187,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::go_to_line))
+            .on_action(cx.listener(Self::go_to_symbol_in_file))
+            .on_action(cx.listener(Self::go_to_symbol_in_workspace))
             .on_action(cx.listener(Self::select_language))
             .on_action(cx.listener(Self::select_indentation))
             .on_action(cx.listener(Self::select_line_ending))
