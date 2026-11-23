@@ -82,6 +82,19 @@ impl TabStrip {
     /// Scrolls the tab at `index` into view when it becomes the active one,
     /// so the strip otherwise stays where the user scrolled it. Returns
     /// whether another frame is needed to finish.
+    /// Pulls the scroll back into range: revealing a tab works from the last
+    /// frame's places, which can leave the strip scrolled past its content
+    /// once tabs fit again.
+    pub(crate) fn clamp(&self) {
+        let max = self.scroll.max_offset().x.as_f32();
+        let mut offset = self.scroll.offset();
+        let clamped = offset.x.as_f32().clamp(-max, 0.0);
+        if (clamped - offset.x.as_f32()).abs() > f32::EPSILON {
+            offset.x = px(clamped);
+            self.scroll.set_offset(offset);
+        }
+    }
+
     pub(crate) fn reveal(&self, index: usize) -> bool {
         if self.revealed.replace(Some(index)) != Some(index) {
             self.pending.set(2);

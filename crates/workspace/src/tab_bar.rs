@@ -208,6 +208,7 @@ pub(crate) fn render(
     let strip = workspace.tab_strip(group);
     if let Some(strip) = strip {
         strip.set_layout(kinds, data.tabs.len());
+        strip.clamp();
         if strip.reveal(data.active) | strip.autoscroll() {
             cx.notify();
         }
