@@ -462,4 +462,31 @@ class C:
         assert_eq!(tree_ranges("Rust", "fn main() {}\n"), NONE);
         assert_eq!(tree_ranges("Rust", ""), NONE);
     }
+
+    /// Prints how long the ranges of a large file take; run with
+    /// `--ignored --nocapture`.
+    #[test]
+    #[ignore = "timing report"]
+    fn timing_of_a_large_file() {
+        let item = "/// Adds one.\nfn f(a: u32) -> u32 {\n    if a > 1 {\n        // note\n        a + 1\n    } else {\n        a\n    }\n}\n\n";
+        let text = item.repeat(10_000);
+        let rope = Rope::from_str(&text);
+        let language = LanguageRegistry::new().by_name("Rust").expect("bundled");
+        let syntax = Syntax::parse(language, &rope, None, &AtomicBool::new(false)).expect("parse");
+        let start = std::time::Instant::now();
+        let ranges = syntax.fold_ranges(&rope);
+        println!(
+            "{} lines: {} tree ranges in {:?}",
+            rope.len_lines(),
+            ranges.len(),
+            start.elapsed()
+        );
+        let start = std::time::Instant::now();
+        let ranges = from_indentation(&rope, 4);
+        println!(
+            "{} indentation ranges in {:?}",
+            ranges.len(),
+            start.elapsed()
+        );
+    }
 }
