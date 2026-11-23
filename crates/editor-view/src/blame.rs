@@ -21,7 +21,9 @@ use vireo_ui::gpui::{
 
 use crate::actions::{CollapseSelections, Copy as CopyAction};
 use crate::hover::{Painter, Tone, replaces_popup};
-use crate::popup::{Delay, Pointer, Step, Sticky, Target, copy_selection};
+use vireo_ui::popup::{Delay, Pointer, Step, Sticky, Target};
+
+use crate::popup::copy_selection;
 use crate::view::{EditorEvent, EditorView};
 
 /// How long the cursor rests before the blame text shows.

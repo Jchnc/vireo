@@ -28,7 +28,9 @@ use crate::actions::{
     ShowHover,
 };
 use crate::features::{Diagnostic, word_at};
-use crate::popup::{Delay, Pointer, Step, Sticky, copy_selection};
+use vireo_ui::popup::{Delay, Pointer, Step, Sticky};
+
+use crate::popup::copy_selection;
 use crate::view::{EditorEvent, EditorView};
 
 const POPUP_MAX_WIDTH: f32 = 560.0;

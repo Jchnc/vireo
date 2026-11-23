@@ -12,6 +12,7 @@ pub mod form;
 mod keys;
 pub mod list;
 pub mod menu;
+pub mod popup;
 mod resize_handle;
 mod selectable_text;
 mod theme;
