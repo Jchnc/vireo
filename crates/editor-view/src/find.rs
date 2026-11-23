@@ -346,6 +346,8 @@ impl EditorView {
                 .on_action(cx.listener(Self::toggle_word))
                 .on_action(cx.listener(Self::toggle_regex))
                 .on_action(cx.listener(Self::replace_all))
+                // Hides the editor beneath from clicks, hovers and the wheel.
+                .occlude()
                 .absolute()
                 .top(px(6.0))
                 .right(px(18.0))
@@ -502,6 +504,7 @@ fn icon_button(
         .justify_center()
         .size(px(22.0))
         .rounded(px(4.0))
+        .cursor_pointer()
         .text_color(if active {
             theme.foreground
         } else {

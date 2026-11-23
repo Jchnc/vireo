@@ -58,6 +58,7 @@ build(repo): pin rust toolchain to 1.99.1
 - Keep documentation short and direct.
 - Workspace lints apply: `clippy::pedantic` with explicit exclusions, `unsafe_code` denied outside `platform`.
 - Code, identifiers, comments, commits and UI text are in English.
+- Anything that handles a click gets `.cursor_pointer()`; text inputs keep the I-beam and plain labels the arrow. Popups, menus and modals call `.occlude()` so clicks, hovers and the wheel never reach what they cover.
 
 ## Dependencies
 

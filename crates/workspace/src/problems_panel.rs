@@ -36,6 +36,21 @@ pub(crate) struct Problem {
     pub encoding: PositionEncoding,
 }
 
+impl Problem {
+    /// Where it was reported: its source, then the 1-based line and column.
+    fn place(&self) -> String {
+        format!(
+            "{}[{}, {}]",
+            self.source
+                .as_ref()
+                .map(|source| format!("{source} "))
+                .unwrap_or_default(),
+            self.range.start.line + 1,
+            self.range.start.character + 1
+        )
+    }
+}
+
 /// What the panel asks of the workspace.
 pub(crate) enum ProblemsEvent {
     /// Open `path` at `range`, given in `encoding`.
@@ -173,19 +188,11 @@ impl ProblemsPanel {
                             Level::Warning => (IconName::TriangleAlert, theme.warning),
                             Level::Info => (IconName::Info, theme.info),
                         };
-                        let place = format!(
-                            "{}[{}, {}]",
-                            problem
-                                .source
-                                .as_ref()
-                                .map(|source| format!("{source} "))
-                                .unwrap_or_default(),
-                            problem.range.start.line + 1,
-                            problem.range.start.character + 1
-                        );
+                        let place = problem.place();
                         let (path, range, encoding) =
                             (path.clone(), problem.range, problem.encoding);
                         row.pl(px(30.0))
+                            .cursor_pointer()
                             .child(Icon::new(icon).with_size(px(13.0)).text_color(color))
                             .child(
                                 div()

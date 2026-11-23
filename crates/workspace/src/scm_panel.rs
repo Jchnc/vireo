@@ -495,9 +495,10 @@ impl ScmPanel {
                     .child(letter),
             )
             .when(!deleted, |el| {
-                el.on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(open_event(section, open_path.clone()));
-                }))
+                el.cursor_pointer()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(open_event(section, open_path.clone()));
+                    }))
             })
             .into_any_element()
     }
@@ -530,6 +531,7 @@ fn row_button(id: &'static str, icon: IconName, tip: &'static str, cx: &App) -> 
         .justify_center()
         .size(px(20.0))
         .rounded(px(3.0))
+        .cursor_pointer()
         .text_color(theme.muted_foreground)
         .hover(move |style| style.bg(hover))
         .child(Icon::new(icon).with_size(px(13.0)))
@@ -569,6 +571,7 @@ impl ScmPanel {
                     .items_center()
                     .justify_center()
                     .rounded(px(4.0))
+                    .cursor_pointer()
                     .bg(primary.0)
                     .text_color(primary.1)
                     .when(busy, |el| el.opacity(0.6))
@@ -579,6 +582,7 @@ impl ScmPanel {
             .child(
                 h_flex()
                     .id("scm-amend")
+                    .cursor_pointer()
                     .gap_2()
                     .text_size(px(12.0))
                     .text_color(theme.muted_foreground)

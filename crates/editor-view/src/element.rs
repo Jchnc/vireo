@@ -282,8 +282,10 @@ impl EditorElement {
         });
 
         let view = self.view.clone();
+        let hitbox = frame.hitbox.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble {
+            // A dragged pointer stays captured, so it keeps counting as hovered.
+            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
                 view.update(cx, |view, cx| view.mouse_move(event, window, cx));
             }
         });

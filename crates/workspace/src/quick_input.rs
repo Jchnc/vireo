@@ -446,6 +446,7 @@ impl QuickInput {
                         .px(px(10.0))
                         .gap_2()
                         .rounded(px(5.0))
+                        .cursor_pointer()
                         .when(selected, |el| el.bg(theme.list_active))
                         .when(!selected, |el| el.hover(move |style| style.bg(hover)))
                         .child(
@@ -561,6 +562,7 @@ impl QuickInput {
             let checked = self.remember;
             h_flex()
                 .id("quick-remember")
+                .cursor_pointer()
                 .px_3()
                 .py_2()
                 .gap_2()
@@ -622,6 +624,8 @@ impl Render for QuickInput {
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
+            // A modal: clicks and the wheel never reach what it covers.
+            .occlude()
             .w(px(WIDTH))
             .overflow_hidden()
             .rounded(px(8.0))

@@ -270,6 +270,7 @@ impl FileFinder {
                     .px_2()
                     .gap_2()
                     .rounded(px(4.0))
+                    .cursor_pointer()
                     .when(ix == self.selected, |row| row.bg(active))
                     .when(ix != self.selected, |row| {
                         row.hover(move |style| style.bg(hover))
@@ -356,6 +357,8 @@ impl Render for FileFinder {
             .on_action(cx.listener(Self::select_previous_page))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
+            // A modal: clicks and the wheel never reach what it covers.
+            .occlude()
             .w(px(WIDTH))
             .overflow_hidden()
             .rounded(px(6.0))

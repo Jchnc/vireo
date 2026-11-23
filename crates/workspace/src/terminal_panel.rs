@@ -545,6 +545,7 @@ impl TerminalPanel {
             .pr_1()
             .gap_1()
             .rounded(px(4.0))
+            .cursor_pointer()
             .text_size(px(12.0))
             .when(selected, |el| {
                 el.bg(list_active).text_color(theme.foreground)
@@ -570,6 +571,7 @@ impl TerminalPanel {
                     .justify_center()
                     .size(px(16.0))
                     .rounded(px(3.0))
+                    .cursor_pointer()
                     .invisible()
                     .group_hover("terminal-chip", Styled::visible)
                     .when(selected, Styled::visible)
@@ -600,6 +602,7 @@ impl TerminalPanel {
                 .justify_center()
                 .size(px(22.0))
                 .rounded(px(4.0))
+                .cursor_pointer()
                 .text_color(theme.muted_foreground)
                 .hover(move |style| style.bg(hover))
                 .child(Icon::new(icon).with_size(px(14.0)))

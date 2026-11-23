@@ -873,6 +873,7 @@ impl EditorView {
                                 .items_center()
                                 .gap_3()
                                 .rounded(px(3.0))
+                                .cursor_pointer()
                                 .when(selected, |el| el.bg(theme.list_active))
                                 .child(
                                     div()
