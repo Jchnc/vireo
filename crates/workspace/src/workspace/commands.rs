@@ -20,7 +20,7 @@ use crate::actions::{
     PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs, SelectIndentation,
     SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowReplace,
     ShowSearch, ShowSourceControl, ToggleBreadcrumbs, ToggleInlayHints, TogglePreview,
-    ToggleSidebar, ToggleTerminal, ToggleWordWrap,
+    ToggleSidebar, ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -83,6 +83,7 @@ fn commands() -> Vec<Command> {
         command!("Git: Push", GitPush),
         command!("Git: Publish Branch", GitPublish),
         command!("Git: Sync", GitSync),
+        command!("Git: View File History", ViewFileHistory),
         command!("View: Toggle Terminal", ToggleTerminal),
         command!("Terminal: New Terminal", NewTerminal),
         command!("Preferences: Color Theme…", SelectTheme),

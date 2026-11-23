@@ -342,11 +342,20 @@ impl TabMenu {
                         .on_click(move |_, cx| copy(&relative, cx)),
                 )
             })
-            .when_some(local, |menu, path| {
+            .when_some(local.clone(), |menu, path| {
                 menu.item(
                     MenuItem::new(REVEAL)
                         .icon(Lucide::FolderOpen)
                         .on_click(move |_, cx| cx.reveal_path(&path)),
+                )
+            })
+            .when_some(local, |menu, path| {
+                menu.separator().item(
+                    MenuItem::new("View File History")
+                        .icon(Lucide::Clock)
+                        .on_view(&self.workspace, move |this, window, cx| {
+                            this.show_file_history(path.clone(), window, cx);
+                        }),
                 )
             })
             .when(markdown, |menu| menu.separator().item(self.preview_item()))

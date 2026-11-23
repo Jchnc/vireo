@@ -27,6 +27,7 @@ icon_assets!(
         CircleX,
         ClipboardCopy,
         ClipboardPaste,
+        Clock,
         CloudUpload,
         Code,
         Copy,

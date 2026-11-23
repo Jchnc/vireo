@@ -50,6 +50,7 @@ actions!(
         GitPush,
         GitPublish,
         GitSync,
+        ViewFileHistory,
         NewTerminal,
         ToggleWordWrap,
         ToggleBreadcrumbs,

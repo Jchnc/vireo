@@ -4,6 +4,7 @@ mod commands;
 mod diff;
 mod extension_requests;
 mod git;
+mod history;
 mod inlays;
 mod lsp;
 mod operations;
