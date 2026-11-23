@@ -420,17 +420,39 @@ impl EditorView {
     /// Goes to the symbol named at `offset` in a doc comment: its definition
     /// in this file, or wherever the language server says it is.
     pub fn follow_symbol(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let buffer = self.editor().buffer();
-        let name = buffer.slice(word_at(buffer, offset)).to_string();
-        let found = self
-            .syntax
-            .snapshot()
-            .filter(|(_, _, version)| *version == buffer.version())
-            .and_then(|(syntax, rope, _)| syntax.definition_of(&rope, &name, offset));
-        match found {
+        match self.local_definition(offset) {
             Some(at) => self.select_range(at..at, window, cx),
             None => cx.emit(EditorEvent::DefinitionRequested { offset }),
         }
+    }
+
+    /// Where the name at `offset` is defined in this file, read from the
+    /// syntax tree, for going to a definition without a language server.
+    pub fn local_definition(&self, offset: usize) -> Option<usize> {
+        let buffer = self.editor().buffer();
+        let name = buffer.slice(word_at(buffer, offset)).to_string();
+        if name.is_empty() {
+            return None;
+        }
+        self.syntax
+            .snapshot()
+            .filter(|(_, _, version)| *version == buffer.version())
+            .and_then(|(syntax, rope, _)| syntax.definition_of(&rope, &name, offset))
+    }
+
+    /// Goes to the definition of the name at `offset` in this file, when the
+    /// syntax tree knows it; returns whether it did.
+    pub fn go_to_local_definition(
+        &mut self,
+        offset: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(at) = self.local_definition(offset) else {
+            return false;
+        };
+        self.select_range(at..at, window, cx);
+        true
     }
 
     /// Closes the popup, as typing, scrolling or an edit does.

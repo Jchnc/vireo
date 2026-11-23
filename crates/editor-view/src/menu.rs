@@ -38,6 +38,8 @@ pub(crate) type MenuSource = Rc<dyn Fn(&App) -> MenuContext>;
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Facts {
     pub language_server: bool,
+    /// The name at the cursor is defined in this file.
+    pub local_definition: bool,
     pub git: bool,
     /// A change is under the cursor.
     pub hunk_here: bool,
@@ -57,6 +59,8 @@ pub(crate) struct Facts {
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Enabled {
     pub server: bool,
+    /// Go to Definition: a server, or a definition in this file.
+    pub definition: bool,
     pub paste: bool,
     pub git: bool,
     pub stage: bool,
@@ -75,6 +79,7 @@ impl Enabled {
     pub(crate) fn of(facts: &Facts) -> Self {
         Self {
             server: facts.language_server,
+            definition: facts.language_server || facts.local_definition,
             paste: facts.clipboard,
             git: facts.git,
             stage: facts.git && facts.hunk_here,
@@ -180,6 +185,9 @@ impl EditorView {
         let row = self.cursor_row();
         Facts {
             language_server: context.language_server,
+            local_definition: self
+                .local_definition(self.editor.selections().newest().head)
+                .is_some(),
             git: context.git,
             hunk_here: hunks.is_some_and(|hunks| hunk_at(hunks, row).is_some()),
             any_hunk: hunks.is_some_and(|hunks| !hunks.is_empty()),
@@ -248,7 +256,7 @@ fn build(view: &Entity<EditorView>, cx: &App) -> Menu {
         .item(
             MenuItem::action("Go to Definition", GoToDefinition)
                 .icon(Lucide::LocateFixed)
-                .disabled(!enabled.server),
+                .disabled(!enabled.definition),
         )
         .item(
             MenuItem::action("Find References", FindReferences)
@@ -389,6 +397,16 @@ mod tests {
             ..Facts::default()
         });
         assert!(with.server);
+    }
+
+    #[test]
+    fn a_definition_in_the_file_is_enough_to_go_to_it() {
+        let local = Enabled::of(&Facts {
+            local_definition: true,
+            ..Facts::default()
+        });
+        assert!(local.definition && !local.server);
+        assert!(!Enabled::of(&Facts::default()).definition);
     }
 
     #[test]
