@@ -29,3 +29,7 @@ harness = false
 [[bench]]
 name = "buffer"
 harness = false
+
+[[bench]]
+name = "editing"
+harness = false
