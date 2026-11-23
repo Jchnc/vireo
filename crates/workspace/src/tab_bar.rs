@@ -5,7 +5,9 @@ mod insertion;
 mod label;
 mod menu;
 mod palette;
+mod seat;
 mod strip;
+mod style;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,33 +19,53 @@ use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, Hsla,
+    AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, px,
+    StatefulInteractiveElement as _, Styled, Window, div, linear_color_stop, linear_gradient, px,
 };
 
 pub(crate) use self::insertion::Dragged;
 use self::insertion::Kind;
 use self::label::Label;
 use self::menu::TabMenu;
+use self::seat::{Seat, frame_element};
 pub(crate) use self::strip::TabStrip;
+use self::style::{Capsule, Mark};
+pub(crate) use self::style::{Metrics, stack_depth};
 use crate::actions::{OpenChanges, TogglePreview};
 use crate::drag::{DraggedFile, DraggedTab, DraggedTabGroup, TabChip};
-use crate::group::{Entry, GroupId};
+use crate::group::{Entry, Group, GroupId, TabGroupId};
 use crate::group_actions::SplitRight;
 use crate::keybindings::with_shortcut;
+use crate::settings::{self, TabStyle};
 use crate::workspace::{TabKey, Workspace, file_name, is_dirty, is_markdown};
-use vireo_ui::list::TabItem;
+use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::menu::ContextMenuExt as _;
 
-pub(crate) const HEIGHT: f32 = 34.0;
+/// The height of a tab bar in the style in effect, which the headers beside
+/// it line up with.
+pub(crate) fn height(cx: &App) -> f32 {
+    settings::tab_style(cx).metrics().bar
+}
+
+/// The width of the drop bar's line.
+const BAR_WIDTH: f32 = 2.0;
 
 /// How much of a tab stays when it is picked up: the strip shows where it
 /// came from.
 const PICKED_UP_OPACITY: f32 = 0.4;
 
-/// The width of the soft glow around the bar that marks where a drop lands.
-const BAR_GLOW: f32 = 6.0;
+/// What a strip is drawn with.
+#[derive(Clone, Copy)]
+struct Look {
+    style: TabStyle,
+    metrics: Metrics,
+    dark: bool,
+    /// The color the strip stands on.
+    track: Hsla,
+    /// Whether the group has the focus.
+    focused: bool,
+}
 
 /// How a tab looks beyond what its file gives it.
 #[derive(Clone, Copy)]
@@ -52,10 +74,14 @@ struct Styling {
     marked: bool,
     /// Being dragged.
     picked_up: bool,
-    /// The color of the tab group the tab is in.
+    /// The color of the tab group the tab is in, which underlines it in the
+    /// classic style.
     underline: Option<Hsla>,
     /// How wide the tab was when last drawn.
     width: Option<Pixels>,
+    /// The shape of the tab, and whether its group has the focus.
+    shape: TabShape,
+    focused: bool,
 }
 
 /// A tab of an editor, with what its label and look depend on.
@@ -63,6 +89,8 @@ struct Tab {
     group: GroupId,
     index: usize,
     key: TabKey,
+    /// What a drag of the tab carries.
+    carried: Vec<TabKey>,
     editor: Entity<EditorView>,
     path: Option<PathBuf>,
     hint: Option<SharedString>,
@@ -72,10 +100,10 @@ struct Tab {
 }
 
 /// What the tab of the settings editor, which has no file, depends on.
-#[derive(Clone, Copy)]
 struct SettingsTab {
     group: GroupId,
     index: usize,
+    carried: Vec<TabKey>,
     is_active: bool,
     styling: Styling,
 }
@@ -86,11 +114,42 @@ struct Children {
     kinds: Vec<Kind>,
 }
 
+/// What the tabs of a group are drawn from: for each, its editor, path and
+/// the folder that tells it from a namesake.
+struct Sources {
+    editors: Vec<Option<Entity<EditorView>>>,
+    paths: Vec<Option<PathBuf>>,
+    hints: Vec<Option<SharedString>>,
+}
+
+impl Sources {
+    fn of(workspace: &Workspace, data: &Group<TabKey>, cx: &Context<Workspace>) -> Self {
+        let editors: Vec<_> = data
+            .tabs
+            .iter()
+            .map(|key| workspace.editor_for(*key).cloned())
+            .collect();
+        let paths: Vec<Option<PathBuf>> = editors
+            .iter()
+            .map(|editor| {
+                let editor = editor.as_ref()?;
+                editor.read(cx).path().map(Path::to_path_buf)
+            })
+            .collect();
+        let hints = disambiguation_hints(&paths);
+        Self {
+            editors,
+            paths,
+            hints,
+        }
+    }
+}
+
 /// The labels of the tab groups and the tabs of `group`, in strip order.
 fn strip_children(
     workspace: &Workspace,
     group: GroupId,
-    dark: bool,
+    look: Look,
     cx: &mut Context<Workspace>,
 ) -> Children {
     let mut children = Children {
@@ -100,99 +159,142 @@ fn strip_children(
     let Some(data) = workspace.group(group) else {
         return children;
     };
-    let strip = workspace.tab_strip(group);
-    let editors: Vec<_> = data
-        .tabs
-        .iter()
-        .map(|key| workspace.editor_for(*key).cloned())
-        .collect();
-    let paths: Vec<Option<PathBuf>> = editors
-        .iter()
-        .map(|editor| {
-            let editor = editor.as_ref()?;
-            editor.read(cx).path().map(Path::to_path_buf)
-        })
-        .collect();
-    let hints = disambiguation_hints(&paths);
-    let picked_up = workspace.dragged_tab_key();
+    let sources = Sources::of(workspace, data, cx);
     for entry in data.tab_groups.entries() {
-        match entry {
-            Entry::Label(id) => {
-                let (Some(tab_group), Some(span)) =
-                    (data.tab_groups.get(id), data.tab_groups.span(id))
-                else {
-                    continue;
-                };
-                let color = palette::color(tab_group.color, dark);
-                let label = Label {
-                    group,
-                    id,
-                    name: SharedString::from(tab_group.name.clone()),
-                    color,
-                    ink: palette::ink_on(color),
-                    collapsed: tab_group.collapsed,
-                    count: span.len(),
-                    input: workspace.tab_group_input(group, id).cloned(),
-                    width: strip.and_then(|strip| strip.label_width(id)),
-                };
-                children.elements.push(label.render(cx));
-                children.kinds.push(Kind::Label {
-                    group: id,
-                    tabs: span,
-                });
-            }
-            Entry::Tab(index) => {
-                let key = data.tabs[index];
-                let tab_group = data.tab_groups.of(index);
-                let styling = Styling {
-                    marked: workspace.is_marked(key),
-                    picked_up: picked_up == Some(key),
-                    underline: tab_group
-                        .and_then(|id| data.tab_groups.get(id))
-                        .map(|tab_group| palette::color(tab_group.color, dark)),
-                    width: strip.and_then(|strip| strip.tab_width(index)),
-                };
-                let is_active = index == data.active;
-                let element = match &editors[index] {
-                    Some(editor) => render_tab(
-                        Tab {
-                            group,
-                            index,
-                            key,
-                            dirty: is_dirty(editor, cx),
-                            path: paths[index].clone(),
-                            hint: hints[index].clone(),
-                            is_active,
-                            editor: editor.clone(),
-                            styling,
-                        },
-                        cx,
-                    )
-                    .into_any_element(),
-                    None => render_settings_tab(
-                        SettingsTab {
-                            group,
-                            index,
-                            is_active,
-                            styling,
-                        },
-                        cx,
-                    )
-                    .into_any_element(),
-                };
-                children.elements.push(element);
-                children.kinds.push(Kind::Tab {
-                    index,
-                    group: tab_group,
-                });
-            }
+        let (element, kind) = match entry {
+            Entry::Label(id) => label_child(workspace, group, id, look, cx),
+            Entry::Tab(index) => Some(tab_child(workspace, data, &sources, index, look, cx)),
         }
+        .unzip();
+        children.elements.extend(element);
+        children.kinds.extend(kind);
     }
     children
 }
 
+/// The label that starts tab group `id` of `group`, and what it is.
+fn label_child(
+    workspace: &Workspace,
+    group: GroupId,
+    id: TabGroupId,
+    look: Look,
+    cx: &mut Context<Workspace>,
+) -> Option<(AnyElement, Kind)> {
+    let data = workspace.group(group)?;
+    let (tab_group, span) = (data.tab_groups.get(id)?, data.tab_groups.span(id)?);
+    let color = palette::color(tab_group.color, look.dark);
+    let label = Label {
+        group,
+        id,
+        name: SharedString::from(tab_group.name.clone()),
+        color,
+        ink: palette::ink_on(color),
+        collapsed: tab_group.collapsed,
+        count: span.len(),
+        input: workspace.tab_group_input(group, id).cloned(),
+        width: workspace
+            .tab_strip(group)
+            .and_then(|strip| strip.label_width(id)),
+        metrics: look.metrics,
+        capsule: Capsule::new(look.track, color),
+    };
+    let kind = Kind::Label {
+        group: id,
+        tabs: span,
+    };
+    Some((label.render(cx), kind))
+}
+
+/// The tab at `index` of `data`, framed in the capsule of its tab group
+/// when it is in one, and what it is.
+fn tab_child(
+    workspace: &Workspace,
+    data: &Group<TabKey>,
+    sources: &Sources,
+    index: usize,
+    look: Look,
+    cx: &mut Context<Workspace>,
+) -> (AnyElement, Kind) {
+    let (group, key) = (data.id, data.tabs[index]);
+    let tab_group = data.tab_groups.of(index);
+    let color = tab_group
+        .and_then(|id| data.tab_groups.get(id))
+        .map(|tab_group| palette::color(tab_group.color, look.dark));
+    let styling = Styling {
+        marked: workspace.is_marked(key),
+        picked_up: workspace.is_picked_up(key),
+        underline: color.filter(|_| look.metrics.mark == Mark::Underline),
+        width: workspace
+            .tab_strip(group)
+            .and_then(|strip| strip.tab_width(index)),
+        shape: look.style.shape(),
+        focused: look.focused,
+    };
+    let is_active = index == data.active;
+    let carried = workspace.drag_keys(key);
+    let element = match &sources.editors[index] {
+        Some(editor) => render_tab(
+            Tab {
+                group,
+                index,
+                key,
+                carried,
+                dirty: is_dirty(editor, cx),
+                path: sources.paths[index].clone(),
+                hint: sources.hints[index].clone(),
+                is_active,
+                editor: editor.clone(),
+                styling,
+            },
+            cx,
+        )
+        .into_any_element(),
+        None => render_settings_tab(
+            SettingsTab {
+                group,
+                index,
+                carried,
+                is_active,
+                styling,
+            },
+            cx,
+        )
+        .into_any_element(),
+    };
+    let seat = match tab_group {
+        Some(id) => Seat::Inside {
+            last: data
+                .tab_groups
+                .span(id)
+                .is_some_and(|span| span.end == index + 1),
+        },
+        None => Seat::Outside,
+    };
+    let capsule = color.map(|color| Capsule::new(look.track, color));
+    let element = match look.metrics.mark {
+        Mark::Underline => element,
+        Mark::Capsule => frame_element(
+            div().flex().flex_none().items_center(),
+            seat,
+            capsule,
+            &look.metrics,
+            0.0,
+        )
+        .child(element)
+        .into_any_element(),
+    };
+    (
+        element,
+        Kind::Tab {
+            index,
+            group: tab_group,
+        },
+    )
+}
+
 /// The tab strip of `group` with the buttons for its active tab. With
-/// several groups, the focused one has a line along its top.
+/// several groups, the focused one has a line along its top in the classic
+/// style; in the pill style its selected pill rings.
 pub(crate) fn render(
     workspace: &Workspace,
     group: GroupId,
@@ -202,9 +304,18 @@ pub(crate) fn render(
     let Some(data) = workspace.group(group) else {
         return div().into_any_element();
     };
-    let marked = workspace.group_count() > 1 && workspace.focused_group() == group;
-    let dark = theme.is_dark();
-    let Children { elements, kinds } = strip_children(workspace, group, dark, cx);
+    let style = settings::tab_style(cx);
+    let focused = workspace.focused_group() == group;
+    let look = Look {
+        style,
+        metrics: style.metrics(),
+        dark: theme.is_dark(),
+        track: theme.tab_bar,
+        focused,
+    };
+    let metrics = look.metrics;
+    let marked = workspace.group_count() > 1 && focused && metrics.focus_line;
+    let Children { elements, kinds } = strip_children(workspace, group, look, cx);
     let strip = workspace.tab_strip(group);
     if let Some(strip) = strip {
         strip.set_layout(kinds, data.tabs.len());
@@ -217,21 +328,24 @@ pub(crate) fn render(
         let color = join
             .and_then(|id| data.tab_groups.get(id))
             .map_or(theme.primary, |tab_group| {
-                palette::color(tab_group.color, dark)
+                palette::color(tab_group.color, look.dark)
             });
-        drop_bar(x, color)
+        drop_bar(x, color, &metrics)
     });
-    let toolbar = toolbar(workspace, group, &theme, cx);
+    let toolbar = toolbar(workspace, group, &metrics, &theme, cx);
     let id = group.get();
     h_flex()
         .id(("tab-bar", id))
         .relative()
-        .h(px(HEIGHT))
+        .h(px(metrics.bar))
         .flex_none()
         .w_full()
         .bg(theme.tab_bar)
         .text_size(px(12.5))
-        .child(strip_row(strip, elements, group, &theme, cx))
+        .when(metrics.ruled, |el| {
+            el.border_b_1().border_color(theme.border)
+        })
+        .child(strip_row(strip, elements, group, &look, &theme, cx))
         .child(toolbar)
         .children(bar)
         .when(marked, |el| {
@@ -248,23 +362,29 @@ pub(crate) fn render(
         .into_any_element()
 }
 
-/// The scrolling row of tabs, which takes the drops of tabs and tab groups.
+/// The scrolling row of tabs, which takes the drops of tabs and tab groups,
+/// with fades over the edges that have tabs scrolled out of view behind.
 fn strip_row(
     strip: Option<&TabStrip>,
     children: Vec<AnyElement>,
     group: GroupId,
+    look: &Look,
     theme: &Theme,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
-    h_flex()
+    let metrics = look.metrics;
+    let (before, after) = strip.map_or((false, false), |strip| {
+        let scroll = strip.scroll();
+        style::fades(scroll.offset().x.as_f32(), scroll.max_offset().x.as_f32())
+    });
+    let row = h_flex()
         .id(("tab-strip", group.get()))
-        .flex_1()
-        .min_w_0()
-        .h_full()
+        .size_full()
+        .pl(px(metrics.lead))
         .overflow_x_scroll()
         .when_some(strip, |el, strip| el.track_scroll(strip.scroll()))
         .children(children)
-        .child(strip_end(group, theme, cx))
+        .child(strip_end(group, &metrics, theme, cx))
         .on_drag_move::<DraggedTab>(cx.listener(
             move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
                 let tab = event.drag(cx).clone();
@@ -286,37 +406,77 @@ fn strip_row(
             cx.listener(move |this, dragged: &DraggedTabGroup, window, cx| {
                 this.drop_tab_group_on_strip(dragged, group, window, cx);
             }),
-        )
+        );
+    let fade = metrics.fade;
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .child(row)
+        .when(fade > 0.0 && before, |el| {
+            el.child(edge_fade(true, fade, look.track))
+        })
+        .when(fade > 0.0 && after, |el| {
+            el.child(edge_fade(false, fade, look.track))
+        })
+}
+
+/// A gradient from the strip's color to nothing over an edge of the strip,
+/// where tabs run out of view.
+fn edge_fade(start: bool, width: f32, track: Hsla) -> impl IntoElement {
+    // Angles run clockwise from the top: a quarter turn fades toward the
+    // right, three quarters toward the left.
+    let angle = if start { 90.0 } else { 270.0 };
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(width))
+        .when(start, Styled::left_0)
+        .when(!start, Styled::right_0)
+        .bg(linear_gradient(
+            angle,
+            linear_color_stop(track, 0.0),
+            linear_color_stop(track.opacity(0.0), 1.0),
+        ))
 }
 
 /// The bar that shows where a dragged tab or tab group would land, `x`
-/// pixels from the strip's left edge: a line with rounded ends in a soft
-/// glow of the same color.
-fn drop_bar(x: f32, color: Hsla) -> impl IntoElement {
+/// pixels from the strip's left edge: a line with rounded ends, in a soft
+/// glow of the same color where the style has one.
+fn drop_bar(x: f32, color: Hsla, metrics: &Metrics) -> impl IntoElement {
+    let width = metrics.glow.max(BAR_WIDTH);
     div()
         .absolute()
-        .top(px(3.0))
-        .bottom(px(3.0))
-        .left(px(x - BAR_GLOW / 2.0))
-        .w(px(BAR_GLOW))
+        .top(px(metrics.drop_inset))
+        .bottom(px(metrics.drop_inset))
+        .left(px(x - width / 2.0))
+        .w(px(width))
         .flex()
         .justify_center()
         .rounded_full()
-        .bg(color.opacity(0.22))
-        .child(div().h_full().w(px(2.0)).rounded_full().bg(color))
+        .when(metrics.glow > 0.0, |el| el.bg(color.opacity(0.22)))
+        .child(div().h_full().w(px(BAR_WIDTH)).rounded_full().bg(color))
 }
 
 /// The empty stretch after the last tab, where a file dropped opens in the
 /// group.
-fn strip_end(group: GroupId, theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement {
+fn strip_end(
+    group: GroupId,
+    metrics: &Metrics,
+    theme: &Theme,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
     let highlight = theme.list_active.opacity(0.5);
     div()
         .id(("tab-strip-end", group.get()))
         .flex_1()
-        .min_w(px(0.0))
+        .min_w(px(metrics.lead))
         .h_full()
-        .border_b_1()
-        .border_color(theme.border)
+        .when(!metrics.ruled, |el| {
+            el.border_b_1().border_color(theme.border)
+        })
         .drag_over::<DraggedFile>(move |style, _, _, _| style.bg(highlight))
         .on_drop(cx.listener(move |this, file: &DraggedFile, window, cx| {
             this.open_files_in(vec![file.path.clone()], group, window, cx);
@@ -330,6 +490,7 @@ fn strip_end(group: GroupId, theme: &Theme, cx: &mut Context<Workspace>) -> impl
 fn toolbar(
     workspace: &Workspace,
     group: GroupId,
+    metrics: &Metrics,
     theme: &Theme,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
@@ -345,8 +506,9 @@ fn toolbar(
         .h_full()
         .px_1()
         .gap_0p5()
-        .border_b_1()
-        .border_color(theme.border)
+        .when(!metrics.ruled, |el| {
+            el.border_b_1().border_color(theme.border)
+        })
         .when(tracked, |el| {
             let tip = if comparing {
                 "Close Changes"
@@ -409,6 +571,7 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
         group,
         index,
         key,
+        carried,
         editor,
         path,
         hint,
@@ -417,6 +580,7 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
         styling,
     } = tab;
     let name = file_name(path.as_deref());
+    let icon = file_icon(path.as_deref());
     let close_editor = editor.clone();
     let label = name.clone();
     let menu = TabMenu {
@@ -432,7 +596,7 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
         .hint(hint)
         .selected(is_active)
         .dirty(dirty)
-        .map(|tab| apply(tab, styling))
+        .map(|tab| apply(tab, styling, icon))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             click(this, event, window, cx);
         }))
@@ -443,6 +607,7 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
             DraggedTab {
                 group,
                 key,
+                keys: carried,
                 label,
                 width: styling.width,
             },
@@ -456,6 +621,7 @@ fn render_settings_tab(tab: SettingsTab, cx: &mut Context<Workspace>) -> impl In
     let SettingsTab {
         group,
         index,
+        carried,
         is_active,
         styling,
     } = tab;
@@ -464,7 +630,7 @@ fn render_settings_tab(tab: SettingsTab, cx: &mut Context<Workspace>) -> impl In
     TabItem::new(("settings-tab", group.get()))
         .label(label.clone())
         .selected(is_active)
-        .map(|tab| apply(tab, styling))
+        .map(|tab| apply(tab, styling, Lucide::Settings))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             click(this, event, window, cx);
         }))
@@ -473,6 +639,7 @@ fn render_settings_tab(tab: SettingsTab, cx: &mut Context<Workspace>) -> impl In
             DraggedTab {
                 group,
                 key: TabKey::Settings,
+                keys: carried,
                 label,
                 width: styling.width,
             },
@@ -480,23 +647,33 @@ fn render_settings_tab(tab: SettingsTab, cx: &mut Context<Workspace>) -> impl In
         )
 }
 
-/// Gives a tab the looks of a [`Styling`].
-fn apply(tab: TabItem, styling: Styling) -> TabItem {
-    tab.marked(styling.marked)
+/// Gives a tab the looks of a [`Styling`]; pills show `icon` before the name.
+fn apply(tab: TabItem, styling: Styling, icon: Lucide) -> TabItem {
+    tab.shape(styling.shape)
+        .focused(styling.focused)
+        .marked(styling.marked)
         .underline(styling.underline)
+        .when(styling.shape == TabShape::Pill, |tab| tab.icon(icon))
         .when(styling.picked_up, |tab| tab.opacity(PICKED_UP_OPACITY))
+}
+
+/// The icon that stands for the kind of file at `path`.
+fn file_icon(path: Option<&Path>) -> Lucide {
+    let extension = path
+        .and_then(Path::extension)
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("md" | "markdown" | "txt" | "log" | "rst") => Lucide::FileText,
+        Some("json" | "jsonc" | "toml" | "yaml" | "yml" | "ron" | "lock") => Lucide::Braces,
+        _ => Lucide::File,
+    }
 }
 
 /// Makes the preview that follows the pointer while a tab is dragged, and
 /// notes which tab it is so the strip can dim it where it is.
 fn drag_chip(
     cx: &mut Context<Workspace>,
-) -> impl Fn(
-    &DraggedTab,
-    vireo_ui::gpui::Point<Pixels>,
-    &mut Window,
-    &mut vireo_ui::gpui::App,
-) -> Entity<TabChip>
+) -> impl Fn(&DraggedTab, vireo_ui::gpui::Point<Pixels>, &mut Window, &mut App) -> Entity<TabChip>
 + 'static {
     let workspace = cx.entity().downgrade();
     move |tab, _, _, cx| {
@@ -535,6 +712,18 @@ fn disambiguation_hints(paths: &[Option<PathBuf>]) -> Vec<Option<SharedString>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_follow_the_kind_of_file() {
+        let icon = |path: &str| file_icon(Some(Path::new(path)));
+        assert_eq!(icon("/p/README.md"), Lucide::FileText);
+        assert_eq!(icon("/p/NOTES.TXT"), Lucide::FileText);
+        assert_eq!(icon("/p/Cargo.toml"), Lucide::Braces);
+        assert_eq!(icon("/p/tsconfig.json"), Lucide::Braces);
+        assert_eq!(icon("/p/src/main.rs"), Lucide::File);
+        assert_eq!(icon("/p/Makefile"), Lucide::File);
+        assert_eq!(file_icon(None), Lucide::File);
+    }
 
     #[test]
     fn only_duplicate_names_get_a_hint() {

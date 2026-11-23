@@ -1,6 +1,7 @@
 //! The label that heads a tab group in a strip: a colored chip with the
-//! group's name, or a dot while it has none, over a line that runs under
-//! the group's tabs.
+//! group's name, or a dot while it has none. In the classic style a line
+//! runs under the group's tabs; in the pill style the label starts the
+//! capsule that holds them.
 
 use vireo_ui::form::{FieldSize, TextField};
 use vireo_ui::gpui::component::ActiveTheme as _;
@@ -13,14 +14,15 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::menu::ContextMenuExt as _;
 
-use super::HEIGHT;
 use super::menu::LabelMenu;
+use super::seat::{Seat, frame_element};
+use super::style::{Capsule, Mark, Metrics};
 use crate::drag::{DraggedTabGroup, GroupChip};
 use crate::group::{GroupId, TabGroupId};
 use crate::workspace::{RENAME_CONTEXT, Workspace};
 
-/// Height of the chip.
-const CHIP_HEIGHT: f32 = 22.0;
+/// Side of the dot that stands for a name.
+const DOT: f32 = 12.0;
 
 /// Thickness of the line under the group.
 const LINE: f32 = 2.0;
@@ -42,6 +44,8 @@ pub(super) struct Label {
     /// The input the name is being typed in, if it is.
     pub input: Option<Entity<InputState>>,
     pub width: Option<Pixels>,
+    pub metrics: Metrics,
+    pub capsule: Capsule,
 }
 
 impl Label {
@@ -54,15 +58,17 @@ impl Label {
     /// The chip: the name and, collapsed, how many tabs it hides.
     fn chip(&self) -> impl IntoElement + use<> {
         let ink = self.ink;
+        let metrics = &self.metrics;
         div()
             .flex()
             .flex_none()
             .items_center()
+            .justify_center()
             .gap(px(6.0))
-            .h(px(CHIP_HEIGHT))
-            .min_w(px(CHIP_HEIGHT))
-            .px(px(8.0))
-            .rounded(px(6.0))
+            .h(px(metrics.label))
+            .min_w(px(metrics.label))
+            .px(px(metrics.label_pad))
+            .rounded(px(metrics.label_radius))
             .bg(self.color)
             .text_color(ink)
             .text_size(px(11.5))
@@ -92,7 +98,7 @@ impl Label {
     fn dot(&self) -> impl IntoElement + use<> {
         div()
             .flex_none()
-            .size(px(12.0))
+            .size(px(DOT))
             .rounded_full()
             .bg(self.color)
             .hover(|style| style.opacity(0.8))
@@ -140,26 +146,31 @@ impl Label {
             SharedString::from(format!("tab-group-{}", group.get())),
             id.get() as usize,
         );
-        let base = div()
-            .id(key)
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(HEIGHT))
-            .px(px(if self.is_dot() && !editing { 9.0 } else { 5.0 }))
-            .border_b_1()
-            .border_color(border)
-            .child(content)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(LINE))
-                    .bg(line),
-            );
+        let base = div().id(key).relative().flex().flex_none().items_center();
+        let base = match self.metrics.mark {
+            Mark::Underline => base
+                .h(px(self.metrics.bar))
+                .px(px(if self.is_dot() && !editing { 9.0 } else { 5.0 }))
+                .border_b_1()
+                .border_color(border)
+                .child(content)
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(LINE))
+                        .bg(line),
+                ),
+            Mark::Capsule => {
+                let seat = Seat::Label {
+                    collapsed: self.collapsed,
+                    dot: self.is_dot() && !editing,
+                };
+                frame_element(base, seat, Some(self.capsule), &self.metrics, DOT).child(content)
+            }
+        };
         if editing {
             return base.into_any_element();
         }

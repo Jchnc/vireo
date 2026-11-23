@@ -25,6 +25,15 @@ use crate::group_actions::{
 };
 use crate::tab_bar::TabStrip;
 
+/// Where tabs land: in editor group `group`, before its tab at `index`, in
+/// the tab group `join` when that is next to the place.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Place {
+    pub group: GroupId,
+    pub index: usize,
+    pub join: Option<TabGroupId>,
+}
+
 /// A tab of a group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TabKey {
@@ -274,6 +283,58 @@ impl Workspace {
         self.place_tab(key, to, index, None, window, cx);
     }
 
+    /// Places several tabs at once, as [`Self::place_tab`] does one: `keys`
+    /// are tabs of one group in strip order, which land together in the
+    /// order they have, and `showing` is the one that is shown after.
+    pub(crate) fn place_tabs(
+        &mut self,
+        keys: &[TabKey],
+        showing: TabKey,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Place {
+            group: to,
+            index,
+            join,
+        } = place;
+        let placed: Vec<(TabKey, GroupId, usize)> = keys
+            .iter()
+            .filter_map(|key| {
+                let (group, at) = self.area.groups.locate(key)?;
+                Some((*key, group, at))
+            })
+            .collect();
+        let Some(&(_, from, _)) = placed.first() else {
+            return;
+        };
+        if self.group(to).is_none() {
+            return;
+        }
+        let placed: Vec<_> = placed.into_iter().filter(|(_, g, _)| *g == from).collect();
+        if from == to {
+            let positions: Vec<usize> = placed.iter().map(|&(_, _, at)| at).collect();
+            if let Some(group) = self.area.groups.get_mut(to) {
+                let landed = group.move_tabs(&positions, index, join);
+                let shown = placed.iter().position(|(key, ..)| *key == showing);
+                group.activate(landed[shown.unwrap_or(0)]);
+            }
+        } else {
+            for (offset, (key, ..)) in placed.iter().enumerate() {
+                self.remove_tab_keeping(*key, to);
+                self.area
+                    .groups
+                    .insert_joining(to, index + offset, *key, join);
+            }
+        }
+        if placed.len() > 1 {
+            self.area.marked.clear();
+        }
+        self.area.groups.focus(to);
+        self.groups_changed(window, cx);
+    }
+
     /// As [`Self::move_tab`], into the tab group `join` of `to` when that is
     /// next to the place. A tab that moves within its group keeps its tab
     /// group unless the place is outside of it; one that moves to another
@@ -287,23 +348,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((from, at)) = self.area.groups.locate(&key) else {
-            return;
+        let place = Place {
+            group: to,
+            index,
+            join,
         };
-        if self.group(to).is_none() {
-            return;
-        }
-        if from == to {
-            if let Some(group) = self.area.groups.get_mut(to) {
-                let landed = group.move_tab(at, index, join);
-                group.activate(landed);
-            }
-        } else {
-            self.remove_tab_keeping(key, to);
-            self.area.groups.insert_joining(to, index, key, join);
-        }
-        self.area.groups.focus(to);
-        self.groups_changed(window, cx);
+        self.place_tabs(&[key], key, place, window, cx);
     }
 
     /// Takes a tab out as [`Self::remove_tab`] does, unless it is the one

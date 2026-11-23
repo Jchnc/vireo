@@ -54,7 +54,7 @@ pub(super) fn ink_on(background: Hsla) -> Hsla {
 
 /// How well text of one color reads on the other, from 1 (not at all) to 21,
 /// by the WCAG definition.
-fn contrast(a: Hsla, b: Hsla) -> f32 {
+pub(super) fn contrast(a: Hsla, b: Hsla) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }

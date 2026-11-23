@@ -7,7 +7,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, RenderOnce, SharedString, Stateful, Styled, Window, div, px,
+    ParentElement as _, RenderOnce, SharedString, Stateful, Styled, Window, div, hsla, px,
 };
 
 use super::delegate_element;
@@ -28,6 +28,29 @@ const UNDERLINE: f32 = 2.0;
 /// Maximum width of a chip, past which its label is cut off.
 const CHIP_MAX_WIDTH: f32 = 180.0;
 
+/// Height of a pill.
+pub const PILL_HEIGHT: f32 = 28.0;
+
+/// Maximum width of a pill, past which its label is cut off.
+const PILL_MAX_WIDTH: f32 = 240.0;
+
+/// How much of the theme's border color the edge of a selected pill keeps.
+const PILL_EDGE: f32 = 0.8;
+
+/// How much of white a pill is lifted by from the strip it stands on, on a
+/// dark and on a light theme.
+const LIFT_DARK: f32 = 0.07;
+const LIFT_LIGHT: f32 = 0.7;
+
+/// How much accent the selected pill of a focused group is tinted with, and
+/// how strong its ring is.
+const PILL_FOCUS_FILL: f32 = 0.10;
+const PILL_FOCUS_RING: f32 = 0.6;
+
+/// The same for a pill picked together with others.
+const PILL_MARK_FILL: f32 = 0.16;
+const PILL_MARK_RING: f32 = 0.4;
+
 /// What a tab looks like, which depends on where it stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabShape {
@@ -39,6 +62,21 @@ pub enum TabShape {
     /// A label with a line under the selected one, for the headers of a
     /// panel. It has no close button.
     Underline,
+    /// A fully rounded tab on a calm strip: the selected one is raised, and
+    /// rings in the accent color when its group has the focus.
+    Pill,
+}
+
+/// The surface a selected pill is raised to, standing on `track`.
+fn raised(track: Hsla, dark: bool) -> Hsla {
+    let lift = if dark { LIFT_DARK } else { LIFT_LIGHT };
+    track.blend(hsla(0.0, 0.0, 1.0, lift))
+}
+
+/// The color of a selected pill on `theme`, which the capsules of tab groups
+/// are tinted against.
+pub fn pill_surface(theme: &Theme) -> Hsla {
+    raised(theme.tab_bar, theme.is_dark())
 }
 
 /// The colors a tab is drawn from.
@@ -52,6 +90,10 @@ pub(crate) struct Tones {
     pub tab: Hsla,
     pub tab_selected: Hsla,
     pub tab_selected_foreground: Hsla,
+    /// What a selected pill is raised to.
+    pub raised: Hsla,
+    /// The border of a selected pill.
+    pub edge: Hsla,
 }
 
 /// What a tab looks like at rest and under the pointer.
@@ -65,6 +107,8 @@ pub(crate) struct Look {
     pub underline: Hsla,
     /// The dirty dot.
     pub dot: Hsla,
+    /// The ring of a pill.
+    pub border: Hsla,
 }
 
 impl Look {
@@ -76,6 +120,7 @@ impl Look {
             tones.muted
         };
         match (shape, selected) {
+            (TabShape::Pill, _) => Self::pill(tones, selected, false, false),
             (TabShape::Bar, true) => Self {
                 text: tones.tab_selected_foreground,
                 hover_text: tones.tab_selected_foreground,
@@ -83,6 +128,7 @@ impl Look {
                 hover_background: tones.tab_selected,
                 underline: clear,
                 dot,
+                border: clear,
             },
             (TabShape::Bar, false) => Self {
                 text: tones.tab,
@@ -91,6 +137,7 @@ impl Look {
                 hover_background: tones.hover,
                 underline: clear,
                 dot,
+                border: clear,
             },
             (TabShape::Chip, true) => Self {
                 text: tones.foreground,
@@ -99,6 +146,7 @@ impl Look {
                 hover_background: tones.active,
                 underline: clear,
                 dot,
+                border: clear,
             },
             (TabShape::Chip, false) => Self {
                 text: tones.muted,
@@ -107,6 +155,7 @@ impl Look {
                 hover_background: tones.hover,
                 underline: clear,
                 dot,
+                border: clear,
             },
             (TabShape::Underline, selected) => Self {
                 text: if selected {
@@ -119,7 +168,43 @@ impl Look {
                 hover_background: clear,
                 underline: if selected { tones.accent } else { clear },
                 dot,
+                border: clear,
             },
+        }
+    }
+
+    /// The look of a pill. The selected one is raised and rings in the
+    /// accent color when its group is `focused`; one `marked` with others is
+    /// tinted with the accent; the rest are bare until the pointer is on them.
+    pub(crate) fn pill(tones: Tones, selected: bool, focused: bool, marked: bool) -> Self {
+        let clear = Hsla::transparent_black();
+        let tint = |alpha: f32| tones.raised.blend(tones.accent.opacity(alpha));
+        let (text, background, border) = if selected && focused {
+            (
+                tones.foreground,
+                tint(PILL_FOCUS_FILL),
+                tones.accent.opacity(PILL_FOCUS_RING),
+            )
+        } else if selected {
+            (tones.foreground, tones.raised, tones.edge)
+        } else if marked {
+            (
+                tones.foreground,
+                tint(PILL_MARK_FILL),
+                tones.accent.opacity(PILL_MARK_RING),
+            )
+        } else {
+            (tones.muted, clear, clear)
+        };
+        let lit = selected || marked;
+        Self {
+            text,
+            hover_text: tones.foreground,
+            background,
+            hover_background: if lit { background } else { tones.hover },
+            underline: clear,
+            dot: if lit { tones.foreground } else { tones.muted },
+            border,
         }
     }
 }
@@ -149,11 +234,16 @@ type CloseHandler = Rc<dyn Fn(&(), &mut Window, &mut App)>;
 /// A context menu attaches as to any element. The handlers take the
 /// callers' listeners as they come from `cx.listener`.
 #[derive(IntoElement)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent way the caller draws the tab"
+)]
 pub struct TabItem {
     id: ElementId,
     base: Stateful<Div>,
     shape: TabShape,
     selected: bool,
+    focused: bool,
     marked: bool,
     dirty: bool,
     underline: Option<Hsla>,
@@ -175,6 +265,7 @@ impl TabItem {
             id,
             shape: TabShape::Bar,
             selected: false,
+            focused: false,
             marked: false,
             dirty: false,
             underline: None,
@@ -221,6 +312,14 @@ impl TabItem {
         self
     }
 
+    /// Tells a pill that its group of tabs has the focus, so the selected
+    /// one rings in the accent color.
+    #[must_use]
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
     /// Tints the tab as one of several picked together.
     #[must_use]
     pub fn marked(mut self, marked: bool) -> Self {
@@ -256,23 +355,26 @@ impl TabItem {
 impl RenderOnce for TabItem {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let look = Look::resolve(
-            Tones {
-                foreground: theme.foreground,
-                muted: theme.muted_foreground,
-                hover: theme.list_hover,
-                active: theme.list_active,
-                accent: theme.primary,
-                tab: theme.tab_foreground,
-                tab_selected: theme.tab_active,
-                tab_selected_foreground: theme.tab_active_foreground,
-            },
-            self.shape,
-            self.selected,
-        );
+        let tones = Tones {
+            foreground: theme.foreground,
+            muted: theme.muted_foreground,
+            hover: theme.list_hover,
+            active: theme.list_active,
+            accent: theme.primary,
+            tab: theme.tab_foreground,
+            tab_selected: theme.tab_active,
+            tab_selected_foreground: theme.tab_active_foreground,
+            raised: pill_surface(theme),
+            edge: theme.border.opacity(PILL_EDGE),
+        };
         let (shape, selected) = (self.shape, self.selected);
+        let look = if shape == TabShape::Pill {
+            Look::pill(tones, selected, self.focused, self.marked)
+        } else {
+            Look::resolve(tones, shape, selected)
+        };
         let (hover, hover_text) = (look.hover_background, look.hover_text);
-        let marked = self.marked && !selected;
+        let marked = self.marked && !selected && shape != TabShape::Pill;
         let marked_background = theme.list_active;
         let underline = self.underline.map(|color| {
             div()
@@ -315,11 +417,17 @@ impl RenderOnce for TabItem {
             .bg(look.background)
             .when(marked, |el| el.bg(marked_background))
             .hover(move |style| style.bg(hover).text_color(hover_text));
-        let base = shaped(base, shape, selected, look.underline, theme);
+        let base = shaped(base, shape, selected, &look, theme);
+        let icon_color = look.dot;
         base.when_some(self.icon, |el, icon| {
-            el.child(icon.with_size(px(FieldSize::Small.icon())).flex_none())
+            let icon = icon.with_size(px(FieldSize::Small.icon())).flex_none();
+            el.child(if shape == TabShape::Pill {
+                icon.text_color(icon_color)
+            } else {
+                icon
+            })
         })
-        .child(if shape == TabShape::Chip {
+        .child(if matches!(shape, TabShape::Chip | TabShape::Pill) {
             label.overflow_hidden().text_ellipsis()
         } else {
             label
@@ -340,9 +448,10 @@ fn shaped(
     base: Stateful<Div>,
     shape: TabShape,
     selected: bool,
-    underline: Hsla,
+    look: &Look,
     theme: &Theme,
 ) -> Stateful<Div> {
+    let (underline, border) = (look.underline, look.border);
     match shape {
         TabShape::Bar => base
             .h_full()
@@ -370,6 +479,17 @@ fn shaped(
             .border_color(underline)
             .text_size(px(11.0))
             .font_weight(FontWeight::SEMIBOLD),
+        TabShape::Pill => base
+            .h(px(PILL_HEIGHT))
+            .max_w(px(PILL_MAX_WIDTH))
+            .pl(px(11.0))
+            .pr(px(5.0))
+            .gap(px(6.0))
+            .rounded_full()
+            .border_1()
+            .border_color(border)
+            .text_size(px(12.5))
+            .when(selected, Styled::shadow_sm),
     }
 }
 
@@ -426,6 +546,8 @@ mod tests {
             tab: hsla(0.0, 0.0, 0.7, 1.0),
             tab_selected: hsla(0.0, 0.0, 0.1, 1.0),
             tab_selected_foreground: hsla(0.0, 0.0, 1.0, 1.0),
+            raised: hsla(0.0, 0.0, 0.16, 1.0),
+            edge: hsla(0.0, 0.0, 0.3, 0.8),
         }
     }
 
@@ -464,6 +586,50 @@ mod tests {
         assert_eq!(idle.underline, Hsla::transparent_black());
         assert_eq!(idle.text, tones().muted);
         assert_eq!(idle.hover_text, tones().foreground);
+    }
+
+    #[test]
+    fn a_selected_pill_is_raised_and_rings_in_the_accent_only_when_focused() {
+        let neutral = Look::pill(tones(), true, false, false);
+        assert_eq!(neutral.background, tones().raised);
+        assert_eq!(neutral.border, tones().edge);
+        assert_eq!(neutral.text, tones().foreground);
+        let focused = Look::pill(tones(), true, true, false);
+        assert_ne!(focused.background, neutral.background);
+        assert!((focused.border.h - tones().accent.h).abs() < f32::EPSILON);
+        assert_eq!(focused.hover_background, focused.background);
+        assert_eq!(Look::resolve(tones(), TabShape::Pill, true), neutral);
+    }
+
+    #[test]
+    fn a_bare_pill_lights_up_under_the_pointer() {
+        let idle = Look::pill(tones(), false, true, false);
+        assert_eq!(idle.background, Hsla::transparent_black());
+        assert_eq!(idle.border, Hsla::transparent_black());
+        assert_eq!(idle.text, tones().muted);
+        assert_eq!(idle.hover_text, tones().foreground);
+        assert_eq!(idle.hover_background, tones().hover);
+    }
+
+    #[test]
+    fn a_pill_picked_with_others_is_tinted_with_the_accent() {
+        let marked = Look::pill(tones(), false, false, true);
+        assert_ne!(marked.background, Hsla::transparent_black());
+        assert!((marked.border.h - tones().accent.h).abs() < f32::EPSILON);
+        assert_eq!(marked.text, tones().foreground);
+        assert_eq!(marked.hover_background, marked.background);
+    }
+
+    #[test]
+    fn pills_stand_lighter_than_their_strip_on_dark_and_light_themes() {
+        let dark = hsla(0.62, 0.15, 0.1, 1.0);
+        let light = hsla(0.6, 0.1, 0.94, 1.0);
+        assert!(raised(dark, true).l > dark.l);
+        assert!(raised(dark, true).l < 0.3);
+        assert!(raised(light, false).l > light.l);
+        // On light themes the pill ends up nearly white.
+        assert!(raised(light, false).l > 0.97);
+        assert!((raised(dark, true).a - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]
