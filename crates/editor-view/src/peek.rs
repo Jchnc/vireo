@@ -173,7 +173,9 @@ impl EditorView {
         let (font_size, line_height) = (style.size, layout.line_height);
         let hunk = self.changes.hunks[index].clone();
         let buffer = self.editor().buffer();
-        let added: Vec<SharedString> = (hunk.rows.start as usize..hunk.rows.end as usize)
+        // The hunk may be a little older than the text, which could have lost the last lines.
+        let last = (hunk.rows.end as usize).min(buffer.line_count());
+        let added: Vec<SharedString> = (hunk.rows.start as usize..last)
             .take(MAX_SIDE_LINES)
             .map(|row| shown(&buffer.line(row).to_string(), style.tab_width))
             .collect();
