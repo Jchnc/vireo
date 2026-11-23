@@ -72,6 +72,7 @@ icon_assets!(
         Settings,
         SquareFunction,
         SquareTerminal,
+        TextCursorInput,
         Trash,
         TriangleAlert,
         Undo2,
