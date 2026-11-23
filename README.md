@@ -58,6 +58,7 @@ On macOS, Cmd replaces Ctrl.
 
 - Ctrl+F finds in the file and Ctrl+H replaces, with case, whole word and regular expression options (Alt+C, Alt+W, Alt+R); regex replacements accept `$1` and `${name}`. Matches are highlighted in the text and Replace All is a single undo step.
 - With a language server: F2 renames a symbol across files (open files change in place, others on disk), Shift+F12 lists its references, Shift+Alt+F formats the document, Ctrl+. offers the server's quick fixes and refactorings, and typing `(` or `,` shows the signature of the call with the current parameter highlighted. The Problems panel (Ctrl+Shift+M, or click the counts in the status bar) lists every error and warning by file; click one to jump to it.
+- Snippet completions (a `for` loop, a function call) select their first placeholder; Tab and Shift+Tab move between placeholders and Escape leaves the snippet. If a language server fails to start, a notification says why, such as a Rust toolchain without the rust-analyzer component.
 - Brackets and quotes close themselves as you type, typing a closer steps over the existing one, a selection is wrapped, and Backspace removes an empty pair. Enter between `{}` opens an indented line; the bracket pair at the cursor is outlined.
 
 - Every command is in the command palette (Ctrl+Shift+P), with its shortcut.
