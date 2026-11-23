@@ -409,6 +409,7 @@ impl Workspace {
             .on_action(cx.listener(Self::add_tab_to_new_group))
             .on_action(cx.listener(Self::remove_tab_from_group))
             .on_action(cx.listener(Self::toggle_tab_group_command))
+            .on_action(cx.listener(Self::reopen_saved_group))
             .on_action(cx.listener(Self::cancel_tab_group_rename))
     }
 

@@ -25,6 +25,7 @@ mod project;
 mod recent;
 mod refactor;
 mod remote;
+mod saved_groups;
 mod search_replace;
 mod settings_tab;
 mod sidebar;

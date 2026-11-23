@@ -11,17 +11,8 @@ use vireo_ui::menu::{Menu, MenuItem};
 use super::palette;
 use crate::actions::{CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, TogglePreview};
 use crate::group::{Side, TabGroup};
-use crate::group_actions::{RemoveTabFromGroup, SplitDown, SplitRight};
+use crate::group_actions::{RemoveTabFromGroup, ReopenSavedGroup, SplitDown, SplitRight};
 use crate::workspace::{TabKey, Workspace, is_markdown};
-
-/// The name a tab group goes by in a menu: its own, or its color.
-pub(super) fn title(group: &TabGroup) -> String {
-    if group.name.is_empty() {
-        format!("{} group", group.color.label())
-    } else {
-        group.name.clone()
-    }
-}
 
 /// The right-click menu of one tab.
 #[derive(Clone)]
@@ -186,6 +177,7 @@ impl TabMenu {
                     }),
             )
         })
+        .item(MenuItem::action("Reopen Saved Group…", ReopenSavedGroup).icon(Lucide::Bookmark))
     }
 
     /// Puts `keys` in a new tab group, or in one of `groups` through a
@@ -223,7 +215,7 @@ impl TabMenu {
                 |menu, group| {
                     let (id, keys) = (group.id, keys.clone());
                     menu.item(
-                        MenuItem::new(title(group))
+                        MenuItem::new(group.title())
                             .swatch(palette::color(group.color, dark))
                             .on_view(&workspace, move |this, window, cx| {
                                 this.add_to_tab_group(&keys, id, window, cx);

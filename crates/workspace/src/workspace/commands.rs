@@ -27,7 +27,7 @@ use crate::actions::{
 use crate::group_actions::{
     AddTabToNewGroup, CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup,
     FocusPreviousGroup, JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup,
-    RemoveTabFromGroup, SplitDown, SplitRight, ToggleTabGroup,
+    RemoveTabFromGroup, ReopenSavedGroup, SplitDown, SplitRight, ToggleTabGroup,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -147,6 +147,7 @@ fn workbench_commands() -> Vec<Command> {
         command!("Tabs: Add to New Group", AddTabToNewGroup),
         command!("Tabs: Remove from Group", RemoveTabFromGroup),
         command!("Tabs: Collapse/Expand Group", ToggleTabGroup),
+        command!("Tabs: Reopen Saved Group…", ReopenSavedGroup),
     ]
 }
 

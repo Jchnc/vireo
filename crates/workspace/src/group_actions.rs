@@ -23,6 +23,7 @@ actions!(
         AddTabToNewGroup,
         RemoveTabFromGroup,
         ToggleTabGroup,
+        ReopenSavedGroup,
         CancelTabGroupRename
     ]
 );

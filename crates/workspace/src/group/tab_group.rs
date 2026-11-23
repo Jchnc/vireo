@@ -190,6 +190,15 @@ impl TabGroup {
         }
     }
 
+    /// The name a menu or list calls the group by: its own, or its color.
+    pub(crate) fn title(&self) -> String {
+        if self.name.is_empty() {
+            format!("{} group", self.color.label())
+        } else {
+            self.name.clone()
+        }
+    }
+
     /// Gives the group the name, color and icon of `look`.
     pub(crate) fn dress(&mut self, look: Look) {
         self.name = look.name;

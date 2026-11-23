@@ -8,6 +8,7 @@
 
 mod arrange;
 mod history;
+mod saved;
 mod shape;
 mod tab_group;
 mod zone;
@@ -15,6 +16,7 @@ mod zone;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::history::{Change, History};
+pub(crate) use self::saved::{SavedGroup, SavedGroups};
 #[cfg(test)]
 pub(crate) use self::shape::Branch;
 pub(crate) use self::shape::Shape;

@@ -140,6 +140,7 @@ impl GroupPanel {
                 )
                 .disabled(!can_split),
             )
+            .item(self.command("Save Group", Lucide::Bookmark, Workspace::save_tab_group))
             .item(self.command(lock, lock_icon, |this, group, id, _, cx| {
                 this.toggle_tab_group_lock(group, id, cx);
             }))
