@@ -208,6 +208,7 @@ impl Workspace {
             _tasks: [scan, changes],
         });
         self.sidebar.visible = true;
+        self.refresh_git(cx);
         self.sync_window_title(window, cx);
         cx.notify();
     }
@@ -234,6 +235,7 @@ impl Workspace {
             self.lsp_close(&editor);
             editor.update(cx, |view, cx| view.set_path(Some(path), cx));
             self.lsp_open(&editor, window, cx);
+            self.load_git_base(&editor, cx);
         }
         self.sync_window_title(window, cx);
         cx.notify();
@@ -269,6 +271,10 @@ impl Workspace {
         if let Some(index) = project.index.as_mut() {
             index.apply(changes);
         }
+        self.refresh_git(cx);
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
         project
             .panel
             .update(cx, |panel, cx| panel.apply_changes(changes, cx));

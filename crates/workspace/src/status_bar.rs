@@ -88,10 +88,23 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
             .child(Icon::new(icon).with_size(px(13.0)).text_color(color))
             .child(count.to_string())
     };
+    let branch = summary.branch.clone().map(|branch| {
+        h_flex()
+            .h_full()
+            .px_2()
+            .gap_1()
+            .child(
+                Icon::new(IconName::GitBranch)
+                    .with_size(px(13.0))
+                    .text_color(theme.muted_foreground),
+            )
+            .child(branch)
+    });
     h_flex()
         .flex_1()
         .min_w_0()
         .h_full()
+        .children(branch)
         .child(count(
             IconName::CircleX,
             summary.errors,

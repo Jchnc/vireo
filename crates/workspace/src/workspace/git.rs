@@ -1,0 +1,155 @@
+//! Version control state of the open folder: the branch, file states for
+//! the tree, and changed lines for each editor's gutter.
+//!
+//! Every git call runs on a background thread; results are applied when
+//! they arrive and dropped when a newer request replaced them.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use vireo_editor_view::{EditorView, LineChangeKind};
+use vireo_git::{ChangeKind, Repository, line_changes};
+use vireo_ui::gpui::{AppContext as _, Context, Entity, EntityId, Task};
+
+use super::Workspace;
+
+/// Pause after typing before the gutter is diffed again.
+const DIFF_DELAY: Duration = Duration::from_millis(150);
+/// Pause after file changes before the status is read again; saves and
+/// builds tend to touch many files at once.
+const STATUS_DELAY: Duration = Duration::from_millis(300);
+
+#[derive(Default)]
+pub(super) struct Git {
+    pub(super) branch: Option<String>,
+    status_task: Option<Task<()>>,
+    /// Each open file's text at the last commit; `None` when it has none.
+    bases: HashMap<EntityId, Option<Arc<str>>>,
+    diff_tasks: HashMap<EntityId, Task<()>>,
+}
+
+impl Workspace {
+    fn git_root(&self) -> Option<PathBuf> {
+        let project = self.project.as_ref()?;
+        // Remote folders have no local repository to read.
+        self.remote_fs(&project.root)
+            .is_none()
+            .then(|| project.root.clone())
+    }
+
+    /// Reads the branch and file states again, shortly.
+    pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.git_root() else {
+            self.git = Git::default();
+            return;
+        };
+        self.git.status_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STATUS_DELAY).await;
+            let read = cx
+                .background_spawn(async move {
+                    let repo = Repository::discover(&root).ok().flatten()?;
+                    let status = repo
+                        .status()
+                        .map_err(|err| tracing::debug!("git status failed: {err}"))
+                        .ok();
+                    Some((repo.branch(), status))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let (branch, status) = read.unwrap_or((None, None));
+                this.git.branch = branch;
+                if let Some(project) = &this.project {
+                    project
+                        .panel
+                        .update(cx, |panel, cx| panel.set_git_status(status, cx));
+                }
+                // Commits and checkouts change what the gutter compares to.
+                let editors: Vec<_> = this.tabs().cloned().collect();
+                for editor in editors {
+                    this.load_git_base(&editor, cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Fetches the committed text of `editor`'s file, then diffs it.
+    pub(super) fn load_git_base(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
+            return;
+        };
+        if self.git_root().is_none() || self.remote_fs(&path).is_some() {
+            return;
+        }
+        let id = editor.entity_id();
+        let editor = editor.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let base = cx
+                .background_spawn(async move {
+                    let repo = Repository::discover(path.parent()?).ok().flatten()?;
+                    repo.head_text(&path).ok().flatten()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.git.bases.insert(id, base.map(Arc::from));
+                this.diff_now(&editor, cx);
+            });
+        });
+        self.git.diff_tasks.insert(id, task);
+    }
+
+    /// Diffs an editor against its committed text after a short pause.
+    pub(super) fn schedule_diff(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        if !self.git.bases.contains_key(&editor.entity_id()) {
+            return;
+        }
+        let id = editor.entity_id();
+        let editor = editor.clone();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DIFF_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.diff_now(&editor, cx));
+        });
+        self.git.diff_tasks.insert(id, task);
+    }
+
+    fn diff_now(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let id = editor.entity_id();
+        let Some(base) = self.git.bases.get(&id).cloned() else {
+            return;
+        };
+        // A file new to the repository is all additions.
+        let base = base.unwrap_or_else(|| Arc::from(""));
+        let rope = editor.read(cx).editor().buffer().rope().clone();
+        let editor = editor.clone();
+        let task = cx.spawn(async move |_, cx| {
+            let changes = cx
+                .background_spawn(async move { gutter_changes(&base, &rope.to_string()) })
+                .await;
+            editor.update(cx, |view, cx| view.set_line_changes(changes, cx));
+        });
+        self.git.diff_tasks.insert(id, task);
+    }
+
+    /// Forgets a closed editor's diff state.
+    pub(super) fn forget_git(&mut self, editor: &Entity<EditorView>) {
+        self.git.bases.remove(&editor.entity_id());
+        self.git.diff_tasks.remove(&editor.entity_id());
+    }
+}
+
+fn gutter_changes(base: &str, current: &str) -> Vec<(Range<u32>, LineChangeKind)> {
+    line_changes(base, current)
+        .into_iter()
+        .map(|change| {
+            let kind = match change.kind {
+                ChangeKind::Added => LineChangeKind::Added,
+                ChangeKind::Modified => LineChangeKind::Modified,
+                ChangeKind::Deleted => LineChangeKind::Deleted,
+            };
+            (change.rows, kind)
+        })
+        .collect()
+}

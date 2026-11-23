@@ -1,0 +1,671 @@
+//! The integrated terminal: a shell drawn in a panel below the editor.
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use vireo_terminal::{
+    Key, Modifiers, SelectionKind, Snapshot, TermColor, Terminal, TerminalEvent, TerminalOptions,
+    ViewportPoint,
+};
+use vireo_ui::gpui::assets::IconName as Lucide;
+use vireo_ui::gpui::component::tooltip::Tooltip;
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontStyle,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, NoAction, ParentElement as _, Pixels, Render, ScrollDelta,
+    ScrollEvent, SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _,
+    StyledText, Task, TextRun, UnderlineStyle, Window, canvas, div, font, px, rgb,
+};
+use vireo_ui::{ActiveVireoTheme as _, color};
+
+const KEY_CONTEXT: &str = "Terminal";
+pub(crate) const HEADER_HEIGHT: f32 = 30.0;
+const FONT_SIZE: f32 = 13.0;
+const LINE_HEIGHT: f32 = 18.0;
+const PADDING: f32 = 8.0;
+
+/// Workspace shortcuts on Ctrl that shells use for line editing; inside
+/// the terminal they reach the shell instead.
+const SHELL_KEYS: [&str; 9] = [
+    "ctrl-b", "ctrl-g", "ctrl-k", "ctrl-n", "ctrl-o", "ctrl-p", "ctrl-s", "ctrl-w", "ctrl-f4",
+];
+
+pub(crate) fn init(cx: &mut App) {
+    if cfg!(not(target_os = "macos")) {
+        cx.bind_keys(
+            SHELL_KEYS
+                .into_iter()
+                .map(|keys| KeyBinding::new(keys, NoAction, Some(KEY_CONTEXT))),
+        );
+    }
+}
+
+/// What the panel asks of the workspace.
+pub(crate) enum TerminalPanelEvent {
+    /// The close button was used.
+    Close,
+}
+
+pub(crate) struct TerminalPanel {
+    terminal: Option<Terminal>,
+    options: TerminalOptions,
+    title: Option<String>,
+    /// Set once the shell ended, with its exit code when known.
+    exited: bool,
+    exit_code: Option<i32>,
+    focus_handle: FocusHandle,
+    /// Where the cell grid was drawn last frame, for mouse input and sizing.
+    grid_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    cell_width: f32,
+    size: (u16, u16),
+    selecting: bool,
+    events: Task<()>,
+}
+
+impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
+
+impl Focusable for TerminalPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl TerminalPanel {
+    pub(crate) fn new(
+        working_dir: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            terminal: None,
+            options: TerminalOptions {
+                working_dir,
+                ..TerminalOptions::default()
+            },
+            title: None,
+            exited: false,
+            exit_code: None,
+            focus_handle: cx.focus_handle(),
+            grid_bounds: Rc::new(Cell::new(None)),
+            cell_width: FONT_SIZE * 0.6,
+            size: (0, 0),
+            selecting: false,
+            events: Task::ready(()),
+        };
+        this.cell_width = cell_width(window, cx);
+        this.start(cx);
+        this
+    }
+
+    /// Starts the shell, replacing one that exited.
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let (sender, mut receiver) = mpsc::unbounded();
+        let spawned = Terminal::spawn(&self.options, move |event| {
+            let _ = sender.unbounded_send(event);
+        });
+        match spawned {
+            Ok(terminal) => {
+                let colors = &cx.vireo_theme().colors;
+                let rgb_of = |c: vireo_theme::Color| [c.r, c.g, c.b];
+                terminal.set_default_colors(
+                    rgb_of(colors.editor_foreground),
+                    rgb_of(colors.editor_background),
+                );
+                if self.size != (0, 0) {
+                    terminal.resize(
+                        self.size.0,
+                        self.size.1,
+                        cell_pixels(self.cell_width),
+                        cell_pixels(LINE_HEIGHT),
+                    );
+                }
+                self.terminal = Some(terminal);
+                self.exited = false;
+                self.exit_code = None;
+                self.title = None;
+            }
+            Err(err) => {
+                tracing::warn!("cannot start the terminal: {err}");
+                self.exited = true;
+            }
+        }
+        self.events = cx.spawn(async move |this, cx| {
+            while let Some(event) = receiver.next().await {
+                let alive = this.update(cx, |this, cx| {
+                    match event {
+                        TerminalEvent::Wakeup | TerminalEvent::Bell => {}
+                        TerminalEvent::Title(title) => this.title = Some(title),
+                        TerminalEvent::ResetTitle => this.title = None,
+                        TerminalEvent::ClipboardStore(text) => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                        TerminalEvent::Exited(code) => {
+                            this.exited = true;
+                            this.exit_code = code;
+                        }
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut terminal) = self.terminal.take() {
+            terminal.kill();
+        }
+        self.start(cx);
+    }
+
+    /// Fits the shell to the space the panel was given.
+    fn fit(&mut self) {
+        let Some(bounds) = self.grid_bounds.get() else {
+            return;
+        };
+        let columns = (bounds.size.width.as_f32() / self.cell_width)
+            .floor()
+            .max(2.0);
+        let rows = (bounds.size.height.as_f32() / LINE_HEIGHT).floor().max(1.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "small positive"
+        )]
+        let size = (columns as u16, rows as u16);
+        if size != self.size {
+            self.size = size;
+            if let Some(terminal) = &self.terminal {
+                terminal.resize(
+                    size.0,
+                    size.1,
+                    cell_pixels(self.cell_width),
+                    cell_pixels(LINE_HEIGHT),
+                );
+            }
+        }
+    }
+
+    fn cell_at(&self, position: vireo_ui::gpui::Point<Pixels>) -> Option<ViewportPoint> {
+        let bounds = self.grid_bounds.get()?;
+        let x = (position.x - bounds.left()).as_f32().max(0.0);
+        let y = (position.y - bounds.top()).as_f32().max(0.0);
+        #[expect(clippy::cast_possible_truncation, reason = "a screen's worth of cells")]
+        Some(ViewportPoint {
+            line: ((y / LINE_HEIGHT) as i32).min(i32::from(self.size.1) - 1),
+            column: ((x / self.cell_width) as i32).min(i32::from(self.size.0) - 1),
+        })
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let mods = &keystroke.modifiers;
+        // A finished shell restarts on Enter, as other terminals offer.
+        if self.exited {
+            if keystroke.key == "enter" {
+                self.restart(cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let Some(terminal) = &self.terminal else {
+            return;
+        };
+        let primary = if cfg!(target_os = "macos") {
+            mods.platform
+        } else {
+            mods.control
+        };
+        let copy = (primary && mods.shift && keystroke.key == "c")
+            || (cfg!(target_os = "macos") && mods.platform && keystroke.key == "c");
+        let paste = (primary && keystroke.key == "v") || (mods.shift && keystroke.key == "insert");
+        if copy || (mods.control && keystroke.key == "c" && terminal.selected_text().is_some()) {
+            if let Some(text) = terminal.selected_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                terminal.clear_selection();
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if paste {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                terminal.paste(&text);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if mods.platform {
+            // Command shortcuts belong to the application on macOS.
+            return;
+        }
+        let modifiers = Modifiers {
+            ctrl: mods.control,
+            alt: mods.alt,
+            shift: mods.shift,
+        };
+        let bytes = match key_for(&keystroke.key) {
+            Some(key) => terminal.encode_key(key, modifiers),
+            None if !mods.control && !mods.alt => keystroke
+                .key_char
+                .as_ref()
+                .map(|text| text.as_bytes().to_vec()),
+            None => keystroke
+                .key
+                .chars()
+                .next()
+                .filter(|_| keystroke.key.chars().count() == 1)
+                .and_then(|c| terminal.encode_key(Key::Char(c), modifiers)),
+        };
+        if let Some(bytes) = bytes {
+            terminal.clear_selection();
+            terminal.write(&bytes);
+            cx.stop_propagation();
+        }
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        let (Some(terminal), Some(point)) = (&self.terminal, self.cell_at(event.position)) else {
+            return;
+        };
+        let kind = match event.click_count {
+            2 => SelectionKind::Word,
+            3.. => SelectionKind::Line,
+            _ => SelectionKind::Simple,
+        };
+        if event.click_count == 1 {
+            terminal.clear_selection();
+        }
+        terminal.start_selection(point, kind);
+        self.selecting = true;
+        cx.notify();
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting || !event.dragging() {
+            self.selecting = false;
+            return;
+        }
+        if let (Some(terminal), Some(point)) = (&self.terminal, self.cell_at(event.position)) {
+            terminal.update_selection(point);
+            cx.notify();
+        }
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(terminal) = &self.terminal else {
+            return;
+        };
+        let lines = match event.delta {
+            ScrollDelta::Lines(delta) => delta.y * 3.0,
+            ScrollDelta::Pixels(delta) => delta.y.as_f32() / LINE_HEIGHT,
+        };
+        #[expect(clippy::cast_possible_truncation, reason = "a wheel step")]
+        let lines = lines.round() as i32;
+        if lines != 0 {
+            terminal.scroll(lines);
+            cx.notify();
+        }
+    }
+
+    fn title(&self) -> SharedString {
+        match (&self.title, self.exited, self.exit_code) {
+            (_, true, Some(code)) => format!("Process exited with code {code}").into(),
+            (_, true, None) => "Process exited".into(),
+            (Some(title), false, _) => title.clone().into(),
+            (None, false, _) => "Terminal".into(),
+        }
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let button = |id: &'static str, icon: Lucide, tip: &'static str| {
+            let hover = theme.list_hover;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.0))
+                .rounded(px(4.0))
+                .text_color(theme.muted_foreground)
+                .hover(move |style| style.bg(hover))
+                .child(Icon::new(icon).with_size(px(14.0)))
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        };
+        h_flex()
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .px_3()
+            .gap_1()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child("TERMINAL"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl_2()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(12.0))
+                    .text_color(theme.muted_foreground)
+                    .child(self.title()),
+            )
+            .child(
+                button("terminal-restart", Lucide::RotateCcw, "Restart")
+                    .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
+            )
+            .child(
+                button("terminal-close", Lucide::X, "Close Terminal")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalPanelEvent::Close))),
+            )
+    }
+}
+
+impl Drop for TerminalPanel {
+    fn drop(&mut self) {
+        if let Some(mut terminal) = self.terminal.take() {
+            terminal.kill();
+        }
+    }
+}
+
+/// A cell dimension in whole pixels, as the shell is told it.
+fn cell_pixels(size: f32) -> u16 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a few pixels"
+    )]
+    let pixels = size.round().clamp(1.0, 255.0) as u16;
+    pixels
+}
+
+fn key_for(key: &str) -> Option<Key> {
+    Some(match key {
+        "enter" => Key::Enter,
+        "backspace" => Key::Backspace,
+        "tab" => Key::Tab,
+        "escape" => Key::Escape,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "insert" => Key::Insert,
+        "delete" => Key::Delete,
+        "space" => Key::Char(' '),
+        other => {
+            let number = other.strip_prefix('f')?.parse::<u8>().ok()?;
+            (1..=12).contains(&number).then_some(Key::F(number))?
+        }
+    })
+}
+
+fn cell_width(window: &Window, cx: &App) -> f32 {
+    let mono = font(cx.theme().mono_font_family.clone());
+    let text_system = window.text_system();
+    let font_id = text_system.resolve_font(&mono);
+    text_system
+        .advance(font_id, px(FONT_SIZE), 'M')
+        .map_or(FONT_SIZE * 0.6, |advance| advance.width.as_f32())
+}
+
+/// Colors of the theme the terminal draws with.
+struct Palette {
+    ansi: [Hsla; 16],
+    foreground: Hsla,
+    background: Hsla,
+}
+
+impl Palette {
+    fn new(cx: &App) -> Self {
+        let theme = cx.vireo_theme();
+        Self {
+            ansi: theme.terminal.ansi().map(|c| color(c).into()),
+            foreground: color(theme.colors.editor_foreground).into(),
+            background: color(theme.colors.editor_background).into(),
+        }
+    }
+
+    fn resolve(&self, term: TermColor) -> Option<Hsla> {
+        match term {
+            TermColor::DefaultForeground => Some(self.foreground),
+            TermColor::DefaultBackground => None,
+            TermColor::Named(index) => self.ansi.get(usize::from(index)).copied(),
+            TermColor::Indexed(index) => Some(indexed(index, &self.ansi)),
+            TermColor::Rgb(r, g, b) => Some(rgb(u32::from_be_bytes([0, r, g, b])).into()),
+        }
+    }
+}
+
+/// The xterm 256-color palette beyond the first sixteen.
+fn indexed(index: u8, ansi: &[Hsla; 16]) -> Hsla {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    match index {
+        0..=15 => ansi[usize::from(index)],
+        16..=231 => {
+            let n = index - 16;
+            let (r, g, b) = (
+                LEVELS[usize::from(n / 36)],
+                LEVELS[usize::from(n / 6 % 6)],
+                LEVELS[usize::from(n % 6)],
+            );
+            rgb(u32::from_be_bytes([0, r, g, b])).into()
+        }
+        _ => {
+            let level = 8 + (index - 232) * 10;
+            rgb(u32::from_be_bytes([0, level, level, level])).into()
+        }
+    }
+}
+
+/// One line of the grid as text with styled runs, gaps filled with spaces.
+fn line_text(
+    line: &vireo_terminal::SnapshotLine,
+    palette: &Palette,
+    mono: &Font,
+) -> (SharedString, Vec<TextRun>) {
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    let mut column = 0_u16;
+    let plain = |len: usize| TextRun {
+        len,
+        font: mono.clone(),
+        color: palette.foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    for run in &line.runs {
+        if run.column > column {
+            let gap = usize::from(run.column - column);
+            text.push_str(&" ".repeat(gap));
+            runs.push(plain(gap));
+        }
+        let mut run_font = mono.clone();
+        if run.bold {
+            run_font.weight = FontWeight::BOLD;
+        }
+        if run.italic {
+            run_font.style = FontStyle::Italic;
+        }
+        let mut foreground = palette.resolve(run.fg).unwrap_or(palette.foreground);
+        if run.dim {
+            foreground = foreground.opacity(0.6);
+        }
+        let background = palette
+            .resolve(run.bg)
+            .filter(|bg| *bg != palette.background);
+        text.push_str(&run.text);
+        runs.push(TextRun {
+            len: run.text.len(),
+            font: run_font,
+            color: foreground,
+            background_color: background,
+            underline: run.underline.then_some(UnderlineStyle {
+                color: Some(foreground),
+                thickness: px(1.0),
+                wavy: false,
+            }),
+            strikethrough: run.strikethrough.then_some(StrikethroughStyle {
+                thickness: px(1.0),
+                color: Some(foreground),
+            }),
+        });
+        column = run.column + run.width;
+    }
+    runs.retain(|run| run.len > 0);
+    (text.into(), runs)
+}
+
+impl Render for TerminalPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit();
+        let snapshot: Option<Snapshot> = self.terminal.as_ref().map(Terminal::snapshot);
+        let palette = Palette::new(cx);
+        let theme = cx.theme().clone();
+        let mono = font(theme.mono_font_family.clone());
+        let focused = self.focus_handle.is_focused(window);
+        let cell = self.cell_width;
+        let selection = theme.selection;
+
+        let mut overlays = Vec::new();
+        let mut lines = Vec::new();
+        if let Some(snapshot) = &snapshot {
+            for span in &snapshot.selection {
+                overlays.push(
+                    div()
+                        .absolute()
+                        .left(px(f32::from(span.start_column) * cell))
+                        .top(px(f32::from(span.line) * LINE_HEIGHT))
+                        .w(px(f32::from(span.end_column + 1 - span.start_column) * cell))
+                        .h(px(LINE_HEIGHT))
+                        .bg(selection)
+                        .into_any_element(),
+                );
+            }
+            if let Some(cursor) = &snapshot.cursor {
+                let width = if cursor.wide { cell * 2.0 } else { cell };
+                let x = f32::from(cursor.column) * cell;
+                let y = f32::from(cursor.line) * LINE_HEIGHT;
+                let caret = color(cx.vireo_theme().colors.cursor);
+                overlays.push(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(width))
+                        .h(px(LINE_HEIGHT))
+                        .when(focused, |el| el.bg(Hsla::from(caret).opacity(0.7)))
+                        .when(!focused, |el| el.border_1().border_color(caret))
+                        .into_any_element(),
+                );
+            }
+            for line in &snapshot.cells {
+                let (text, runs) = line_text(line, &palette, &mono);
+                lines.push(
+                    div()
+                        .h(px(LINE_HEIGHT))
+                        .whitespace_nowrap()
+                        .child(StyledText::new(text).with_runs(runs))
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let bounds = Rc::clone(&self.grid_bounds);
+        let entity = cx.entity().downgrade();
+        let grid = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .m(px(PADDING))
+            .overflow_hidden()
+            .font(mono.clone())
+            .text_size(px(FONT_SIZE))
+            .line_height(px(LINE_HEIGHT))
+            .text_color(palette.foreground)
+            .child(
+                canvas(
+                    move |area, _, cx| {
+                        // Sizes follow the layout: when the space changed,
+                        // the next frame refits the shell.
+                        if bounds.get() != Some(area) {
+                            bounds.set(Some(area));
+                            let _ = entity.update(cx, |_, cx| cx.notify());
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(overlays)
+            .child(v_flex().children(lines));
+
+        v_flex()
+            .id("terminal-panel")
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(palette.background)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_scroll(cx.listener(Self::scroll))
+            .child(self.render_header(cx))
+            .child(grid)
+            .when(self.exited, |el| {
+                el.child(
+                    div()
+                        .px_3()
+                        .pb_2()
+                        .text_size(px(12.0))
+                        .text_color(theme.muted_foreground)
+                        .child("Press Enter to start a new shell."),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_keys_and_function_keys() {
+        assert!(matches!(key_for("enter"), Some(Key::Enter)));
+        assert!(matches!(key_for("f5"), Some(Key::F(5))));
+        assert!(key_for("f13").is_none());
+        assert!(key_for("a").is_none());
+    }
+
+    #[test]
+    fn cube_and_gray_ramp() {
+        let ansi = [Hsla::default(); 16];
+        assert_eq!(indexed(16, &ansi), rgb(0x00_0000).into());
+        assert_eq!(indexed(231, &ansi), rgb(0xff_ffff).into());
+        assert_eq!(indexed(232, &ansi), rgb(0x08_0808).into());
+    }
+}

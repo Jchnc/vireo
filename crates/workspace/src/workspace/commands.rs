@@ -14,7 +14,7 @@ use crate::actions::{
     CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
     GoToFile, GoToLine, NewFile, NextTab, Open, OpenFolder, PreviousTab, Save, SaveAs,
     SelectIndentation, SelectLanguage, SelectLineEnding, ShowExplorer, ShowSearch, TogglePreview,
-    ToggleSidebar, shortcut_label,
+    ToggleSidebar, ToggleTerminal, shortcut_label,
 };
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -76,6 +76,7 @@ fn commands() -> Vec<Command> {
         command!("View: Toggle Sidebar", ToggleSidebar, keys "b"),
         command!("View: Show Explorer", ShowExplorer, keys "shift-e"),
         command!("View: Search in Folder", ShowSearch, keys "shift-f"),
+        command!("View: Toggle Terminal", ToggleTerminal, literal "Ctrl+`"),
         command!("Tabs: Close Tab", CloseTab, keys "w"),
         command!("Tabs: Close Other Tabs", CloseOtherTabs),
         command!("Tabs: Close Tabs to the Right", CloseTabsToRight),

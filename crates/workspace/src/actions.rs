@@ -28,7 +28,8 @@ actions!(
         SelectLineEnding,
         CloseOtherTabs,
         CloseTabsToRight,
-        CloseAllTabs
+        CloseAllTabs,
+        ToggleTerminal
     ]
 );
 
@@ -82,6 +83,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(secondary!("shift-p"), CommandPalette, context),
         KeyBinding::new("f1", CommandPalette, context),
         KeyBinding::new("ctrl-g", GoToLine, context),
+        KeyBinding::new("ctrl-`", ToggleTerminal, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-k cmd-w"

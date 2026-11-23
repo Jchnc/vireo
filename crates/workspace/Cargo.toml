@@ -16,12 +16,15 @@ tracing.workspace = true
 vireo-editor-core.workspace = true
 vireo-editor-view.workspace = true
 vireo-fs.workspace = true
+vireo-git.workspace = true
 vireo-lsp.workspace = true
 vireo-markdown.workspace = true
 vireo-platform.workspace = true
 vireo-project.workspace = true
 vireo-remote.workspace = true
 vireo-search.workspace = true
+vireo-terminal.workspace = true
+vireo-theme.workspace = true
 vireo-ui.workspace = true
 
 [dev-dependencies]

@@ -9844,12 +9844,15 @@ dependencies = [
  "vireo-editor-core",
  "vireo-editor-view",
  "vireo-fs",
+ "vireo-git",
  "vireo-lsp",
  "vireo-markdown",
  "vireo-platform",
  "vireo-project",
  "vireo-remote",
  "vireo-search",
+ "vireo-terminal",
+ "vireo-theme",
  "vireo-ui",
 ]
 

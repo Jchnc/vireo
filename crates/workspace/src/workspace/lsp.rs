@@ -74,6 +74,8 @@ pub(crate) struct LspSummary {
     pub errors: usize,
     pub warnings: usize,
     pub activity: Option<String>,
+    /// The checked out branch of the open folder.
+    pub branch: Option<String>,
 }
 
 fn completion_kind(kind: Option<CompletionItemKind>) -> CompletionKind {
@@ -638,6 +640,7 @@ impl Workspace {
             errors,
             warnings,
             activity,
+            branch: None,
         }
     }
 }

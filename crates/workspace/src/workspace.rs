@@ -1,4 +1,5 @@
 mod commands;
+mod git;
 mod lsp;
 mod project;
 mod remote;
@@ -16,25 +17,28 @@ use vireo_ui::gpui::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptLevel,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    px,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels,
+    PromptLevel, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, px,
 };
 
 use vireo_ui::ActiveVireoTheme as _;
 
+use self::git::Git;
 use self::lsp::Lsp;
 pub(crate) use self::lsp::LspSummary;
 use self::project::{Project, ProjectSource};
 use self::sidebar::Sidebar;
 use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
-    OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview, shortcut_label,
+    OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview, ToggleTerminal,
+    shortcut_label,
 };
 use crate::file_finder::{FileFinder, FileFinderEvent};
 use crate::markdown_preview::MarkdownPreview;
 use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
+use crate::terminal_panel::{TerminalPanel, TerminalPanelEvent};
 use crate::{status_bar, tab_bar};
 
 const UNTITLED: &str = "Untitled";
@@ -57,11 +61,15 @@ pub struct Workspace {
     active: usize,
     project: Option<Project>,
     lsp: Lsp,
+    git: Git,
     sidebar: Sidebar,
     search_panel: Entity<SearchPanel>,
     finder: Option<(Entity<FileFinder>, Subscription)>,
     quick_input: Option<(Entity<QuickInput>, Subscription)>,
     recent_commands: Vec<&'static str>,
+    terminal: Option<(Entity<TerminalPanel>, Subscription)>,
+    terminal_visible: bool,
+    terminal_height: Pixels,
     preview: Option<Entity<MarkdownPreview>>,
     remote_status: Option<String>,
     focus_handle: FocusHandle,
@@ -99,11 +107,15 @@ impl Workspace {
             active: 0,
             project: None,
             lsp: Lsp::default(),
+            git: Git::default(),
             sidebar: Sidebar::default(),
             search_panel,
             finder: None,
             quick_input: None,
             recent_commands: Vec::new(),
+            terminal: None,
+            terminal_visible: false,
+            terminal_height: px(260.0),
             preview: None,
             remote_status: None,
             _search_events: search_events,
@@ -151,11 +163,13 @@ impl Workspace {
             |this, editor, event, window, cx| match *event {
                 EditorEvent::Changed => {
                     this.lsp_changed(editor, cx);
+                    this.schedule_diff(editor, cx);
                     this.sync_window_title(window, cx);
                     cx.notify();
                 }
                 EditorEvent::Saved => {
                     this.lsp_saved(editor, window, cx);
+                    this.refresh_git(cx);
                     this.sync_window_title(window, cx);
                     cx.notify();
                 }
@@ -172,6 +186,7 @@ impl Workspace {
             },
         );
         self.lsp_open(&view, window, cx);
+        self.load_git_base(&view, cx);
         let item = Item {
             editor: view,
             _events: events,
@@ -286,6 +301,7 @@ impl Workspace {
             return;
         };
         self.lsp_close(editor);
+        self.forget_git(editor);
         self.items.remove(index);
         if self
             .preview
@@ -472,6 +488,49 @@ impl Workspace {
         {
             preview.update(cx, |preview, cx| preview.set_source(editor, window, cx));
         }
+    }
+
+    /// Shows the terminal, starting a shell in the open folder the first
+    /// time; hides it when it has focus.
+    fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((terminal, _)) = &self.terminal
+            && self.terminal_visible
+            && terminal.focus_handle(cx).contains_focused(window, cx)
+        {
+            self.terminal_visible = false;
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.terminal.is_none() {
+            // Remote folders open the shell at home, on this machine.
+            let working_dir = self
+                .project
+                .as_ref()
+                .map(|project| project.root.clone())
+                .filter(|root| !vireo_remote::is_remote_path(root))
+                .or_else(std::env::home_dir);
+            let terminal = cx.new(|cx| TerminalPanel::new(working_dir, window, cx));
+            let events = cx.subscribe_in(
+                &terminal,
+                window,
+                |this, _, event, window, cx| match event {
+                    TerminalPanelEvent::Close => {
+                        this.terminal = None;
+                        this.terminal_visible = false;
+                        this.focus_active(window, cx);
+                        cx.notify();
+                    }
+                },
+            );
+            self.terminal = Some((terminal, events));
+        }
+        self.terminal_visible = true;
+        if let Some((terminal, _)) = &self.terminal {
+            let handle = terminal.focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        cx.notify();
     }
 
     fn go_to_file(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -907,6 +966,7 @@ impl Workspace {
                 let view = editor.read(cx);
                 let language = view.language().map(|language| language.name());
                 let mut summary = self.lsp_summary();
+                summary.branch.clone_from(&self.git.branch);
                 if let Some(activity) = self.remote_activity() {
                     summary.activity = Some(activity.to_string());
                 }
@@ -941,6 +1001,7 @@ impl Workspace {
                 status_bar::render_empty(
                     &LspSummary {
                         activity: self.remote_activity().map(|activity| activity.to_string()),
+                        branch: self.git.branch.clone(),
                         ..self.lsp_summary()
                     },
                     cx,
@@ -984,6 +1045,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_other_tabs))
             .on_action(cx.listener(Self::close_tabs_to_right))
             .on_action(cx.listener(Self::close_all_tabs))
+            .on_action(cx.listener(Self::toggle_terminal))
             .on_mouse_move(cx.listener(Self::resize_sidebar))
             .relative()
             .size_full()
@@ -996,7 +1058,24 @@ impl Render for Workspace {
                     .min_h_0()
                     .items_stretch()
                     .children(sidebar)
-                    .child(div().flex_1().min_w_0().h_full().child(main)),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(div().flex_1().min_h_0().child(main))
+                            .when_some(
+                                self.terminal
+                                    .as_ref()
+                                    .filter(|_| self.terminal_visible)
+                                    .map(|(terminal, _)| terminal.clone()),
+                                |el, terminal| {
+                                    el.child(
+                                        div().flex_none().h(self.terminal_height).child(terminal),
+                                    )
+                                },
+                            ),
+                    ),
             )
             .child(status)
             .when_some(self.quick_input.as_ref(), |el, (input, _)| {

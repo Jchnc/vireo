@@ -11,6 +11,7 @@ mod quick_input;
 mod search_panel;
 mod status_bar;
 mod tab_bar;
+mod terminal_panel;
 mod workspace;
 
 use std::path::PathBuf;
@@ -33,6 +34,7 @@ pub fn init(cx: &mut App) {
     file_finder::init(cx);
     search_panel::init(cx);
     quick_input::init(cx);
+    terminal_panel::init(cx);
 }
 
 /// Opens the main window, centered on the primary display, editing `path`

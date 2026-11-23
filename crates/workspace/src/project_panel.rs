@@ -20,11 +20,11 @@ use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName as CatalogIcon;
 use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
 use vireo_ui::gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
     ParentElement as _, PromptLevel, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
     WeakEntity, Window, actions, deferred, div, px, uniform_list,
@@ -151,6 +151,8 @@ impl From<io::Error> for OpError {
 /// The tree view over one folder.
 pub(crate) struct ProjectPanel {
     root: PathBuf,
+    /// Version control state of the folder, for coloring names.
+    git: Option<vireo_git::Status>,
     /// Set for folders on another file system, listed through it; local
     /// folders use the faster direct listing.
     remote: Option<(Arc<dyn Fs>, IgnoreCache)>,
@@ -189,6 +191,7 @@ impl ProjectPanel {
         let mut this = Self {
             expanded: HashSet::from([root.clone()]),
             root: root.clone(),
+            git: None,
             remote,
             children: HashMap::new(),
             rows: Vec::new(),
@@ -310,6 +313,25 @@ impl ProjectPanel {
     }
 
     /// Highlights the file shown in the editor and expands its folders.
+    /// Colors names by their version control state.
+    pub(crate) fn set_git_status(
+        &mut self,
+        status: Option<vireo_git::Status>,
+        cx: &mut Context<Self>,
+    ) {
+        self.git = status;
+        cx.notify();
+    }
+
+    fn git_state(&self, row: &Row) -> Option<vireo_git::FileStatus> {
+        let status = self.git.as_ref()?;
+        if row.is_dir {
+            status.dir_status(&row.path)
+        } else {
+            status.file_status(&row.path)
+        }
+    }
+
     pub(crate) fn set_active_file(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
         let path = path.filter(|path| path.starts_with(&self.root));
         if self.active_file.as_deref() == path {
@@ -968,8 +990,12 @@ impl ProjectPanel {
             (true, false) => IconName::Folder,
             (false, _) => IconName::File,
         };
+        let git = self.git_state(&row);
+        let git_color = git.map(|state| git_color(state, &theme));
         let text_color = if row.ignored {
             theme.muted_foreground.opacity(0.7)
+        } else if let Some(color) = git_color {
+            color
         } else if active || selected {
             theme.foreground
         } else {
@@ -1024,14 +1050,24 @@ impl ProjectPanel {
         };
         let panel = panel.clone();
         let remote = self.remote.is_some();
+        let badge = git.filter(|_| !row.is_dir).map(|state| {
+            div()
+                .flex_none()
+                .pl_1()
+                .text_size(px(11.0))
+                .text_color(git_color.unwrap_or(theme.muted_foreground))
+                .child(git_letter(state))
+        });
         base.child(
             div()
+                .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
                 .child(row.name),
         )
+        .children(badge)
         .on_click(cx.listener(move |this, event, window, cx| {
             window.focus(&this.focus_handle, cx);
             this.click_row(index, event, cx);
@@ -1046,6 +1082,30 @@ impl ProjectPanel {
         )
         .context_menu(move |menu, _, _| build_menu(&panel, &target, remote, menu))
         .into_any_element()
+    }
+}
+
+/// Name color of a file or folder in each version control state.
+fn git_color(state: vireo_git::FileStatus, theme: &Theme) -> Hsla {
+    use vireo_git::FileStatus;
+    match state {
+        FileStatus::Modified => theme.warning,
+        FileStatus::Added | FileStatus::Untracked => theme.success,
+        FileStatus::Deleted | FileStatus::Conflicted => theme.danger,
+        FileStatus::Renamed => theme.info,
+    }
+}
+
+/// The letter shown after a file's name, as in `git status --short`.
+fn git_letter(state: vireo_git::FileStatus) -> &'static str {
+    use vireo_git::FileStatus;
+    match state {
+        FileStatus::Modified => "M",
+        FileStatus::Added => "A",
+        FileStatus::Untracked => "U",
+        FileStatus::Deleted => "D",
+        FileStatus::Renamed => "R",
+        FileStatus::Conflicted => "!",
     }
 }
 
