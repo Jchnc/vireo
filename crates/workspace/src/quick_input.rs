@@ -368,6 +368,7 @@ impl QuickInput {
                 Some(
                     h_flex()
                         .id(("quick-row", index))
+                        .w_full()
                         .h(px(ROW_HEIGHT))
                         .px(px(10.0))
                         .gap_2()

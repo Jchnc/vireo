@@ -889,9 +889,12 @@ impl Workspace {
     fn render_title(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let folder = self.folder_name();
-        let file = self
-            .active_editor()
-            .map(|editor| file_name(editor.read(cx).path()));
+        // The path inside the folder tells apart files of the same name.
+        let file = self.active_editor().map(|editor| {
+            let path = editor.read(cx).path();
+            path.and_then(|path| self.relative_to_project(path))
+                .map_or_else(|| file_name(path), SharedString::from)
+        });
         TitleBar::new().child(
             h_flex()
                 .gap_1p5()

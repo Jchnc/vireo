@@ -143,6 +143,7 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
             el.child(
                 div()
                     .min_w_0()
+                    .max_w(px(320.0))
                     .px_2()
                     .overflow_hidden()
                     .text_ellipsis()

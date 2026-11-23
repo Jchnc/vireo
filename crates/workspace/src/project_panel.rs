@@ -17,7 +17,6 @@ use vireo_fs::Fs;
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list_dir_with};
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
-use vireo_ui::gpui::assets::IconName as CatalogIcon;
 use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
 use vireo_ui::gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
@@ -1235,15 +1234,12 @@ fn reveal_label() -> &'static str {
 fn menu_item(
     panel: &WeakEntity<ProjectPanel>,
     label: &'static str,
-    icon: CatalogIcon,
     run: impl Fn(&mut ProjectPanel, &mut Window, &mut Context<ProjectPanel>) + 'static,
 ) -> PopupMenuItem {
     let panel = panel.clone();
-    PopupMenuItem::new(label)
-        .icon(icon)
-        .on_click(move |_, window, cx| {
-            let _ = panel.update(cx, |this, cx| run(this, window, cx));
-        })
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let _ = panel.update(cx, |this, cx| run(this, window, cx));
+    })
 }
 
 fn build_menu(
@@ -1252,34 +1248,25 @@ fn build_menu(
     remote: bool,
     menu: PopupMenu,
 ) -> PopupMenu {
-    let new_item = |label, icon, kind| {
+    let new_item = |label, kind| {
         let (path, is_dir) = (target.path.clone(), target.is_dir);
-        menu_item(panel, label, icon, move |this, window, cx| {
+        menu_item(panel, label, move |this, window, cx| {
             this.start_new(kind, &path, is_dir, window, cx);
         })
     };
     let mut menu = menu
         .min_w(px(200.0))
-        .item(new_item("New File…", CatalogIcon::FilePlus, NewKind::File))
-        .item(new_item(
-            "New Folder…",
-            CatalogIcon::FolderPlus,
-            NewKind::Folder,
-        ))
+        .item(new_item("New File…", NewKind::File))
+        .item(new_item("New Folder…", NewKind::Folder))
         .separator();
 
     if !target.is_root {
         let path = target.path.clone();
-        let rename = menu_item(
-            panel,
-            "Rename…",
-            CatalogIcon::Pencil,
-            move |this, window, cx| {
-                this.start_rename(&path, window, cx);
-            },
-        );
+        let rename = menu_item(panel, "Rename…", move |this, window, cx| {
+            this.start_rename(&path, window, cx);
+        });
         let (path, is_dir) = (target.path.clone(), target.is_dir);
-        let delete = menu_item(panel, "Delete", CatalogIcon::Trash, move |_, window, cx| {
+        let delete = menu_item(panel, "Delete", move |_, window, cx| {
             ProjectPanel::confirm_delete(path.clone(), is_dir, window, cx);
         });
         menu = menu
@@ -1289,21 +1276,17 @@ fn build_menu(
     }
 
     let path = target.path.clone();
-    let copy = menu_item(panel, "Copy Path", CatalogIcon::Copy, move |_, _, cx| {
+    let copy = menu_item(panel, "Copy Path", move |_, _, cx| {
         ProjectPanel::copy_path(&path, cx);
     });
     let path = target.path.clone();
-    let copy_relative = menu_item(
-        panel,
-        "Copy Relative Path",
-        CatalogIcon::Copy,
-        move |this, _, cx| this.copy_relative_path(&path, cx),
-    );
+    let copy_relative = menu_item(panel, "Copy Relative Path", move |this, _, cx| {
+        this.copy_relative_path(&path, cx);
+    });
     let path = target.path.clone();
     let reveal = menu_item(
         panel,
         reveal_label(),
-        CatalogIcon::FolderOpen,
         move |_, _, cx| cx.reveal_path(&path),
     )
     // The path of a remote file means nothing to the local file manager.

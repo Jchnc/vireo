@@ -169,9 +169,6 @@ fn render_tab(tab: Tab, theme: &Theme, cx: &mut Context<Workspace>) -> impl Into
         dirty,
     } = tab;
     let name = file_name(path.as_deref());
-    let tooltip: SharedString = path
-        .as_deref()
-        .map_or_else(|| name.clone(), |path| path.display().to_string().into());
     let middle_editor = editor.clone();
     let menu = TabMenu {
         workspace: cx.entity().downgrade(),
@@ -213,7 +210,6 @@ fn render_tab(tab: Tab, theme: &Theme, cx: &mut Context<Workspace>) -> impl Into
             )
         })
         .child(trailing(index, editor, is_active, dirty, theme, cx))
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
         .on_mouse_down(
             MouseButton::Middle,
