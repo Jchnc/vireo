@@ -195,6 +195,11 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary!("shift-\\"), JumpToBracket, context),
         KeyBinding::new(secondary!("shift-["), Fold, context),
         KeyBinding::new(secondary!("shift-]"), Unfold, context),
+        // Shift turns the brackets into braces on most layouts.
+        KeyBinding::new(secondary!("{"), Fold, context),
+        KeyBinding::new(secondary!("}"), Unfold, context),
+        KeyBinding::new(secondary!("shift-{"), Fold, context),
+        KeyBinding::new(secondary!("shift-}"), Unfold, context),
         KeyBinding::new(chord!("l"), ToggleFold, context),
         KeyBinding::new(chord!("0"), FoldAll, context),
         KeyBinding::new(chord!("j"), UnfoldAll, context),
