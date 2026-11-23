@@ -6,9 +6,14 @@
 #![warn(missing_docs)]
 
 mod theme;
+mod theme_state;
 
 pub use gpui_kit as gpui;
 pub use theme::{ActiveVireoTheme, apply_theme, color, window_background};
+pub use theme_state::{
+    active_theme_name, install_themes, save_theme, saved_theme, select_theme, theme_names,
+    update_themes,
+};
 
 use gpui_kit::{App, Application};
 

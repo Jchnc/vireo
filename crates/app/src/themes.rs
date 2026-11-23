@@ -1,11 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use tracing::{info, warn};
-use vireo_theme::{Appearance, Theme, ThemeRegistry, ThemeWatcher};
+use vireo_theme::{Appearance, ThemeRegistry, ThemeWatcher};
 use vireo_ui::gpui::App;
 
 const SCHEMA_FILE: &str = "theme.schema.json";
@@ -18,9 +17,7 @@ pub struct Themes {
 
 /// Themes after one has been applied, ready to follow file changes.
 pub struct ActiveThemes {
-    registry: ThemeRegistry,
     user_dir: Option<PathBuf>,
-    active: String,
 }
 
 impl Themes {
@@ -34,21 +31,20 @@ impl Themes {
         Self { registry, user_dir }
     }
 
+    /// Shows the theme chosen last time, or the default for the system
+    /// appearance.
     pub fn activate(self, appearance: Appearance, cx: &mut App) -> ActiveThemes {
-        let theme = Arc::clone(self.registry.default_for(appearance));
-        let active = theme.name.clone();
-        vireo_ui::apply_theme(theme, cx);
+        let preferred = vireo_platform::config_dir().and_then(|dir| vireo_ui::saved_theme(&dir));
+        vireo_ui::install_themes(self.registry, preferred.as_deref(), appearance, cx);
         ActiveThemes {
-            registry: self.registry,
             user_dir: self.user_dir,
-            active,
         }
     }
 }
 
 impl ActiveThemes {
     // Runs after the first frame so watching never delays startup.
-    pub fn watch(mut self, cx: &mut App) {
+    pub fn watch(self, cx: &mut App) {
         let Some(dir) = self.user_dir.clone() else {
             return;
         };
@@ -72,25 +68,27 @@ impl ActiveThemes {
         cx.spawn(async move |cx| {
             let _watcher = watcher;
             while let Some(changed) = rx.next().await {
-                for err in self.registry.load_dir(&dir) {
-                    warn!("{err}");
-                }
-                // Saving a theme shows it, which makes authoring one live.
-                if let Some(name) = changed.iter().find_map(|path| self.registry.name_of(path)) {
-                    self.active = name.to_owned();
-                }
-                let Some(theme) = self.current() else {
-                    continue;
-                };
-                info!(theme = %theme.name, "theme reloaded");
-                cx.update(|cx| vireo_ui::apply_theme(theme, cx));
+                cx.update(|cx| {
+                    let mut saved = None;
+                    vireo_ui::update_themes(cx, |registry| {
+                        for err in registry.load_dir(&dir) {
+                            warn!("{err}");
+                        }
+                        saved = changed
+                            .iter()
+                            .find_map(|path| registry.name_of(path))
+                            .map(str::to_owned);
+                    });
+                    // Saving a theme shows it, which makes authoring one live.
+                    if let Some(name) = saved
+                        && vireo_ui::select_theme(&name, cx)
+                    {
+                        info!(theme = %name, "theme reloaded");
+                    }
+                });
             }
         })
         .detach();
-    }
-
-    fn current(&self) -> Option<Arc<Theme>> {
-        self.registry.get(&self.active).map(Arc::clone)
     }
 }
 
