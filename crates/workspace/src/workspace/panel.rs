@@ -23,8 +23,6 @@ pub(super) struct Panel {
     /// Whether the panel hides the editor area. The height is kept to come
     /// back to.
     pub(super) maximized: bool,
-    /// The editor that was active when the panel was maximized.
-    editor: Option<u64>,
     pub(super) resizing: bool,
 }
 
@@ -33,7 +31,6 @@ impl Default for Panel {
         Self {
             height: BOTTOM_HEIGHT_DEFAULT,
             maximized: false,
-            editor: None,
             resizing: false,
         }
     }
@@ -68,22 +65,13 @@ impl Panel {
 
     /// Maximizes the panel, or brings it back when it is maximized.
     /// `open` is whether the panel shows; one that does not opens
-    /// maximized. `editor` is the active editor now.
-    pub(super) fn toggle_maximized(&mut self, open: bool, editor: Option<u64>) {
-        self.set_maximized(!(open && self.maximized), editor);
+    /// maximized.
+    pub(super) fn toggle_maximized(&mut self, open: bool) {
+        self.set_maximized(!(open && self.maximized));
     }
 
-    pub(super) fn set_maximized(&mut self, maximized: bool, editor: Option<u64>) {
+    pub(super) fn set_maximized(&mut self, maximized: bool) {
         self.maximized = maximized;
-        self.editor = editor;
-    }
-
-    /// Brings a maximized panel back once another editor is active, as the
-    /// one the user went to would stay hidden otherwise.
-    pub(super) fn follow_editor(&mut self, editor: Option<u64>) {
-        if self.maximized && self.editor != editor {
-            self.maximized = false;
-        }
     }
 }
 
@@ -95,23 +83,23 @@ pub(super) fn body_of(window_height: f32) -> (f32, f32) {
 }
 
 impl Workspace {
-    /// The active editor, which the maximized panel waits on.
-    pub(super) fn editor_id(&self) -> Option<u64> {
-        self.active_editor()
-            .map(|editor| editor.entity_id().as_u64())
-    }
-
     /// Whether the panel is open and hides the editor area.
     pub(super) fn panel_fills(&self) -> bool {
         self.bottom.is_some() && self.panel.maximized
     }
 
-    /// Settles the panel's mode before drawing: a maximized panel gives way
-    /// to an editor that became active, and the headers learn whether they
-    /// are maximized.
+    /// Brings back a maximized panel, which hides the editor area. Every
+    /// way an editor becomes visible or active passes through here: tabs
+    /// opening or switching, and the editors' own jumps.
+    pub(super) fn reveal_editor_area(&mut self, cx: &mut Context<Self>) {
+        if self.panel.maximized {
+            self.panel.set_maximized(false);
+            cx.notify();
+        }
+    }
+
+    /// Tells the headers whether the panel is maximized before drawing.
     pub(super) fn sync_panel(&mut self, cx: &mut Context<Self>) {
-        let editor = self.editor_id();
-        self.panel.follow_editor(editor);
         let maximized = self.panel_fills();
         self.problems
             .0
@@ -272,9 +260,9 @@ mod tests {
             height: 320.0,
             ..Panel::default()
         };
-        panel.toggle_maximized(true, Some(1));
+        panel.toggle_maximized(true);
         assert!(panel.maximized);
-        panel.toggle_maximized(true, Some(1));
+        panel.toggle_maximized(true);
         assert!(!panel.maximized);
         assert!((panel.height - 320.0).abs() < f32::EPSILON);
     }
@@ -282,10 +270,10 @@ mod tests {
     #[test]
     fn a_closed_panel_opens_maximized() {
         let mut panel = Panel::default();
-        panel.toggle_maximized(false, None);
+        panel.toggle_maximized(false);
         assert!(panel.maximized);
         // A stale flag does not turn the command into a restore.
-        panel.toggle_maximized(false, None);
+        panel.toggle_maximized(false);
         assert!(panel.maximized);
     }
 
@@ -293,25 +281,12 @@ mod tests {
     fn dragging_or_resetting_brings_a_maximized_panel_back() {
         let (body, bottom) = window_body();
         let mut panel = Panel::default();
-        panel.set_maximized(true, None);
+        panel.set_maximized(true);
         panel.drag_to(bottom - 200.0, bottom, body);
         assert!(!panel.maximized);
         assert!((panel.height - 200.0).abs() < f32::EPSILON);
-        panel.set_maximized(true, None);
+        panel.set_maximized(true);
         panel.reset();
-        assert!(!panel.maximized);
-    }
-
-    #[test]
-    fn another_active_editor_brings_a_maximized_panel_back() {
-        let mut panel = Panel::default();
-        panel.set_maximized(true, Some(7));
-        panel.follow_editor(Some(7));
-        assert!(panel.maximized);
-        panel.follow_editor(Some(8));
-        assert!(!panel.maximized);
-        // A panel that is not maximized stays as it is.
-        panel.follow_editor(Some(9));
         assert!(!panel.maximized);
     }
 

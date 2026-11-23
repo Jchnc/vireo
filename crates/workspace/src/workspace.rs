@@ -293,6 +293,7 @@ impl Workspace {
                 this.remember_soon(cx);
                 cx.notify();
             }
+            EditorEvent::Revealed => this.reveal_editor_area(cx),
             EditorEvent::Scrolled => {
                 this.remember_soon(cx);
                 this.inlay_viewport_moved(editor, window, cx);
@@ -364,6 +365,7 @@ impl Workspace {
         }
         self.sync_preview(window, cx);
         self.reopen_preview(window, cx);
+        self.reveal_editor_area(cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
         self.save_session(cx);
@@ -543,7 +545,12 @@ impl Workspace {
         );
     }
 
+    /// Focuses what the active tab shows, or the panel while that hides it.
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel_fills() {
+            self.focus_bottom(window, cx);
+            return;
+        }
         if let Some(settings) = self.active_settings() {
             let handle = settings.focus_handle(cx);
             window.focus(&handle, cx);

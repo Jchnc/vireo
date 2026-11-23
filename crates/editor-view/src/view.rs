@@ -104,6 +104,9 @@ pub enum EditorEvent {
     FormatRequested,
     /// The view scrolled vertically, by the user or to follow the cursor.
     Scrolled,
+    /// A range was selected to take the user there, as by Go to Line; the
+    /// editor must be on show.
+    Revealed,
     /// Lines were folded or unfolded.
     FoldsChanged,
     /// Fixes and refactorings for the selection are wanted.
@@ -472,6 +475,7 @@ impl EditorView {
             editor.set_cursor(range.start.min(len), false);
             editor.set_cursor(range.end.min(len), true);
         });
+        cx.emit(EditorEvent::Revealed);
     }
 
     // Edits close the hover popup and narrow, or close, the completion

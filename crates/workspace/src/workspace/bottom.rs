@@ -27,7 +27,6 @@ impl Workspace {
                 range,
                 encoding,
             } => {
-                this.panel.set_maximized(false, None);
                 this.open_lsp_location(path, *range, *encoding, window, cx);
             }
         });
@@ -104,7 +103,6 @@ impl Workspace {
                         }
                     }
                     TerminalPanelEvent::OpenFile { path, line, column } => {
-                        this.panel.set_maximized(false, None);
                         this.open_terminal_file(path, *line, *column, window, cx);
                     }
                     TerminalPanelEvent::TaskOutput {
@@ -210,7 +208,7 @@ impl Workspace {
     /// and hands the focus to the editor.
     fn hide_bottom_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.bottom = None;
-        self.panel.set_maximized(false, None);
+        self.panel.set_maximized(false);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -223,8 +221,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let editor = self.editor_id();
-        self.panel.toggle_maximized(self.bottom.is_some(), editor);
+        self.panel.toggle_maximized(self.bottom.is_some());
         self.bottom.get_or_insert(Tab::Problems);
         // The editor is gone from the window while maximized, and so is
         // the focus in it.

@@ -99,7 +99,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.panel.set_maximized(false, None);
+        self.panel.set_maximized(false);
         self.focus_active(window, cx);
         cx.notify();
     }

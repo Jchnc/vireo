@@ -172,9 +172,8 @@ impl Workspace {
             Some(BottomPane::Problems) => self.bottom = Some(Tab::Problems),
             None => {}
         }
-        let editor = self.editor_id();
         self.panel
-            .set_maximized(self.bottom.is_some() && layout.bottom_maximized, editor);
+            .set_maximized(self.bottom.is_some() && layout.bottom_maximized);
         match layout.settings {
             SettingsTab::Closed => {}
             // With no file left to show, the tab is all there is.

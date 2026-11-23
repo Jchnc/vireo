@@ -182,6 +182,7 @@ impl Workspace {
             return;
         };
         target.activate(index);
+        self.reveal_editor_area(cx);
         if key == TabKey::Settings {
             self.show_settings(window, cx);
         } else {
@@ -212,6 +213,7 @@ impl Workspace {
     /// Brings everything that follows the focused group and its tab in
     /// line: the preview, the title, the focus and the session.
     pub(super) fn groups_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_editor_area(cx);
         self.sync_preview(window, cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
