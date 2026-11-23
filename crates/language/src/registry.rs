@@ -2,7 +2,7 @@
 
 use std::{
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, PoisonError, RwLock},
 };
 
 use crate::language::{DEFS, Def, Language};
@@ -22,6 +22,19 @@ impl RegistryInner {
             })
             .cloned()
     }
+}
+
+/// File names and extensions added at run time, such as by extensions;
+/// they are checked before the bundled rules.
+struct Association {
+    language: Arc<Language>,
+    extensions: Vec<String>,
+    file_names: Vec<String>,
+}
+
+fn associations() -> &'static RwLock<Vec<Association>> {
+    static ASSOCIATIONS: OnceLock<RwLock<Vec<Association>>> = OnceLock::new();
+    ASSOCIATIONS.get_or_init(|| RwLock::new(Vec::new()))
 }
 
 /// The languages are built once per process so that injections can find
@@ -65,6 +78,26 @@ impl LanguageRegistry {
         let file_name = path.file_name().and_then(|n| n.to_str());
         let extension = path.extension().and_then(|e| e.to_str());
 
+        {
+            let added = associations()
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let matches = |names: &[String], candidate: Option<&str>| {
+                candidate.is_some_and(|candidate| {
+                    names
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(candidate))
+                })
+            };
+            if let Some(found) = added
+                .iter()
+                .find(|a| matches(&a.file_names, file_name))
+                .or_else(|| added.iter().find(|a| matches(&a.extensions, extension)))
+            {
+                return Some(Arc::clone(&found.language));
+            }
+        }
+
         if let Some(name) = file_name
             && let Some(found) = self.find(|d| {
                 d.file_names
@@ -85,6 +118,32 @@ impl LanguageRegistry {
         }
         let interpreter = interpreter(first_line?)?;
         self.find(|d| d.interpreters.contains(&interpreter.as_str()))
+    }
+
+    /// Opens files with these extensions (without the dot) or exact names
+    /// as `language`, ahead of the bundled rules. Returns false when no
+    /// such language exists.
+    pub fn associate(&self, language: &str, extensions: &[String], file_names: &[String]) -> bool {
+        let Some(language) = self.by_name(language) else {
+            return false;
+        };
+        associations()
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Association {
+                language,
+                extensions: extensions.to_vec(),
+                file_names: file_names.to_vec(),
+            });
+        true
+    }
+
+    /// Forgets every association added with [`LanguageRegistry::associate`].
+    pub fn clear_associations(&self) {
+        associations()
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// Finds a language by display name or alias, ignoring case.
@@ -133,6 +192,23 @@ fn basename(path: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn associations_win_over_bundled_rules() {
+        let registry = LanguageRegistry::new();
+        assert!(
+            registry
+                .for_path(Path::new("a.vireotestrs"), None)
+                .is_none()
+        );
+        assert!(registry.associate("Rust", &["vireotestrs".to_owned()], &[]));
+        assert!(!registry.associate("No Such Language", &[], &[]));
+        let found = registry
+            .for_path(Path::new("A.VIREOTESTRS"), None)
+            .expect("associated");
+        assert_eq!(found.name(), "Rust");
+    }
+
     use super::*;
 
     fn detect(path: &str, first_line: Option<&str>) -> Option<String> {
