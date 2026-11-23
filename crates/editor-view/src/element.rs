@@ -660,12 +660,18 @@ impl EditorView {
         self.rows.lines_in(display)
     }
 
-    /// Queries the highlights of the visible rows, one batch for each stretch
-    /// of lines they form, for shaping.
+    /// Queries the highlights of the visible rows that are not shaped yet,
+    /// one batch for each stretch of lines they form, for shaping. Frames
+    /// that only blink the cursor or scroll a little query next to nothing.
     fn batch_highlights(&mut self, rows: &Visible) {
         let buffer = self.editor().buffer();
         let rope = buffer.rope();
-        self.frame_highlights = rows
+        let unshaped = Visible::new(
+            rows.iter()
+                .filter(|row| !self.lines.contains(*row))
+                .collect(),
+        );
+        self.frame_highlights = unshaped
             .stretches()
             .into_iter()
             .map(|lines| {

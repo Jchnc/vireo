@@ -25,6 +25,8 @@ mod occurrences;
 mod rows;
 mod sticky;
 mod syntax;
+#[cfg(test)]
+mod timing;
 mod view;
 mod wrap;
 

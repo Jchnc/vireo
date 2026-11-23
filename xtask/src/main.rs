@@ -3,11 +3,59 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 const TARGET_WARN_BYTES: u64 = 10 * GIB;
 const GIB: u64 = 1 << 30;
-const USAGE: &str = "usage: cargo xtask <command>\n\ncommands:\n  clean    reclaim disk space (stale build artifacts, git objects)";
+const USAGE: &str = "usage: cargo xtask <command>\n\ncommands:\n  clean            reclaim disk space (stale build artifacts, git objects)\n  bench [crate]    run the benchmarks and timing reports, of one crate if named";
+
+/// What `cargo xtask bench` runs: Criterion benchmarks, and the ignored
+/// timing tests of code that cannot be benchmarked from outside its crate.
+struct Suite {
+    package: &'static str,
+    benches: &'static [&'static str],
+    timing: bool,
+}
+
+// The `io` benchmark of `vireo-editor-core` writes a gigabyte, and the
+// `startup` one of `vireo-app` opens a window; run those by name.
+const SUITES: &[Suite] = &[
+    Suite {
+        package: "vireo-editor-core",
+        benches: &["buffer", "editing"],
+        timing: false,
+    },
+    Suite {
+        package: "vireo-language",
+        benches: &["highlight"],
+        timing: true,
+    },
+    Suite {
+        package: "vireo-editor-view",
+        benches: &[],
+        timing: true,
+    },
+    Suite {
+        package: "vireo-project",
+        benches: &["scan"],
+        timing: false,
+    },
+    Suite {
+        package: "vireo-search",
+        benches: &["fuzzy", "text"],
+        timing: false,
+    },
+    Suite {
+        package: "vireo-git",
+        benches: &["status"],
+        timing: false,
+    },
+    Suite {
+        package: "vireo-app",
+        benches: &["phases"],
+        timing: false,
+    },
+];
 
 fn main() {
     if let Err(err) = run() {
@@ -17,8 +65,12 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let command = env::args().nth(1);
+    let mut args = env::args().skip(1);
+    let command = args.next();
     let root = workspace_root();
+    if command.as_deref() == Some("bench") {
+        return bench(&root, args.next().as_deref());
+    }
     let target = target_dir(&root)?;
 
     let target_size = dir_size(&target);
@@ -35,6 +87,60 @@ fn run() -> Result<()> {
         process::exit(2);
     }
     clean(&root, &target);
+    Ok(())
+}
+
+/// Runs the suites of `only` (a crate name without its `vireo-` prefix), or
+/// all of them. Fails at the first one that does.
+fn bench(root: &Path, only: Option<&str>) -> Result<()> {
+    let suites = select(only);
+    if suites.is_empty() {
+        bail!("no benchmarks for {}", only.unwrap_or_default());
+    }
+    for suite in suites {
+        if !suite.benches.is_empty() {
+            let mut args = vec!["bench", "--package", suite.package];
+            for bench in suite.benches {
+                args.extend(["--bench", bench]);
+            }
+            cargo(root, &args)?;
+        }
+        if suite.timing {
+            let args = [
+                "test",
+                "--release",
+                "--package",
+                suite.package,
+                "--lib",
+                "--",
+                "--ignored",
+                "--nocapture",
+                "timing",
+            ];
+            cargo(root, &args)?;
+        }
+    }
+    Ok(())
+}
+
+/// The suites of the crate `only` names, without its `vireo-` prefix, or all.
+fn select(only: Option<&str>) -> Vec<&'static Suite> {
+    SUITES
+        .iter()
+        .filter(|suite| only.is_none_or(|name| suite.package.strip_prefix("vireo-") == Some(name)))
+        .collect()
+}
+
+fn cargo(root: &Path, args: &[&str]) -> Result<()> {
+    println!("running: cargo {}", args.join(" "));
+    let status = Command::new("cargo")
+        .args(args)
+        .current_dir(root)
+        .status()
+        .context("failed to run cargo")?;
+    if !status.success() {
+        bail!("`cargo {}` exited with {status}", args.join(" "));
+    }
     Ok(())
 }
 
@@ -169,6 +275,14 @@ mod tests {
             extract_target_directory(json),
             Some(PathBuf::from(r"F:\Dev\Vireo\target"))
         );
+    }
+
+    #[test]
+    fn selects_suites_by_crate_name() {
+        assert_eq!(select(None).len(), SUITES.len());
+        let packages: Vec<_> = select(Some("language")).iter().map(|s| s.package).collect();
+        assert_eq!(packages, ["vireo-language"]);
+        assert!(select(Some("nothing")).is_empty());
     }
 
     #[test]

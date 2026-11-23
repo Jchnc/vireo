@@ -51,7 +51,6 @@ impl HiddenLines {
 pub(crate) struct Visible(Vec<usize>);
 
 impl Visible {
-    #[cfg(test)]
     pub(crate) fn new(lines: Vec<usize>) -> Self {
         Self(lines)
     }
@@ -108,7 +107,7 @@ impl Visible {
 
 /// Rows of every line when wrapping or folding, kept up to date through
 /// edits. Without either, a line is a row and nothing is stored.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct RowMap {
     /// `(columns, tab width)` while wrapping.
     wrap: Option<(usize, usize)>,

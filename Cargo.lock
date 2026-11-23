@@ -9717,6 +9717,8 @@ dependencies = [
  "futures",
  "tracing",
  "tracing-subscriber",
+ "vireo-extensions",
+ "vireo-language",
  "vireo-platform",
  "vireo-theme",
  "vireo-ui",
@@ -9774,6 +9776,7 @@ dependencies = [
 name = "vireo-git"
 version = "0.0.0"
 dependencies = [
+ "criterion",
  "gix",
  "imara-diff",
  "tempfile",
@@ -9839,6 +9842,7 @@ version = "0.0.0"
 name = "vireo-project"
 version = "0.0.0"
 dependencies = [
+ "criterion",
  "futures",
  "ignore",
  "notify 9.0.0",

@@ -101,6 +101,21 @@ Lists, tabs and status entries come from `vireo_ui::list`. Do not hand-roll a cl
 - `StatusItem` is quiet until it has an `on_click`, then it lights under the pointer. Use `.tooltip`, or `.tooltip_with_keys` for a shortcut drawn as key caps.
 - The split commit button and the diff fold bars are drawn by hand because their colors come from the diff palette or a split control; keep other things out of them.
 
+## Performance
+
+Speed is part of the product, so a change to a hot path comes with numbers. Everything that needs no window can be measured:
+
+```sh
+cargo xtask bench              # every benchmark and timing report
+cargo xtask bench language     # one crate, named without its vireo- prefix
+cargo bench -p vireo-editor-core --bench io   # a gigabyte file; VIREO_BENCH_LARGE_MB lowers it
+```
+
+- Criterion benchmarks (`benches/`) cover the public API of `editor-core`, `language`, `project`, `search`, `git` and the startup steps of `app`.
+- Code that is private to a crate, such as the frame logic of `editor-view`, has `#[ignore]` tests named `timing_*` that print their timings; `xtask bench` runs them in release mode, and `cargo test --release -p vireo-editor-view -- --ignored --nocapture timing` runs one crate's. They never run in `cargo test`.
+- `VIREO_LOG=debug` logs how long each startup step took and `VIREO_LOG=info` the time to the first frame.
+- Put before and after numbers in the body of a `perf` commit. Nothing blocking, such as file reads, scans or git, belongs on the UI thread, and nothing heavy before the first frame.
+
 ## Dependencies
 
 Add a dependency only when the phase that needs it begins. Every dependency must pass `cargo deny check`; GPL and AGPL licenses are not allowed. Declare shared versions in `[workspace.dependencies]`.

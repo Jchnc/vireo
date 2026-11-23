@@ -1,5 +1,7 @@
+use std::cmp::Ordering;
 use std::fs;
 use std::mem;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -28,7 +30,7 @@ impl FileIndex {
     ///
     /// Unreadable entries and paths that are not valid UTF-8 are skipped.
     pub fn scan(root: &Path) -> Self {
-        let mut paths = walk_files(root, None);
+        let mut paths = walk_all(root);
         paths.sort_unstable();
         Self {
             root: root.to_path_buf(),
@@ -142,20 +144,19 @@ impl FileIndex {
             }
         }
 
-        for relative in stale
+        let doomed: Vec<&str> = stale
             .iter()
             .chain(rescans.iter().map(|(relative, _)| relative))
-        {
-            self.remove_within(relative);
-        }
-        let mut added = Vec::new();
-        for (_, target) in &rescans {
-            added.extend(walk_files(&self.root, Some(target)));
-        }
+            .map(String::as_str)
+            .collect();
+        self.remove_within(&doomed);
+        let mut added = walk_targets(
+            &self.root,
+            rescans.into_iter().map(|(_, target)| target).collect(),
+        );
         if !added.is_empty() {
-            self.paths.extend(added);
-            self.paths.sort_unstable();
-            self.paths.dedup();
+            added.sort_unstable();
+            self.paths = merge(mem::take(&mut self.paths), added);
         }
     }
 
@@ -165,23 +166,56 @@ impl FileIndex {
             .is_ok()
     }
 
-    /// Removes `relative` and every path below it.
-    fn remove_within(&mut self, relative: &str) {
-        if relative.is_empty() {
+    /// Removes each of `relatives` and every path below it, in one pass over
+    /// the index.
+    fn remove_within(&mut self, relatives: &[&str]) {
+        if relatives.contains(&"") {
             self.paths.clear();
             return;
         }
-        if let Ok(position) = self.paths.binary_search_by(|path| (**path).cmp(relative)) {
-            self.paths.remove(position);
+        let mut doomed: Vec<Range<usize>> = Vec::new();
+        for relative in relatives {
+            if let Ok(position) = self.paths.binary_search_by(|path| (**path).cmp(relative)) {
+                doomed.push(position..position + 1);
+            }
+            // Everything below `relative` sorts between "relative/" and
+            // "relative0", because '0' is the character after '/'.
+            let start = format!("{relative}/");
+            let end = format!("{relative}0");
+            let first = self.paths.partition_point(|path| &**path < start.as_str());
+            let last = self.paths.partition_point(|path| &**path < end.as_str());
+            doomed.push(first..last);
         }
-        // Everything below `relative` sorts between "relative/" and
-        // "relative0", because '0' is the character after '/'.
-        let start = format!("{relative}/");
-        let end = format!("{relative}0");
-        let first = self.paths.partition_point(|path| &**path < start.as_str());
-        let last = self.paths.partition_point(|path| &**path < end.as_str());
-        self.paths.drain(first..last);
+        doomed.sort_by_key(|range| range.start);
+        let mut doomed = doomed.into_iter().peekable();
+        let mut index = 0;
+        self.paths.retain(|_| {
+            let at = index;
+            index += 1;
+            while doomed.next_if(|range| range.end <= at).is_some() {}
+            doomed.peek().is_none_or(|range| range.start > at)
+        });
     }
+}
+
+/// The union of two sorted lists, without repeats.
+fn merge(old: Vec<Arc<str>>, new: Vec<Arc<str>>) -> Vec<Arc<str>> {
+    let mut out = Vec::with_capacity(old.len() + new.len());
+    let (mut old, mut new) = (old.into_iter().peekable(), new.into_iter().peekable());
+    while let (Some(a), Some(b)) = (old.peek(), new.peek()) {
+        let next = match a.cmp(b) {
+            Ordering::Less => old.next(),
+            Ordering::Greater => new.next(),
+            Ordering::Equal => {
+                new.next();
+                old.next()
+            }
+        };
+        out.extend(next);
+    }
+    out.extend(old);
+    out.extend(new);
+    out
 }
 
 fn is_ignore_file(path: &Path) -> bool {
@@ -189,27 +223,48 @@ fn is_ignore_file(path: &Path) -> bool {
         .is_some_and(|name| name == ".gitignore" || name == ".ignore")
 }
 
-/// Collects the files under `root`, or only those at or below `target`.
+/// Collects the files at or below any of `targets`, in one walk.
 ///
-/// A target is still walked from `root` so the ignore files of its ancestors
-/// apply; the walk is pruned to the target's ancestors and subtree.
-fn walk_files(root: &Path, target: Option<&Path>) -> Vec<Arc<str>> {
-    let Some(target) = target else {
-        return walk_all(root);
-    };
-
-    let owned = target.to_path_buf();
+/// The walk still starts at `root` so the ignore files of the ancestors
+/// apply; it is pruned to the targets' ancestors and subtrees.
+fn walk_targets(root: &Path, mut targets: Vec<PathBuf>) -> Vec<Arc<str>> {
+    targets.sort();
+    // A target inside an earlier one is covered by it; what remains sorts
+    // so that everything below a target follows it directly.
+    targets.dedup_by(|later, earlier| later.starts_with(earlier));
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let targets = Arc::new(targets);
+    let kept = Arc::clone(&targets);
     let walker = walk::builder(root, move |entry| {
-        owned.starts_with(entry.path()) || entry.path().starts_with(&owned)
+        is_ancestor_of_any(&kept, entry.path()) || is_below_any(&kept, entry.path())
     })
     .build();
     walker
         .filter_map(Result::ok)
-        .filter(|entry| entry.path().starts_with(target))
+        .filter(|entry| is_below_any(&targets, entry.path()))
         .filter_map(|entry| file_path(root, &entry))
         .collect()
 }
 
+/// Whether `path` is one of the sorted `targets` or lies below one.
+fn is_below_any(targets: &[PathBuf], path: &Path) -> bool {
+    let after = targets.partition_point(|target| target.as_path() <= path);
+    after
+        .checked_sub(1)
+        .is_some_and(|at| path.starts_with(&targets[at]))
+}
+
+/// Whether one of the sorted `targets` lies at or below `path`.
+fn is_ancestor_of_any(targets: &[PathBuf], path: &Path) -> bool {
+    let first = targets.partition_point(|target| target.as_path() < path);
+    targets
+        .get(first)
+        .is_some_and(|target| target.starts_with(path))
+}
+
+/// Collects every file under `root`.
 fn walk_all(root: &Path) -> Vec<Arc<str>> {
     let (tx, rx) = mpsc::channel();
     walk::builder(root, |_| true).build_parallel().run(|| {
@@ -356,6 +411,44 @@ mod tests {
         assert!(paths(&index).contains(&"src/new.rs"));
         assert_eq!(index.len(), 7);
         assert!(paths(&index).windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn apply_handles_a_batch_of_overlapping_changes() {
+        let dir = fixture();
+        let root = dir.path();
+        let mut index = FileIndex::scan(root);
+        touch(root, "src/a.rs");
+        touch(root, "src/b.rs");
+        touch(root, "src/nested/c.rs");
+        touch(root, "src-extra/d.rs");
+        touch(root, "ignored_dir/e.rs");
+        fs::remove_file(root.join("README.md")).expect("remove");
+        fs::remove_file(root.join("src/main.rs")).expect("remove");
+
+        index.apply(&[
+            change(root, "src/a.rs", ChangeKind::Created),
+            change(root, "src/b.rs", ChangeKind::Created),
+            change(root, "src/nested", ChangeKind::Created),
+            change(root, "src-extra", ChangeKind::Created),
+            change(root, "ignored_dir/e.rs", ChangeKind::Created),
+            change(root, "README.md", ChangeKind::Removed),
+            change(root, "src/main.rs", ChangeKind::Removed),
+        ]);
+
+        assert_eq!(
+            paths(&index),
+            [
+                ".gitignore",
+                ".hidden",
+                "src-extra/d.rs",
+                "src/a.rs",
+                "src/b.rs",
+                "src/lib.rs",
+                "src/nested/c.rs",
+                "src/nested/deep.rs",
+            ]
+        );
     }
 
     #[test]
