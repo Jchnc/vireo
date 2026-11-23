@@ -278,11 +278,11 @@ impl SearchPanel {
             return;
         };
         let group = &mut self.files[file];
-        let before = group.lines.len();
+        let before = group.occurrences();
         group
             .lines
             .retain(|hit| line.is_some_and(|only| hit.line != only));
-        self.matches -= before - group.lines.len();
+        self.matches -= before - group.occurrences();
         if group.lines.is_empty() {
             self.files.remove(file);
         }

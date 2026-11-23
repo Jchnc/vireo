@@ -378,8 +378,9 @@ impl SearchPanel {
         let at = self
             .files
             .partition_point(|existing| existing.relative < file.relative);
-        self.matches += file.lines.len();
-        self.files.insert(at, FileGroup::new(file));
+        let group = FileGroup::new(file);
+        self.matches += group.occurrences();
+        self.files.insert(at, group);
     }
 
     fn clear(&mut self) {
@@ -647,7 +648,7 @@ impl SearchPanel {
                     .flex_none()
                     .text_size(px(11.5))
                     .text_color(theme.muted_foreground)
-                    .child(group.lines.len().to_string()),
+                    .child(group.occurrences().to_string()),
             )
             .children(replace)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(file, cx)))
@@ -793,6 +794,14 @@ impl FileGroup {
             relative: file.relative,
             collapsed: false,
         }
+    }
+
+    /// Matches in the file; a line can hold several.
+    fn occurrences(&self) -> usize {
+        self.lines
+            .iter()
+            .map(|hit| hit.found.ranges.len().max(1))
+            .sum()
     }
 }
 
