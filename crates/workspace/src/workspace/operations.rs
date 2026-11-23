@@ -81,7 +81,7 @@ impl Workspace {
             return;
         }
         self.git.running = Some(operation);
-        cx.notify();
+        self.update_branch_summary(cx);
         self.git.operation_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(

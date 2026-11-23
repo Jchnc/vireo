@@ -13,11 +13,15 @@ use vireo_ui::gpui::component::input::{InputEvent, Textarea, TextareaState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PromptLevel,
-    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, UniformListScrollHandle, Window, div, px, uniform_list,
+    Action, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    PromptLevel, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, UniformListScrollHandle, Window, div, px, uniform_list,
 };
+use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
+
+use crate::actions::{CheckoutBranch, GitPublish, GitPush, GitSync};
+use crate::branch_summary::{self, BranchSummary};
 
 const ROW_HEIGHT: f32 = 22.0;
 const GROUP: &str = "scm-row";
@@ -31,6 +35,26 @@ pub(crate) enum ScmEvent {
     OpenChanges { path: PathBuf, staged: bool },
     /// The repository changed: refresh what shows its state.
     Changed,
+}
+
+/// What follows a successful commit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterCommit {
+    Nothing,
+    Push,
+    Sync,
+}
+
+impl AfterCommit {
+    /// Hands the follow-up to the workspace, which asks to publish a branch that has no upstream.
+    fn run(self, window: &mut Window, cx: &mut App) {
+        let action: Box<dyn Action> = match self {
+            Self::Nothing => return,
+            Self::Push => Box::new(GitPush),
+            Self::Sync => Box::new(GitSync),
+        };
+        window.dispatch_action(action, cx);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +75,8 @@ pub(crate) struct ScmPanel {
     message: Entity<TextareaState>,
     amend: bool,
     busy: bool,
+    /// The checked out branch and how it stands against its upstream.
+    branch: Option<BranchSummary>,
     /// Why the last operation failed.
     error: Option<String>,
     /// Why the changes could not be read.
@@ -86,7 +112,7 @@ impl ScmPanel {
                     secondary: true, ..
                 } = event
                 {
-                    this.commit(window, cx);
+                    this.commit(AfterCommit::Nothing, window, cx);
                 }
             },
         );
@@ -96,6 +122,7 @@ impl ScmPanel {
             message,
             amend: false,
             busy: false,
+            branch: None,
             error: None,
             read_error: None,
             rows: Vec::new(),
@@ -114,6 +141,14 @@ impl ScmPanel {
         self.error = None;
         self.rebuild_rows();
         self.refresh(cx);
+    }
+
+    /// Shows the branch and its sync button above the changes.
+    pub(crate) fn set_branch(&mut self, branch: Option<BranchSummary>, cx: &mut Context<Self>) {
+        if self.branch != branch {
+            self.branch = branch;
+            cx.notify();
+        }
     }
 
     /// Reads the changes again.
@@ -239,7 +274,7 @@ impl ScmPanel {
         .detach();
     }
 
-    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit(&mut self, after: AfterCommit, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.message.read(cx).value().to_string();
         if message.trim().is_empty() {
             self.error = Some("Write a commit message first.".to_owned());
@@ -258,10 +293,11 @@ impl ScmPanel {
                 }
                 repo.commit(&message, amend).map(|_| ())
             },
-            |this, window, cx| {
+            move |this, window, cx| {
                 this.amend = false;
                 this.message
                     .update(cx, |state, cx| state.set_value("", window, cx));
+                after.run(window, cx);
             },
             window,
             cx,
@@ -539,6 +575,146 @@ fn row_button(id: &'static str, icon: IconName, tip: &'static str, cx: &App) -> 
 }
 
 impl ScmPanel {
+    /// The commit button, with an arrow that opens the ways to commit and then push or sync.
+    fn render_commit_button(
+        &self,
+        label: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let (background, foreground) = (theme.primary, theme.primary_foreground);
+        let (busy, amend) = (self.busy, self.amend);
+        let panel = cx.entity().downgrade();
+        let lighten = foreground.opacity(0.14);
+        let part = |id: &'static str| {
+            div()
+                .id(id)
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |style| style.bg(lighten))
+        };
+        h_flex()
+            .h(px(28.0))
+            .rounded(px(4.0))
+            .bg(background)
+            .text_color(foreground)
+            .when(busy, |el| el.opacity(0.6))
+            .child(
+                part("scm-commit")
+                    .flex_1()
+                    .rounded_tl(px(4.0))
+                    .rounded_bl(px(4.0))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.commit(AfterCommit::Nothing, window, cx);
+                    })),
+            )
+            .child(div().w(px(1.0)).h(px(14.0)).bg(foreground.opacity(0.35)))
+            .child(
+                part("scm-commit-more")
+                    .w(px(26.0))
+                    .rounded_tr(px(4.0))
+                    .rounded_br(px(4.0))
+                    .child(Icon::new(IconName::ChevronDown).with_size(px(14.0)))
+                    .tooltip(vireo_ui::tooltip("More Commit Actions"))
+                    .dropdown_menu(move |_, _| {
+                        let item = |label, icon, after| {
+                            MenuItem::new(label).icon(icon).on_view(
+                                &panel,
+                                move |this, window, cx| {
+                                    this.commit(after, window, cx);
+                                },
+                            )
+                        };
+                        // Amending rewrites a commit that may be published already, which a plain
+                        // push refuses.
+                        Menu::new()
+                            .item(item("Commit", IconName::Check, AfterCommit::Nothing))
+                            .item(
+                                item("Commit & Push", IconName::ArrowUp, AfterCommit::Push)
+                                    .disabled(amend),
+                            )
+                            .item(
+                                item("Commit & Sync", IconName::RefreshCw, AfterCommit::Sync)
+                                    .disabled(amend),
+                            )
+                    }),
+            )
+    }
+
+    /// The branch, and the button that synchronizes it.
+    fn render_branch_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let branch = self.branch.clone()?;
+        let theme = cx.theme().clone();
+        let (hover, muted) = (theme.list_hover, theme.muted_foreground);
+        let sync = branch.can_sync.then(|| {
+            let publish = branch.upstream.is_none();
+            h_flex()
+                .id("scm-sync")
+                .h(px(22.0))
+                .px_1p5()
+                .gap_1()
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .text_size(px(12.0))
+                .text_color(muted)
+                .hover(move |style| style.bg(hover))
+                .child(branch_summary::sync_icon(&branch, px(13.0), muted))
+                .children(branch_summary::counts(&branch, muted))
+                .tooltip(vireo_ui::tooltip(branch.tooltip()))
+                .on_click(move |_, window, cx| {
+                    let action: Box<dyn Action> = if publish {
+                        Box::new(GitPublish)
+                    } else {
+                        Box::new(GitSync)
+                    };
+                    window.dispatch_action(action, cx);
+                })
+        });
+        Some(
+            h_flex()
+                .h(px(30.0))
+                .flex_none()
+                .px_2()
+                .gap_1()
+                .border_b_1()
+                .border_color(theme.sidebar_border)
+                .child(
+                    h_flex()
+                        .id("scm-branch")
+                        .min_w_0()
+                        .h(px(22.0))
+                        .px_1p5()
+                        .gap_1()
+                        .rounded(px(3.0))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .child(
+                            Icon::new(IconName::GitBranch)
+                                .with_size(px(13.0))
+                                .text_color(muted),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(branch.name.clone()),
+                        )
+                        .tooltip(vireo_ui::tooltip("Checkout to…"))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(CheckoutBranch), cx);
+                        }),
+                )
+                .child(div().flex_1())
+                .children(sync),
+        )
+    }
+
     /// The commit message, the commit button and the amend switch.
     fn render_commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
@@ -549,8 +725,6 @@ impl ScmPanel {
             (false, _) => "Commit".into(),
         };
         let checked = self.amend;
-        let busy = self.busy;
-        let primary = (theme.primary, theme.primary_foreground);
 
         v_flex()
             .p_2()
@@ -563,22 +737,7 @@ impl ScmPanel {
                     .bg(theme.background)
                     .child(Textarea::new(&self.message).appearance(false).small()),
             )
-            .child(
-                div()
-                    .id("scm-commit")
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .bg(primary.0)
-                    .text_color(primary.1)
-                    .when(busy, |el| el.opacity(0.6))
-                    .hover(|style| style.opacity(0.9))
-                    .child(label)
-                    .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
-            )
+            .child(self.render_commit_button(label, cx))
             .child(
                 h_flex()
                     .id("scm-amend")
@@ -657,6 +816,7 @@ impl Render for ScmPanel {
             .track_focus(&self.focus_handle)
             .size_full()
             .text_size(px(13.0))
+            .children(self.render_branch_bar(cx))
             .child(self.render_commit_box(cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(list))
             .into_any_element()

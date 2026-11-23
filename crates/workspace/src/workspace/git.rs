@@ -56,6 +56,7 @@ impl Workspace {
         let Some(root) = self.git_root() else {
             self.git = Git::default();
             self.scm.0.update(cx, |panel, cx| panel.set_root(None, cx));
+            self.update_branch_summary(cx);
             return;
         };
         self.git.status_task = Some(cx.spawn(async move |this, cx| {
@@ -74,6 +75,7 @@ impl Workspace {
                 let (branch, sync, status) = read.unwrap_or((None, SyncStatus::default(), None));
                 this.git.branch = branch;
                 this.git.sync = sync;
+                this.update_branch_summary(cx);
                 this.scm.0.update(cx, crate::scm_panel::ScmPanel::refresh);
                 if let Some(project) = &this.project {
                     project
@@ -108,6 +110,15 @@ impl Workspace {
                 .filter(|operation| operation.is_remote())
                 .map(Operation::progress),
         })
+    }
+
+    /// Passes the branch to the Source Control panel, and redraws the status bar.
+    pub(super) fn update_branch_summary(&mut self, cx: &mut Context<Self>) {
+        let summary = self.branch_summary();
+        self.scm
+            .0
+            .update(cx, |panel, cx| panel.set_branch(summary, cx));
+        cx.notify();
     }
 
     /// Fetches the committed text of `editor`'s file, then diffs it.
