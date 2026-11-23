@@ -52,6 +52,10 @@ On macOS, Cmd replaces Ctrl.
 | Replace in folder | Ctrl+Shift+H (Ctrl+Alt+Enter replaces all) |
 | Explorer / source control / toggle sidebar | Ctrl+Shift+E / Ctrl+Shift+G / Ctrl+B |
 | Close tab / next / previous | Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab |
+| Split editor right / down | Ctrl+\ / Ctrl+K Ctrl+\ |
+| Focus next / previous group | Ctrl+K Ctrl+Right / Ctrl+K Ctrl+Left |
+| Focus group 1 / 2 / 3 | Ctrl+1 / Ctrl+2 / Ctrl+3 |
+| Move editor to next / previous group | Ctrl+Alt+Right / Ctrl+Alt+Left |
 | Add cursor above / below | Ctrl+Alt+Up / Ctrl+Alt+Down |
 | Select next occurrence | Ctrl+D |
 | Move line up / down | Alt+Up / Alt+Down |
@@ -100,7 +104,8 @@ Keys are written `ctrl-shift-d` or `Ctrl+Shift+D`; a chord is several keys separ
 
 - Every command is in the command palette (Ctrl+Shift+P), with its shortcut; typed words can come in any order.
 - The status bar items are clickable: the cursor position opens Go to Line, and the indentation, line ending and language can be changed from there.
-- Right-click a tab to close others, close saved tabs, copy its path or reveal it in the file manager; Markdown tabs also offer the preview, which has a button in the tab bar.
+- The editor area splits into groups, each with its own tabs: Ctrl+\ opens a group to the right and Ctrl+K Ctrl+\ one below, moving the active tab into it (a group's only tab stays, and the new group is left empty for a file to open in). A file lives in one group at a time, so opening a file that is open in another group shows that tab where it is. Drag a tab to reorder it, onto another group's tab strip to move it, or onto the edge of a group to split there: the half that would be filled lights up, and the middle joins the group. Drag a file from the file tree, or from the file manager, onto a group to open it there. The dragged divider between groups resizes them within a minimum size, and a double click gives its neighbors equal room. The focused group has a line along its tab strip and takes opened files, definitions and the Markdown preview; Close Editor Group and Join All Editor Groups are in the command palette, and a group closes by itself with its last tab. The groups, their sizes, tabs and focus are restored with the session.
+- Right-click a tab to close others, close saved tabs, split it into a new group, copy its path or reveal it in the file manager; Markdown tabs also offer the preview, which has a button in the tab bar.
 - The Markdown preview scrolls with the editor in both directions, and the divider between them can be dragged. Select its text and copy it with Ctrl+C; links open web pages in the browser, local files in a tab and `#anchors` at their heading.
 - If Vireo crashes, the message and backtrace are saved to `crash.log` in the configuration directory.
 - Setting `VIREO_CONFIG_DIR` to an absolute path makes Vireo keep its settings, themes, key bindings and session there instead, which gives a separate profile, for example for a development build.
