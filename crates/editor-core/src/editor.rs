@@ -876,6 +876,34 @@ impl Editor {
         count
     }
 
+    /// Applies edits from elsewhere, such as a language server's rename or
+    /// formatting, as one undo step; cursors keep their places in the text
+    /// around them. Ranges refer to the current text and must not overlap.
+    /// Returns false, changing nothing, when they are invalid.
+    pub fn apply_edits(&mut self, edits: Vec<Edit>) -> bool {
+        if edits.is_empty() {
+            return true;
+        }
+        let len = self.buffer.len();
+        let rope = self.buffer.rope();
+        let on_boundary = |offset: usize| offset == len || rope.byte(offset) & 0xC0 != 0x80;
+        let mut sorted = edits;
+        sorted.sort_by_key(|edit| (edit.range.start, edit.range.end));
+        let valid = sorted.iter().all(|edit| {
+            edit.range.start <= edit.range.end
+                && edit.range.end <= len
+                && on_boundary(edit.range.start)
+                && on_boundary(edit.range.end)
+        }) && sorted
+            .windows(2)
+            .all(|pair| pair[0].range.end <= pair[1].range.start);
+        if !valid {
+            return false;
+        }
+        self.edit_transform(sorted, true);
+        true
+    }
+
     /// Tidies the text before a save: removes spaces and tabs at line ends
     /// and ends the text with a line break, as requested. One undo step;
     /// cursors keep their places. Returns whether anything changed.
@@ -1447,6 +1475,28 @@ mod tests {
         assert!(!e.is_dirty());
         e.mark_unsaved();
         assert!(e.is_dirty());
+    }
+
+    #[test]
+    fn apply_edits_keeps_cursors_and_undoes_at_once() {
+        let mut e = editor("let a = 1;\nlet b = a|;");
+        assert!(e.apply_edits(vec![
+            Edit {
+                range: 4..5,
+                text: "value".to_owned(),
+            },
+            Edit {
+                range: 19..20,
+                text: "value".to_owned(),
+            },
+        ]));
+        assert_eq!(render(&e), "let value = 1;\nlet b = value|;");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "let a = 1;\nlet b = a;");
+        assert!(!e.apply_edits(vec![Edit {
+            range: 3..99,
+            text: String::new(),
+        }]));
     }
 
     #[test]
