@@ -23,6 +23,7 @@ mod input;
 mod lines;
 mod occurrences;
 mod rows;
+mod sticky;
 mod syntax;
 mod view;
 mod wrap;

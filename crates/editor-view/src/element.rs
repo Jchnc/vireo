@@ -31,8 +31,11 @@ use crate::rows::Visible;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
 mod marks;
+mod sticky;
 
 use marks::FoldMarks;
+use sticky::Sticky;
+pub(crate) use sticky::StickyUi;
 
 const SELECTION_RADIUS: f32 = 2.0;
 const BAR_RADIUS: f32 = 3.0;
@@ -104,6 +107,8 @@ pub(crate) struct Frame {
     folds: FoldMarks,
     /// Where a click folds or unfolds, for the pointer.
     fold_hitboxes: Vec<Hitbox>,
+    /// The headers pinned over the top of the text.
+    sticky: Option<Sticky>,
 }
 
 impl Element for EditorElement {
@@ -161,6 +166,9 @@ impl Element for EditorElement {
             cx,
         );
         self.register_mouse_handlers(frame, window);
+        if let Some(sticky) = &frame.sticky {
+            self.register_sticky_handlers(sticky, window);
+        }
         window.set_cursor_style(frame.text_cursor, &frame.text_hitbox);
         for hitbox in &frame.fold_hitboxes {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
@@ -185,6 +193,9 @@ impl Element for EditorElement {
             paint_line(number, *origin, line_height, window, cx);
         }
         frame.folds.paint_chevrons(window, cx);
+        if let Some(sticky) = &frame.sticky {
+            sticky.paint(window, cx);
+        }
         for (thumb, color) in &frame.bars {
             window.paint_quad(fill(*thumb, *color).corner_radii(px(BAR_RADIUS)));
         }
@@ -314,7 +325,8 @@ impl EditorElement {
         let view = self.view.clone();
         let hitbox = frame.hitbox.clone();
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+            // Overlays such as the pinned headers let the wheel through.
+            if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                 view.update(cx, |view, cx| view.scroll_wheel(event, cx));
             }
         });
@@ -440,6 +452,7 @@ impl EditorView {
             ],
             gutter - layout.folds,
         );
+        let sticky = self.pin_headers(&grid, &style, &numbers, window, cx);
         let numbers = line_numbers(
             &rows,
             &decorations.cursor_rows,
@@ -488,6 +501,7 @@ impl EditorView {
                 .map(|(bounds, _)| window.insert_hitbox(*bounds, HitboxBehavior::Normal))
                 .collect(),
             folds: marks,
+            sticky: sticky.map(|headers| headers.into_sticky(window)),
         }
     }
 
@@ -1178,13 +1192,16 @@ impl EditorView {
         let x = x.as_f32();
 
         let top = count_f32(self.rows.start_of(at.row) + row) * layout.line_height;
+        // The pinned headers cover the top of the view, so the margin is
+        // kept under them.
+        let pinned = count_f32(self.sticky.lines.len()) * layout.line_height;
         let new_top = reveal(
-            self.scroll_top,
-            layout.height(),
+            self.scroll_top + pinned,
+            layout.height() - pinned,
             top,
             top + layout.line_height,
             REVEAL_MARGIN_LINES * layout.line_height,
-        );
+        ) - pinned;
         let new_left = reveal(
             self.scroll_left,
             layout.text_width(),

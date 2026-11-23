@@ -42,7 +42,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = editor.entity_id();
-        if !settings::settings(cx).editor.folding || self.document_language(editor).is_none() {
+        let config = settings::settings(cx).editor;
+        let wanted = config.folding || config.sticky_scroll;
+        if !wanted || self.document_language(editor).is_none() {
             self.fold_tasks.remove(&id);
             return;
         }
