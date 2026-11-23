@@ -446,6 +446,7 @@ impl QuickInput {
                         .px(px(10.0))
                         .gap_2()
                         .rounded(px(5.0))
+                        .cursor_pointer()
                         .when(selected, |el| el.bg(theme.list_active))
                         .when(!selected, |el| el.hover(move |style| style.bg(hover)))
                         .child(
@@ -561,6 +562,7 @@ impl QuickInput {
             let checked = self.remember;
             h_flex()
                 .id("quick-remember")
+                .cursor_pointer()
                 .px_3()
                 .py_2()
                 .gap_2()

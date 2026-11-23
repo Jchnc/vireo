@@ -36,6 +36,7 @@ pub(crate) fn header(
             .flex()
             .items_center()
             .px_1()
+            .cursor_pointer()
             .border_b_1()
             .border_color(if selected {
                 underline
@@ -82,6 +83,7 @@ pub(crate) fn header(
                 .justify_center()
                 .size(px(22.0))
                 .rounded(px(4.0))
+                .cursor_pointer()
                 .text_color(theme.muted_foreground)
                 .hover(move |style| style.bg(hover))
                 .child(Icon::new(IconName::X).with_size(px(14.0)))

@@ -150,6 +150,7 @@ fn tool_button(id: &'static str, icon: Lucide, active: bool, theme: &Theme) -> S
         .justify_center()
         .size(px(26.0))
         .rounded(px(4.0))
+        .cursor_pointer()
         .text_color(if active {
             theme.foreground
         } else {
@@ -215,6 +216,7 @@ fn tab_frame(id: ElementId, is_active: bool, theme: &Theme) -> Stateful<Div> {
         .pl_3()
         .pr_1p5()
         .gap_1p5()
+        .cursor_pointer()
         .border_r_1()
         .border_color(theme.border)
         // The active tab has no bottom border so it opens onto the editor;
@@ -376,6 +378,7 @@ where
         .justify_center()
         .size(px(18.0))
         .rounded(px(4.0))
+        .cursor_pointer()
         .text_color(theme.muted_foreground)
         .hover(move |style| style.bg(hover_background).text_color(hover_text))
         .child(Icon::new(IconName::Close).with_size(px(12.0)))

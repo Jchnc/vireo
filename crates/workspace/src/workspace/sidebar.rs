@@ -262,6 +262,7 @@ fn switcher(
         .justify_center()
         .size(px(24.0))
         .rounded(px(4.0))
+        .cursor_pointer()
         .text_color(if active {
             theme.foreground
         } else {
@@ -293,6 +294,7 @@ fn no_folder(theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement + u
                 .justify_center()
                 .h(px(28.0))
                 .rounded(px(4.0))
+                .cursor_pointer()
                 .bg(background)
                 .text_color(foreground)
                 .hover(|style| style.opacity(0.9))

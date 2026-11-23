@@ -667,6 +667,7 @@ impl SettingsView {
                     .ghost()
                     .small()
                     .icon(Icon::new(Lucide::Braces))
+                    .cursor_pointer()
                     .tooltip("Open Settings (JSON)")
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(OpenSettingsJson), cx);
@@ -714,6 +715,7 @@ impl SettingsView {
                 Button::new("settings-notice")
                     .small()
                     .label(button)
+                    .cursor_pointer()
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(OpenSettingsJson), cx);
                     }),
@@ -793,6 +795,7 @@ impl SettingsView {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(Lucide::RotateCcw))
+                        .cursor_pointer()
                         .tooltip("Reset to Default")
                         .disabled(locked)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -825,6 +828,7 @@ impl SettingsView {
         match spec.kind {
             Kind::Bool => Switch::new(spec.key)
                 .small()
+                .cursor_pointer()
                 .checked(value.as_bool().unwrap_or_default())
                 .disabled(locked)
                 .accessibility_label(spec.title)
@@ -860,6 +864,7 @@ impl SettingsView {
                 |select| {
                     div()
                         .w(px(180.0))
+                        .cursor_pointer()
                         .child(
                             Select::new(select)
                                 .small()
@@ -886,11 +891,15 @@ impl SettingsView {
                         .child(name),
                 )
             })
-            .child(Button::new(link.title).small().label(link.button).on_click(
-                move |_, window, cx| {
-                    window.dispatch_action(action(), cx);
-                },
-            ))
+            .child(
+                Button::new(link.title)
+                    .small()
+                    .label(link.button)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(action(), cx);
+                    }),
+            )
             .into_any_element();
         row_frame(
             link.title,

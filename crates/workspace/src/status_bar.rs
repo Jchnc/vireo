@@ -61,7 +61,8 @@ pub(crate) fn render(
                         .px_2()
                         .child(label)
                         .when_some(action, |el, action| {
-                            el.hover(move |style| style.bg(hover))
+                            el.cursor_pointer()
+                                .hover(move |style| style.bg(hover))
                                 .on_click(move |_, window, cx| {
                                     window.dispatch_action(action.boxed_clone(), cx);
                                 })
@@ -107,6 +108,7 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
             h_flex()
                 .id("problem-counts")
                 .h_full()
+                .cursor_pointer()
                 .hover(move |style| style.bg(hover))
                 .on_click(|_, window, cx| {
                     window.dispatch_action(Box::new(crate::actions::ToggleProblems), cx);
@@ -162,6 +164,7 @@ fn stopped_server(name: &str, reason: &str, cx: &App) -> impl IntoElement {
     h_flex()
         .id("stopped-server")
         .h_full()
+        .cursor_pointer()
         .px_2()
         .gap_1()
         .whitespace_nowrap()

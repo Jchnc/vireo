@@ -1051,14 +1051,9 @@ impl ProjectPanel {
         };
         let panel = panel.clone();
         let remote = self.remote.is_some();
-        let badge = git.filter(|_| !row.is_dir).map(|state| {
-            div()
-                .flex_none()
-                .pl_1()
-                .text_size(px(11.0))
-                .text_color(git_color.unwrap_or(theme.muted_foreground))
-                .child(git_letter(state))
-        });
+        let badge = git
+            .filter(|_| !row.is_dir)
+            .map(|state| git_badge(state, git_color.unwrap_or(theme.muted_foreground)));
         base.child(
             div()
                 .flex_1()
@@ -1069,6 +1064,7 @@ impl ProjectPanel {
                 .child(row.name),
         )
         .children(badge)
+        .cursor_pointer()
         .on_click(cx.listener(move |this, event, window, cx| {
             window.focus(&this.focus_handle, cx);
             this.click_row(index, event, cx);
@@ -1095,6 +1091,16 @@ fn git_color(state: vireo_git::FileStatus, theme: &Theme) -> Hsla {
         FileStatus::Deleted | FileStatus::Conflicted => theme.danger,
         FileStatus::Renamed => theme.info,
     }
+}
+
+/// The state letter at the right of a file's row.
+fn git_badge(state: vireo_git::FileStatus, color: Hsla) -> impl IntoElement {
+    div()
+        .flex_none()
+        .pl_1()
+        .text_size(px(11.0))
+        .text_color(color)
+        .child(git_letter(state))
 }
 
 /// The letter shown after a file's name, as in `git status --short`.

@@ -270,6 +270,7 @@ impl FileFinder {
                     .px_2()
                     .gap_2()
                     .rounded(px(4.0))
+                    .cursor_pointer()
                     .when(ix == self.selected, |row| row.bg(active))
                     .when(ix != self.selected, |row| {
                         row.hover(move |style| style.bg(hover))

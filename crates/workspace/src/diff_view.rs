@@ -806,6 +806,7 @@ fn header_button(id: &'static str, icon: IconName, theme: &Theme) -> Stateful<Di
         .justify_center()
         .size(px(24.0))
         .rounded(px(4.0))
+        .cursor_pointer()
         .text_color(theme.muted_foreground)
         .hover(move |s| s.bg(hover).text_color(foreground))
         .child(Icon::new(icon).with_size(px(14.0)))

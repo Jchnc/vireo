@@ -1079,6 +1079,7 @@ impl Workspace {
                 .gap_4()
                 .rounded(px(4.0))
                 .justify_between()
+                .cursor_pointer()
                 .hover(move |style| style.bg(hover))
                 .child(
                     div()

@@ -504,6 +504,7 @@ fn icon_button(
         .justify_center()
         .size(px(22.0))
         .rounded(px(4.0))
+        .cursor_pointer()
         .text_color(if active {
             theme.foreground
         } else {
