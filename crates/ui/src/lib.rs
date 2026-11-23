@@ -5,9 +5,11 @@
 
 #![warn(missing_docs)]
 
+mod assets;
 mod theme;
 mod theme_state;
 
+pub use assets::Assets;
 pub use gpui_kit as gpui;
 pub use theme::{ActiveVireoTheme, FontOverrides, apply_theme, color, window_background};
 pub use theme_state::{
@@ -19,7 +21,7 @@ use gpui_kit::{App, Application};
 
 /// Creates the platform application with the bundled icon assets.
 pub fn application() -> Application {
-    gpui_kit::platform::application().with_assets(gpui_kit::assets::Assets)
+    gpui_kit::platform::application().with_assets(Assets)
 }
 
 /// Registers the component library. Call once before opening windows.
