@@ -49,6 +49,7 @@ fn main() -> Result<()> {
                 }
                 info!(startup_ms = elapsed.as_secs_f64() * 1000.0, "first frame");
                 themes.watch(cx);
+                vireo_workspace::load_extensions(cx);
             });
         });
     });

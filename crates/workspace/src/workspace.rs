@@ -1,4 +1,5 @@
 mod commands;
+mod extension_requests;
 mod git;
 mod lsp;
 mod project;
@@ -67,6 +68,8 @@ pub struct Workspace {
     finder: Option<(Entity<FileFinder>, Subscription)>,
     quick_input: Option<(Entity<QuickInput>, Subscription)>,
     recent_commands: Vec<&'static str>,
+    /// Status bar texts set by extensions, by extension and key.
+    extension_status: std::collections::BTreeMap<(String, String), String>,
     terminal: Option<(Entity<TerminalPanel>, Subscription)>,
     terminal_visible: bool,
     terminal_height: Pixels,
@@ -85,6 +88,7 @@ impl Workspace {
     /// there.
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let workspace = cx.entity().downgrade();
+        crate::extensions::set_target(window.window_handle(), workspace.clone(), cx);
         window.on_window_should_close(cx, move |window, cx| {
             workspace
                 .update(cx, |this, cx| this.should_close(window, cx))
@@ -113,6 +117,7 @@ impl Workspace {
             finder: None,
             quick_input: None,
             recent_commands: Vec::new(),
+            extension_status: std::collections::BTreeMap::new(),
             terminal: None,
             terminal_visible: false,
             terminal_height: px(260.0),
@@ -168,6 +173,7 @@ impl Workspace {
                     cx.notify();
                 }
                 EditorEvent::Saved => {
+                    Self::emit_extension_event(editor, true, cx);
                     this.lsp_saved(editor, window, cx);
                     this.refresh_git(cx);
                     this.sync_window_title(window, cx);
@@ -187,6 +193,7 @@ impl Workspace {
         );
         self.lsp_open(&view, window, cx);
         self.load_git_base(&view, cx);
+        Self::emit_extension_event(&view, false, cx);
         let item = Item {
             editor: view,
             _events: events,
@@ -966,6 +973,7 @@ impl Workspace {
                 let view = editor.read(cx);
                 let language = view.language().map(|language| language.name());
                 let mut summary = self.lsp_summary();
+                summary.extra = self.extension_status.values().cloned().collect();
                 summary.branch.clone_from(&self.git.branch);
                 if let Some(activity) = self.remote_activity() {
                     summary.activity = Some(activity.to_string());
@@ -1046,6 +1054,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_tabs_to_right))
             .on_action(cx.listener(Self::close_all_tabs))
             .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::select_theme))
+            .on_action(cx.listener(Self::open_extensions_folder))
+            .on_action(cx.listener(Self::reload_extensions))
             .on_mouse_move(cx.listener(Self::resize_sidebar))
             .relative()
             .size_full()

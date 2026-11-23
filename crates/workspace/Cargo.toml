@@ -15,6 +15,7 @@ ropey.workspace = true
 tracing.workspace = true
 vireo-editor-core.workspace = true
 vireo-editor-view.workspace = true
+vireo-extensions.workspace = true
 vireo-fs.workspace = true
 vireo-git.workspace = true
 vireo-lsp.workspace = true

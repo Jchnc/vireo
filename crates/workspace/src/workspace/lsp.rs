@@ -67,6 +67,7 @@ pub(super) struct Lsp {
     counts: HashMap<PathBuf, (usize, usize)>,
     events: Option<Task<()>>,
     sender: Option<mpsc::UnboundedSender<(String, ServerEvent)>>,
+    extensions_applied: bool,
 }
 
 /// The status bar's summary of the language servers.
@@ -74,6 +75,8 @@ pub(crate) struct LspSummary {
     pub errors: usize,
     pub warnings: usize,
     pub activity: Option<String>,
+    /// Short texts extensions put in the status bar.
+    pub extra: Vec<String>,
     /// The checked out branch of the open folder.
     pub branch: Option<String>,
 }
@@ -180,6 +183,7 @@ impl Workspace {
         if let Some(server) = self.lsp.servers.get(language) {
             return (server.status != ServerStatus::Exited).then(|| Arc::clone(&server.handle));
         }
+        self.apply_extension_servers(cx);
         let config = self.lsp.registry.find(language)?;
         let root = self
             .project
@@ -211,6 +215,50 @@ impl Workspace {
                 tracing::warn!(language, "language server failed to start: {err}");
                 None
             }
+        }
+    }
+
+    /// Applies servers contributed by extensions again, after a reload.
+    pub(super) fn lsp_reset_extension_servers(&mut self) {
+        self.lsp.extensions_applied = false;
+    }
+
+    /// Puts servers contributed by extensions ahead of the built-in
+    /// candidates for their language, once.
+    fn apply_extension_servers(&mut self, cx: &mut Context<Self>) {
+        if self.lsp.extensions_applied {
+            return;
+        }
+        let Some(extensions) = cx.try_global::<crate::extensions::Extensions>() else {
+            return;
+        };
+        self.lsp.extensions_applied = true;
+        for contribution in &extensions.servers {
+            let existing = self
+                .lsp
+                .registry
+                .entries()
+                .iter()
+                .find(|entry| entry.language.eq_ignore_ascii_case(&contribution.language))
+                .cloned();
+            let mut servers = vec![vireo_lsp::ServerConfig {
+                name: contribution.name.clone(),
+                command: contribution.command.clone().into(),
+                args: contribution.args.clone(),
+                language_ids: Vec::new(),
+            }];
+            let language_id = existing.as_ref().map_or_else(
+                || contribution.language.to_lowercase(),
+                |entry| entry.language_id.clone(),
+            );
+            if let Some(entry) = existing {
+                servers.extend(entry.servers);
+            }
+            self.lsp.registry.set(vireo_lsp::LanguageEntry {
+                language: contribution.language.clone(),
+                language_id,
+                servers,
+            });
         }
     }
 
@@ -640,6 +688,7 @@ impl Workspace {
             errors,
             warnings,
             activity,
+            extra: Vec::new(),
             branch: None,
         }
     }

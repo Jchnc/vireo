@@ -66,6 +66,8 @@ pub(crate) struct QuickInputOptions {
     pub remember: Option<bool>,
     /// Shown when nothing matches; defaults to "No matching results".
     pub empty_text: Option<SharedString>,
+    /// Choice highlighted when the panel opens, when nothing is typed.
+    pub highlighted: Option<usize>,
 }
 
 /// How the panel closed.
@@ -79,6 +81,8 @@ pub(crate) enum QuickInputEvent {
     },
     /// Escape, or focus moved elsewhere.
     Dismissed,
+    /// The highlighted choice changed, for pickers that preview it.
+    Highlighted(usize),
 }
 
 enum Row {
@@ -231,6 +235,15 @@ impl QuickInput {
             _subscriptions: [changed, blurred],
         };
         this.refresh(cx);
+        if let Some(item) = this.options.highlighted
+            && let Some(row) = this
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::Item(index, _) if *index == item))
+        {
+            this.selected = row;
+            this.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
         this
     }
 
@@ -258,7 +271,14 @@ impl QuickInput {
         );
         self.selected = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.report_highlight(cx);
         cx.notify();
+    }
+
+    fn report_highlight(&self, cx: &mut Context<Self>) {
+        if let Some(Row::Item(item, _)) = self.rows.get(self.selected) {
+            cx.emit(QuickInputEvent::Highlighted(*item));
+        }
     }
 
     fn confirm_row(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
@@ -293,6 +313,7 @@ impl QuickInput {
             self.selected = (self.selected + 1) % self.rows.len();
             self.scroll
                 .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+            self.report_highlight(cx);
             cx.notify();
         }
     }
@@ -302,6 +323,7 @@ impl QuickInput {
             self.selected = self.selected.checked_sub(1).unwrap_or(self.rows.len() - 1);
             self.scroll
                 .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+            self.report_highlight(cx);
             cx.notify();
         }
     }

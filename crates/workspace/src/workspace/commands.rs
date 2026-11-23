@@ -12,9 +12,10 @@ use vireo_ui::gpui::{Action, Context, Entity, Window};
 use super::Workspace;
 use crate::actions::{
     CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
-    GoToFile, GoToLine, NewFile, NextTab, Open, OpenFolder, PreviousTab, Save, SaveAs,
-    SelectIndentation, SelectLanguage, SelectLineEnding, ShowExplorer, ShowSearch, TogglePreview,
-    ToggleSidebar, ToggleTerminal, shortcut_label,
+    GoToFile, GoToLine, NewFile, NextTab, Open, OpenExtensionsFolder, OpenFolder, PreviousTab,
+    ReloadExtensions, Save, SaveAs, SelectIndentation, SelectLanguage, SelectLineEnding,
+    SelectTheme, ShowExplorer, ShowSearch, TogglePreview, ToggleSidebar, ToggleTerminal,
+    shortcut_label,
 };
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -77,6 +78,9 @@ fn commands() -> Vec<Command> {
         command!("View: Show Explorer", ShowExplorer, keys "shift-e"),
         command!("View: Search in Folder", ShowSearch, keys "shift-f"),
         command!("View: Toggle Terminal", ToggleTerminal, literal "Ctrl+`"),
+        command!("Preferences: Color Theme…", SelectTheme, keys "k t"),
+        command!("Extensions: Open Extensions Folder", OpenExtensionsFolder),
+        command!("Extensions: Reload Extensions", ReloadExtensions),
         command!("Tabs: Close Tab", CloseTab, keys "w"),
         command!("Tabs: Close Other Tabs", CloseOtherTabs),
         command!("Tabs: Close Tabs to the Right", CloseTabsToRight),
@@ -121,7 +125,11 @@ impl Workspace {
             .iter()
             .take_while(|command| recent.contains(&command.label))
             .count();
-        let items = commands
+        let extension_commands: Vec<(String, String)> = cx
+            .try_global::<crate::extensions::Extensions>()
+            .map(|extensions| extensions.commands.clone())
+            .unwrap_or_default();
+        let mut items: Vec<QuickItem> = commands
             .iter()
             .enumerate()
             .map(|(index, command)| QuickItem {
@@ -138,6 +146,10 @@ impl Workspace {
                     .map(Into::into),
             })
             .collect();
+        items.extend(extension_commands.iter().map(|(title, _)| QuickItem {
+            label: title.clone().into(),
+            ..QuickItem::default()
+        }));
         let options = QuickInputOptions {
             placeholder: "Type a command".into(),
             items,
@@ -145,7 +157,18 @@ impl Workspace {
             ..QuickInputOptions::default()
         };
         self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
-            let Some(command) = item.and_then(|index| commands.get(index)) else {
+            let Some(index) = item else {
+                return;
+            };
+            if let Some((_, id)) = index
+                .checked_sub(commands.len())
+                .and_then(|index| extension_commands.get(index))
+            {
+                this.focus_active(window, cx);
+                this.run_extension_command(id, window, cx);
+                return;
+            }
+            let Some(command) = commands.get(index) else {
                 return;
             };
             this.recent_commands.retain(|label| *label != command.label);
@@ -322,6 +345,71 @@ impl Workspace {
             this.focus_active(window, cx);
             cx.notify();
         });
+    }
+
+    /// Lists the installed themes, previewing each as it is highlighted;
+    /// Escape goes back to the theme from before.
+    pub(super) fn select_theme(
+        &mut self,
+        _: &SelectTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let themes = vireo_ui::theme_names(cx);
+        let original = vireo_ui::active_theme_name(cx);
+        let items = themes
+            .iter()
+            .map(|(name, appearance)| QuickItem {
+                label: name.clone().into(),
+                detail: match appearance {
+                    vireo_theme::Appearance::Dark => "dark".into(),
+                    vireo_theme::Appearance::Light => "light".into(),
+                },
+                keys: None,
+            })
+            .collect();
+        let highlighted = original
+            .as_ref()
+            .and_then(|current| themes.iter().position(|(name, _)| name == current));
+        let options = QuickInputOptions {
+            placeholder: "Select a color theme".into(),
+            items,
+            highlighted,
+            empty_text: Some("No matching themes".into()),
+            ..QuickInputOptions::default()
+        };
+        let preview_names: Vec<String> = themes.iter().map(|(name, _)| name.clone()).collect();
+        let chosen_names = preview_names.clone();
+        self.show_quick_input_full(
+            options,
+            window,
+            cx,
+            move |this, _, item, _, window, cx| {
+                let Some(name) = item.and_then(|index| chosen_names.get(index)) else {
+                    return;
+                };
+                vireo_ui::select_theme(name, cx);
+                if let Some(dir) = vireo_platform::config_dir()
+                    && let Err(err) = vireo_ui::save_theme(&dir, name)
+                {
+                    tracing::debug!("cannot save the theme choice: {err}");
+                }
+                this.focus_active(window, cx);
+                cx.notify();
+            },
+            move |_, _, cx| {
+                if let Some(name) = &original {
+                    vireo_ui::select_theme(name, cx);
+                }
+                cx.refresh_windows();
+            },
+            Some(Box::new(move |_, index, window, cx| {
+                if let Some(name) = preview_names.get(index) {
+                    vireo_ui::select_theme(name, cx);
+                    window.refresh();
+                }
+            })),
+        );
     }
 
     // --- Closing tabs in bulk -------------------------------------------

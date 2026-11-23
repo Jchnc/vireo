@@ -29,7 +29,10 @@ actions!(
         CloseOtherTabs,
         CloseTabsToRight,
         CloseAllTabs,
-        ToggleTerminal
+        ToggleTerminal,
+        SelectTheme,
+        OpenExtensionsFolder,
+        ReloadExtensions
     ]
 );
 
@@ -84,6 +87,15 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("f1", CommandPalette, context),
         KeyBinding::new("ctrl-g", GoToLine, context),
         KeyBinding::new("ctrl-`", ToggleTerminal, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k cmd-t"
+            } else {
+                "ctrl-k ctrl-t"
+            },
+            SelectTheme,
+            context,
+        ),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-k cmd-w"

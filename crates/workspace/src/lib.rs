@@ -4,6 +4,7 @@
 #![warn(missing_docs)]
 
 mod actions;
+mod extensions;
 mod file_finder;
 mod markdown_preview;
 mod project_panel;
@@ -24,6 +25,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::{ActiveVireoTheme as _, window_background};
 
+pub use extensions::{extensions_dir, load_extensions};
 pub use workspace::Workspace;
 
 /// Registers workspace and editor key bindings. Call once at startup.

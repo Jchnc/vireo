@@ -154,7 +154,7 @@ impl Workspace {
         self.show_quick_input_or(options, window, cx, then, |_, _, _| {});
     }
 
-    fn show_quick_input_or(
+    pub(super) fn show_quick_input_or(
         &mut self,
         options: QuickInputOptions,
         window: &mut Window,
@@ -163,10 +163,32 @@ impl Workspace {
         + 'static,
         dismissed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.show_quick_input_full(options, window, cx, then, dismissed, None);
+    }
+
+    /// The quick input with every hook: `highlighted` runs as the
+    /// highlighted choice changes, for live previews.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn show_quick_input_full(
+        &mut self,
+        options: QuickInputOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, String, Option<usize>, bool, &mut Window, &mut Context<Self>)
+        + 'static,
+        dismissed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        highlighted: Option<Box<dyn Fn(&mut Self, usize, &mut Window, &mut Context<Self>)>>,
+    ) {
         let input = cx.new(|cx| QuickInput::new(options, window, cx));
         let mut then = Some(then);
         let mut dismissed = Some(dismissed);
         let events = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+            if let QuickInputEvent::Highlighted(item) = event {
+                if let Some(highlighted) = &highlighted {
+                    highlighted(this, *item, window, cx);
+                }
+                return;
+            }
             this.quick_input = None;
             match event {
                 QuickInputEvent::Confirmed {
@@ -183,6 +205,7 @@ impl Workspace {
                         dismissed(this, window, cx);
                     }
                 }
+                QuickInputEvent::Highlighted(_) => {}
             }
             if this.quick_input.is_none() {
                 this.focus_active(window, cx);

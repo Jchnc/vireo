@@ -292,6 +292,11 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Types `text` at every cursor, replacing selections, as one edit.
+    pub fn insert_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        self.apply(window, cx, |editor| editor.insert(text));
+    }
+
     // ---- change tracking ----
 
     pub(crate) fn apply<R>(

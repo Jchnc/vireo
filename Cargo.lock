@@ -9921,6 +9921,7 @@ dependencies = [
  "tracing",
  "vireo-editor-core",
  "vireo-editor-view",
+ "vireo-extensions",
  "vireo-fs",
  "vireo-git",
  "vireo-lsp",

@@ -123,6 +123,12 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
                 theme.muted_foreground
             },
         ))
+        .children(
+            summary
+                .extra
+                .iter()
+                .map(|text| div().px_2().whitespace_nowrap().child(text.clone())),
+        )
         .when_some(summary.activity.clone(), |el, activity| {
             el.child(
                 div()
