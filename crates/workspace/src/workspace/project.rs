@@ -39,6 +39,10 @@ pub(super) struct Project {
     pub(super) panel: Entity<ProjectPanel>,
     /// `None` until the first scan finishes.
     pub(super) index: Option<FileIndex>,
+    /// Changes the index has yet to take in.
+    queued: Vec<PathChange>,
+    /// Whether a background task is bringing the index up to date.
+    updating: bool,
     _watcher: Option<ProjectWatcher>,
     _panel_events: Subscription,
     _tasks: [Task<()>; 2],
@@ -175,6 +179,7 @@ impl Workspace {
                         project.index = Some(index);
                         cx.notify();
                     }
+                    this.update_index(cx);
                 });
             }
         });
@@ -217,6 +222,8 @@ impl Workspace {
             source,
             panel,
             index: None,
+            queued: Vec::new(),
+            updating: false,
             _watcher: watcher,
             _panel_events: panel_events,
             _tasks: [scan, changes],
@@ -230,6 +237,43 @@ impl Workspace {
         self.save_session(cx);
         self.sync_window_title(window, cx);
         cx.notify();
+    }
+
+    /// Takes the queued changes into the index on a background thread, so a
+    /// checkout that touches thousands of files does not stall the window.
+    /// The finder keeps the older index until the new one is ready.
+    fn update_index(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        if project.updating || project.queued.is_empty() {
+            return;
+        }
+        let Some(mut index) = project.index.clone() else {
+            // Still scanning; the scan's result is followed by these.
+            return;
+        };
+        let changes = std::mem::take(&mut project.queued);
+        project.updating = true;
+        cx.spawn(async move |this, cx| {
+            let index = cx
+                .background_spawn(async move {
+                    index.apply(&changes);
+                    index
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(project) = this.project.as_mut()
+                    && project.root == index.root()
+                {
+                    project.index = Some(index);
+                    project.updating = false;
+                    cx.notify();
+                    this.update_index(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Moves open tabs along with a renamed file or folder.
@@ -287,9 +331,8 @@ impl Workspace {
         let Some(project) = self.project.as_mut() else {
             return;
         };
-        if let Some(index) = project.index.as_mut() {
-            index.apply(changes);
-        }
+        project.queued.extend_from_slice(changes);
+        self.update_index(cx);
         self.refresh_git(cx);
         let Some(project) = self.project.as_mut() else {
             return;
