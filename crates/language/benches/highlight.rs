@@ -1,9 +1,11 @@
-use std::{hint::black_box, sync::atomic::AtomicBool};
+use std::hint::black_box;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use ropey::Rope;
 use vireo_editor_core::{Buffer, Edit};
-use vireo_language::{LanguageRegistry, Syntax};
+use vireo_language::{Language, LanguageRegistry, Syntax};
 
 /// About `lines` lines of ordinary Rust: items, comments, strings, numbers.
 fn rust_source(lines: usize) -> String {
@@ -25,23 +27,44 @@ pub fn weighted_sum(values: &[u32], weight: u64) -> u64 {
     item.repeat(lines / per_item)
 }
 
-fn highlight(c: &mut Criterion) {
-    let registry = LanguageRegistry::new();
-    let rust = registry.by_name("rust").expect("rust is bundled");
-    rust.warm_up().expect("rust queries compile");
+/// About `bytes` of a JSON array of small objects, one per line.
+fn json_source(bytes: usize) -> String {
+    let record = r#"  {"id": 12345, "name": "example", "tags": ["a", "b", "c"], "nested": {"ok": true, "ratio": 0.25, "none": null}},"#;
+    let count = bytes / (record.len() + 1);
+    let mut text = String::with_capacity(bytes + 16);
+    text.push_str("[\n");
+    for _ in 0..count {
+        text.push_str(record);
+        text.push('\n');
+    }
+    text.push_str("  {}\n]\n");
+    text
+}
+
+/// Benchmarks of one language over `text`: parse, reparse after an edit
+/// near the middle, highlighting a screenful and the fold ranges.
+fn bench_language(c: &mut Criterion, label: &str, language: &Arc<Language>, text: &str) {
+    language.warm_up().expect("queries compile");
     let cancel = AtomicBool::new(false);
+    let mut buffer = Buffer::new(text);
+    let syntax = Syntax::parse(language.clone(), buffer.rope(), None, &cancel).expect("parses");
+    let mut group = c.benchmark_group(label);
 
-    let text = rust_source(10_000);
-    let mut buffer = Buffer::new(&text);
-    let syntax = Syntax::parse(rust.clone(), buffer.rope(), None, &cancel).expect("parses");
-
-    c.bench_function("full parse of 10k lines of Rust", |b| {
-        b.iter(|| black_box(Syntax::parse(rust.clone(), buffer.rope(), None, &cancel)));
+    group.bench_function("full parse", |b| {
+        b.iter(|| {
+            black_box(Syntax::parse(
+                language.clone(),
+                buffer.rope(),
+                None,
+                &cancel,
+            ))
+        });
     });
 
-    // One character typed at the end of a trailing comment, mid-file.
+    // One character typed at the end of a line in the middle.
     let before = buffer.version();
-    let at = buffer.rope().line_to_byte(6_003) - 1;
+    let middle = buffer.line_count() / 2;
+    let at = buffer.rope().line_to_byte(middle + 1) - 1;
     buffer
         .edit([Edit {
             range: at..at,
@@ -49,12 +72,12 @@ fn highlight(c: &mut Criterion) {
         }])
         .expect("insert is valid");
     let changes = buffer.changes_since(before).expect("change is logged");
-    c.bench_function("incremental reparse after a one-character edit", |b| {
+    group.bench_function("incremental reparse after a one-character edit", |b| {
         b.iter_batched(
             || (),
             |()| {
                 black_box(Syntax::parse(
-                    rust.clone(),
+                    language.clone(),
                     buffer.rope(),
                     Some((&syntax, &changes)),
                     &cancel,
@@ -64,14 +87,38 @@ fn highlight(c: &mut Criterion) {
         );
     });
 
-    let rope: &Rope = buffer.rope();
-    let current = Syntax::parse(rust.clone(), rope, None, &cancel).expect("parses");
-    let start = rope.line_to_byte(5_000);
-    let end = rope.line_to_byte(5_100);
-    c.bench_function("highlights of a 100-line viewport in 10k lines", |b| {
+    let rope = buffer.rope();
+    let current = Syntax::parse(language.clone(), rope, None, &cancel).expect("parses");
+    let start = rope.line_to_byte(middle);
+    let end = rope.line_to_byte(middle + 60);
+    group.bench_function("highlights of a 60-line viewport", |b| {
         b.iter(|| black_box(current.highlights(rope, start..end)));
     });
+    let (line_start, line_end) = (rope.line_to_byte(middle), rope.line_to_byte(middle + 1));
+    group.bench_function("highlights of one line", |b| {
+        b.iter(|| black_box(current.highlights(rope, line_start..line_end)));
+    });
+    group.bench_function("fold ranges of the whole file", |b| {
+        b.iter(|| black_box(current.fold_ranges(rope)));
+    });
+    group.finish();
 }
 
-criterion_group!(benches, highlight);
+fn highlight(c: &mut Criterion) {
+    let registry = LanguageRegistry::new();
+    let rust = registry.by_name("rust").expect("rust is bundled");
+    let json = registry.by_name("json").expect("json is bundled");
+    bench_language(c, "rust 10k lines", &rust, &rust_source(10_000));
+    bench_language(c, "rust 50k lines", &rust, &rust_source(50_000));
+    bench_language(c, "json 5 MB", &json, &json_source(5 << 20));
+}
+
+criterion_group! {
+    name = benches;
+    config = Criterion::default()
+        .sample_size(10)
+        .warm_up_time(Duration::from_millis(500))
+        .measurement_time(Duration::from_secs(3));
+    targets = highlight
+}
 criterion_main!(benches);
