@@ -30,6 +30,10 @@ On macOS, Cmd replaces Ctrl.
 | New file / open file / open folder | Ctrl+N / Ctrl+O / Ctrl+K Ctrl+O |
 | Connect to host | Ctrl+K Ctrl+R |
 | Markdown preview | Ctrl+K V or Ctrl+Shift+V |
+| Command palette | Ctrl+Shift+P or F1 |
+| Go to line | Ctrl+G |
+| Close all tabs | Ctrl+K Ctrl+W |
+| Rename / delete in the file tree | F2 / Delete |
 | Save / save as | Ctrl+S / Ctrl+Shift+S |
 | Go to file | Ctrl+P |
 | Search in folder | Ctrl+Shift+F (Alt+C case, Alt+W word, Alt+R regex) |
@@ -40,6 +44,14 @@ On macOS, Cmd replaces Ctrl.
 | Move line up / down | Alt+Up / Alt+Down |
 | Toggle comment | Ctrl+/ |
 | Completion / go to definition | Ctrl+Space / F12 or Ctrl+click |
+
+## Everyday use
+
+- Every command is in the command palette (Ctrl+Shift+P), with its shortcut.
+- The status bar items are clickable: the cursor position opens Go to Line, and the indentation, line ending and language can be changed from there.
+- Right-click a tab to close others, close saved tabs, copy its path or reveal it in the file manager; Markdown tabs also offer the preview, which has a button in the tab bar.
+- Right-click the file tree to create, rename and delete files and folders, which are edited in place.
+- The welcome page lists recently opened folders.
 
 ## Remote folders
 
