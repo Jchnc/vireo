@@ -28,6 +28,7 @@ mod input;
 mod lines;
 mod occurrences;
 mod peek;
+mod popup;
 mod rows;
 mod sticky;
 mod syntax;

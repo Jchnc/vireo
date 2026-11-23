@@ -7,29 +7,27 @@
 
 mod content;
 mod render;
-mod tracker;
 
 use std::ops::Range;
 use std::rc::Rc;
 
 use vireo_ui::OnLink;
-use vireo_ui::gpui::base::TextSelection;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
-    Anchor, AnyElement, App, Bounds, ClipboardItem, Context, Div, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Point, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    anchored, canvas, deferred, div, point, px, size,
+    Anchor, AnyElement, Bounds, Context, Div, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Point, ScrollHandle,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas, deferred,
+    div, point, px, size,
 };
 
 use self::content::Content;
-use self::render::Painter;
-use self::tracker::{Delay, Pointer, Step, Tracker, corridor};
+pub(crate) use self::render::{Painter, Tone};
 use crate::actions::{
     CollapseSelections, Copy as CopyAction, End, Home, MoveDown, MoveUp, PageDown, PageUp,
     ShowHover,
 };
 use crate::features::{Diagnostic, word_at};
+use crate::popup::{Delay, Pointer, Step, Sticky, copy_selection};
 use crate::view::{EditorEvent, EditorView};
 
 const POPUP_MAX_WIDTH: f32 = 560.0;
@@ -61,13 +59,9 @@ impl Hover {
 /// Everything the view keeps about the hover popup.
 #[derive(Default)]
 pub(crate) struct HoverState {
-    tracker: Tracker,
+    sticky: Sticky<Range<usize>>,
     hover: Option<Hover>,
     serial: u64,
-    /// The running delay: before opening, or before closing.
-    timer: Option<Task<()>>,
-    /// Where the popup was drawn last frame.
-    bounds: Option<Bounds<Pixels>>,
     /// The last pointer position over the editor.
     pointer: Option<Point<Pixels>>,
     focus: Option<FocusHandle>,
@@ -89,15 +83,9 @@ impl HoverState {
 
     /// Removes the popup and forgets what led to it; whether it was open.
     pub(crate) fn dismiss(&mut self) -> bool {
-        self.tracker.dismiss();
-        self.timer = None;
-        self.bounds = None;
+        self.sticky.reset();
         self.focus_pending = false;
         self.hover.take().is_some()
-    }
-
-    fn over_popup(&self, position: Point<Pixels>) -> bool {
-        self.bounds.is_some_and(|bounds| bounds.contains(&position))
     }
 
     fn focused(&self, window: &Window) -> bool {
@@ -117,7 +105,7 @@ impl EditorView {
     ) {
         self.features.hover.pointer = Some(position);
         let pointer = self.classify_pointer(position, window);
-        let step = self.features.hover.tracker.pointer(pointer);
+        let step = self.features.hover.sticky.tracker.pointer(pointer);
         self.hover_step(step, window, cx);
     }
 
@@ -127,20 +115,29 @@ impl EditorView {
             self.fold_ui.hovered = false;
             cx.notify();
         }
-        let pointer = if self.features.hover.over_popup(window.mouse_position()) {
+        let pointer = if self
+            .features
+            .hover
+            .sticky
+            .over_popup(window.mouse_position())
+        {
             Pointer::Popup
         } else {
             Pointer::Away
         };
-        let step = self.features.hover.tracker.pointer(pointer);
+        let step = self.features.hover.sticky.tracker.pointer(pointer);
         self.hover_step(step, window, cx);
     }
 
-    fn classify_pointer(&mut self, position: Point<Pixels>, window: &Window) -> Pointer {
-        if self.features.hover.over_popup(position) {
+    fn classify_pointer(
+        &mut self,
+        position: Point<Pixels>,
+        window: &Window,
+    ) -> Pointer<Range<usize>> {
+        if self.features.hover.sticky.over_popup(position) {
             Pointer::Popup
         } else if let Some(word) = self.hover_target(position, window) {
-            Pointer::Word(word)
+            Pointer::Over(word)
         } else if self.in_corridor(position, window) {
             Pointer::Corridor
         } else {
@@ -150,9 +147,8 @@ impl EditorView {
 
     /// Whether `position` is between the open popup and the word it is for.
     fn in_corridor(&mut self, position: Point<Pixels>, window: &Window) -> bool {
-        let (Some(range), Some(popup), Some(layout)) = (
-            self.features.hover.tracker.range().cloned(),
-            self.features.hover.bounds,
+        let (Some(range), Some(layout)) = (
+            self.features.hover.sticky.tracker.target().cloned(),
             self.layout,
         ) else {
             return false;
@@ -170,27 +166,25 @@ impl EditorView {
                 left.y + px(layout.line_height),
             ),
         );
-        corridor(word, popup).contains(&position)
+        self.features.hover.sticky.in_corridor(position, word)
     }
 
     /// Does what the tracker asked for.
-    fn hover_step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        match step {
-            Step::Nothing => {}
-            Step::CancelWait => self.features.hover.timer = None,
-            Step::Wait(delay) => {
-                self.features.hover.timer = Some(cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(delay.duration()).await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        this.hover_elapsed(delay, window, cx);
-                    });
-                }));
-            }
-            Step::Open(range) => {
-                self.features.hover.timer = None;
-                self.open_hover(range, cx);
-            }
-            Step::Close => {
+    fn hover_step(
+        &mut self,
+        step: Step<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_elapsed = Self::hover_elapsed;
+        match self
+            .features
+            .hover
+            .sticky
+            .settle(step, window, cx, on_elapsed)
+        {
+            Some(Step::Open(range)) => self.open_hover(range, cx),
+            Some(Step::Close) => {
                 self.features.hover.dismiss();
                 cx.notify();
                 // The pointer may already rest on another word.
@@ -198,13 +192,16 @@ impl EditorView {
                     self.hover_moved(position, window, cx);
                 }
             }
+            _ => {}
         }
     }
 
     fn hover_elapsed(&mut self, delay: Delay, window: &mut Window, cx: &mut Context<Self>) {
-        self.features.hover.timer = None;
-        let over_popup = self.features.hover.over_popup(window.mouse_position());
-        let step = self.features.hover.tracker.elapsed(delay, over_popup);
+        let step = self
+            .features
+            .hover
+            .sticky
+            .elapsed(delay, window.mouse_position());
         self.hover_step(step, window, cx);
     }
 
@@ -286,7 +283,7 @@ impl EditorView {
     pub(crate) fn show_hover_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let head = self.editor().selections().newest().head;
         let range = self.hover_range_at(head).unwrap_or(head..head);
-        let step = self.features.hover.tracker.show_now(range);
+        let step = self.features.hover.sticky.tracker.show_now(range);
         self.hover_step(step, window, cx);
         self.features.hover.focus_pending = true;
     }
@@ -308,7 +305,7 @@ impl EditorView {
 
     /// A click in the popup: it takes the focus and stays until dismissed.
     fn hover_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let step = self.features.hover.tracker.pin();
+        let step = self.features.hover.sticky.tracker.pin();
         self.hover_step(step, window, cx);
         if let Some(focus) = &self.features.hover.focus {
             window.focus(focus, cx);
@@ -337,14 +334,6 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Copies what is selected in the popup.
-    fn copy_hover(window: &mut Window, cx: &mut App) {
-        let text = TextSelection::selected_text(window, cx);
-        if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
-    }
-
     pub(crate) fn render_hover(
         &mut self,
         origin: Point<Pixels>,
@@ -362,7 +351,11 @@ impl EditorView {
                 let _ = view.update(cx, |this, cx| this.open_link(target, cx));
             }
         });
-        let sections = Painter::new(on_link, cx).sections(&hover.diagnostics, &hover.content, cx);
+        let sections = Painter::new("hover-text", on_link, cx).sections(
+            &hover.diagnostics,
+            &hover.content,
+            cx,
+        );
         let focus = self
             .features
             .hover
@@ -373,7 +366,9 @@ impl EditorView {
         let probe = canvas(
             |_, _, _| {},
             move |bounds, (), _, cx| {
-                let _ = view.update(cx, |this, _| this.features.hover.bounds = Some(bounds));
+                let _ = view.update(cx, |this, _| {
+                    this.features.hover.sticky.set_bounds(Some(bounds));
+                });
             },
         )
         .absolute()
@@ -438,7 +433,7 @@ impl EditorView {
 
 /// Whether a key pressed in the popup is for the text instead: the popup
 /// gives way to the editor.
-fn replaces_popup(event: &KeyDownEvent) -> bool {
+pub(crate) fn replaces_popup(event: &KeyDownEvent) -> bool {
     let keystroke = &event.keystroke;
     let modifiers = keystroke.modifiers;
     if modifiers.control || modifiers.platform || modifiers.alt {
@@ -486,7 +481,7 @@ pub(crate) fn hover_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> S
     .capture_action(cx.listener(move |this, _: &End, window, cx| bottom(this, window, cx)))
     .capture_action(cx.listener(|this, _: &CopyAction, window, cx| {
         if this.features.hover.focused(window) {
-            EditorView::copy_hover(window, cx);
+            copy_selection(window, cx);
             cx.stop_propagation();
         }
     }))

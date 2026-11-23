@@ -647,6 +647,7 @@ impl EditorView {
         self.scroll_left = left;
         if moved {
             self.clear_hover();
+            self.dismiss_blame_card();
         }
         moved
     }
@@ -941,7 +942,7 @@ impl EditorView {
                 }
                 self.track_gutter_hover(event.position, cx);
                 self.track_change_hover(Some(event.position), cx);
-                self.blame_pointer(event.position, cx);
+                self.blame_pointer(event.position, window, cx);
                 if hover.is_none() && event.pressed_button.is_none() {
                     self.hover_moved(event.position, window, cx);
                 }
@@ -1190,7 +1191,7 @@ impl Render for EditorView {
         let popups = self.render_popups(window, cx);
         let find_bar = self.render_find(cx);
         let peek = self.render_peek(cx);
-        let blame_card = self.render_blame_card(cx);
+        let blame_card = self.render_blame_card(window, cx);
         let root = feature_keys(div().id("editor"), cx)
             .size_full()
             .key_context(KEY_CONTEXT)

@@ -5,6 +5,7 @@
 //! [`EditorView::set_blame`], and the view keeps the answer valid through the edits made since by
 //! mapping the cursor's line back to the text the blame was made for.
 
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use vireo_editor_core::TextChange;
@@ -12,21 +13,19 @@ use vireo_ui::form::{Button, FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::{
-    Anchor, AnyElement, Bounds, ClipboardItem, Context, Div, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Point, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, anchored, canvas, deferred, div,
-    point, px,
+    Anchor, AnyElement, Bounds, ClipboardItem, Context, Div, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Pixels, Point, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Task, Window, anchored, canvas, deferred, div, point, px,
 };
 
-use crate::actions::CollapseSelections;
+use crate::actions::{CollapseSelections, Copy as CopyAction};
+use crate::hover::{Painter, Tone, replaces_popup};
+use crate::popup::{Delay, Pointer, Step, Sticky, Target, copy_selection};
 use crate::view::{EditorEvent, EditorView};
 
 /// How long the cursor rests before the blame text shows.
 const REST_DELAY: Duration = Duration::from_millis(500);
-/// How long the pointer rests on the text before the card opens, and how long it may stray from
-/// the text and the card before the card closes.
-const OPEN_DELAY: Duration = Duration::from_millis(300);
-const CLOSE_DELAY: Duration = Duration::from_millis(250);
 /// Characters of the subject shown inline.
 const MAX_SUBJECT_CHARS: usize = 80;
 const CARD_WIDTH: f32 = 380.0;
@@ -103,9 +102,17 @@ struct Resolved {
 /// The card with a commit's details.
 struct Card {
     commit: BlameCommit,
-    /// Where it was drawn last frame, which keeps it open while the pointer is over it.
-    bounds: Option<Bounds<Pixels>>,
     copied: bool,
+}
+
+/// The blame text, which the card is for: there is only ever one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OnText;
+
+impl Target for OnText {
+    fn same_as(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// Everything a view keeps about inline blame.
@@ -121,10 +128,12 @@ pub(crate) struct InlineBlame {
     /// Where the text was drawn last frame, for the pointer.
     pub(crate) text: Option<Bounds<Pixels>>,
     card: Option<Card>,
+    /// When the card opens and closes, and where it was drawn.
+    sticky: Sticky<OnText>,
     details: Option<(String, CommitDetails)>,
-    /// The cursor's rest timer, or the card's open or close timer.
+    /// The cursor's rest timer.
     rest: Option<Task<()>>,
-    card_timer: Option<Task<()>>,
+    focus: Option<FocusHandle>,
 }
 
 impl EditorView {
@@ -175,9 +184,8 @@ impl EditorView {
 
     /// The cursor or the text moved: the blame text hides, and shows again once the cursor rests.
     pub(crate) fn blame_moved(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_blame_card();
         let blame = &mut self.blame;
-        blame.card = None;
-        blame.card_timer = None;
         if !blame.enabled {
             return;
         }
@@ -259,56 +267,53 @@ impl EditorView {
 
     /// The pointer moved over the editor: the card opens once it rests on the blame text and
     /// closes once it strays from both.
-    pub(crate) fn blame_pointer(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let blame = &self.blame;
-        let over_text = blame.text.is_some_and(|text| text.contains(&position));
-        let over_card = blame
-            .card
-            .as_ref()
-            .and_then(|card| card.bounds)
-            .is_some_and(|bounds| bounds.contains(&position));
-        if over_card || (over_text && blame.card.is_some()) {
-            self.blame.card_timer = None;
-        } else if over_text {
-            if self.blame.card_timer.is_none() {
-                self.after(OPEN_DELAY, cx, Self::open_card);
-            }
-        } else if self.blame.card.is_some() {
-            if self.blame.card_timer.is_none() {
-                self.after(CLOSE_DELAY, cx, Self::close_card);
-            }
-        } else {
-            self.blame.card_timer = None;
-        }
+    pub(crate) fn blame_pointer(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sticky = &self.blame.sticky;
+        let pointer = match self.blame.text {
+            _ if sticky.over_popup(position) => Pointer::Popup,
+            Some(text) if text.contains(&position) => Pointer::Over(OnText),
+            Some(text) if sticky.in_corridor(position, text) => Pointer::Corridor,
+            _ => Pointer::Away,
+        };
+        let step = self.blame.sticky.tracker.pointer(pointer);
+        self.blame_step(step, window, cx);
     }
 
     /// The pointer left the editor, perhaps for the card.
-    pub(crate) fn blame_pointer_left(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn blame_pointer_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let position = window.mouse_position();
-        self.blame_pointer(position, cx);
+        self.blame_pointer(position, window, cx);
     }
 
-    /// Runs `step` on the view once `delay` has passed, in place of any timer running.
-    fn after(
-        &mut self,
-        delay: Duration,
-        cx: &mut Context<Self>,
-        step: fn(&mut Self, &mut Context<Self>),
-    ) {
-        self.blame.card_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |this, cx| {
-                this.blame.card_timer = None;
-                step(this, cx);
-            });
-        }));
+    /// Does what the tracker asked for.
+    fn blame_step(&mut self, step: Step<OnText>, window: &mut Window, cx: &mut Context<Self>) {
+        match self
+            .blame
+            .sticky
+            .settle(step, window, cx, Self::blame_elapsed)
+        {
+            Some(Step::Open(_)) => self.open_card(cx),
+            Some(Step::Close) => {
+                self.dismiss_blame_card();
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn blame_elapsed(&mut self, delay: Delay, window: &mut Window, cx: &mut Context<Self>) {
+        let step = self.blame.sticky.elapsed(delay, window.mouse_position());
+        self.blame_step(step, window, cx);
     }
 
     fn open_card(&mut self, cx: &mut Context<Self>) {
-        if self.blame.text.is_none() {
-            return;
-        }
-        let Some(commit) = self.card_commit() else {
+        let Some(commit) = self.blame.text.and_then(|_| self.card_commit()) else {
+            self.dismiss_blame_card();
             return;
         };
         if !commit.is_uncommitted()
@@ -324,26 +329,46 @@ impl EditorView {
         }
         self.blame.card = Some(Card {
             commit,
-            bounds: None,
             copied: false,
         });
         cx.notify();
     }
 
-    fn close_card(&mut self, cx: &mut Context<Self>) {
-        if self.blame.card.take().is_some() {
-            cx.notify();
-        }
-    }
-
     /// Closes the card; whether it was open.
     pub(crate) fn dismiss_blame_card(&mut self) -> bool {
-        self.blame.card_timer = None;
+        self.blame.sticky.reset();
         self.blame.card.take().is_some()
     }
 
+    /// A click in the card: it takes the focus and stays until dismissed.
+    fn card_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let step = self.blame.sticky.tracker.pin();
+        self.blame_step(step, window, cx);
+        if let Some(focus) = &self.blame.focus {
+            window.focus(focus, cx);
+        }
+    }
+
+    /// Hands the focus back to the editor once the card it was in is gone.
+    fn sync_card_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blame.card.is_none()
+            && self
+                .blame
+                .focus
+                .as_ref()
+                .is_some_and(|focus| focus.is_focused(window))
+        {
+            window.focus(&self.focus_handle(cx), cx);
+        }
+    }
+
     /// The card with the commit's details, hung under the blame text.
-    pub(crate) fn render_blame_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_blame_card(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.sync_card_focus(window, cx);
         let text = self.blame.text?;
         let card = self.blame.card.as_ref()?;
         let commit = card.commit.clone();
@@ -359,16 +384,17 @@ impl EditorView {
         let probe = canvas(
             |_, _, _| {},
             move |bounds, (), _, cx| {
-                let _ = view.update(cx, |this, _| {
-                    if let Some(card) = this.blame.card.as_mut() {
-                        card.bounds = Some(bounds);
-                    }
-                });
+                let _ = view.update(cx, |this, _| this.blame.sticky.set_bounds(Some(bounds)));
             },
         )
         .absolute()
         .size_full();
         let theme = cx.theme().clone();
+        let focus = self
+            .blame
+            .focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
         let content = Self::card_content(&commit, details.as_ref(), copied, cx);
         Some(
             deferred(
@@ -380,6 +406,7 @@ impl EditorView {
                     .child(
                         div()
                             .id("blame-card")
+                            .track_focus(&focus)
                             .relative()
                             .occlude()
                             .w(px(CARD_WIDTH))
@@ -390,13 +417,30 @@ impl EditorView {
                             .rounded(px(8.0))
                             .shadow_lg()
                             .text_size(px(13.0))
-                            // Nothing else tells that the pointer left, as the editor no longer sees it.
+                            // The editor no longer sees the pointer over the card, so nothing
+                            // else tells that it left.
                             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                                 if !*hovered {
                                     this.blame_pointer_left(window, cx);
                                 }
                             }))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.card_pressed(window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                if this.dismiss_blame_card() {
+                                    cx.notify();
+                                }
+                            }))
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                                if replaces_popup(event) && this.dismiss_blame_card() {
+                                    cx.notify();
+                                }
+                            }))
                             .child(probe)
                             .child(content),
                     ),
@@ -406,7 +450,7 @@ impl EditorView {
         )
     }
 
-    /// Who, when, what and the buttons of the card.
+    /// Who, when, what and the buttons of the card. The text can be selected and copied.
     fn card_content(
         commit: &BlameCommit,
         details: Option<&CommitDetails>,
@@ -432,21 +476,29 @@ impl EditorView {
         } else {
             details.map_or_else(|| commit.summary.clone(), |details| details.message.clone())
         };
+        let painter = Painter::new("blame-text", Rc::new(|_, _, _| {}), cx);
         let header = h_flex()
             .gap_2()
             .items_center()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(author_name(commit)),
-            )
-            .child(div().text_size(px(12.0)).text_color(muted).child(when));
+            .child(painter.label(
+                &author_name(commit),
+                Tone::Text,
+                FontWeight::SEMIBOLD,
+                false,
+            ))
+            .child(div().text_size(px(12.0)).child(painter.label(
+                &when,
+                Tone::Muted,
+                FontWeight::NORMAL,
+                false,
+            )));
         let body = div()
             .id("blame-message")
             .max_h(px(CARD_MAX_MESSAGE_HEIGHT))
             .overflow_y_scroll()
             .whitespace_normal()
-            .child(message);
+            .cursor_text()
+            .child(painter.label(&message, Tone::Text, FontWeight::NORMAL, false));
         let mut footer = h_flex().gap_2().items_center();
         if !uncommitted {
             footer = footer
@@ -456,9 +508,14 @@ impl EditorView {
                         .py_0p5()
                         .rounded(px(4.0))
                         .bg(muted.opacity(0.14))
-                        .font_family(theme.mono_font_family.clone())
                         .text_size(px(12.0))
-                        .child(SharedString::from(commit.short_id().to_owned())),
+                        .cursor_text()
+                        .child(painter.label(
+                            commit.short_id(),
+                            Tone::Text,
+                            FontWeight::NORMAL,
+                            true,
+                        )),
                 )
                 .child(copy_button(commit.id.clone(), copied, cx));
         }
@@ -508,11 +565,22 @@ fn copy_button(id: String, copied: bool, cx: &mut Context<EditorView>) -> IconBu
     }))
 }
 
-/// While the card is open, Escape closes it.
+/// While the card is open, Escape closes it; once it has the focus, copying takes its selection.
 pub(crate) fn blame_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
     root.capture_action(cx.listener(|this, _: &CollapseSelections, _, cx| {
         if this.dismiss_blame_card() {
             cx.notify();
+            cx.stop_propagation();
+        }
+    }))
+    .capture_action(cx.listener(|this, _: &CopyAction, window, cx| {
+        if this
+            .blame
+            .focus
+            .as_ref()
+            .is_some_and(|focus| focus.is_focused(window))
+        {
+            copy_selection(window, cx);
             cx.stop_propagation();
         }
     }))

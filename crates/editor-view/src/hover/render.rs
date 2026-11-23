@@ -25,8 +25,17 @@ const SMALL_SIZE: f32 = 11.5;
 /// Gap between blocks and between sections.
 const GAP: f32 = 8.0;
 
+/// The color a plain label is drawn in.
+#[derive(Clone, Copy)]
+pub(crate) enum Tone {
+    Text,
+    Muted,
+}
+
 /// Colors, fonts and callbacks for one popup, gathered once per frame.
-pub(super) struct Painter {
+pub(crate) struct Painter {
+    /// Names the popup in the ids of its text, so two popups can be up together.
+    scope: &'static str,
     ui_font: SharedString,
     mono_font: SharedString,
     text: Hsla,
@@ -46,11 +55,12 @@ pub(super) struct Painter {
 }
 
 impl Painter {
-    pub(super) fn new(on_link: OnLink, cx: &App) -> Self {
+    pub(crate) fn new(scope: &'static str, on_link: OnLink, cx: &App) -> Self {
         let theme = cx.theme();
         let colors = &cx.vireo_theme().colors;
         let to_hsla = |value| Hsla::from(color(value));
         Self {
+            scope,
             ui_font: theme.font_family.clone(),
             mono_font: theme.mono_font_family.clone(),
             text: theme.popover_foreground,
@@ -67,6 +77,34 @@ impl Painter {
             order: Cell::new(0),
             on_link,
         }
+    }
+
+    /// One selectable run of plain text.
+    pub(crate) fn label(
+        &self,
+        text: &str,
+        tone: Tone,
+        weight: FontWeight,
+        mono: bool,
+    ) -> AnyElement {
+        let mut run_font = font(if mono {
+            self.mono_font.clone()
+        } else {
+            self.ui_font.clone()
+        });
+        run_font.weight = weight;
+        let run = TextRun {
+            len: text.len(),
+            font: run_font,
+            color: match tone {
+                Tone::Text => self.text,
+                Tone::Muted => self.muted,
+            },
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        self.text_element(text, vec![run], Vec::new(), false)
     }
 
     fn next_order(&self) -> u64 {
@@ -176,7 +214,7 @@ impl Painter {
     ) -> AnyElement {
         let order = self.next_order();
         let element = SelectableText::new(
-            ("hover-text", order),
+            (self.scope, order),
             order,
             SharedString::from(text.to_owned()),
             runs,
