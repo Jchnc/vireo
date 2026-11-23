@@ -781,6 +781,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let starting = self.has_status(language, ServerStatus::Starting);
+        let finishing = matches!(&event, ServerEvent::Progress { done: true, .. });
         match event {
             ServerEvent::Diagnostics {
                 uri,
@@ -836,9 +837,15 @@ impl Workspace {
         {
             server.status = ServerStatus::Ready;
         }
-        // Symbols asked for before the server was up may have come back
-        // empty, and the open documents can get their hints now.
-        if starting && self.has_status(language, ServerStatus::Ready) {
+        // Symbols and hints asked for before the server was up, or while it
+        // was still loading the project, may have come back empty.
+        let idle = finishing
+            && self
+                .lsp
+                .servers
+                .get(language)
+                .is_some_and(|server| server.tasks.is_empty());
+        if idle || (starting && self.has_status(language, ServerStatus::Ready)) {
             self.refresh_outlines(window, cx);
             self.refresh_inlay_hints(language, window, cx);
         }
