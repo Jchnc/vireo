@@ -14,7 +14,9 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
-use crate::geometry::{MAX_SHAPED_BYTES, TabMap, expand_tabs};
+use crate::display::{DisplayMap, Side};
+use crate::geometry::{MAX_SHAPED_BYTES, expand_tabs};
+use crate::inlays::LineHint;
 use crate::wrap::breaks;
 
 /// Bound on cached rows; far above any viewport, it only guards against
@@ -28,6 +30,8 @@ pub(crate) struct TextStyle {
     pub size: Pixels,
     pub line_height: Pixels,
     pub color: Hsla,
+    /// Color of inlay hints.
+    pub hint_color: Hsla,
     pub digit_width: f32,
     pub tab_width: usize,
     /// Columns rows wrap at, when wrapping.
@@ -75,10 +79,23 @@ impl TextStyle {
             size,
             line_height,
             color: color(theme.colors.editor_foreground).into(),
+            hint_color: color(theme.colors.text_muted).into(),
             digit_width,
             tab_width,
             wrap_columns: None,
             syntax: Arc::new(syntax),
+        }
+    }
+
+    /// The run of an inlay hint's text.
+    fn hint_run(&self, len: usize) -> TextRun {
+        TextRun {
+            len,
+            font: self.font.clone(),
+            color: self.hint_color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
         }
     }
 
@@ -113,18 +130,51 @@ pub(crate) struct Piece {
     pub line: ShapedLine,
 }
 
-/// A shaped, tab-expanded line, in one piece per row, with the mapping back
-/// to buffer columns.
+/// What a row is shaped from besides its text.
+pub(crate) struct RowSource {
+    /// Highlighted ranges in byte columns of the row, sorted and disjoint.
+    pub highlights: Vec<HighlightSpan>,
+    /// Inlay hints inserted into the row.
+    pub hints: Vec<LineHint>,
+}
+
+/// A shaped line, in one piece per row, with the mapping back to buffer
+/// columns. Tabs are expanded and inlay hints inserted in what is shaped.
 pub(crate) struct ShapedRow {
     /// Never empty.
     pieces: Vec<Piece>,
-    tabs: TabMap,
+    map: DisplayMap,
+    /// Where the backgrounds of the hints go, as row and horizontal span.
+    pills: Vec<(usize, Pixels, Pixels)>,
 }
 
 impl ShapedRow {
+    fn new(pieces: Vec<Piece>, map: DisplayMap) -> Self {
+        let pills = map
+            .hints()
+            .iter()
+            .map(|hint| {
+                let row = row_at(&pieces, hint.pill.start);
+                let piece = &pieces[row];
+                let end = hint.pill.end.min(piece.start + piece.line.len());
+                (
+                    row,
+                    piece.line.x_for_index(hint.pill.start - piece.start),
+                    piece.line.x_for_index(end - piece.start),
+                )
+            })
+            .collect();
+        Self { pieces, map, pills }
+    }
+
     /// The rows of the line, top to bottom.
     pub(crate) fn pieces(&self) -> &[Piece] {
         &self.pieces
+    }
+
+    /// Row and horizontal span of the background of each inlay hint.
+    pub(crate) fn pills(&self) -> &[(usize, Pixels, Pixels)] {
+        &self.pills
     }
 
     /// Width of the widest row.
@@ -139,12 +189,8 @@ impl ShapedRow {
     /// horizontal position of the column in it. A column where a row starts
     /// belongs to that row.
     pub(crate) fn place(&self, column: usize) -> (usize, Pixels) {
-        let display = self.tabs.to_display(column);
-        let row = self
-            .pieces
-            .partition_point(|piece| piece.start <= display)
-            .max(1)
-            - 1;
+        let display = self.map.to_display(column, Side::Caret);
+        let row = row_at(&self.pieces, display);
         let piece = &self.pieces[row];
         (row, piece.line.x_for_index(display - piece.start))
     }
@@ -152,6 +198,7 @@ impl ShapedRow {
     /// Byte column of the source line closest to horizontal position `x` on
     /// row `row`. Past the end of a row that continues below, the cursor
     /// stays before the row's last character so it is drawn on that row.
+    /// A position on an inlay hint is the column it is anchored at.
     pub(crate) fn column_at(&self, row: usize, x: Pixels) -> usize {
         let row = row.min(self.pieces.len() - 1);
         let piece = &self.pieces[row];
@@ -167,15 +214,24 @@ impl ShapedRow {
         {
             index = last;
         }
-        self.tabs.to_source(piece.start + index)
+        self.map.to_source(piece.start + index)
     }
 
     /// The parts of the byte columns `columns` on each row, as the row and
-    /// the horizontal span. An empty range gives its position on its row.
+    /// the horizontal span. Hints inside the range are covered, those at its
+    /// edges are not. An empty range gives its position on its row.
     pub(crate) fn spans(&self, columns: Range<usize>) -> Vec<(usize, Pixels, Pixels)> {
-        let from = self.tabs.to_display(columns.start);
-        let to = self.tabs.to_display(columns.end).max(from);
-        let (first, _) = self.place(columns.start);
+        let (from, to) = if columns.is_empty() {
+            let at = self.map.to_display(columns.start, Side::Caret);
+            (at, at)
+        } else {
+            (
+                self.map.to_display(columns.start, Side::After),
+                self.map.to_display(columns.end, Side::Before),
+            )
+        };
+        let to = to.max(from);
+        let first = row_at(&self.pieces, from);
         let mut out = Vec::new();
         for (row, piece) in self.pieces.iter().enumerate().skip(first) {
             let end = self
@@ -194,10 +250,19 @@ impl ShapedRow {
     }
 }
 
+/// The row of `pieces` that display byte `display` belongs to.
+fn row_at(pieces: &[Piece], display: usize) -> usize {
+    pieces
+        .partition_point(|piece| piece.start <= display)
+        .max(1)
+        - 1
+}
+
 #[derive(Default)]
 pub(crate) struct LineCache {
     version: u64,
     syntax_generation: u64,
+    hints_generation: u64,
     style: Option<TextStyle>,
     rows: HashMap<usize, Rc<ShapedRow>>,
 }
@@ -211,17 +276,20 @@ impl LineCache {
         &mut self,
         version: u64,
         syntax_generation: u64,
+        hints_generation: u64,
         style: &TextStyle,
     ) -> bool {
         let style_changed = self.style.as_ref() != Some(style);
         if style_changed
             || self.version != version
             || self.syntax_generation != syntax_generation
+            || self.hints_generation != hints_generation
             || self.rows.len() > MAX_CACHED_ROWS
         {
             self.rows.clear();
             self.version = version;
             self.syntax_generation = syntax_generation;
+            self.hints_generation = hints_generation;
             if style_changed {
                 self.style = Some(style.clone());
             }
@@ -233,23 +301,21 @@ impl LineCache {
     ///
     /// `marked` is the composing range in columns of this row; rows with
     /// composing text are shaped on demand because the underline is not part
-    /// of the cache key. `highlights` are only asked for on a cache miss.
+    /// of the cache key. `source` is only asked for on a cache miss.
     pub(crate) fn row(
         &mut self,
         buffer: &Buffer,
         row: usize,
         style: &TextStyle,
         marked: Option<Range<usize>>,
-        highlights: impl FnOnce() -> Vec<HighlightSpan>,
+        source: impl FnOnce() -> RowSource,
         window: &Window,
     ) -> Rc<ShapedRow> {
-        if marked.is_none()
-            && let Some(cached) = self.rows.get(&row)
-        {
+        let cacheable = marked.is_none();
+        if cacheable && let Some(cached) = self.rows.get(&row) {
             return Rc::clone(cached);
         }
-        let cacheable = marked.is_none();
-        let shaped = Rc::new(shape(buffer, row, style, marked, &highlights(), window));
+        let shaped = Rc::new(shape(buffer, row, style, marked, &source(), window));
         if cacheable {
             self.rows.insert(row, Rc::clone(&shaped));
         }
@@ -257,13 +323,12 @@ impl LineCache {
     }
 }
 
-/// `highlights` are in byte columns of the row, sorted and disjoint.
 fn shape(
     buffer: &Buffer,
     row: usize,
     style: &TextStyle,
     marked: Option<Range<usize>>,
-    highlights: &[HighlightSpan],
+    input: &RowSource,
     window: &Window,
 ) -> ShapedRow {
     let source = buffer.line(row);
@@ -274,18 +339,8 @@ fn shape(
     text.truncate(text.trim_end_matches('\n').len());
     let (text, tabs) = expand_tabs(&text, style.tab_width);
 
-    if text.is_empty() {
-        return ShapedRow {
-            pieces: vec![Piece {
-                start: 0,
-                line: ShapedLine::default(),
-            }],
-            tabs,
-        };
-    }
-
     let to_display = |column: usize| tabs.to_display(column).min(text.len());
-    let segments = highlights.iter().map(|span| {
+    let segments = input.highlights.iter().map(|span| {
         (
             to_display(span.range.start)..to_display(span.range.end),
             span.highlight,
@@ -296,19 +351,28 @@ fn shape(
         start..to_display(columns.end).max(start)
     });
     let runs = runs(style, text.len(), segments, marked.as_ref());
-    let starts: Vec<usize> = style.wrap_columns.map_or_else(Vec::new, |columns| {
-        breaks(source.slice(..limit).chars(), style.tab_width, columns)
-            .iter()
-            .map(|at| at.display.min(text.len()))
-            .collect()
-    });
+    let (text, map) = DisplayMap::new(text, tabs, &input.hints);
+    let runs = with_hint_runs(style, runs, &map);
+
+    if text.is_empty() {
+        return ShapedRow::new(
+            vec![Piece {
+                start: 0,
+                line: ShapedLine::default(),
+            }],
+            map,
+        );
+    }
+    let starts = piece_starts(
+        source.slice(..limit).chars(),
+        style,
+        &input.hints,
+        text.len(),
+    );
     let text_system = window.text_system();
     if starts.is_empty() {
         let line = text_system.shape_line(SharedString::from(text), style.size, &runs, None);
-        return ShapedRow {
-            pieces: vec![Piece { start: 0, line }],
-            tabs,
-        };
+        return ShapedRow::new(vec![Piece { start: 0, line }], map);
     }
     let bounds: Vec<usize> = std::iter::once(0)
         .chain(starts)
@@ -326,7 +390,56 @@ fn shape(
             }
         })
         .collect();
-    ShapedRow { pieces, tabs }
+    ShapedRow::new(pieces, map)
+}
+
+/// Display bytes where the rows after the first start, for the line with
+/// characters `chars` and `hints`, or none when not wrapping. A row cannot
+/// start past the end of the `len` bytes shown.
+fn piece_starts(
+    chars: impl Iterator<Item = char>,
+    style: &TextStyle,
+    hints: &[LineHint],
+    len: usize,
+) -> Vec<usize> {
+    style.wrap_columns.map_or_else(Vec::new, |columns| {
+        breaks(chars, style.tab_width, columns, hints)
+            .iter()
+            .map(|at| at.display.min(len))
+            .collect()
+    })
+}
+
+/// `runs`, which cover the tab-expanded text, with a run for each inlay hint
+/// inserted where `map` placed it.
+fn with_hint_runs(style: &TextStyle, runs: Vec<TextRun>, map: &DisplayMap) -> Vec<TextRun> {
+    if map.hints().is_empty() {
+        return runs;
+    }
+    let mut out = Vec::with_capacity(runs.len() + 2 * map.hints().len());
+    let mut hints = map.hints().iter().peekable();
+    let mut at = 0;
+    for mut run in runs {
+        let end = at + run.len;
+        while let Some(hint) = hints.next_if(|hint| hint.at() < end) {
+            let before = hint.at() - at;
+            if before > 0 {
+                out.push(TextRun {
+                    len: before,
+                    ..run.clone()
+                });
+                run.len -= before;
+                at = hint.at();
+            }
+            out.push(style.hint_run(hint.range.len()));
+        }
+        if run.len > 0 {
+            out.push(run);
+        }
+        at = end;
+    }
+    out.extend(hints.map(|hint| style.hint_run(hint.range.len())));
+    out
 }
 
 /// The runs covering bytes `range` of the text `runs` cover.
@@ -398,4 +511,141 @@ fn runs(
         }
     }
     runs
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_editor_core::Buffer;
+    use vireo_ui::gpui::{black, red};
+
+    use crate::inlays::{InlayHint, InlayKind, Inlays};
+    use crate::wrap::WrapMap;
+
+    use super::*;
+
+    fn style(wrap_columns: Option<usize>) -> TextStyle {
+        TextStyle {
+            font: font("test"),
+            size: px(14.0),
+            line_height: px(20.0),
+            color: black(),
+            hint_color: red(),
+            digit_width: 8.0,
+            tab_width: 4,
+            wrap_columns,
+            syntax: Arc::new([None; Highlight::ALL.len()]),
+        }
+    }
+
+    fn hint(offset: usize, label: &str, kind: InlayKind, padded: bool) -> InlayHint {
+        InlayHint {
+            offset,
+            label: label.to_owned(),
+            kind,
+            padding_left: false,
+            padding_right: padded,
+        }
+    }
+
+    fn hinted(buffer: &Buffer, hints: Vec<InlayHint>) -> Inlays {
+        let mut inlays = Inlays::default();
+        inlays.set(buffer, buffer.version(), hints);
+        inlays
+    }
+
+    #[test]
+    fn hint_runs_are_spliced_into_the_runs_of_the_text() {
+        let style = style(None);
+        let buffer = Buffer::new("abcdef");
+        let inlays = hinted(
+            &buffer,
+            vec![
+                hint(0, "s:", InlayKind::Parameter, false),
+                hint(2, ": m", InlayKind::Type, false),
+                hint(3, ": b", InlayKind::Type, false),
+                hint(6, "// e", InlayKind::Other, false),
+            ],
+        );
+        let (text, tabs) = expand_tabs("abcdef", 4);
+        let (text, map) = DisplayMap::new(text, tabs, &inlays.line(buffer.rope(), 0));
+        assert_eq!(text, "s:ab: mc: bdef// e");
+        // The text is two runs, split at 3.
+        let runs = [style.styled_run(3, None), style.styled_run(3, None)];
+        let runs = with_hint_runs(&style, runs.to_vec(), &map);
+        let spans: Vec<_> = runs
+            .iter()
+            .map(|run| (run.len, run.color == style.hint_color))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (2, true),
+                (2, false),
+                (3, true),
+                (1, false),
+                (3, true),
+                (3, false),
+                (4, true)
+            ]
+        );
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+    }
+
+    #[test]
+    fn a_line_of_only_hints_gets_only_hint_runs() {
+        let style = style(None);
+        let buffer = Buffer::new("");
+        let inlays = hinted(&buffer, vec![hint(0, "p:", InlayKind::Parameter, false)]);
+        let (text, tabs) = expand_tabs("", 4);
+        let (_, map) = DisplayMap::new(text, tabs, &inlays.line(buffer.rope(), 0));
+        let runs = with_hint_runs(&style, Vec::new(), &map);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].len, 2);
+    }
+
+    #[test]
+    fn shaped_rows_match_the_wrap_map_with_hints() {
+        let text = "fn main() {\n\tlet answer = compute(first_value, second_value);\n\tprintln!(\"{}\", answer);\n}\n";
+        let buffer = Buffer::new(text);
+        let at = |needle: &str, after: usize| text.find(needle).expect("needle") + after;
+        let inlays = hinted(
+            &buffer,
+            vec![
+                hint(at("answer", 6), ": Vec<String>", InlayKind::Type, false),
+                hint(at("first_value", 0), "left:", InlayKind::Parameter, true),
+                hint(at("second_value", 0), "right:", InlayKind::Parameter, true),
+                hint(at("}\n", 1), "// fn main", InlayKind::Other, false),
+            ],
+        );
+        for columns in [8, 14, 22, 40, 120] {
+            let style = style(Some(columns));
+            let mut map = WrapMap::default();
+            map.update(&buffer, Some(columns), style.tab_width, &inlays);
+            for row in 0..buffer.line_count() {
+                let source = buffer.line(row).to_string();
+                let source = source.trim_end_matches('\n');
+                let hints = inlays.line(buffer.rope(), row);
+                let (expanded, tabs) = expand_tabs(source, style.tab_width);
+                let (shown, display) = DisplayMap::new(expanded, tabs, &hints);
+                let starts = piece_starts(source.chars(), &style, &hints, shown.len());
+                assert_eq!(
+                    map.rows_of(row),
+                    starts.len() + 1,
+                    "line {row} at {columns} columns"
+                );
+                // Rows start inside the text and in order.
+                assert!(starts.windows(2).all(|pair| pair[0] < pair[1]));
+                assert!(starts.iter().all(|start| *start < shown.len()));
+                // No row starts inside a hint.
+                for hint in display.hints() {
+                    assert!(
+                        starts
+                            .iter()
+                            .all(|start| !(hint.range.start < *start && *start < hint.range.end)),
+                        "line {row} at {columns} columns splits a hint"
+                    );
+                }
+            }
+        }
+    }
 }

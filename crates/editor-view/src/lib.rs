@@ -9,10 +9,12 @@
 // The `actions!` macro cannot carry doc comments; each name says what it does.
 #[allow(missing_docs)]
 pub mod actions;
+mod display;
 mod element;
 mod features;
 mod find;
 mod geometry;
+mod inlays;
 mod input;
 mod lines;
 mod occurrences;
@@ -23,6 +25,7 @@ mod wrap;
 pub use features::{
     Completion, CompletionKind, Diagnostic, LineChangeKind, Severity, code_highlights,
 };
+pub use inlays::{InlayHint, InlayKind};
 pub use syntax::languages;
 pub use view::{EditorEvent, EditorView};
 pub use vireo_language::{Language, LanguageRegistry};

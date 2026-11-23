@@ -42,6 +42,12 @@ const REVEAL_MARGIN_LINES: f32 = 3.0;
 const REVEAL_MARGIN_COLUMNS: f32 = 3.0;
 const IDLE_BAR_OPACITY: f32 = 0.55;
 const UNFOCUSED_SELECTION_OPACITY: f32 = 0.5;
+/// How far the background of an inlay hint reaches past its text, and how
+/// far it keeps from the top and bottom of its row.
+const HINT_PAD: f32 = 2.0;
+const HINT_INSET: f32 = 2.0;
+const HINT_RADIUS: f32 = 3.0;
+const HINT_OPACITY: f32 = 0.14;
 
 pub(crate) struct EditorElement {
     view: Entity<EditorView>,
@@ -188,6 +194,11 @@ impl Element for EditorElement {
                 for selection in &frame.selections {
                     window.paint_quad(
                         fill(*selection, frame.selection).corner_radii(px(SELECTION_RADIUS)),
+                    );
+                }
+                for bounds in &frame.annotations.hints {
+                    window.paint_quad(
+                        fill(*bounds, frame.annotations.hint_color).corner_radii(px(HINT_RADIUS)),
                     );
                 }
                 for (origin, row) in &frame.lines {
@@ -460,9 +471,11 @@ impl EditorView {
             .then(|| wrap_columns(layout.text_width(), style.digit_width));
         self.reparse(cx);
         self.sync_snippet();
+        self.sync_inlays();
         if self.lines.validate(
             self.editor().buffer().version(),
             self.syntax.generation(),
+            self.inlays.generation(),
             &style,
         ) {
             self.max_line_width = 0.0;
@@ -528,11 +541,13 @@ impl EditorView {
             matches: self.match_boxes(rows, shaped, grid),
             brackets: self.bracket_boxes(rows, shaped, grid),
             guides: self.indent_guides(rows, grid, digit_width),
+            hints: hint_boxes(rows, shaped, grid),
             placeholders: self
                 .snippet_placeholders()
                 .into_iter()
                 .flat_map(|range| self.range_boxes(range, rows, shaped, grid))
                 .collect(),
+            hint_color: Hsla::from(color(colors.text_muted)).opacity(HINT_OPACITY),
             occurrence_color: Hsla::from(color(colors.text_muted)).opacity(0.18),
             match_color: Hsla::from(color(colors.accent)).opacity(0.22),
             placeholder_color: Hsla::from(color(colors.accent)),
@@ -923,6 +938,22 @@ impl EditorView {
     }
 }
 
+/// Backgrounds of the inlay hints of the visible rows.
+fn hint_boxes(rows: &Range<usize>, shaped: &[Rc<ShapedRow>], grid: &Grid) -> Vec<Bounds<Pixels>> {
+    rows.clone()
+        .zip(shaped)
+        .flat_map(|(line, shaped_row)| {
+            shaped_row.pills().iter().map(move |&(row, from, to)| {
+                let band = grid.line_box(line, row, from - px(HINT_PAD), to + px(HINT_PAD));
+                Bounds::new(
+                    point(band.left(), band.top() + px(HINT_INSET)),
+                    size(band.size.width, band.size.height - px(2.0 * HINT_INSET)),
+                )
+            })
+        })
+        .collect()
+}
+
 /// Right-aligned numbers of `rows`; rows in `cursor_rows` use the second color.
 fn line_numbers(
     rows: &Range<usize>,
@@ -978,6 +1009,9 @@ struct Annotations {
     guides: Vec<Bounds<Pixels>>,
     /// Snippet placeholders still to fill in.
     placeholders: Vec<Bounds<Pixels>>,
+    /// Backgrounds of inlay hints, drawn under the text.
+    hints: Vec<Bounds<Pixels>>,
+    hint_color: Hsla,
     occurrence_color: Hsla,
     match_color: Hsla,
     placeholder_color: Hsla,

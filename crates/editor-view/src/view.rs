@@ -32,7 +32,8 @@ use crate::geometry::{
     Granularity, clamp_scroll, count_f32, drag_scroll_speed, floor_index, max_scroll_left,
     max_scroll_top, scroll_for_thumb, thumb,
 };
-use crate::lines::{LineCache, ShapedRow, TextStyle};
+use crate::inlays::{InlayHint, Inlays};
+use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
 use crate::syntax::SyntaxState;
 use crate::wrap::{WrapMap, move_visually};
 
@@ -173,6 +174,8 @@ pub struct EditorView {
     pub(crate) soft_wrap: bool,
     pub(crate) wrap: WrapMap,
     pub(crate) features: Features,
+    /// Inlay hints shown inside the text.
+    pub(crate) inlays: Inlays,
     pub(crate) find: Option<crate::find::FindBar>,
     /// Highlights of the rows painted this frame, as `(byte range, spans)`,
     /// so shaping them does not query the tree once per row.
@@ -228,6 +231,7 @@ impl EditorView {
             soft_wrap: false,
             wrap: WrapMap::default(),
             features: Features::default(),
+            inlays: Inlays::default(),
             find: None,
             frame_highlights: None,
             drag: None,
@@ -276,7 +280,8 @@ impl EditorView {
 
     /// Measures the rows of lines changed since the last frame.
     pub(crate) fn update_wrap(&mut self, columns: Option<usize>, tab_width: usize) {
-        self.wrap.update(self.editor.buffer(), columns, tab_width);
+        self.wrap
+            .update(self.editor.buffer(), columns, tab_width, &self.inlays);
     }
 
     /// Whether long lines wrap at the edge of the view.
@@ -292,6 +297,21 @@ impl EditorView {
             self.scroll_left = 0.0;
             cx.notify();
         }
+    }
+
+    /// Replaces the inlay hints: text such as inferred types shown inside
+    /// the code without being part of it. Offsets refer to the text at
+    /// buffer `version`; later edits move them along, and hints in text an
+    /// edit replaced are dropped.
+    pub fn set_inlay_hints(&mut self, version: u64, hints: Vec<InlayHint>, cx: &mut Context<Self>) {
+        if self.inlays.set(self.editor.buffer(), version, hints) {
+            cx.notify();
+        }
+    }
+
+    /// Moves the inlay hints along the edits made since the last frame.
+    pub(crate) fn sync_inlays(&mut self) {
+        self.inlays.sync(self.editor.buffer());
     }
 
     /// The edited document.
@@ -641,14 +661,15 @@ impl EditorView {
     pub(crate) fn shaped_row(&mut self, row: usize, window: &Window) -> Option<Rc<ShapedRow>> {
         let style = self.style.as_ref()?;
         let buffer = self.editor.buffer();
+        self.inlays.sync(buffer);
         let marked = marked_columns(buffer, self.marked.as_ref(), row);
-        let syntax = &self.syntax;
+        let (syntax, inlays) = (&self.syntax, &self.inlays);
         let frame = self.frame_highlights.as_ref();
-        let highlights = || row_highlights(buffer, syntax, frame, row);
-        Some(
-            self.lines
-                .row(buffer, row, style, marked, highlights, window),
-        )
+        let source = || RowSource {
+            highlights: row_highlights(buffer, syntax, frame, row),
+            hints: inlays.line(buffer.rope(), row),
+        };
+        Some(self.lines.row(buffer, row, style, marked, source, window))
     }
 
     pub(crate) fn offset_for_position(
@@ -919,12 +940,13 @@ impl EditorView {
             .wrap
             .columns()
             .map(|columns| (columns, self.editor.settings().tab_width));
+        let inlays = self.inlays.clone();
         self.apply(window, cx, |editor| {
             for _ in 0..count {
                 match wrap {
                     Some((columns, tab_width)) => {
                         editor.move_cursors_with(extend, |rope, head, goal| {
-                            move_visually(rope, head, goal, up, tab_width, columns)
+                            move_visually(rope, head, goal, up, tab_width, columns, &inlays)
                         });
                     }
                     None => editor.move_cursors(if up { Motion::Up } else { Motion::Down }, extend),
