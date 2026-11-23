@@ -174,7 +174,7 @@ impl Repository {
     }
 
     /// `path` relative to the working tree, or `None` when it lies outside.
-    fn relative(&self, path: &Path) -> Option<PathBuf> {
+    pub(crate) fn relative(&self, path: &Path) -> Option<PathBuf> {
         if path.is_relative() {
             return Some(path.to_path_buf());
         }

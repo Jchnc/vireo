@@ -3,8 +3,13 @@
 //! Everything here is blocking and headless: the interface calls it from a background thread and
 //! turns the results into tree colours and gutter marks.
 
+mod changes;
+mod cli;
+#[cfg(test)]
+mod cli_tests;
 mod diff;
 mod error;
+mod ops;
 mod repository;
 mod status;
 #[cfg(test)]
@@ -12,6 +17,7 @@ mod tests;
 #[cfg(test)]
 mod testutil;
 
+pub use changes::{Change, Changes, FileChange};
 pub use diff::{ChangeKind, LineChange, line_changes};
 pub use error::GitError;
 pub use repository::Repository;

@@ -1,0 +1,251 @@
+//! Index, commit and history operations, all through the `git` executable.
+
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
+
+use crate::changes::FileChange;
+use crate::cli::{self, chunks, run, run_checked};
+use crate::error::GitError;
+use crate::repository::Repository;
+
+impl Repository {
+    /// Stages `paths` (files or folders, absolute or relative to the working tree), including
+    /// deletions.
+    ///
+    /// # Errors
+    /// Fails when a path lies outside the working tree or git refuses it.
+    pub fn stage(&self, paths: &[PathBuf]) -> Result<(), GitError> {
+        self.run_on_paths(&["add"], paths)
+    }
+
+    /// Removes `paths` from the index, keeping the files on disk. A renamed file needs both the
+    /// old and the new path to be fully unstaged.
+    ///
+    /// # Errors
+    /// Fails when a path lies outside the working tree or git refuses it.
+    pub fn unstage(&self, paths: &[PathBuf]) -> Result<(), GitError> {
+        if self.has_head() {
+            self.run_on_paths(&["restore", "--staged"], paths)
+        } else {
+            // `restore --staged` needs a HEAD to restore from.
+            self.run_on_paths(&["reset", "-q"], paths)
+        }
+    }
+
+    /// Stages every change, new files included. Ignored files stay out.
+    ///
+    /// # Errors
+    /// Fails when git refuses.
+    pub fn stage_all(&self) -> Result<(), GitError> {
+        run_checked(self.workdir(), &["add", "-A"], None, false).map(drop)
+    }
+
+    /// Empties the index back to `HEAD`, keeping the files on disk.
+    ///
+    /// # Errors
+    /// Fails when git refuses.
+    pub fn unstage_all(&self) -> Result<(), GitError> {
+        // A mixed reset also works before the first commit, unlike `restore --staged`.
+        run_checked(self.workdir(), &["reset", "-q"], None, false).map(drop)
+    }
+
+    /// Throws away unstaged changes under `paths`: tracked files are restored from the index and
+    /// untracked files are deleted from disk, which cannot be undone. Ignored files are never
+    /// touched, nor are staged changes or conflicted files.
+    ///
+    /// # Errors
+    /// Fails when a path lies outside the working tree, a file cannot be deleted or git refuses.
+    pub fn discard(&self, paths: &[PathBuf]) -> Result<(), GitError> {
+        let wanted = paths
+            .iter()
+            .map(|p| {
+                self.relative(p)
+                    .ok_or_else(|| GitError::OutsideRepository(p.clone()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // Acting on what status reports keeps untracked and ignored files apart without guessing.
+        let mut restore = Vec::new();
+        for change in self.changes()?.unstaged {
+            let Ok(rela) = change.path.strip_prefix(self.workdir()) else {
+                continue;
+            };
+            if !wanted.iter().any(|w| rela.starts_with(w)) {
+                continue;
+            }
+            if change.kind == FileChange::Untracked {
+                match std::fs::remove_file(&change.path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(GitError::Io(format!("{}: {err}", change.path.display())));
+                    }
+                }
+            } else {
+                restore.push(pathspec(rela, &change.path)?);
+            }
+        }
+        for group in chunks(&restore) {
+            let mut args: Vec<OsString> = ["restore", "--worktree", "--"]
+                .iter()
+                .map(OsString::from)
+                .collect();
+            args.extend(group.iter().cloned());
+            run_checked(self.workdir(), &args, None, false)?;
+        }
+        Ok(())
+    }
+
+    /// Commits the index with `message`, or rewrites `HEAD` when `amend` is set. Returns the
+    /// abbreviated id of the new commit.
+    ///
+    /// The message travels on stdin, so any text works. Hooks run as usual.
+    ///
+    /// # Errors
+    /// [`GitError::EmptyMessage`] for a blank message, [`GitError::NothingToCommit`] when nothing
+    /// is staged, [`GitError::IdentityMissing`] when `user.name` or `user.email` is unset, or the
+    /// failure git reported (a hook, a lock, ...).
+    pub fn commit(&self, message: &str, amend: bool) -> Result<String, GitError> {
+        if message.trim().is_empty() {
+            return Err(GitError::EmptyMessage);
+        }
+        let mut args = vec!["commit", "-F", "-"];
+        if amend {
+            args.push("--amend");
+        }
+        let out = run(self.workdir(), &args, Some(message.as_bytes()), false)?;
+        if !out.success {
+            return Err(self.explain_commit_failure(&args, &out));
+        }
+        let id = run_checked(
+            self.workdir(),
+            &["rev-parse", "--short", "HEAD"],
+            None,
+            true,
+        )?;
+        Ok(id.stdout_text())
+    }
+
+    /// Tells the reasons `git commit` fails apart, using git's own words for each.
+    fn explain_commit_failure(&self, args: &[&str], out: &cli::Output) -> GitError {
+        for var in ["GIT_COMMITTER_IDENT", "GIT_AUTHOR_IDENT"] {
+            if let Ok(ident) = run(self.workdir(), &["var", var], None, true)
+                && !ident.success
+            {
+                return GitError::IdentityMissing(
+                    String::from_utf8_lossy(&ident.stderr).trim().to_owned(),
+                );
+            }
+        }
+        // "nothing to commit" is printed on stdout with a bare exit code 1. A failing hook can look
+        // the same, hence the check that the index really equals HEAD.
+        if out.stderr.iter().all(u8::is_ascii_whitespace)
+            && out.code == Some(1)
+            && run(self.workdir(), &["diff", "--cached", "--quiet"], None, true)
+                .is_ok_and(|d| d.success)
+        {
+            let text = out.stdout_text();
+            let line = text.lines().rev().find(|l| !l.trim().is_empty());
+            return GitError::NothingToCommit(
+                line.unwrap_or("nothing to commit").trim().to_owned(),
+            );
+        }
+        cli::command_error(args, out)
+    }
+
+    /// Full message of `HEAD`, for pre-filling an amend. `None` before the first commit.
+    #[must_use]
+    pub fn last_commit_message(&self) -> Option<String> {
+        let out = run(self.workdir(), &["log", "-1", "--format=%B"], None, true).ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim_end().to_owned();
+        (out.success && !text.is_empty()).then_some(text)
+    }
+
+    /// Abbreviated id and subject line of `HEAD`. `None` before the first commit.
+    #[must_use]
+    pub fn head_summary(&self) -> Option<(String, String)> {
+        let out = run(
+            self.workdir(),
+            &["log", "-1", "--format=%h%x09%s"],
+            None,
+            true,
+        )
+        .ok()?;
+        if !out.success {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (id, subject) = text.trim_end().split_once('\t')?;
+        Some((id.to_owned(), subject.to_owned()))
+    }
+
+    /// Unified diff of `path`, between the index and the disk, or between `HEAD` and the index when
+    /// `staged`. Empty for unchanged and untracked files.
+    ///
+    /// # Errors
+    /// Fails when the path lies outside the working tree or git refuses.
+    pub fn diff(&self, path: &Path, staged: bool) -> Result<String, GitError> {
+        let rela = self
+            .relative(path)
+            .ok_or_else(|| GitError::OutsideRepository(path.to_path_buf()))?;
+        let mut args: Vec<OsString> = vec!["diff".into()];
+        if staged {
+            args.push("--cached".into());
+        }
+        args.extend(["--no-color", "--no-ext-diff", "--"].map(OsString::from));
+        args.push(pathspec(&rela, path)?);
+        let out = run_checked(self.workdir(), &args, None, true)?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn has_head(&self) -> bool {
+        run(
+            self.workdir(),
+            &["rev-parse", "--verify", "--quiet", "HEAD"],
+            None,
+            true,
+        )
+        .is_ok_and(|o| o.success)
+    }
+
+    /// Runs `git <head> -- <paths>`, splitting long path lists across several invocations.
+    fn run_on_paths(&self, head: &[&str], paths: &[PathBuf]) -> Result<(), GitError> {
+        let specs = paths
+            .iter()
+            .map(|p| {
+                let rela = self
+                    .relative(p)
+                    .ok_or_else(|| GitError::OutsideRepository(p.clone()))?;
+                pathspec(&rela, p)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for group in chunks(&specs) {
+            let mut args: Vec<OsString> = head.iter().map(OsString::from).collect();
+            args.push("--".into());
+            args.extend(group.iter().cloned());
+            run_checked(self.workdir(), &args, None, false)?;
+        }
+        Ok(())
+    }
+}
+
+/// `rela` as a `/`-separated pathspec. `original` only labels the error.
+fn pathspec(rela: &Path, original: &Path) -> Result<OsString, GitError> {
+    let mut spec = OsString::new();
+    for component in rela.components() {
+        match component {
+            Component::Normal(name) => {
+                if !spec.is_empty() {
+                    spec.push("/");
+                }
+                spec.push(name);
+            }
+            Component::CurDir => {}
+            // `..` or a root would leave the working tree; the working tree itself is `stage_all`.
+            _ => return Err(GitError::OutsideRepository(original.to_path_buf())),
+        }
+    }
+    if spec.is_empty() {
+        return Err(GitError::OutsideRepository(original.to_path_buf()));
+    }
+    Ok(spec)
+}
