@@ -16,6 +16,7 @@ use crate::error::TerminalError;
 use crate::keys::{self, Key, KeyMode, Modifiers};
 use crate::listener::{Callback, Proxy, Shared, TerminalEvent, lock};
 use crate::options::{self, TerminalOptions};
+use crate::output::{self, Output, OutputReader};
 use crate::search::{self, SearchError, SearchMatch, SearchQuery};
 use crate::snapshot::{self, CursorShape, Snapshot};
 use crate::text::CellLine;
@@ -350,6 +351,23 @@ impl Terminal {
         }
         let line = i32::try_from(line).ok()? - i32::try_from(grid.display_offset()).ok()?;
         Some(CellLine::from_row(&grid[Line(line)], grid.columns()))
+    }
+
+    /// A reader of the output that starts after what is shown now.
+    pub fn output_reader(&self) -> OutputReader {
+        output::reader_at_end(&*self.term.lock())
+    }
+
+    /// The lines printed since `reader` last looked, read once each and
+    /// without escape sequences; see [`Output`]. Lines above the one the
+    /// cursor is on are final; that one is taken too when `finished`. Reads
+    /// at most `limit` rows at a time, so a flood of output can be taken in
+    /// steps. Like [`snapshot`](Self::snapshot) it re-arms
+    /// [`TerminalEvent::Wakeup`], so a terminal nobody draws still reports
+    /// new output.
+    pub fn read_output(&self, reader: &mut OutputReader, limit: usize, finished: bool) -> Output {
+        self.shared.acknowledge_wakeup();
+        output::read(&*self.term.lock(), reader, limit, finished)
     }
 
     /// Every match of `query` in the history and on the screen.
