@@ -56,8 +56,11 @@ pub enum Kind {
     },
     /// One of a fixed list of `(value in the file, label)`.
     Enum(&'static [(&'static str, &'static str)]),
-    /// Free text.
-    Text,
+    /// Free text; `placeholder` tells what an empty field does.
+    Text {
+        /// Shown in the field while it is empty.
+        placeholder: &'static str,
+    },
 }
 
 /// One setting: where it lives in the file and how it is shown.
@@ -65,8 +68,11 @@ pub enum Kind {
 pub struct SettingSpec {
     /// Dotted path in the settings file, such as `editor.word_wrap`.
     pub key: &'static str,
-    /// The group it is listed under.
+    /// The page it is listed on.
     pub section: Section,
+    /// The titled group of its page it belongs to; a group's settings are
+    /// listed together.
+    pub group: &'static str,
     /// Short name shown on the row.
     pub title: &'static str,
     /// One line telling what the setting does.
@@ -105,13 +111,17 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.font_family",
         section: Section::Editor,
+        group: "Font",
         title: "Font Family",
         description: "Font of the editor; empty keeps the theme's.",
-        kind: Kind::Text,
+        kind: Kind::Text {
+            placeholder: "Theme default",
+        },
     },
     SettingSpec {
         key: "editor.font_size",
         section: Section::Editor,
+        group: "Font",
         title: "Font Size",
         description: "Size of the editor text in points; 0 keeps the theme's.",
         kind: Kind::Number {
@@ -123,6 +133,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.line_height",
         section: Section::Editor,
+        group: "Font",
         title: "Line Height",
         description: "Height of a line as a multiple of the font size; 0 keeps the theme's.",
         kind: Kind::Number {
@@ -134,6 +145,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.tab_size",
         section: Section::Editor,
+        group: "Indentation",
         title: "Tab Size",
         description: "Width of a tab stop and of one indent level.",
         kind: Kind::Number {
@@ -145,6 +157,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.insert_spaces",
         section: Section::Editor,
+        group: "Indentation",
         title: "Insert Spaces",
         description: "Indent with spaces rather than tabs.",
         kind: Kind::Bool,
@@ -152,66 +165,31 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.detect_indentation",
         section: Section::Editor,
+        group: "Indentation",
         title: "Detect Indentation",
         description: "Follow the indentation a file already uses when it is opened.",
         kind: Kind::Bool,
     },
     SettingSpec {
-        key: "editor.auto_close_brackets",
-        section: Section::Editor,
-        title: "Auto Close Brackets",
-        description: "Type closing brackets and quotes along with opening ones.",
-        kind: Kind::Bool,
-    },
-    SettingSpec {
-        key: "editor.word_wrap",
-        section: Section::Editor,
-        title: "Word Wrap",
-        description: "Wrap long lines at the edge of the editor instead of scrolling sideways.",
-        kind: Kind::Enum(&[("off", "Off"), ("on", "On")]),
-    },
-    SettingSpec {
-        key: "editor.breadcrumbs",
-        section: Section::Editor,
-        title: "Breadcrumbs",
-        description: "Show the path of the file and the symbols around the cursor.",
-        kind: Kind::Bool,
-    },
-    SettingSpec {
-        key: "editor.inlay_hints",
-        section: Section::Editor,
-        title: "Inlay Hints",
-        description: "Show what language servers infer, such as types and parameter names.",
-        kind: Kind::Enum(ON_OFF),
-    },
-    SettingSpec {
-        key: "editor.cursor_style",
-        section: Section::Editor,
-        title: "Cursor Style",
-        description: "Shape of the text cursor.",
-        kind: Kind::Enum(&[
-            ("line", "Line"),
-            ("block", "Block"),
-            ("underline", "Underline"),
-        ]),
-    },
-    SettingSpec {
-        key: "editor.cursor_blinking",
-        section: Section::Editor,
-        title: "Cursor Blinking",
-        description: "Blink the text cursor while the editor has focus.",
-        kind: Kind::Bool,
-    },
-    SettingSpec {
         key: "editor.line_numbers",
         section: Section::Editor,
+        group: "Display",
         title: "Line Numbers",
         description: "Numbers beside the lines: absolute, counted from the cursor, or none.",
         kind: Kind::Enum(&[("on", "On"), ("relative", "Relative"), ("off", "Off")]),
     },
     SettingSpec {
+        key: "editor.word_wrap",
+        section: Section::Editor,
+        group: "Display",
+        title: "Word Wrap",
+        description: "Wrap long lines at the edge of the editor instead of scrolling sideways.",
+        kind: Kind::Enum(&[("off", "Off"), ("on", "On")]),
+    },
+    SettingSpec {
         key: "editor.render_whitespace",
         section: Section::Editor,
+        group: "Display",
         title: "Render Whitespace",
         description: "Which spaces and tabs are marked with faint dots and arrows.",
         kind: Kind::Enum(&[
@@ -224,6 +202,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.highlight_active_line",
         section: Section::Editor,
+        group: "Display",
         title: "Highlight Active Line",
         description: "Shade the line the cursor is on.",
         kind: Kind::Bool,
@@ -231,13 +210,59 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.indent_guides",
         section: Section::Editor,
+        group: "Display",
         title: "Indent Guides",
         description: "Draw faint lines at each indentation level.",
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "editor.breadcrumbs",
+        section: Section::Editor,
+        group: "Display",
+        title: "Breadcrumbs",
+        description: "Show the path of the file and the symbols around the cursor.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "editor.cursor_style",
+        section: Section::Editor,
+        group: "Cursor",
+        title: "Cursor Style",
+        description: "Shape of the text cursor.",
+        kind: Kind::Enum(&[
+            ("line", "Line"),
+            ("block", "Block"),
+            ("underline", "Underline"),
+        ]),
+    },
+    SettingSpec {
+        key: "editor.cursor_blinking",
+        section: Section::Editor,
+        group: "Cursor",
+        title: "Cursor Blinking",
+        description: "Blink the text cursor while the editor has focus.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "editor.auto_close_brackets",
+        section: Section::Editor,
+        group: "Language Features",
+        title: "Auto Close Brackets",
+        description: "Type closing brackets and quotes along with opening ones.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "editor.inlay_hints",
+        section: Section::Editor,
+        group: "Language Features",
+        title: "Inlay Hints",
+        description: "Show what language servers infer, such as types and parameter names.",
+        kind: Kind::Enum(ON_OFF),
+    },
+    SettingSpec {
         key: "files.auto_save",
         section: Section::Files,
+        group: "Auto Save",
         title: "Auto Save",
         description: "When modified files save themselves.",
         kind: Kind::Enum(&[
@@ -249,6 +274,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "files.trim_trailing_whitespace",
         section: Section::Files,
+        group: "On Save",
         title: "Trim Trailing Whitespace",
         description: "Remove spaces and tabs at the ends of lines on save.",
         kind: Kind::Bool,
@@ -256,6 +282,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "files.insert_final_newline",
         section: Section::Files,
+        group: "On Save",
         title: "Insert Final Newline",
         description: "End the file with a line break on save.",
         kind: Kind::Bool,
@@ -263,6 +290,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "files.format_on_save",
         section: Section::Files,
+        group: "On Save",
         title: "Format on Save",
         description: "Format the file with its language server before saving.",
         kind: Kind::Bool,
@@ -270,13 +298,17 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "terminal.shell",
         section: Section::Terminal,
+        group: "Shell",
         title: "Shell",
         description: "Program new terminals run; empty picks PowerShell 7, then Windows PowerShell.",
-        kind: Kind::Text,
+        kind: Kind::Text {
+            placeholder: "Default shell",
+        },
     },
     SettingSpec {
         key: "terminal.font_size",
         section: Section::Terminal,
+        group: "Appearance",
         title: "Font Size",
         description: "Size of the terminal text in points; 0 follows the editor.",
         kind: Kind::Number {
@@ -288,6 +320,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "terminal.cursor_style",
         section: Section::Terminal,
+        group: "Appearance",
         title: "Cursor Style",
         description: "Shape of the terminal's cursor.",
         kind: Kind::Enum(&[
@@ -299,6 +332,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "terminal.scrollback",
         section: Section::Terminal,
+        group: "Behavior",
         title: "Scrollback",
         description: "Lines of output kept above the screen in new terminals.",
         kind: Kind::Number {
@@ -310,6 +344,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "terminal.copy_on_select",
         section: Section::Terminal,
+        group: "Behavior",
         title: "Copy on Select",
         description: "Copy text to the clipboard as soon as it is selected.",
         kind: Kind::Bool,
@@ -317,6 +352,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
+        group: "Startup",
         title: "Restore Session",
         description: "Reopen the last folder and files when started without arguments.",
         kind: Kind::Bool,
@@ -326,6 +362,30 @@ pub const CATALOGUE: &[SettingSpec] = &[
 /// The settings of `section`, in listing order.
 pub fn in_section(section: Section) -> impl Iterator<Item = &'static SettingSpec> {
     CATALOGUE.iter().filter(move |spec| spec.section == section)
+}
+
+/// A titled run of settings that belong together.
+#[derive(Debug)]
+pub struct Group {
+    /// Name shown above the settings.
+    pub title: &'static str,
+    /// The settings, in listing order.
+    pub settings: Vec<&'static SettingSpec>,
+}
+
+/// The settings of `section` collected into their groups, in listing order.
+pub fn groups(section: Section) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    for spec in in_section(section) {
+        match groups.last_mut() {
+            Some(group) if group.title == spec.group => group.settings.push(spec),
+            _ => groups.push(Group {
+                title: spec.group,
+                settings: vec![spec],
+            }),
+        }
+    }
+    groups
 }
 
 #[cfg(test)]
@@ -386,12 +446,60 @@ mod tests {
     }
 
     #[test]
+    fn groups_are_listed_in_one_piece() {
+        for section in [
+            Section::Editor,
+            Section::Files,
+            Section::Terminal,
+            Section::Window,
+        ] {
+            let listed = groups(section);
+            let titles: Vec<_> = listed.iter().map(|group| group.title).collect();
+            for (index, title) in titles.iter().enumerate() {
+                assert!(
+                    !titles[index + 1..].contains(title),
+                    "{title} is split up in {}",
+                    section.title()
+                );
+            }
+            let count: usize = listed.iter().map(|group| group.settings.len()).sum();
+            assert_eq!(count, in_section(section).count());
+            assert!(listed.iter().all(|group| !group.settings.is_empty()));
+        }
+    }
+
+    #[test]
+    fn the_editor_page_is_split_into_its_groups() {
+        let editor = groups(Section::Editor);
+        let titles: Vec<_> = editor.iter().map(|group| group.title).collect();
+        assert_eq!(
+            titles,
+            [
+                "Font",
+                "Indentation",
+                "Display",
+                "Cursor",
+                "Language Features"
+            ]
+        );
+        let font: Vec<_> = editor[0].settings.iter().map(|spec| spec.key).collect();
+        assert_eq!(
+            font,
+            [
+                "editor.font_family",
+                "editor.font_size",
+                "editor.line_height"
+            ]
+        );
+    }
+
+    #[test]
     fn defaults_fit_their_kind() {
         for spec in CATALOGUE {
             let default = default_of(spec.key).expect("has a default");
             match spec.kind {
                 Kind::Bool => assert!(default.is_boolean(), "{}", spec.key),
-                Kind::Text => assert!(default.is_string(), "{}", spec.key),
+                Kind::Text { .. } => assert!(default.is_string(), "{}", spec.key),
                 Kind::Number { min, max, step } => {
                     let number = default.as_f64().expect("a number");
                     assert!((min..=max).contains(&number), "{}", spec.key);

@@ -32,9 +32,7 @@ use vireo_ui::gpui::{
 };
 
 use crate::actions::{OpenKeybindingsFile, OpenSettingsJson, SelectTheme, ShowKeybindings};
-use crate::settings::catalogue::{
-    CATALOGUE, Kind, Section, SettingSpec, in_section, matches_query,
-};
+use crate::settings::catalogue::{CATALOGUE, Kind, Section, SettingSpec, groups, matches_query};
 use crate::settings::document::{Document, default_of};
 use crate::settings::settings_path;
 
@@ -126,17 +124,6 @@ enum Row {
 }
 
 impl Row {
-    fn of(page: Page) -> Vec<Self> {
-        match page {
-            Page::Section(section) => in_section(section).map(Self::Setting).collect(),
-            _ => LINKS
-                .iter()
-                .filter(|link| link.page == page)
-                .map(Self::Link)
-                .collect(),
-        }
-    }
-
     fn matches(self, query: &str) -> bool {
         match self {
             Self::Setting(spec) => spec.matches(query),
@@ -145,22 +132,51 @@ impl Row {
     }
 }
 
-/// The rows to list: those of `page`, or with a search every matching row of
-/// every page, grouped by page.
-fn listing(page: Page, query: &str) -> Vec<(Page, Vec<Row>)> {
+/// Rows listed together under one title.
+struct Group {
+    title: Option<&'static str>,
+    rows: Vec<Row>,
+}
+
+impl Group {
+    /// The groups of `page`.
+    fn of(page: Page) -> Vec<Self> {
+        match page {
+            Page::Section(section) => groups(section)
+                .into_iter()
+                .map(|group| Self {
+                    title: Some(group.title),
+                    rows: group.settings.into_iter().map(Row::Setting).collect(),
+                })
+                .collect(),
+            _ => vec![Self {
+                title: None,
+                rows: LINKS
+                    .iter()
+                    .filter(|link| link.page == page)
+                    .map(Row::Link)
+                    .collect(),
+            }],
+        }
+    }
+}
+
+/// What to list: the groups of `page`, or with a search every matching row
+/// of every page, one untitled group per page.
+fn listing(page: Page, query: &str) -> Vec<(Page, Vec<Group>)> {
     if query.trim().is_empty() {
-        return vec![(page, Row::of(page))];
+        return vec![(page, Group::of(page))];
     }
     Page::ALL
         .into_iter()
-        .map(|page| {
-            let rows = Row::of(page)
+        .filter_map(|page| {
+            let rows: Vec<Row> = Group::of(page)
                 .into_iter()
+                .flat_map(|group| group.rows)
                 .filter(|row| row.matches(query))
                 .collect();
-            (page, rows)
+            (!rows.is_empty()).then(|| (page, vec![Group { title: None, rows }]))
         })
-        .filter(|(_, rows): &(Page, Vec<Row>)| !rows.is_empty())
         .collect()
 }
 
@@ -285,8 +301,12 @@ impl SettingsView {
         for spec in CATALOGUE {
             resets.insert(spec.key, cx.focus_handle());
             match spec.kind {
-                Kind::Text | Kind::Number { .. } => {
-                    let input = cx.new(|cx| InputState::new(window, cx));
+                Kind::Text { .. } | Kind::Number { .. } => {
+                    let placeholder = match spec.kind {
+                        Kind::Text { placeholder } => placeholder,
+                        _ => "",
+                    };
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
                     subscriptions.push(cx.subscribe_in(
                         &input,
                         window,
@@ -728,10 +748,10 @@ impl SettingsView {
     ) -> AnyElement {
         let query = self.query.read(cx).value().to_string();
         let searching = !query.trim().is_empty();
-        let groups = listing(self.page, &query);
+        let listed = listing(self.page, &query);
         let theme = cx.theme().clone();
         let mut content = v_flex().w_full().max_w(px(780.0)).py_2();
-        if groups.is_empty() {
+        if listed.is_empty() {
             content = content.child(
                 div()
                     .px_4()
@@ -741,7 +761,7 @@ impl SettingsView {
                     .child("No settings match your search."),
             );
         }
-        for (page, rows) in groups {
+        for (page, groups) in listed {
             if searching {
                 content = content.child(
                     div()
@@ -754,11 +774,24 @@ impl SettingsView {
                         .child(page.title().to_uppercase()),
                 );
             }
-            for row in rows {
-                content = content.child(match row {
-                    Row::Setting(spec) => self.render_setting(spec, locked, window, cx),
-                    Row::Link(link) => Self::render_link(link, &theme, cx),
-                });
+            for group in groups {
+                if let Some(title) = group.title {
+                    content = content.child(
+                        div()
+                            .px_4()
+                            .pt_4()
+                            .pb_1()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    );
+                }
+                for row in group.rows {
+                    content = content.child(match row {
+                        Row::Setting(spec) => self.render_setting(spec, locked, window, cx),
+                        Row::Link(link) => Self::render_link(link, &theme, cx),
+                    });
+                }
             }
         }
         div()
@@ -846,7 +879,7 @@ impl SettingsView {
                         .into_any_element()
                 },
             ),
-            Kind::Text => self.inputs.get(spec.key).map_or_else(
+            Kind::Text { .. } => self.inputs.get(spec.key).map_or_else(
                 || div().into_any_element(),
                 |input| {
                     div()
@@ -1035,8 +1068,10 @@ impl Render for SettingsView {
 mod tests {
     use super::*;
 
-    fn keys(rows: &[Row]) -> Vec<&'static str> {
-        rows.iter()
+    fn keys(groups: &[Group]) -> Vec<&'static str> {
+        groups
+            .iter()
+            .flat_map(|group| &group.rows)
             .map(|row| match row {
                 Row::Setting(spec) => spec.key,
                 Row::Link(link) => link.title,
@@ -1062,6 +1097,21 @@ mod tests {
             keys(&keyboard[0].1),
             ["Keyboard Shortcuts", "Keyboard Shortcuts File"]
         );
+    }
+
+    #[test]
+    fn a_page_lists_titled_groups_and_a_search_does_not() {
+        let editor = listing(Page::Section(Section::Editor), "");
+        let titles: Vec<_> = editor[0].1.iter().map(|group| group.title).collect();
+        assert_eq!(titles.first(), Some(&Some("Font")));
+        assert!(titles.iter().all(Option::is_some));
+        let keyboard = listing(Page::Keyboard, "");
+        assert_eq!(keyboard[0].1.len(), 1);
+        assert_eq!(keyboard[0].1[0].title, None);
+
+        let found = listing(Page::Section(Section::Editor), "cursor");
+        assert!(found.iter().all(|(_, groups)| groups.len() == 1));
+        assert!(found.iter().all(|(_, groups)| groups[0].title.is_none()));
     }
 
     #[test]
