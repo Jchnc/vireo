@@ -23,9 +23,15 @@ vireo-workspace.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+vireo-extensions.workspace = true
+vireo-language.workspace = true
 
 [[bench]]
 name = "startup"
+harness = false
+
+[[bench]]
+name = "phases"
 harness = false
 
 [lints]
