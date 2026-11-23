@@ -152,6 +152,15 @@ impl Element for EditorElement {
                         quad
                     });
                 }
+                let placeholder = frame.annotations.placeholder_color;
+                for bounds in &frame.annotations.placeholders {
+                    window.paint_quad(
+                        fill(*bounds, placeholder.opacity(0.10))
+                            .border_widths(px(1.0))
+                            .border_color(placeholder.opacity(0.45))
+                            .corner_radii(px(2.0)),
+                    );
+                }
                 for bounds in &frame.annotations.brackets {
                     window.paint_quad(
                         fill(*bounds, Hsla::transparent_black())
@@ -434,6 +443,7 @@ impl EditorView {
             .soft_wrap
             .then(|| wrap_columns(layout.text_width(), style.digit_width));
         self.reparse(cx);
+        self.sync_snippet();
         if self.lines.validate(
             self.editor().buffer().version(),
             self.syntax.generation(),
@@ -500,9 +510,49 @@ impl EditorView {
             markers: self.change_markers(rows, grid, gutter, cx),
             matches: self.match_boxes(rows, shaped, grid),
             brackets: self.bracket_boxes(rows, shaped, grid),
+            placeholders: self
+                .snippet_placeholders()
+                .into_iter()
+                .flat_map(|range| self.range_boxes(range, rows, shaped, grid))
+                .collect(),
             match_color: Hsla::from(color(colors.accent)).opacity(0.22),
+            placeholder_color: Hsla::from(color(colors.accent)),
             bracket_color: Hsla::from(color(colors.text_muted)).opacity(0.6),
         }
+    }
+
+    /// Boxes of byte range `range` on the visible rows, one per row it
+    /// covers; an empty range gets a sliver so it still shows.
+    fn range_boxes(
+        &self,
+        range: Range<usize>,
+        rows: &Range<usize>,
+        shaped: &[Rc<ShapedRow>],
+        grid: &Grid,
+    ) -> Vec<Bounds<Pixels>> {
+        let buffer = self.editor().buffer();
+        let from = buffer.offset_to_point(range.start);
+        let to = buffer.offset_to_point(range.end);
+        let mut out = Vec::new();
+        for row in from.row.max(rows.start)..=to.row.min(rows.end.saturating_sub(1)) {
+            let Some(shaped_row) = shaped.get(row - rows.start) else {
+                continue;
+            };
+            let start = if row == from.row { from.column } else { 0 };
+            let end = if row == to.row {
+                to.column
+            } else {
+                buffer.line_len(row)
+            };
+            out.extend(
+                grid.span_boxes(row, shaped_row, start..end)
+                    .map(|mut bounds| {
+                        bounds.size.width = bounds.size.width.max(px(2.0));
+                        bounds
+                    }),
+            );
+        }
+        out
     }
 
     /// Boxes of the find matches on the visible rows, with whether each is
@@ -824,6 +874,9 @@ struct Annotations {
     matches: Vec<(Bounds<Pixels>, bool)>,
     /// The bracket at the cursor and its partner.
     brackets: Vec<Bounds<Pixels>>,
+    /// Snippet placeholders still to fill in.
+    placeholders: Vec<Bounds<Pixels>>,
     match_color: Hsla,
+    placeholder_color: Hsla,
     bracket_color: Hsla,
 }

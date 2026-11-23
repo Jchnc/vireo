@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use vireo_editor_core::Buffer;
+use vireo_editor_core::{Buffer, TextChange};
 use vireo_language::Syntax;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -223,6 +223,23 @@ pub(crate) fn word_at(buffer: &Buffer, offset: usize) -> Range<usize> {
 
 /// Indices of `items` matching `typed`: prefix matches first, then
 /// subsequence matches, each keeping the provider's order.
+/// Where a snippet stop lies after `changes`: text typed at either edge
+/// joins it, so an empty stop grows with what is typed into it.
+fn map_stop(stop: &Range<usize>, changes: &[TextChange]) -> Range<usize> {
+    let mut start = stop.start;
+    for change in changes {
+        if start == change.start {
+            continue;
+        }
+        if start >= change.old_end {
+            start = start - change.old_end + change.new_end;
+        } else if start > change.start {
+            start = change.start;
+        }
+    }
+    start..map_forward(stop.end, changes).max(start)
+}
+
 /// `text` with `base` added after each line break and tabs turned into
 /// `unit`, with `stops` (byte ranges of `text`) moved to match.
 fn indent_insertion(
@@ -580,19 +597,10 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.sync_snippet();
         let Some(mut snippet) = self.features.snippet.take() else {
             return false;
         };
-        let buffer = self.editor().buffer();
-        let Some(changes) = buffer.changes_since(snippet.version) else {
-            return false;
-        };
-        for stop in &mut snippet.stops {
-            let start = map_forward(stop.start, &changes);
-            stop.end = map_forward(stop.end, &changes).max(start);
-            stop.start = start;
-        }
-        snippet.version = buffer.version();
         let head = self.editor().selections().newest().head;
         let current = &snippet.stops[snippet.current];
         if head < current.start || head > current.end {
@@ -619,6 +627,51 @@ impl EditorView {
             self.features.snippet = Some(snippet);
         }
         true
+    }
+
+    /// Moves the snippet's stops through the edits made since they were
+    /// placed. The snippet ends when they cannot be followed or the cursor
+    /// has left it.
+    pub(crate) fn sync_snippet(&mut self) {
+        let Some(mut snippet) = self.features.snippet.take() else {
+            return;
+        };
+        let buffer = self.editor().buffer();
+        if snippet.version != buffer.version() {
+            let Some(changes) = buffer.changes_since(snippet.version) else {
+                return;
+            };
+            for stop in &mut snippet.stops {
+                *stop = map_stop(stop, &changes);
+            }
+            snippet.version = buffer.version();
+        }
+        let head = self.editor().selections().newest().head;
+        let start = snippet.stops.iter().map(|stop| stop.start).min();
+        let end = snippet.stops.iter().map(|stop| stop.end).max();
+        if start
+            .zip(end)
+            .is_some_and(|(start, end)| (start..=end).contains(&head))
+        {
+            self.features.snippet = Some(snippet);
+        }
+    }
+
+    /// The placeholders of the snippet being filled in that Tab has yet to
+    /// reach or can go back to: every stop but the current one and the
+    /// final cursor position.
+    pub(crate) fn snippet_placeholders(&self) -> Vec<Range<usize>> {
+        let Some(snippet) = &self.features.snippet else {
+            return Vec::new();
+        };
+        let last = snippet.stops.len().saturating_sub(1);
+        snippet
+            .stops
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != snippet.current && *index != last)
+            .map(|(_, stop)| stop.clone())
+            .collect()
     }
 
     /// Stops following the snippet being filled in.
@@ -1386,6 +1439,24 @@ mod tests {
         assert_eq!(filter(&items, "mu"), [2]);
         assert_eq!(filter(&items, ""), [0, 1, 2, 3]);
         assert_eq!(filter(&items, "zz"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn typing_into_a_stop_grows_it() {
+        let typed = |at: usize, len: usize| TextChange {
+            start: at,
+            old_end: at,
+            new_end: at + len,
+            start_point: vireo_editor_core::Point { row: 0, column: at },
+            old_end_point: vireo_editor_core::Point { row: 0, column: at },
+            new_end_point: vireo_editor_core::Point {
+                row: 0,
+                column: at + len,
+            },
+        };
+        assert_eq!(map_stop(&(4..4), &[typed(4, 3)]), 4..7);
+        assert_eq!(map_stop(&(4..6), &[typed(1, 2)]), 6..8);
+        assert_eq!(map_stop(&(4..6), &[typed(9, 2)]), 4..6);
     }
 
     #[test]
