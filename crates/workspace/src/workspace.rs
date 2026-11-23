@@ -21,10 +21,10 @@ use vireo_editor_view::{EditorEvent, EditorView};
 use vireo_ui::gpui::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action, AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels,
-    PromptLevel, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, px,
+    Action, AnyElement, AppContext as _, Context, CursorStyle, Entity, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
+    ParentElement as _, PathPromptOptions, Pixels, PromptLevel, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
 };
 
 use vireo_ui::ActiveVireoTheme as _;
@@ -84,6 +84,10 @@ pub struct Workspace {
     scm: (Entity<crate::scm_panel::ScmPanel>, Subscription),
     terminal_height: Pixels,
     preview: Option<Entity<MarkdownPreview>>,
+    /// Share of the editor area the preview takes, and whether its edge is
+    /// being dragged.
+    preview_share: f32,
+    preview_resizing: bool,
     /// The open comparison, shown while its tab is active.
     diff: Option<(Entity<crate::diff_view::DiffView>, Subscription)>,
     remote_status: Option<String>,
@@ -161,6 +165,8 @@ impl Workspace {
             scm,
             terminal_height: px(260.0),
             preview: None,
+            preview_share: 0.5,
+            preview_resizing: false,
             diff: None,
             remote_status: None,
             _search_events: search_events,
@@ -227,6 +233,7 @@ impl Workspace {
                     cx.notify();
                 }
                 EditorEvent::SelectionsChanged => cx.notify(),
+                EditorEvent::Scrolled => {}
                 EditorEvent::CompletionRequested { offset, trigger } => {
                     this.lsp_complete(editor, offset, trigger, window, cx);
                 }
@@ -548,9 +555,43 @@ impl Workspace {
             .cloned()
             .filter(|editor| is_markdown(editor, cx))
         {
-            self.preview = Some(cx.new(|cx| MarkdownPreview::new(editor, window, cx)));
+            let preview = cx.new(|cx| MarkdownPreview::new(editor, window, cx));
+            cx.subscribe_in(&preview, window, |this, _, event, window, cx| {
+                let crate::markdown_preview::PreviewEvent::OpenFile(path) = event;
+                this.open_path(path.clone(), window, cx);
+            })
+            .detach();
+            self.preview = Some(preview);
             cx.notify();
         }
+    }
+
+    /// Follows the pointer while the edge of the preview is dragged.
+    fn resize_preview(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.preview_resizing {
+            return;
+        }
+        if event.dragging() {
+            let left = if self.sidebar.visible {
+                self.sidebar.width
+            } else {
+                px(0.0)
+            };
+            let right = window.viewport_size().width;
+            let area = (right - left).as_f32().max(1.0);
+            self.preview_share = ((right - event.position.x).as_f32() / area).clamp(0.2, 0.8);
+            if let Some(preview) = &self.preview {
+                preview.update(cx, MarkdownPreview::resync);
+            }
+        } else {
+            self.preview_resizing = false;
+        }
+        cx.notify();
     }
 
     /// Points the preview at the active tab when that is Markdown too.
@@ -1046,14 +1087,40 @@ impl Workspace {
                     status_bar::render(view.editor(), language, &summary, cx).into_any_element();
                 let border = cx.theme().border;
                 let diff = self.active_diff(cx).cloned();
+                let ring = cx.theme().ring;
+                let resizing = self.preview_resizing;
+                let share = self.preview_share;
                 let preview = self.preview.clone().map(|preview| {
                     div()
-                        .flex_1()
+                        .relative()
+                        .flex_none()
+                        .w(relative(share))
                         .min_w_0()
                         .h_full()
                         .border_l_1()
                         .border_color(border)
                         .child(preview)
+                        // A grab area wider than the border, centered on it.
+                        .child(
+                            div()
+                                .id("preview-resize")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(px(-3.0))
+                                .w(px(6.0))
+                                .cursor(CursorStyle::ResizeLeftRight)
+                                .when(resizing, |el| {
+                                    el.child(div().mx_auto().w(px(2.0)).h_full().bg(ring))
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.preview_resizing = true;
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        )
                 });
                 let main = v_flex()
                     .size_full()
@@ -1128,6 +1195,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::reload_extensions))
             .on_action(cx.listener(Self::open_settings))
             .on_mouse_move(cx.listener(Self::resize_sidebar))
+            .on_mouse_move(cx.listener(Self::resize_preview))
             .relative()
             .size_full()
             .bg(theme.background)

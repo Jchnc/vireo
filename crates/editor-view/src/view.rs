@@ -87,6 +87,8 @@ pub enum EditorEvent {
     },
     /// The user asked to format the document.
     FormatRequested,
+    /// The view scrolled vertically, by the user or to follow the cursor.
+    Scrolled,
     /// Fixes and refactorings for the selection are wanted.
     CodeActionsRequested {
         /// Byte offset where the selection starts.
@@ -154,6 +156,8 @@ pub struct EditorView {
     pub(crate) layout: Option<Layout>,
     pub(crate) scroll_top: f32,
     pub(crate) scroll_left: f32,
+    /// Vertical scroll last announced with [`EditorEvent::Scrolled`].
+    pub(crate) reported_scroll: f32,
     /// Widest line shaped so far; the horizontal scroll extent. It only
     /// grows until the font changes, since measuring every line of a large
     /// file on each edit would cost more than the accuracy is worth.
@@ -209,6 +213,7 @@ impl EditorView {
             layout: None,
             scroll_top: 0.0,
             scroll_left: 0.0,
+            reported_scroll: 0.0,
             max_line_width: 0.0,
             reveal_pending: false,
             marked: None,
@@ -223,6 +228,23 @@ impl EditorView {
             blink: Task::ready(()),
             drag_ticks: Task::ready(()),
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// The line at the top of the view, with the fraction of it scrolled
+    /// past; 0 before the first layout.
+    pub fn top_line(&self) -> f32 {
+        self.layout
+            .map_or(0.0, |layout| self.scroll_top / layout.line_height)
+    }
+
+    /// Scrolls so that `line`, which may be fractional, is at the top.
+    pub fn scroll_to_line(&mut self, line: f32, cx: &mut Context<Self>) {
+        let Some(layout) = self.layout else { return };
+        if self.set_scroll(line * layout.line_height, self.scroll_left) {
+            // Asked for, so not announced back.
+            self.reported_scroll = self.scroll_top;
+            cx.notify();
         }
     }
 

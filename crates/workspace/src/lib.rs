@@ -48,6 +48,7 @@ pub fn init(cx: &mut App) {
     file_finder::init(cx);
     search_panel::init(cx);
     diff_view::init(cx);
+    markdown_preview::init(cx);
     quick_input::init(cx);
     terminal_panel::init(cx);
 }

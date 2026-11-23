@@ -1,39 +1,82 @@
 //! Live preview of a Markdown editor, drawn beside it.
 //!
 //! The preview reparses shortly after typing stops, off the UI thread, and
-//! follows the cursor: the block holding it is scrolled into view.
+//! scrolls with the editor both ways. Its text can be selected and copied,
+//! and its links open: web pages in the browser, files in a tab, and
+//! headings of the same document in place.
 
+mod text;
+
+use std::cell::Cell;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use vireo_editor_view::{EditorEvent, EditorView, code_highlights};
 use vireo_markdown::{Align, Block, Document, Inline, ListItem, Style};
+use vireo_ui::gpui::base::TextSelection;
 use vireo_ui::gpui::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex,
 };
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontStyle, FontWeight, Hsla,
-    InteractiveElement as _, InteractiveText, IntoElement, ParentElement as _, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _,
-    StyledText, Subscription, Task, TextRun, UnderlineStyle, Window, div, font, img, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+    MouseButton, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, Subscription, Task, TextRun,
+    UnderlineStyle, Window, actions, div, font, img, point, px, relative,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
+
+use self::text::{OnLink, PreviewText};
+
+// The derive inside `actions!` expands to `gpui::...` paths.
+use vireo_ui::gpui;
 
 const REPARSE_DELAY: Duration = Duration::from_millis(80);
 const MAX_WIDTH: f32 = 780.0;
 const BODY_SIZE: f32 = 14.0;
+/// Space above the first block; a synced block lands this far from the top.
+const TOP_PADDING: f32 = 24.0;
+const KEY_CONTEXT: &str = "MarkdownPreview";
+
+actions!(markdown_preview, [CopySelection]);
+
+/// Registers the preview shortcuts. Call once at startup.
+pub(crate) fn init(cx: &mut App) {
+    let copy = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    cx.bind_keys([KeyBinding::new(copy, CopySelection, Some(KEY_CONTEXT))]);
+}
+
+/// What the preview asks of the workspace.
+pub(crate) enum PreviewEvent {
+    /// A link to a local file was clicked.
+    OpenFile(PathBuf),
+}
 
 pub(crate) struct MarkdownPreview {
     source: Entity<EditorView>,
     document: Arc<Document>,
     scroll: ScrollHandle,
-    /// Top-level block shown last for the cursor, to scroll only on change.
-    followed: Option<usize>,
+    focus_handle: FocusHandle,
+    /// Scroll the preview to the editor once the new document is laid out.
+    sync_pending: bool,
     parse: Task<()>,
     events: Subscription,
+}
+
+impl EventEmitter<PreviewEvent> for MarkdownPreview {}
+
+impl Focusable for MarkdownPreview {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
 }
 
 impl MarkdownPreview {
@@ -47,7 +90,8 @@ impl MarkdownPreview {
             source,
             document: Arc::new(Document::default()),
             scroll: ScrollHandle::new(),
-            followed: None,
+            focus_handle: cx.focus_handle(),
+            sync_pending: true,
             parse: Task::ready(()),
             events,
         };
@@ -62,9 +106,16 @@ impl MarkdownPreview {
     ) -> Subscription {
         cx.subscribe_in(source, window, |this, _, event, _, cx| match event {
             EditorEvent::Changed => this.reparse(REPARSE_DELAY, cx),
-            EditorEvent::SelectionsChanged => this.follow_cursor(cx),
+            EditorEvent::Scrolled => this.sync_from_editor(cx),
             _ => {}
         })
+    }
+
+    /// Lines the preview up with the editor again once it is laid out, as
+    /// after a resize rewraps it.
+    pub(crate) fn resync(&mut self, cx: &mut Context<Self>) {
+        self.sync_pending = true;
+        cx.notify();
     }
 
     pub(crate) fn source(&self) -> &Entity<EditorView> {
@@ -83,7 +134,7 @@ impl MarkdownPreview {
         }
         self.events = Self::watch(&source, window, cx);
         self.source = source;
-        self.followed = None;
+        self.sync_pending = true;
         self.reparse(Duration::ZERO, cx);
     }
 
@@ -100,26 +151,133 @@ impl MarkdownPreview {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.document = Arc::new(document);
-                this.followed = None;
-                this.follow_cursor(cx);
                 cx.notify();
             });
         });
     }
 
-    fn follow_cursor(&mut self, cx: &mut Context<Self>) {
-        let row = self.source.read(cx).editor().cursor_point().row;
-        let block = self.document.block_index_at_line(row);
-        if block != self.followed {
-            self.followed = block;
-            if let Some(block) = block {
-                self.scroll.scroll_to_item(block);
-            }
+    // ---- scroll sync ----
+    //
+    // Blocks are the scrolled element's children, so the scroll handle knows
+    // where each one is laid out; source lines between two block starts map
+    // linearly onto the space between the two blocks.
+
+    /// Top of block `index` in content coordinates, from the last layout.
+    fn block_top(&self, index: usize) -> Option<f32> {
+        let bounds = self.scroll.bounds_for_item(index)?;
+        Some((bounds.top() - self.scroll.bounds().top()).as_f32())
+    }
+
+    /// Source line where the block after `index` starts, or the line count.
+    fn next_line(&self, index: usize, cx: &App) -> f32 {
+        self.document.blocks.get(index + 1).map_or_else(
+            || line_f32(self.source.read(cx).editor().buffer().line_count()),
+            |block| line_f32(block.line()),
+        )
+    }
+
+    /// Scrolls the preview to show what the top of the editor shows.
+    fn sync_from_editor(&mut self, cx: &mut Context<Self>) {
+        let line = self.source.read(cx).top_line();
+        let Some(index) = self.document.block_index_at_line(line_index(line)) else {
+            self.set_offset(0.0, cx);
+            return;
+        };
+        let Some(top) = self.block_top(index) else {
+            return;
+        };
+        let start = line_f32(self.document.blocks[index].line());
+        let end = self.next_line(index, cx);
+        let bottom = self.block_top(index + 1).unwrap_or_else(|| {
+            top + self
+                .scroll
+                .bounds_for_item(index)
+                .map_or(0.0, |bounds| bounds.size.height.as_f32())
+        });
+        let fraction = if end > start {
+            ((line - start) / (end - start)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.set_offset(top + fraction * (bottom - top) - TOP_PADDING, cx);
+    }
+
+    fn set_offset(&mut self, target: f32, cx: &mut Context<Self>) {
+        let max = self.scroll.max_offset().y.as_f32();
+        let target = target.clamp(0.0, max.max(0.0));
+        if (self.scroll.offset().y.as_f32() + target).abs() > 0.5 {
+            self.scroll.set_offset(point(px(0.0), px(-target)));
             cx.notify();
         }
     }
 
-    /// Directory that relative image paths are resolved against.
+    /// Scrolls the editor to the source of what the top of the preview shows.
+    fn sync_to_editor(&mut self, cx: &mut Context<Self>) {
+        let view_top = -self.scroll.offset().y.as_f32() + TOP_PADDING;
+        let count = self.document.blocks.len();
+        let index = (0..count)
+            .take_while(|index| self.block_top(*index).is_some_and(|top| top <= view_top))
+            .last();
+        let line = match index {
+            None => 0.0,
+            Some(index) => {
+                let top = self.block_top(index).unwrap_or(0.0);
+                let bottom = self
+                    .block_top(index + 1)
+                    .unwrap_or(top + 1.0)
+                    .max(top + 1.0);
+                let fraction = ((view_top - top) / (bottom - top)).clamp(0.0, 1.0);
+                let start = line_f32(self.document.blocks[index].line());
+                start + fraction * (self.next_line(index, cx) - start)
+            }
+        };
+        self.source
+            .update(cx, |view, cx| view.scroll_to_line(line, cx));
+    }
+
+    // ---- links and copying ----
+
+    fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
+            cx.open_url(url);
+            return;
+        }
+        if let Some(anchor) = url.strip_prefix('#') {
+            self.go_to_heading(anchor, cx);
+            return;
+        }
+        let Some(base) = self.base_dir(cx) else {
+            return;
+        };
+        let path = url.split('#').next().unwrap_or(url);
+        let path = base.join(percent_decode(path));
+        if path.is_file() {
+            cx.emit(PreviewEvent::OpenFile(path));
+        }
+    }
+
+    /// Scrolls to the heading whose GitHub-style anchor is `anchor`.
+    fn go_to_heading(&mut self, anchor: &str, cx: &mut Context<Self>) {
+        let anchor = percent_decode(anchor).to_lowercase();
+        let index = self.document.blocks.iter().position(|block| {
+            matches!(block, Block::Heading { content, .. } if slug(&content.text) == anchor)
+        });
+        if let Some(top) = index.and_then(|index| self.block_top(index)) {
+            self.set_offset(top - TOP_PADDING, cx);
+            self.sync_to_editor(cx);
+        }
+    }
+
+    fn copy_selection(window: &mut Window, cx: &mut Context<Self>) {
+        let text = TextSelection::selected_text(window, cx);
+        if text.trim().is_empty() {
+            cx.propagate();
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    /// Directory that relative image and link paths are resolved against.
     fn base_dir(&self, cx: &App) -> Option<PathBuf> {
         let path = self.source.read(cx).path()?;
         // Images of remote files would need a network load; they are shown
@@ -131,6 +289,58 @@ impl MarkdownPreview {
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "line numbers stay far below 2^24"
+)]
+fn line_f32(line: usize) -> f32 {
+    line as f32
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a non-negative line number"
+)]
+fn line_index(line: f32) -> usize {
+    line.max(0.0).floor() as usize
+}
+
+/// The anchor GitHub gives a heading: lowercase, spaces as dashes, and
+/// punctuation other than dashes and underscores dropped.
+fn slug(text: &str) -> String {
+    text.trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `%20` and other escapes in a link target turned back into characters.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && let Some(byte) = text
+                .get(at + 1..at + 3)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        {
+            out.push(byte);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
+}
+
 /// Everything rendering needs, gathered once per frame.
 struct Ctx {
     theme: Theme,
@@ -138,20 +348,42 @@ struct Ctx {
     mono_font: SharedString,
     code_background: Hsla,
     link: Hsla,
+    selection: Hsla,
     base_dir: Option<PathBuf>,
     alert_colors: [(&'static str, Hsla); 5],
+    /// Reading order of the next piece of text, for selection.
+    order: Cell<u64>,
+    on_link: OnLink,
+}
+
+impl Ctx {
+    fn next_order(&self) -> u64 {
+        let order = self.order.get();
+        self.order.set(order + 1);
+        order
+    }
 }
 
 impl Render for MarkdownPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.sync_pending && !self.document.blocks.is_empty() {
+            self.sync_pending = false;
+            // The blocks of the new document are laid out by then.
+            let this = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                let _ = this.update(cx, MarkdownPreview::sync_from_editor);
+            });
+        }
         let theme = cx.theme().clone();
         let colors = cx.vireo_theme().colors.clone();
         let to_hsla = |value| Hsla::from(color(value));
+        let this = cx.entity().downgrade();
         let ctx = Ctx {
             ui_font: theme.font_family.clone(),
             mono_font: theme.mono_font_family.clone(),
             code_background: to_hsla(colors.surface),
             link: to_hsla(colors.accent),
+            selection: to_hsla(colors.selection),
             base_dir: self.base_dir(cx),
             alert_colors: [
                 ("note", to_hsla(colors.info)),
@@ -161,17 +393,48 @@ impl Render for MarkdownPreview {
                 ("caution", to_hsla(colors.error)),
             ],
             theme,
+            order: Cell::new(0),
+            on_link: Rc::new(move |url, _, cx| {
+                let _ = this.update(cx, |this, cx| this.open_link(url, cx));
+            }),
         };
         let document = Arc::clone(&self.document);
+        // Each block is a direct child of the scrolled element, so the scroll
+        // handle reports where it is; see the scroll sync above.
         let blocks = document.blocks.iter().enumerate().map(|(index, block)| {
             div()
                 .w_full()
+                .max_w(px(MAX_WIDTH))
+                .mx_auto()
+                .px_8()
                 .child(render_block(block, &ctx, &format!("b{index}"), cx))
         });
+        let blocks: Vec<_> = blocks.collect();
 
         div()
             .id("markdown-preview")
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|_, _: &CopySelection, window, cx| {
+                Self::copy_selection(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                }),
+            )
+            .on_scroll(cx.listener(|_, _, window, cx| {
+                // The scroll itself is applied by the element; follow it
+                // once it has been.
+                cx.defer_in(window, |this, _, cx| this.sync_to_editor(cx));
+            }))
             .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .pt(px(TOP_PADDING))
+            .pb_6()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .bg(color(colors.editor_background))
@@ -179,15 +442,12 @@ impl Render for MarkdownPreview {
             .font_family(ctx.ui_font.clone())
             .text_size(px(BODY_SIZE))
             .line_height(px(BODY_SIZE * 1.6))
-            .child(
-                v_flex()
-                    .max_w(px(MAX_WIDTH))
-                    .mx_auto()
-                    .px_8()
-                    .py_6()
-                    .gap_3()
-                    .children(blocks),
-            )
+            .children(blocks)
+            // Room to scroll the last blocks to the top, as the editor
+            // scrolls past its last line; anchors near the end land there.
+            .child(div().flex_none().h(px(
+                (self.scroll.bounds().size.height.as_f32() - TOP_PADDING * 3.0).max(0.0),
+            )))
     }
 }
 
@@ -241,10 +501,14 @@ fn render_block(
             .p_2()
             .rounded(px(4.0))
             .bg(ctx.code_background)
-            .font(font(ctx.mono_font.clone()))
             .text_size(px(12.5))
-            .text_color(theme.muted_foreground)
-            .child(html.clone())
+            .child(plain_text(
+                html,
+                ctx,
+                &format!("{id}-html"),
+                ctx.mono_font.clone(),
+                theme.muted_foreground,
+            ))
             .into_any_element(),
         Block::Image { url, alt, .. } => {
             let local = ctx
@@ -263,10 +527,67 @@ fn render_block(
     }
 }
 
+/// Selectable text in one font and color.
+fn plain_text(text: &str, ctx: &Ctx, id: &str, family: SharedString, fill: Hsla) -> AnyElement {
+    let run = TextRun {
+        len: text.len(),
+        font: font(family),
+        color: fill,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    PreviewText::new(
+        SharedString::from(id.to_owned()),
+        ctx.next_order(),
+        SharedString::from(text.to_owned()),
+        vec![run],
+        Vec::new(),
+        Rc::clone(&ctx.on_link),
+        ctx.selection,
+    )
+    .into_any_element()
+}
+
 fn render_code(language: Option<&str>, code: &str, ctx: &Ctx, id: &str, cx: &App) -> AnyElement {
     let highlights = language
         .map(|language| code_highlights(language, code, cx))
         .unwrap_or_default();
+    // Highlights are sorted and disjoint; the gaps keep the plain color.
+    let mono = font(ctx.mono_font.clone());
+    let plain = |len: usize| TextRun {
+        len,
+        font: mono.clone(),
+        color: ctx.theme.foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for (range, style) in &highlights {
+        if range.start < at || range.end > code.len() {
+            continue;
+        }
+        if range.start > at {
+            runs.push(plain(range.start - at));
+        }
+        let mut run = plain(range.len());
+        if let Some(fill) = style.color {
+            run.color = fill;
+        }
+        if let Some(weight) = style.font_weight {
+            run.font.weight = weight;
+        }
+        if let Some(slant) = style.font_style {
+            run.font.style = slant;
+        }
+        runs.push(run);
+        at = range.end;
+    }
+    if at < code.len() {
+        runs.push(plain(code.len() - at));
+    }
     div()
         .id(SharedString::from(format!("{id}-code")))
         .w_full()
@@ -276,12 +597,17 @@ fn render_code(language: Option<&str>, code: &str, ctx: &Ctx, id: &str, cx: &App
         .bg(ctx.code_background)
         .border_1()
         .border_color(ctx.theme.border)
-        .font(font(ctx.mono_font.clone()))
         .text_size(px(12.5))
         .line_height(px(19.0))
-        .child(div().whitespace_nowrap().child(
-            StyledText::new(SharedString::from(code.to_owned())).with_highlights(highlights),
-        ))
+        .child(div().whitespace_nowrap().child(PreviewText::new(
+            SharedString::from(format!("{id}-text")),
+            ctx.next_order(),
+            SharedString::from(code.to_owned()),
+            runs,
+            Vec::new(),
+            Rc::clone(&ctx.on_link),
+            ctx.selection,
+        )))
         .into_any_element()
 }
 
@@ -383,6 +709,51 @@ fn render_item(
         .into_any_element()
 }
 
+/// Width of one column: its share of the table, by the longest text in
+/// it, and the least it may shrink to, so that no word breaks apart.
+struct ColumnWidth {
+    share: f32,
+    min: f32,
+}
+
+/// Room for one character of body text, a little generous for code.
+const CHAR_WIDTH: f32 = 8.0;
+/// Horizontal padding of a cell.
+const CELL_PADDING: f32 = 24.0;
+
+fn column_widths(header: &[Inline], rows: &[Vec<Inline>]) -> Vec<ColumnWidth> {
+    let columns = header.len().max(1);
+    let cells = |column: usize| {
+        std::iter::once(header.get(column))
+            .chain(rows.iter().map(move |row| row.get(column)))
+            .flatten()
+    };
+    let measured: Vec<(usize, usize)> = (0..columns)
+        .map(|column| {
+            let longest = cells(column)
+                .map(|cell| cell.text.chars().count())
+                .max()
+                .unwrap_or(0);
+            let word = cells(column)
+                .flat_map(|cell| cell.text.split_whitespace())
+                .map(|word| word.chars().count())
+                .max()
+                .unwrap_or(0);
+            (longest.clamp(4, 48), word.min(18))
+        })
+        .collect();
+    #[expect(clippy::cast_precision_loss, reason = "small counts")]
+    let as_f32 = |count: usize| count as f32;
+    let total: f32 = measured.iter().map(|(longest, _)| as_f32(*longest)).sum();
+    measured
+        .iter()
+        .map(|(longest, word)| ColumnWidth {
+            share: as_f32(*longest) / total,
+            min: as_f32(*word) * CHAR_WIDTH + CELL_PADDING,
+        })
+        .collect()
+}
+
 fn render_table(
     alignments: &[Align],
     header: &[Inline],
@@ -391,20 +762,21 @@ fn render_table(
     id: &str,
 ) -> AnyElement {
     let theme = ctx.theme.clone();
-    let columns = header.len().max(1);
+    let widths = column_widths(header, rows);
+    let columns = widths.len();
     let cell = |content: &Inline, column: usize, cell_id: String, bold: bool| {
         let align = alignments.get(column).copied().unwrap_or(Align::None);
         div()
-            .flex_1()
-            .min_w(px(60.0))
+            .w(relative(widths[column].share))
+            .min_w(px(widths[column].min))
             .px_3()
             .py_1p5()
-            .border_r_1()
-            .border_color(theme.border)
-            .flex()
+            .when(column + 1 < columns, |el| {
+                el.border_r_1().border_color(theme.border)
+            })
             .map(|el| match align {
-                Align::Center => el.justify_center(),
-                Align::Right => el.justify_end(),
+                Align::Center => el.text_center(),
+                Align::Right => el.text_right(),
                 Align::None | Align::Left => el,
             })
             .child(render_inline(
@@ -414,37 +786,32 @@ fn render_table(
                 bold.then_some(FontWeight::SEMIBOLD),
             ))
     };
-    let header_row = h_flex()
+    let empty = Inline::default();
+    let row_of = |cells: &[Inline], key: &str, bold: bool| {
+        h_flex().w_full().items_stretch().children(
+            (0..columns)
+                .map(|column| {
+                    let content = cells.get(column).unwrap_or(&empty);
+                    cell(content, column, format!("{id}-{key}-{column}"), bold)
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let header_row = row_of(header, "h", true)
         .bg(ctx.code_background)
         .border_b_1()
-        .border_color(theme.border)
-        .children(
-            header
-                .iter()
-                .enumerate()
-                .map(|(column, content)| cell(content, column, format!("{id}-h{column}"), true))
-                .collect::<Vec<_>>(),
-        );
+        .border_color(theme.border);
     let body = rows
         .iter()
         .enumerate()
         .map(|(row, cells)| {
-            h_flex()
-                .when(row + 1 < rows.len(), |el| {
-                    el.border_b_1().border_color(theme.border)
-                })
-                .children(
-                    (0..columns)
-                        .map(|column| {
-                            let empty = Inline::default();
-                            let content = cells.get(column).unwrap_or(&empty);
-                            cell(content, column, format!("{id}-{row}-{column}"), false)
-                        })
-                        .collect::<Vec<_>>(),
-                )
+            row_of(cells, &row.to_string(), false).when(row + 1 < rows.len(), |el| {
+                el.border_b_1().border_color(theme.border)
+            })
         })
         .collect::<Vec<_>>();
     v_flex()
+        .w_full()
         .border_1()
         .border_color(theme.border)
         .rounded(px(4.0))
@@ -454,7 +821,7 @@ fn render_table(
         .into_any_element()
 }
 
-/// Inline text with its styles as text runs; links open in the browser.
+/// Inline text with its styles as text runs; links open when clicked.
 fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeight>) -> AnyElement {
     let theme = &ctx.theme;
     let base = weight.unwrap_or(FontWeight::NORMAL);
@@ -489,7 +856,7 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
     };
 
     let mut runs = Vec::new();
-    let mut links: Vec<(Range<usize>, String)> = Vec::new();
+    let mut links: Vec<(Range<usize>, SharedString)> = Vec::new();
     let mut at = 0;
     for span in &content.spans {
         if span.range.start > at {
@@ -497,27 +864,61 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
         }
         runs.push(run(span.range.len(), Some(&span.style)));
         if let Some(url) = &span.style.link {
-            links.push((span.range.clone(), url.clone()));
+            links.push((span.range.clone(), SharedString::from(url.clone())));
         }
         at = span.range.end;
     }
     if at < content.text.len() {
         runs.push(run(content.text.len() - at, None));
     }
-    let text = StyledText::new(SharedString::from(content.text.clone())).with_runs(runs);
-    if links.is_empty() {
-        return text.into_any_element();
+    if content.text.is_empty() {
+        return div().into_any_element();
     }
-    let ranges = links.iter().map(|(range, _)| range.clone()).collect();
-    InteractiveText::new(SharedString::from(id.to_owned()), text)
-        .on_click(ranges, move |index, _, cx| {
-            if let Some((_, url)) = links.get(index)
-                && (url.starts_with("http://")
-                    || url.starts_with("https://")
-                    || url.starts_with("mailto:"))
-            {
-                cx.open_url(url);
-            }
-        })
-        .into_any_element()
+    PreviewText::new(
+        SharedString::from(id.to_owned()),
+        ctx.next_order(),
+        SharedString::from(content.text.clone()),
+        runs,
+        links,
+        Rc::clone(&ctx.on_link),
+        ctx.selection,
+    )
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headings_get_github_anchors() {
+        assert_eq!(slug("Keyboard shortcuts"), "keyboard-shortcuts");
+        assert_eq!(slug("Build, run, test"), "build-run-test");
+        assert_eq!(slug("Año nuevo"), "año-nuevo");
+    }
+
+    #[test]
+    fn link_targets_are_decoded() {
+        assert_eq!(percent_decode("my%20notes.md"), "my notes.md");
+        assert_eq!(percent_decode("100%"), "100%");
+    }
+
+    #[test]
+    fn wide_columns_get_more_room() {
+        let cell = |text: &str| Inline {
+            text: text.to_owned(),
+            spans: Vec::new(),
+        };
+        let widths = column_widths(
+            &[cell("Layer"), cell("Role")],
+            &[vec![
+                cell("Services"),
+                cell("Binary entry point; wires everything together"),
+            ]],
+        );
+        assert!(widths[1].share > widths[0].share * 3.0);
+        assert!((widths.iter().map(|w| w.share).sum::<f32>() - 1.0).abs() < 1e-5);
+        // "Services" keeps its letters on one line.
+        assert!(widths[0].min >= 8.0 * CHAR_WIDTH);
+    }
 }

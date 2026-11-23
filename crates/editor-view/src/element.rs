@@ -17,7 +17,7 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 use crate::features::{LineChangeKind, severity_color};
 use crate::geometry::{GUTTER_PADDING_RIGHT, count_f32, gutter_width, reveal, visible_rows};
 use crate::lines::{ShapedRow, TextStyle};
-use crate::view::{Axis, EditorView, Layout};
+use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
 const CURSOR_WIDTH: f32 = 2.0;
 const SELECTION_RADIUS: f32 = 2.0;
@@ -332,6 +332,10 @@ impl EditorView {
         // Width measured just now can only widen the scroll range, but a
         // stale offset from before a font change must still be pulled in.
         self.set_scroll(self.scroll_top, self.scroll_left);
+        if (self.scroll_top - self.reported_scroll).abs() > 0.5 {
+            self.reported_scroll = self.scroll_top;
+            cx.emit(EditorEvent::Scrolled);
+        }
 
         let focused = self.focus_handle(cx).is_focused(window) && window.is_window_active();
         let to_hsla = |value| Hsla::from(color(value));
