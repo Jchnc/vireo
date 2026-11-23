@@ -68,6 +68,7 @@ impl Workspace {
                         .panel
                         .update(cx, |panel, cx| panel.set_git_status(status, cx));
                 }
+                this.reload_diff(cx);
                 // Commits and checkouts change what the gutter compares to.
                 let editors: Vec<_> = this.tabs().cloned().collect();
                 for editor in editors {
@@ -133,6 +134,12 @@ impl Workspace {
             editor.update(cx, |view, cx| view.set_line_changes(changes, cx));
         });
         self.git.diff_tasks.insert(id, task);
+    }
+
+    /// Whether `editor`'s file is in a local repository, so it can be
+    /// compared with the last commit.
+    pub(crate) fn has_git_base(&self, editor: &Entity<EditorView>) -> bool {
+        self.git.bases.contains_key(&editor.entity_id())
     }
 
     /// Forgets a closed editor's diff state.

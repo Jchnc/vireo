@@ -36,7 +36,8 @@ actions!(
         OpenSettings,
         ToggleProblems,
         CloseBottomPanel,
-        ShowSourceControl
+        ShowSourceControl,
+        OpenChanges
     ]
 );
 

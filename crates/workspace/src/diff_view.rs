@@ -1,0 +1,920 @@
+//! Side-by-side comparison of a file with its committed or staged version,
+//! shown in place of the editor.
+//!
+//! Lines are paired by [`vireo_git::aligned_rows`], unchanged stretches fold
+//! away around the changes, and both sides keep their syntax colors. When
+//! the right side is the working tree it follows the editor as you type.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use ropey::Rope;
+use vireo_editor_view::{EditorEvent, EditorView, Language};
+use vireo_git::{DiffRow, Repository, RowKind, aligned_rows, changed_span};
+use vireo_language::{Highlight, Syntax};
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::tooltip::Tooltip;
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, Font, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TextRun,
+    UniformListScrollHandle, Window, actions, div, font, px, uniform_list,
+};
+use vireo_ui::{ActiveVireoTheme as _, color};
+
+// The derive inside `actions!` expands to `gpui::...` paths.
+use vireo_ui::gpui;
+
+const KEY_CONTEXT: &str = "DiffView";
+/// Unchanged lines kept around each change.
+const CONTEXT: usize = 3;
+/// Shorter unchanged stretches are shown rather than folded.
+const MIN_FOLD: usize = 4;
+const TAB_WIDTH: usize = 4;
+const REDIFF_DELAY: Duration = Duration::from_millis(150);
+
+actions!(diff_view, [NextChange, PreviousChange, CloseDiff]);
+
+/// Registers the diff view shortcuts. Call once at startup.
+pub(crate) fn init(cx: &mut App) {
+    let context = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("f7", NextChange, context),
+        KeyBinding::new("alt-f5", NextChange, context),
+        KeyBinding::new("shift-f7", PreviousChange, context),
+        KeyBinding::new("shift-alt-f5", PreviousChange, context),
+        KeyBinding::new("escape", CloseDiff, context),
+    ]);
+}
+
+/// The older side of the comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffBase {
+    /// The last commit.
+    Head,
+    /// What is staged.
+    Index,
+}
+
+/// The newer side of the comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffTarget {
+    /// The editor's text, saved or not.
+    WorkingTree,
+    /// What is staged.
+    Index,
+}
+
+/// What the view asks of the workspace.
+pub(crate) enum DiffEvent {
+    /// Close the comparison and put the cursor on this 0-based line.
+    OpenAt(Option<u32>),
+}
+
+/// One side's lines, ready to draw.
+#[derive(Default)]
+struct Line {
+    text: SharedString,
+    spans: Vec<(Range<usize>, Highlight)>,
+}
+
+/// Everything computed off the UI thread for one comparison.
+#[derive(Default)]
+struct Snapshot {
+    base: Vec<Line>,
+    current: Vec<Line>,
+    rows: Vec<DiffRow>,
+    /// For changed rows, the part of each line that differs.
+    emphasis: Vec<Option<(Range<usize>, Range<usize>)>>,
+    added: usize,
+    removed: usize,
+}
+
+/// A row of the list: a pair of lines or a folded stretch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Display {
+    Row(usize),
+    Fold(Range<usize>),
+}
+
+pub(crate) struct DiffView {
+    source: Entity<EditorView>,
+    path: PathBuf,
+    base: DiffBase,
+    target: DiffTarget,
+    base_text: Option<Arc<str>>,
+    /// The staged text, when that is the newer side.
+    target_text: Option<Arc<str>>,
+    snapshot: Arc<Snapshot>,
+    display: Vec<Display>,
+    /// Folds opened by the user, by their first row.
+    expanded: HashSet<usize>,
+    /// Display index of the change last moved to.
+    position: Option<usize>,
+    /// Whether the first change has been scrolled to.
+    scrolled: bool,
+    scroll: UniformListScrollHandle,
+    focus_handle: FocusHandle,
+    load: Task<()>,
+    compute: Task<()>,
+    _events: Subscription,
+}
+
+impl EventEmitter<DiffEvent> for DiffView {}
+
+impl Focusable for DiffView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl DiffView {
+    pub(crate) fn new(
+        source: Entity<EditorView>,
+        path: PathBuf,
+        base: DiffBase,
+        target: DiffTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let events = cx.subscribe_in(&source, window, |this, _, event, _, cx| {
+            if matches!(event, EditorEvent::Changed) && this.target == DiffTarget::WorkingTree {
+                this.recompute(REDIFF_DELAY, cx);
+            }
+        });
+        let mut this = Self {
+            source,
+            path,
+            base,
+            target,
+            base_text: None,
+            target_text: None,
+            snapshot: Arc::default(),
+            display: Vec::new(),
+            expanded: HashSet::new(),
+            position: None,
+            scrolled: false,
+            scroll: UniformListScrollHandle::new(),
+            focus_handle: cx.focus_handle(),
+            load: Task::ready(()),
+            compute: Task::ready(()),
+            _events: events,
+        };
+        this.reload(cx);
+        this
+    }
+
+    pub(crate) fn source(&self) -> &Entity<EditorView> {
+        &self.source
+    }
+
+    pub(crate) fn sides(&self) -> (DiffBase, DiffTarget) {
+        (self.base, self.target)
+    }
+
+    /// Reads the committed or staged texts again, as after staging.
+    pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let (base, target) = (self.base, self.target);
+        self.load = cx.spawn(async move |this, cx| {
+            let texts = cx
+                .background_spawn(async move {
+                    let repo = Repository::discover(path.parent()?).ok().flatten()?;
+                    let read = |side: DiffBase| match side {
+                        DiffBase::Head => repo.head_text(&path).ok().flatten(),
+                        DiffBase::Index => repo.index_text(&path).ok().flatten(),
+                    };
+                    let staged = (target == DiffTarget::Index).then(|| read(DiffBase::Index));
+                    // A file new to the repository compares with nothing.
+                    Some((
+                        read(base).unwrap_or_default(),
+                        staged.map(Option::unwrap_or_default),
+                    ))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let (base, staged) = texts.unwrap_or_default();
+                this.base_text = Some(Arc::from(base));
+                this.target_text = staged.map(Arc::from);
+                this.recompute(Duration::ZERO, cx);
+            });
+        });
+    }
+
+    fn recompute(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let Some(base) = self.base_text.clone() else {
+            return;
+        };
+        let source = self.source.read(cx);
+        let language = source.language().cloned();
+        let current = match (&self.target, &self.target_text) {
+            (DiffTarget::Index, Some(text)) => Either::Text(text.clone()),
+            _ => Either::Rope(source.editor().buffer().rope().clone()),
+        };
+        self.compute = cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let snapshot = cx
+                .background_spawn(async move {
+                    let current = match current {
+                        Either::Text(text) => text.to_string(),
+                        Either::Rope(rope) => rope.to_string(),
+                    };
+                    snapshot(&base, &current, language)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.snapshot = Arc::new(snapshot);
+                this.refold();
+                if !this.scrolled {
+                    this.scrolled = true;
+                    this.go_to_change(true, cx);
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn refold(&mut self) {
+        self.display = display_rows(&self.snapshot.rows, &self.expanded);
+        self.position = self.position.filter(|p| *p < self.display.len());
+    }
+
+    /// Display indices where a change starts.
+    fn change_starts(&self) -> Vec<usize> {
+        let rows = &self.snapshot.rows;
+        let mut previous_same = true;
+        let mut starts = Vec::new();
+        for (index, display) in self.display.iter().enumerate() {
+            let same = match display {
+                Display::Row(row) => rows[*row].kind == RowKind::Same,
+                Display::Fold(_) => true,
+            };
+            if !same && previous_same {
+                starts.push(index);
+            }
+            previous_same = same;
+        }
+        starts
+    }
+
+    fn go_to_change(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let starts = self.change_starts();
+        let target = match (self.position, forward) {
+            (None, _) => starts.first().copied(),
+            (Some(at), true) => starts
+                .iter()
+                .copied()
+                .find(|s| *s > at)
+                .or(starts.first().copied()),
+            (Some(at), false) => starts
+                .iter()
+                .rev()
+                .copied()
+                .find(|s| *s < at)
+                .or(starts.last().copied()),
+        };
+        if let Some(target) = target {
+            self.position = Some(target);
+            self.scroll.scroll_to_item(target, ScrollStrategy::Center);
+            cx.notify();
+        }
+    }
+
+    fn next_change(&mut self, _: &NextChange, _: &mut Window, cx: &mut Context<Self>) {
+        self.go_to_change(true, cx);
+    }
+
+    fn previous_change(&mut self, _: &PreviousChange, _: &mut Window, cx: &mut Context<Self>) {
+        self.go_to_change(false, cx);
+    }
+
+    /// Back to the editor, on the line of the change last moved to.
+    fn close(&mut self, _: &CloseDiff, _: &mut Window, cx: &mut Context<Self>) {
+        let line = self.position.and_then(|p| self.current_line_near(p));
+        cx.emit(DiffEvent::OpenAt(line));
+    }
+
+    /// The working tree line shown at or just below a display row.
+    fn current_line_near(&self, display: usize) -> Option<u32> {
+        self.display[display..].iter().find_map(|d| match d {
+            Display::Row(row) => self.snapshot.rows[*row].current,
+            Display::Fold(rows) => self.snapshot.rows[rows.start].current,
+        })
+    }
+
+    fn expand(&mut self, start: usize, cx: &mut Context<Self>) {
+        self.expanded.insert(start);
+        self.refold();
+        cx.notify();
+    }
+}
+
+enum Either {
+    Text(Arc<str>),
+    Rope(Rope),
+}
+
+fn snapshot(base: &str, current: &str, language: Option<Arc<Language>>) -> Snapshot {
+    let rows = aligned_rows(base, current);
+    let base_raw: Vec<&str> = base.lines().collect();
+    let current_raw: Vec<&str> = current.lines().collect();
+    let emphasis = rows
+        .iter()
+        .map(|row| match (row.kind, row.base, row.current) {
+            (RowKind::Changed, Some(b), Some(c)) => {
+                let b_line = base_raw.get(b as usize).copied().unwrap_or_default();
+                let c_line = current_raw.get(c as usize).copied().unwrap_or_default();
+                let (b_span, c_span) = changed_span(b_line, c_line);
+                Some((expand_range(b_line, b_span), expand_range(c_line, c_span)))
+            }
+            _ => None,
+        })
+        .collect();
+    let count = |kinds: &[RowKind]| rows.iter().filter(|r| kinds.contains(&r.kind)).count();
+    Snapshot {
+        added: count(&[RowKind::Added, RowKind::Changed]),
+        removed: count(&[RowKind::Removed, RowKind::Changed]),
+        base: lines(base, language.clone()),
+        current: lines(current, language),
+        rows,
+        emphasis,
+    }
+}
+
+/// Splits `text` into display lines with their highlights.
+fn lines(text: &str, language: Option<Arc<Language>>) -> Vec<Line> {
+    let raw: Vec<&str> = text.lines().collect();
+    // Line starts are found here rather than by the rope, which also breaks
+    // lines at Unicode separators that `str::lines` keeps.
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+        .take(raw.len())
+        .collect();
+    let mut spans: Vec<Vec<(Range<usize>, Highlight)>> = vec![Vec::new(); raw.len()];
+    let rope = Rope::from_str(text);
+    if let Some(syntax) =
+        language.and_then(|l| Syntax::parse(l, &rope, None, &AtomicBool::new(false)))
+    {
+        for span in syntax.highlights(&rope, 0..rope.len_bytes()) {
+            let first = starts
+                .partition_point(|start| *start <= span.range.start)
+                .saturating_sub(1);
+            for (line, start) in starts.iter().enumerate().skip(first) {
+                if *start >= span.range.end {
+                    break;
+                }
+                let end = start + raw[line].len();
+                let (a, b) = (span.range.start.max(*start), span.range.end.min(end));
+                if a < b {
+                    spans[line].push((a - start..b - start, span.highlight));
+                }
+            }
+        }
+    }
+    raw.iter()
+        .zip(spans)
+        .map(|(line, spans)| Line {
+            text: expand_tabs(line).into(),
+            spans: spans
+                .into_iter()
+                .map(|(range, highlight)| (expand_range(line, range), highlight))
+                .collect(),
+        })
+        .collect()
+}
+
+/// `line` with tabs turned into spaces up to the next tab stop.
+fn expand_tabs(line: &str) -> String {
+    if !line.contains('\t') {
+        return line.to_owned();
+    }
+    let mut out = String::with_capacity(line.len() + 8);
+    for ch in line.chars() {
+        if ch == '\t' {
+            let pad = TAB_WIDTH - out.chars().count() % TAB_WIDTH;
+            out.extend(std::iter::repeat_n(' ', pad));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// A byte range of `line` moved to where it lands after [`expand_tabs`].
+fn expand_range(line: &str, range: Range<usize>) -> Range<usize> {
+    if !line.contains('\t') {
+        return range;
+    }
+    let at = |offset: usize| {
+        line.get(..offset)
+            .map_or(offset, |head| expand_tabs(head).len())
+    };
+    at(range.start)..at(range.end)
+}
+
+/// Pairs of lines to show, with long unchanged stretches folded except
+/// for [`CONTEXT`] lines next to each change.
+fn display_rows(rows: &[DiffRow], expanded: &HashSet<usize>) -> Vec<Display> {
+    let mut display = Vec::with_capacity(rows.len());
+    let mut index = 0;
+    while index < rows.len() {
+        if rows[index].kind != RowKind::Same {
+            display.push(Display::Row(index));
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < rows.len() && rows[index].kind == RowKind::Same {
+            index += 1;
+        }
+        let head = if start == 0 { 0 } else { CONTEXT };
+        let tail = if index == rows.len() { 0 } else { CONTEXT };
+        let hidden = (start + head)..index.saturating_sub(tail).max(start + head);
+        if hidden.len() >= MIN_FOLD && !expanded.contains(&hidden.start) {
+            display.extend((start..hidden.start).map(Display::Row));
+            display.push(Display::Fold(hidden.clone()));
+            display.extend((hidden.end..index).map(Display::Row));
+        } else {
+            display.extend((start..index).map(Display::Row));
+        }
+    }
+    display
+}
+
+/// Splits a line of `len` bytes where its highlight or emphasis changes.
+fn segments(
+    len: usize,
+    spans: &[(Range<usize>, Highlight)],
+    emphasis: Option<&Range<usize>>,
+) -> Vec<(Range<usize>, Option<Highlight>, bool)> {
+    let mut cuts = vec![0, len];
+    for (range, _) in spans {
+        cuts.extend([range.start, range.end]);
+    }
+    if let Some(range) = emphasis {
+        cuts.extend([range.start, range.end]);
+    }
+    cuts.retain(|cut| *cut <= len);
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .map(|pair| {
+            let at = pair[0];
+            let highlight = spans
+                .iter()
+                .find(|(range, _)| range.contains(&at))
+                .map(|(_, highlight)| *highlight);
+            let emphasized = emphasis.is_some_and(|range| range.contains(&at));
+            (pair[0]..pair[1], highlight, emphasized)
+        })
+        .collect()
+}
+
+/// Colors and metrics for one frame.
+struct Style {
+    font: Font,
+    size: f32,
+    row_height: f32,
+    gutter: f32,
+    text: Hsla,
+    muted: Hsla,
+    line_number: Hsla,
+    border: Hsla,
+    background: Hsla,
+    added: (Hsla, Hsla, Hsla),
+    removed: (Hsla, Hsla, Hsla),
+    filler: Hsla,
+    fold: Hsla,
+    syntax: [Option<(Option<Hsla>, bool, bool)>; Highlight::ALL.len()],
+}
+
+impl Style {
+    fn resolve(lines: usize, cx: &App) -> Self {
+        let theme = cx.vireo_theme();
+        let colors = &theme.colors;
+        let hsla = |value| Hsla::from(color(value));
+        let size = theme.fonts.editor_size;
+        let row_height = (size * theme.fonts.editor_line_height).round().max(size);
+        let digits = f32::from(u8::try_from(lines.max(1).ilog10() + 1).unwrap_or(9));
+        let tint = |base: Hsla| (base.opacity(0.13), base.opacity(0.32), base);
+        Self {
+            font: font(cx.theme().mono_font_family.clone()),
+            size,
+            row_height,
+            gutter: digits.max(3.0) * size * 0.62 + 16.0,
+            text: hsla(colors.editor_foreground),
+            muted: hsla(colors.text_muted),
+            line_number: hsla(colors.editor_line_number),
+            border: hsla(colors.border),
+            background: hsla(colors.editor_background),
+            added: tint(hsla(colors.success)),
+            removed: tint(hsla(colors.error)),
+            filler: hsla(colors.text_muted).opacity(0.06),
+            fold: hsla(colors.accent).opacity(0.08),
+            syntax: Highlight::ALL.map(|highlight| {
+                theme
+                    .syntax
+                    .get(highlight.theme_key())
+                    .map(|style| (style.color.map(hsla), style.italic, style.bold))
+            }),
+        }
+    }
+
+    fn runs(&self, line: &Line, emphasis: Option<&Range<usize>>, strong: Hsla) -> Vec<TextRun> {
+        segments(line.text.len(), &line.spans, emphasis)
+            .into_iter()
+            .map(|(range, highlight, emphasized)| {
+                let syntax = highlight
+                    .and_then(|h| Highlight::ALL.iter().position(|x| *x == h))
+                    .and_then(|index| self.syntax[index]);
+                let mut font = self.font.clone();
+                if syntax.is_some_and(|s| s.1) {
+                    font.style = FontStyle::Italic;
+                }
+                if syntax.is_some_and(|s| s.2) {
+                    font.weight = FontWeight::BOLD;
+                }
+                TextRun {
+                    len: range.len(),
+                    font,
+                    color: syntax.and_then(|s| s.0).unwrap_or(self.text),
+                    background_color: emphasized.then_some(strong),
+                    underline: None,
+                    strikethrough: None,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Which column a half row belongs to.
+#[derive(Clone, Copy)]
+enum Side {
+    Base,
+    Current,
+}
+
+impl DiffView {
+    fn render_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let snapshot = self.snapshot.clone();
+        let style = Style::resolve(snapshot.base.len().max(snapshot.current.len()), cx);
+        range
+            .filter_map(|index| match self.display.get(index)? {
+                Display::Row(row) => Some(Self::render_row(index, &snapshot, *row, &style, cx)),
+                Display::Fold(rows) => Some(Self::render_fold(index, rows, &style, cx)),
+            })
+            .collect()
+    }
+
+    fn render_row(
+        index: usize,
+        snapshot: &Snapshot,
+        row: usize,
+        style: &Style,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let diff = &snapshot.rows[row];
+        let emphasis = snapshot.emphasis[row].as_ref();
+        let current = diff.current;
+        h_flex()
+            .id(("diff-row", index))
+            .h(px(style.row_height))
+            .w_full()
+            .child(half(snapshot, diff, emphasis.map(|e| &e.0), Side::Base, style).border_r_1())
+            .child(half(
+                snapshot,
+                diff,
+                emphasis.map(|e| &e.1),
+                Side::Current,
+                style,
+            ))
+            .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                if event.click_count() >= 2 {
+                    cx.emit(DiffEvent::OpenAt(current));
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn render_fold(
+        index: usize,
+        rows: &Range<usize>,
+        style: &Style,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let start = rows.start;
+        let hover = style.fold.opacity(0.16);
+        h_flex()
+            .id(("diff-fold", index))
+            .h(px(style.row_height))
+            .w_full()
+            .gap_2()
+            .pl(px(style.gutter - 14.0))
+            .bg(style.fold)
+            .text_size(px(12.0))
+            .text_color(style.muted)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(Icon::new(IconName::UnfoldVertical).with_size(px(13.0)))
+            .child(format!("{} unchanged lines", rows.len()))
+            .on_click(cx.listener(move |this, _, _, cx| this.expand(start, cx)))
+            .into_any_element()
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (left, right) = labels(self.base, self.target);
+        let snapshot = &self.snapshot;
+        let (added, removed) = (snapshot.added, snapshot.removed);
+        let colors = &cx.vireo_theme().colors;
+        let (green, red) = (
+            Hsla::from(color(colors.success)),
+            Hsla::from(color(colors.error)),
+        );
+        h_flex()
+            .h(px(30.0))
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.tab_bar)
+            .text_size(px(12.5))
+            .child(div().text_color(theme.foreground).child(name))
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{left} \u{2194} {right}")),
+            )
+            .child(div().flex_1())
+            .child(div().text_color(green).child(format!("+{added}")))
+            .child(div().text_color(red).child(format!("\u{2212}{removed}")))
+            .child(
+                h_flex()
+                    .gap_0p5()
+                    .child(
+                        header_button("diff-previous", IconName::ArrowUp, &theme)
+                            .tooltip(|w, cx| {
+                                Tooltip::new("Previous Change (Shift+F7)").build(w, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.go_to_change(false, cx))),
+                    )
+                    .child(
+                        header_button("diff-next", IconName::ArrowDown, &theme)
+                            .tooltip(|w, cx| Tooltip::new("Next Change (F7)").build(w, cx))
+                            .on_click(cx.listener(|this, _, _, cx| this.go_to_change(true, cx))),
+                    )
+                    .child(
+                        header_button("diff-open-file", IconName::FileText, &theme)
+                            .tooltip(|w, cx| Tooltip::new("Open File (Escape)").build(w, cx))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close(&CloseDiff, window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    fn render_columns(&self, style: &Style, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (left, right) = labels(self.base, self.target);
+        let label = |text: &'static str| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .pl(px(style.gutter + 18.0))
+                .text_size(px(11.0))
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        h_flex()
+            .h(px(22.0))
+            .flex_none()
+            .border_b_1()
+            .border_color(style.border)
+            .child(label(left).border_r_1().border_color(style.border))
+            .child(label(right))
+    }
+}
+
+/// One side of a row: line number, sign and text.
+fn half(
+    snapshot: &Snapshot,
+    row: &DiffRow,
+    emphasis: Option<&Range<usize>>,
+    side: Side,
+    style: &Style,
+) -> Div {
+    let (number, lines, tint, sign) = match side {
+        Side::Base => (row.base, &snapshot.base, style.removed, "\u{2212}"),
+        Side::Current => (row.current, &snapshot.current, style.added, "+"),
+    };
+    let changed = row.kind != RowKind::Same;
+    let cell = h_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .overflow_hidden()
+        .border_color(style.border);
+    let Some(number) = number else {
+        return cell.bg(style.filler);
+    };
+    let line = lines.get(number as usize);
+    let text = line.map(|l| l.text.clone()).unwrap_or_default();
+    let runs = line.map_or_else(Vec::new, |l| style.runs(l, emphasis, tint.1));
+    cell.when(changed, |el| el.bg(tint.0))
+        .child(
+            div()
+                .flex_none()
+                .w(px(style.gutter))
+                .pr_2()
+                .text_right()
+                .text_size(px(style.size * 0.92))
+                .text_color(if changed { tint.2 } else { style.line_number })
+                .child(SharedString::from((number + 1).to_string())),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(px(14.0))
+                .text_size(px(style.size))
+                .text_color(tint.2)
+                .when(changed, |el| el.child(sign)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .font(style.font.clone())
+                .text_size(px(style.size))
+                .child(StyledText::new(text).with_runs(runs)),
+        )
+}
+
+fn labels(base: DiffBase, target: DiffTarget) -> (&'static str, &'static str) {
+    (
+        match base {
+            DiffBase::Head => "HEAD",
+            DiffBase::Index => "Staged",
+        },
+        match target {
+            DiffTarget::WorkingTree => "Working Tree",
+            DiffTarget::Index => "Staged",
+        },
+    )
+}
+
+fn header_button(id: &'static str, icon: IconName, theme: &Theme) -> Stateful<Div> {
+    let (hover, foreground) = (theme.list_hover, theme.foreground);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(24.0))
+        .rounded(px(4.0))
+        .text_color(theme.muted_foreground)
+        .hover(move |s| s.bg(hover).text_color(foreground))
+        .child(Icon::new(icon).with_size(px(14.0)))
+}
+
+impl Render for DiffView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let snapshot = self.snapshot.clone();
+        let style = Style::resolve(snapshot.base.len().max(snapshot.current.len()), cx);
+        let unchanged =
+            self.base_text.is_some() && snapshot.rows.iter().all(|row| row.kind == RowKind::Same);
+        let body = if unchanged {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .text_color(style.muted)
+                .child("No changes.")
+                .into_any_element()
+        } else {
+            uniform_list(
+                "diff-rows",
+                self.display.len(),
+                cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+            )
+            .track_scroll(&self.scroll)
+            .flex_1()
+            .into_any_element()
+        };
+        v_flex()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::next_change))
+            .on_action(cx.listener(Self::previous_change))
+            .on_action(cx.listener(Self::close))
+            .size_full()
+            .bg(style.background)
+            .child(self.render_header(cx))
+            .child(self.render_columns(&style, cx))
+            .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(kinds: &str) -> Vec<DiffRow> {
+        kinds
+            .chars()
+            .map(|c| DiffRow {
+                kind: if c == '=' {
+                    RowKind::Same
+                } else {
+                    RowKind::Changed
+                },
+                base: Some(0),
+                current: Some(0),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn long_unchanged_stretches_fold_around_changes() {
+        let display = display_rows(&rows("==========x=========="), &HashSet::new());
+        assert_eq!(display[0], Display::Fold(0..7));
+        assert_eq!(&display[1..4], &[7, 8, 9].map(Display::Row));
+        assert_eq!(display[4], Display::Row(10));
+        assert_eq!(&display[5..8], &[11, 12, 13].map(Display::Row));
+        assert_eq!(display[8], Display::Fold(14..21));
+        assert_eq!(display.len(), 9);
+    }
+
+    #[test]
+    fn short_stretches_and_open_folds_show_every_row() {
+        let short = display_rows(&rows("x======x"), &HashSet::new());
+        assert_eq!(short.len(), 8);
+        let opened = display_rows(&rows("==========x"), &HashSet::from([0]));
+        assert_eq!(opened.len(), 11);
+    }
+
+    #[test]
+    fn segments_split_on_highlights_and_emphasis() {
+        let spans = [(0..3, Highlight::Keyword), (6..8, Highlight::Number)];
+        assert_eq!(
+            segments(10, &spans, Some(&(2..7))),
+            vec![
+                (0..2, Some(Highlight::Keyword), false),
+                (2..3, Some(Highlight::Keyword), true),
+                (3..6, None, true),
+                (6..7, Some(Highlight::Number), true),
+                (7..8, Some(Highlight::Number), false),
+                (8..10, None, false),
+            ]
+        );
+        assert_eq!(segments(0, &[], None), vec![]);
+    }
+
+    #[test]
+    fn tabs_expand_to_stops_and_ranges_follow() {
+        assert_eq!(expand_tabs("\tx"), "    x");
+        assert_eq!(expand_tabs("ab\tc"), "ab  c");
+        assert_eq!(expand_range("\tx", 1..2), 4..5);
+    }
+
+    #[test]
+    fn snapshot_counts_and_pairs_lines() {
+        let snapshot = snapshot("a\nb\nc\n", "a\nB\nc\nd\n", None);
+        assert_eq!((snapshot.added, snapshot.removed), (2, 1));
+        assert_eq!(snapshot.base.len(), 3);
+        assert_eq!(snapshot.current[1].text.as_ref(), "B");
+        assert_eq!(snapshot.emphasis[1], Some((0..1, 0..1)));
+    }
+
+    #[test]
+    fn highlights_land_on_their_lines() {
+        let rust = vireo_editor_view::LanguageRegistry::new()
+            .by_name("Rust")
+            .expect("Rust is built in");
+        let lines = lines("fn a() {}\r\n// note\n\tlet x = 1;\n", Some(rust));
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[1].text.as_ref(), "// note");
+        assert_eq!(lines[1].spans, vec![(0..7, Highlight::Comment)]);
+        assert!(lines[0].spans.contains(&(0..2, Highlight::Keyword)));
+        // The tab became four spaces, and the keyword moved with it.
+        assert!(lines[2].spans.contains(&(4..7, Highlight::Keyword)));
+    }
+}
