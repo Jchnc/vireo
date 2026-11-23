@@ -7,18 +7,16 @@ use std::path::{Path, PathBuf};
 use vireo_search::{LineMatch, ReplaceError, Replacement};
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{Theme, h_flex};
+use vireo_ui::gpui::component::Theme;
 use vireo_ui::gpui::{
-    Context, Div, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PromptLevel, StrikethroughStyle, Styled, StyledText, Window, px,
+    Context, FontWeight, HighlightStyle, IntoElement, PromptLevel, StrikethroughStyle, Styled,
+    StyledText, Window, px,
 };
 
 use super::{
     LineHit, SearchPanel, SearchPanelEvent, Status, plural, thousands, to_display, visible_start,
 };
 
-/// Group name of a result row, for the buttons that show on hover.
-pub(super) const ROW_GROUP: &str = "search-row";
 // Shown for a line break in a replacement, which cannot take a row of its own.
 const LINE_BREAK: &str = "\u{21b5}";
 // How many skipped files a report names before summing up the rest.
@@ -365,31 +363,6 @@ impl SearchPanel {
         StyledText::new(hit.text.clone())
             .with_highlights(hit.ranges.iter().map(|range| (range.clone(), highlight)))
     }
-}
-
-/// A small button for a result row.
-pub(super) fn row_button(
-    id: (&'static str, usize),
-    icon: IconName,
-    tip: &'static str,
-) -> IconButton {
-    IconButton::new(id, icon).row().tooltip(tip)
-}
-
-/// Draws `button` over the right end of its row while the pointer is on it,
-/// on `background` so the row's own text does not show through.
-pub(super) fn hover_overlay(button: impl IntoElement, background: Hsla) -> Div {
-    h_flex()
-        .absolute()
-        .top_0()
-        .right_0()
-        .h_full()
-        .px_1()
-        .items_center()
-        .bg(background)
-        .invisible()
-        .group_hover(ROW_GROUP, Styled::visible)
-        .child(button)
 }
 
 /// What a result line looks like with its replacements drawn after the

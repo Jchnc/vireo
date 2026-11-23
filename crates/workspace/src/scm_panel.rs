@@ -19,13 +19,14 @@ use vireo_ui::gpui::{
     PromptLevel, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Task, UniformListScrollHandle, Window, div, px, uniform_list,
 };
+use vireo_ui::list::{CountBadge, ListRow, StatusItem};
 use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
 
 use crate::actions::{CheckoutBranch, GitPublish, GitPush, GitSync};
 use crate::branch_summary::{self, BranchSummary};
 
-const ROW_HEIGHT: f32 = 22.0;
-const GROUP: &str = "scm-row";
+/// How far a file's row is set in under the header of its section.
+const FILE_INDENT: f32 = 12.0;
 
 /// What the panel asks of the workspace.
 pub(crate) enum ScmEvent {
@@ -358,21 +359,21 @@ impl ScmPanel {
         let paths: Vec<PathBuf> = self.list(section).iter().map(|c| c.path.clone()).collect();
         let actions = match section {
             Section::Staged => vec![
-                row_button("unstage-all", IconName::Minus, "Unstage All", cx).on_click(
-                    cx.listener(move |this, _, window, cx| {
+                row_button("unstage-all", IconName::Minus, "Unstage All").on_click(cx.listener(
+                    move |this, _, window, cx| {
                         this.run(Repository::unstage_all, |_, _, _| {}, window, cx);
-                    }),
-                ),
+                    },
+                )),
             ],
             Section::Unstaged => {
                 let discard = paths.clone();
                 vec![
-                    row_button("discard-all", IconName::Undo2, "Discard All Changes", cx).on_click(
+                    row_button("discard-all", IconName::Undo2, "Discard All Changes").on_click(
                         cx.listener(move |_, _, window, cx| {
                             Self::discard(discard.clone(), window, cx);
                         }),
                     ),
-                    row_button("stage-all", IconName::Plus, "Stage All Changes", cx).on_click(
+                    row_button("stage-all", IconName::Plus, "Stage All Changes").on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.stage(paths.clone(), window, cx);
                         }),
@@ -380,35 +381,23 @@ impl ScmPanel {
                 ]
             }
             Section::Conflicts => vec![
-                row_button("stage-conflicts", IconName::Plus, "Mark Resolved", cx).on_click(
+                row_button("stage-conflicts", IconName::Plus, "Mark Resolved").on_click(
                     cx.listener(move |this, _, window, cx| this.stage(paths.clone(), window, cx)),
                 ),
             ],
         };
-        h_flex()
-            .id(("scm-header", index))
+        ListRow::new(("scm-header", index))
             .w_full()
-            .group(GROUP)
-            .h(px(ROW_HEIGHT))
-            .px_2()
-            .gap_1()
-            .text_size(px(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.muted_foreground)
-            .child(div().flex_1().child(title.to_uppercase()))
-            .child(
-                h_flex()
-                    .invisible()
-                    .group_hover(GROUP, vireo_ui::gpui::Styled::visible)
-                    .children(actions),
-            )
-            .child(
+            .passive()
+            .label(
                 div()
-                    .px_1p5()
-                    .rounded(px(8.0))
-                    .bg(theme.secondary)
-                    .child(count.to_string()),
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(title.to_uppercase()),
             )
+            .actions(actions)
+            .trailing(CountBadge::new(count))
             .into_any_element()
     }
 
@@ -418,7 +407,7 @@ impl ScmPanel {
         let deleted = change.kind == FileChange::Deleted;
         let file_path = path.clone();
         let open_file = (!deleted && section != Section::Conflicts).then(|| {
-            row_button("open-file", IconName::FileText, "Open File", cx).on_click(
+            row_button("open-file", IconName::FileText, "Open File").on_click(
                 cx.listener(move |_, _, _, cx| cx.emit(ScmEvent::OpenFile(file_path.clone()))),
             )
         });
@@ -429,7 +418,7 @@ impl ScmPanel {
                     paths.push(from.clone());
                 }
                 vec![
-                    row_button("unstage", IconName::Minus, "Unstage Changes", cx).on_click(
+                    row_button("unstage", IconName::Minus, "Unstage Changes").on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.unstage(paths.clone(), window, cx);
                         }),
@@ -439,18 +428,18 @@ impl ScmPanel {
             Section::Unstaged => {
                 let discard = path.clone();
                 vec![
-                    row_button("discard", IconName::Undo2, "Discard Changes", cx).on_click(
+                    row_button("discard", IconName::Undo2, "Discard Changes").on_click(
                         cx.listener(move |_, _, window, cx| {
                             Self::discard(vec![discard.clone()], window, cx);
                         }),
                     ),
-                    row_button("stage", IconName::Plus, "Stage Changes", cx).on_click(cx.listener(
+                    row_button("stage", IconName::Plus, "Stage Changes").on_click(cx.listener(
                         move |this, _, window, cx| this.stage(vec![path.clone()], window, cx),
                     )),
                 ]
             }
             Section::Conflicts => vec![
-                row_button("resolve", IconName::Plus, "Mark Resolved", cx).on_click(cx.listener(
+                row_button("resolve", IconName::Plus, "Mark Resolved").on_click(cx.listener(
                     move |this, _, window, cx| this.stage(vec![path.clone()], window, cx),
                 )),
             ],
@@ -480,58 +469,29 @@ impl ScmPanel {
             .unwrap_or_default();
         let deleted = change.kind == FileChange::Deleted;
         let open_path = change.path.clone();
-        let hover = theme.list_hover;
-        let actions = Self::file_actions(section, change, cx);
-        h_flex()
-            .id(("scm-file", index))
+        ListRow::new(("scm-file", index))
             .w_full()
-            .group(GROUP)
-            .h(px(ROW_HEIGHT))
-            .pl(px(18.0))
-            .pr_2()
-            .gap_1p5()
-            .hover(move |style| style.bg(hover))
-            .child(
-                Icon::new(IconName::FileText)
-                    .with_size(px(13.0))
-                    .text_color(theme.muted_foreground),
-            )
-            .child(
+            .indent(FILE_INDENT)
+            .icon(IconName::FileText)
+            .label(
                 div()
-                    .whitespace_nowrap()
                     .when(deleted, vireo_ui::gpui::Styled::line_through)
                     .child(name),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(px(11.5))
-                    .text_color(theme.muted_foreground)
-                    .child(dir),
-            )
-            .child(
-                h_flex()
-                    .invisible()
-                    .group_hover(GROUP, vireo_ui::gpui::Styled::visible)
-                    .children(actions),
-            )
-            .child(
+            .detail(dir)
+            .trailing(
                 div()
                     .w(px(12.0))
-                    .flex_none()
                     .text_size(px(11.0))
                     .text_color(color)
                     .child(letter),
             )
-            .when(!deleted, |el| {
-                el.cursor_pointer()
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(open_event(section, open_path.clone()));
-                    }))
+            .actions(Self::file_actions(section, change, cx))
+            .clickable(!deleted)
+            .when(!deleted, |row| {
+                row.on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(open_event(section, open_path.clone()));
+                }))
             })
             .into_any_element()
     }
@@ -554,7 +514,7 @@ fn letter_and_color(
     }
 }
 
-fn row_button(id: &'static str, icon: IconName, tip: &'static str, _: &App) -> IconButton {
+fn row_button(id: &'static str, icon: IconName, tip: &'static str) -> IconButton {
     IconButton::new(id, icon).row().tooltip(tip)
 }
 
@@ -640,23 +600,15 @@ impl ScmPanel {
     /// The branch, and the button that synchronizes it.
     fn render_branch_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let branch = self.branch.clone()?;
-        let theme = cx.theme().clone();
-        let (hover, muted) = (theme.list_hover, theme.muted_foreground);
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.sidebar_border);
         let sync = branch.can_sync.then(|| {
             let publish = branch.upstream.is_none();
-            h_flex()
-                .id("scm-sync")
-                .h(px(22.0))
-                .px_1p5()
-                .gap_1()
-                .rounded(px(3.0))
-                .cursor_pointer()
-                .text_size(px(12.0))
-                .text_color(muted)
-                .hover(move |style| style.bg(hover))
+            StatusItem::new("scm-sync")
+                .chip()
                 .child(branch_summary::sync_icon(&branch, px(13.0), muted))
                 .children(branch_summary::counts(&branch, muted))
-                .tooltip(vireo_ui::tooltip(branch.tooltip()))
+                .tooltip(branch.tooltip())
                 .on_click(move |_, window, cx| {
                     let action: Box<dyn Action> = if publish {
                         Box::new(GitPublish)
@@ -668,36 +620,21 @@ impl ScmPanel {
         });
         Some(
             h_flex()
-                .h(px(30.0))
+                .h(px(32.0))
                 .flex_none()
                 .px_2()
                 .gap_1()
                 .border_b_1()
-                .border_color(theme.sidebar_border)
+                .border_color(border)
+                .text_size(px(12.0))
+                .text_color(muted)
                 .child(
-                    h_flex()
-                        .id("scm-branch")
+                    StatusItem::new("scm-branch")
+                        .chip()
                         .min_w_0()
-                        .h(px(22.0))
-                        .px_1p5()
-                        .gap_1()
-                        .rounded(px(3.0))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(hover))
-                        .child(
-                            Icon::new(IconName::GitBranch)
-                                .with_size(px(13.0))
-                                .text_color(muted),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(branch.name.clone()),
-                        )
-                        .tooltip(vireo_ui::tooltip("Checkout to…"))
+                        .icon(IconName::GitBranch)
+                        .child(div().min_w_0().truncate().child(branch.name.clone()))
+                        .tooltip("Checkout to…")
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(CheckoutBranch), cx);
                         }),
@@ -784,7 +721,15 @@ impl Render for ScmPanel {
             .text_size(px(13.0))
             .children(self.render_branch_bar(cx))
             .child(self.render_commit_box(cx))
-            .child(div().flex_1().min_h_0().flex().flex_col().child(list))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .px_1()
+                    .child(list),
+            )
             .into_any_element()
     }
 }

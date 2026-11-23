@@ -3,14 +3,16 @@
 //! The controls in the rows are the shared form controls, set in a column of
 //! one width so the controls of a page line up whatever their kind.
 
+use vireo_ui::form::FieldSize;
 use vireo_ui::gpui::assets::IconName as Lucide;
+
 use vireo_ui::gpui::component::{Icon, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled,
-    div, px,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled, div, px,
 };
+use vireo_ui::list::ListRow;
 
 /// Width of the column the controls of a page share.
 pub(super) const CONTROL_WIDTH: f32 = 208.0;
@@ -113,38 +115,25 @@ pub(super) fn nav_item(
     title: &'static str,
     selected: bool,
     theme: &Theme,
-) -> Stateful<Div> {
-    let (hover, ring) = (theme.list_hover, theme.ring);
-    div()
-        .id(id)
-        .tab_index(0)
-        .flex()
-        .items_center()
-        .gap_2p5()
+) -> ListRow {
+    ListRow::new(id)
+        .size(FieldSize::Medium)
         .w_full()
-        .h(px(28.0))
-        .px_2p5()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.transparent)
-        .text_size(px(TEXT))
-        .cursor_pointer()
-        .focus_visible(move |style| style.border_color(ring))
-        .when(selected, |el| {
-            el.bg(theme.list_active)
-                .text_color(theme.foreground)
-                .font_weight(FontWeight::MEDIUM)
-        })
-        .when(!selected, |el| {
-            el.text_color(theme.muted_foreground)
-                .hover(move |style| style.bg(hover))
-        })
-        .child(Icon::new(icon).size(px(15.0)).text_color(if selected {
+        .focusable(true)
+        .selected(selected)
+        .icon(icon)
+        .icon_color(if selected {
             theme.primary
         } else {
             theme.muted_foreground
-        }))
-        .child(title)
+        })
+        .label(title)
+        .text_color(if selected {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        })
+        .when(selected, |row| row.font_weight(FontWeight::MEDIUM))
 }
 
 /// One row: what the setting is called and does on the left, its control in

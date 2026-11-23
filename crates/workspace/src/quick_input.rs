@@ -16,11 +16,12 @@ use vireo_ui::gpui::{
     Styled, StyledText, Subscription, UniformListScrollHandle, Window, actions, div, px,
     uniform_list,
 };
+use vireo_ui::list::ListRow;
 
 const KEY_CONTEXT: &str = "QuickInput";
 const WIDTH: f32 = 600.0;
 const INPUT_HEIGHT: f32 = 40.0;
-const ROW_HEIGHT: f32 = 30.0;
+const ROW_HEIGHT: f32 = FieldSize::Medium.height();
 const LIST_INSET: f32 = 4.0;
 const VISIBLE_ROWS: usize = 12;
 
@@ -416,7 +417,6 @@ impl QuickInput {
         range: Range<usize>,
         cx: &mut Context<Self>,
     ) -> Vec<impl IntoElement + use<>> {
-        let theme = cx.theme().clone();
         let text = self.text(cx);
         range
             .filter_map(|index| {
@@ -437,38 +437,15 @@ impl QuickInput {
                         )
                     }
                 };
-                let selected = index == self.selected;
-                let hover = theme.list_hover;
                 Some(
-                    h_flex()
-                        .id(("quick-row", index))
+                    ListRow::new(("quick-row", index))
+                        .size(FieldSize::Medium)
                         .w_full()
-                        .h(px(ROW_HEIGHT))
-                        .px(px(10.0))
-                        .gap_2()
-                        .rounded(px(5.0))
-                        .cursor_pointer()
-                        .when(selected, |el| el.bg(theme.list_active))
-                        .when(!selected, |el| el.hover(move |style| style.bg(hover)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .whitespace_nowrap()
-                                .child(label_text(&label, &ranges, cx)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_size(px(12.0))
-                                .text_color(theme.muted_foreground)
-                                .child(detail),
-                        )
-                        .when_some(keys, |el, keys| {
-                            el.child(vireo_ui::Shortcut::new(&keys).small())
+                        .selected(index == self.selected)
+                        .label(label_text(&label, &ranges, cx))
+                        .detail(detail)
+                        .when_some(keys, |row, keys| {
+                            row.trailing(vireo_ui::Shortcut::new(&keys).small())
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.confirm_row(Some(index), cx);

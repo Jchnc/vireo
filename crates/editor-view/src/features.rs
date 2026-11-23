@@ -17,6 +17,7 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledText, UniformListScrollHandle, Window,
     anchored, deferred, div, font, point, px, uniform_list,
 };
+use vireo_ui::list::ListRow;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::hover::{Hover, HoverState};
@@ -744,40 +745,13 @@ impl EditorView {
                         let selected = row == menu.selected;
                         let label_color = colors(item.kind).unwrap_or(theme.foreground);
                         Some(
-                            div()
-                                .id(("completion", row))
-                                .h(px(MENU_ROW_HEIGHT))
+                            ListRow::new(("completion", row))
                                 .mx_1()
-                                .px_2()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .rounded(px(3.0))
-                                .cursor_pointer()
-                                .when(selected, |el| el.bg(theme.list_active))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .whitespace_nowrap()
-                                        .text_color(label_color)
-                                        .child(item.label.clone()),
-                                )
+                                .selected(selected)
+                                .label(div().text_color(label_color).child(item.label.clone()))
                                 .when_some(
                                     item.detail.clone().filter(|detail| *detail != item.label),
-                                    |el, detail| {
-                                        el.child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .text_ellipsis()
-                                                .whitespace_nowrap()
-                                                .text_right()
-                                                .text_size(px(12.0))
-                                                .text_color(theme.muted_foreground)
-                                                .child(detail),
-                                        )
-                                    },
+                                    |row, detail| row.detail(detail).detail_end(),
                                 )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(menu) = this.features.menu.as_mut() {
