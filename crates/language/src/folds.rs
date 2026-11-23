@@ -237,7 +237,7 @@ fn is_body(node: ts::Node<'_>, start: usize, rope: &Rope) -> bool {
 }
 
 /// Whether only whitespace comes before `node` on its first line.
-fn starts_line(rope: &Rope, node: ts::Node<'_>) -> bool {
+pub(crate) fn starts_line(rope: &Rope, node: ts::Node<'_>) -> bool {
     let at = node.start_position();
     let line = rope.line(at.row);
     let column = at.column.min(line.len_bytes());
