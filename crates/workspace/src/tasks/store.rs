@@ -54,10 +54,6 @@ impl Store {
         added
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.by_task.values().all(Vec::is_empty)
-    }
-
     /// Every problem, with the task that reported it.
     pub fn all(&self) -> impl Iterator<Item = (&str, &Reported)> {
         self.by_task
@@ -65,11 +61,10 @@ impl Store {
             .flat_map(|(task, found)| found.iter().map(move |reported| (task.as_str(), reported)))
     }
 
-    /// The problems in `path`.
-    pub fn in_file<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a Reported> {
+    /// The problems in `path`, with the task that reported each.
+    pub fn in_file<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = (&'a str, &'a Reported)> {
         self.all()
-            .map(|(_, reported)| reported)
-            .filter(move |reported| reported.path == path)
+            .filter(move |(_, reported)| reported.path == path)
     }
 }
 
@@ -188,9 +183,8 @@ mod tests {
 
         let tasks: Vec<_> = store.all().map(|(task, _)| task).collect();
         assert_eq!(tasks, ["npm:lint"]);
-        assert!(!store.is_empty());
         store.clear("npm:lint");
-        assert!(store.is_empty());
+        assert_eq!(store.all().count(), 0);
     }
 
     #[test]
@@ -207,7 +201,7 @@ mod tests {
         let path = root.join("x.rs");
         let messages: Vec<_> = store
             .in_file(&path)
-            .map(|reported| reported.finding.message.as_str())
+            .map(|(_, reported)| reported.finding.message.as_str())
             .collect();
 
         assert_eq!(messages, ["one", "two"]);

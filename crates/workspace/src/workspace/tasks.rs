@@ -1,0 +1,701 @@
+//! Tasks in the window: choosing and running them in terminal sessions, and
+//! showing the problems their output reports in the Problems panel and the
+//! editors.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use vireo_editor_view::{Diagnostic, EditorView, Severity};
+use vireo_lsp::PositionEncoding;
+use vireo_lsp::lsp_types::{Position, Range};
+use vireo_terminal::{ShellKind, TerminalOptions, shell_kind};
+use vireo_ui::gpui::component::WindowExt as _;
+use vireo_ui::gpui::component::notification::Notification;
+use vireo_ui::gpui::{AppContext as _, Context, Div, Entity, InteractiveElement as _, Window};
+
+use super::Workspace;
+use crate::actions::{
+    ConfigureTasks, RestartTask, RunBuildTask, RunTask, RunTestTask, ShowTaskOutput, TerminateTask,
+};
+use crate::bottom_tabs::Tab;
+use crate::problems_panel::{Level, Problem};
+use crate::quick_input::{QuickInputOptions, QuickItem};
+use crate::settings::settings;
+use crate::tasks::config;
+use crate::tasks::detect::{self, Detected};
+use crate::tasks::matcher::{self, Finding, ProblemMatcher};
+use crate::tasks::pick::{self, Choice};
+use crate::tasks::place;
+use crate::tasks::status::Outcome;
+use crate::tasks::store::{Reported, Store};
+use crate::tasks::{Group, Task};
+
+/// What tasks reported is kept in the editors under this name, apart from
+/// what language servers report.
+const DIAGNOSTICS_ORIGIN: &str = "tasks";
+
+/// What the window knows of tasks.
+#[derive(Default)]
+pub(super) struct TaskState {
+    /// What the open folder describes, read in the background when first
+    /// needed.
+    found: Option<Known>,
+    /// Whether a read is going on.
+    reading: bool,
+    /// Keys of the tasks run, the latest first.
+    recent: Vec<String>,
+    /// The runs of this window, by the key of their task.
+    runs: HashMap<String, Run>,
+    /// The run the status bar shows: the last one started.
+    last: Option<String>,
+    /// What the runs reported.
+    store: Store,
+}
+
+/// The tasks of a folder, with what they were read with.
+struct Known {
+    root: PathBuf,
+    /// Whether the manifests were scanned.
+    auto: bool,
+    detected: Detected,
+}
+
+struct Run {
+    task: Task,
+    cwd: PathBuf,
+    matcher: ProblemMatcher,
+    started: Instant,
+    state: RunState,
+}
+
+enum RunState {
+    /// `stopping` once the user asked it to end.
+    Running {
+        stopping: bool,
+    },
+    Done {
+        outcome: Outcome,
+        took: Duration,
+    },
+}
+
+/// The run shown in the status bar.
+pub(crate) struct TaskStatus {
+    pub name: String,
+    pub phase: Phase,
+}
+
+pub(crate) enum Phase {
+    Running,
+    Done(Outcome, Duration),
+}
+
+fn notify(window: &mut Window, cx: &mut Context<Workspace>, message: &str) {
+    window.push_notification(Notification::info(message.to_owned()), cx);
+}
+
+/// The kind of shell tasks run in, for the command lines the lists show.
+fn shell_of_tasks(cx: &Context<Workspace>) -> ShellKind {
+    let shell = crate::settings::terminal_settings(cx).shell;
+    let options = TerminalOptions {
+        shell: (!shell.trim().is_empty()).then(|| PathBuf::from(shell.trim())),
+        ..TerminalOptions::default()
+    };
+    shell_kind(&options)
+}
+
+fn level_of(severity: matcher::Severity) -> Level {
+    match severity {
+        matcher::Severity::Error => Level::Error,
+        matcher::Severity::Warning => Level::Warning,
+        matcher::Severity::Info => Level::Info,
+    }
+}
+
+/// A problem as the Problems panel lists it.
+fn problem_of(finding: &Finding, source: &str) -> Problem {
+    let place = |column: u32| Position::new(finding.line - 1, column - 1);
+    Problem {
+        level: level_of(finding.severity),
+        message: finding.message.clone(),
+        source: Some(source.to_owned()),
+        range: Range::new(
+            place(finding.column),
+            place(finding.end_column.unwrap_or(finding.column)),
+        ),
+        encoding: PositionEncoding::Utf16,
+    }
+}
+
+impl Workspace {
+    /// Registers the task commands on the workspace's root element.
+    pub(super) fn task_actions(root: Div, cx: &mut Context<Self>) -> Div {
+        root.on_action(cx.listener(Self::run_task))
+            .on_action(cx.listener(Self::run_build_task))
+            .on_action(cx.listener(Self::run_test_task))
+            .on_action(cx.listener(Self::terminate_task))
+            .on_action(cx.listener(Self::restart_task))
+            .on_action(cx.listener(Self::configure_tasks))
+            .on_action(cx.listener(Self::show_task_output))
+    }
+
+    // --- Commands --------------------------------------------------------
+
+    /// Lists every task of the folder; the one chosen runs.
+    fn run_task(&mut self, _: &RunTask, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_tasks(window, cx, |this, window, cx| {
+            let tasks = this.found_tasks();
+            this.pick_task(&tasks, "Select the task to run", window, cx);
+        });
+    }
+
+    /// Runs the default build task, or asks which when there is not just one.
+    fn run_build_task(&mut self, _: &RunBuildTask, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_group(Group::Build, "Select the build task to run", window, cx);
+    }
+
+    /// Runs the default test task, or asks which when there is not just one.
+    fn run_test_task(&mut self, _: &RunTestTask, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_group(Group::Test, "Select the test task to run", window, cx);
+    }
+
+    fn run_group(
+        &mut self,
+        group: Group,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_tasks(window, cx, move |this, window, cx| {
+            match pick::for_group(&this.found_tasks(), group) {
+                Choice::Run(task) => this.start_task(task, window, cx),
+                Choice::Pick(tasks) => this.pick_task(&tasks, placeholder, window, cx),
+            }
+        });
+    }
+
+    /// Ends the task that is running, or the one chosen from those that are.
+    fn terminate_task(&mut self, _: &TerminateTask, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_running_task(
+            "Select the task to terminate",
+            window,
+            cx,
+            |this, task, _, cx| {
+                this.stop_task(&task, cx);
+            },
+        );
+    }
+
+    /// Runs the task that is running again, or the one chosen from those
+    /// that are.
+    fn restart_task(&mut self, _: &RestartTask, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_running_task("Select the task to restart", window, cx, Self::start_task);
+    }
+
+    /// Opens `.vireo/tasks.json`, creating it with a starting point first
+    /// when the folder has none.
+    fn configure_tasks(&mut self, _: &ConfigureTasks, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.task_root(window, cx) else {
+            return;
+        };
+        let path = root.join(config::DIR).join(config::FILE);
+        cx.spawn_in(window, async move |this, cx| {
+            let target = path.clone();
+            let created = cx
+                .background_spawn(async move { config::create_starter(&target) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match created {
+                Ok(()) => this.open_path(path, window, cx),
+                Err(err) => window.push_notification(
+                    Notification::error(err.to_string()).title("The tasks file could not be made"),
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// Shows the terminal of the task the status bar names.
+    fn show_task_output(
+        &mut self,
+        _: &ShowTaskOutput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.tasks.last.clone() else {
+            return;
+        };
+        let Some((terminal, _)) = &self.terminal else {
+            return;
+        };
+        if terminal.update(cx, |panel, cx| panel.show_task(&key, window, cx)) {
+            self.bottom = Some(Tab::Terminal);
+            cx.notify();
+        }
+    }
+
+    // --- Finding tasks ---------------------------------------------------
+
+    /// The folder tasks run in, or a word to the user about why there is
+    /// none.
+    fn task_root(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<PathBuf> {
+        match &self.project {
+            Some(project) if !vireo_remote::is_remote_path(&project.root) => {
+                Some(project.root.clone())
+            }
+            Some(_) => {
+                notify(
+                    window,
+                    cx,
+                    "Tasks run on this machine; remote folders have none.",
+                );
+                None
+            }
+            None => {
+                notify(window, cx, "Open a folder to run its tasks.");
+                None
+            }
+        }
+    }
+
+    fn found_tasks(&self) -> Vec<Task> {
+        self.tasks
+            .found
+            .as_ref()
+            .map(|found| found.detected.tasks.clone())
+            .unwrap_or_default()
+    }
+
+    /// Runs `then` once the folder's tasks are known: now when they are,
+    /// otherwise after reading the manifests off the interface thread.
+    fn read_tasks(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(root) = self.task_root(window, cx) else {
+            return;
+        };
+        let auto = settings(cx).tasks.auto_detect;
+        let current = self
+            .tasks
+            .found
+            .as_ref()
+            .is_some_and(|found| found.root == root && found.auto == auto);
+        if current {
+            then(self, window, cx);
+            return;
+        }
+        if self.tasks.reading {
+            return;
+        }
+        self.tasks.reading = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let read_root = root.clone();
+            let detected = cx
+                .background_spawn(async move { detect::detect(&read_root, auto) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.tasks.reading = false;
+                // Another folder was opened meanwhile.
+                if this.project.as_ref().map(|project| &project.root) != Some(&root) {
+                    return;
+                }
+                if !detected.problems.is_empty() {
+                    window.push_notification(
+                        Notification::warning(detected.problems.join("\n"))
+                            .title("Some tasks were left out"),
+                        cx,
+                    );
+                }
+                this.tasks.found = Some(Known {
+                    root,
+                    auto,
+                    detected,
+                });
+                then(this, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A manifest or the tasks file was saved: the tasks are read again
+    /// the next time they are asked for.
+    pub(super) fn task_files_saved(&mut self, path: &Path) {
+        if detect::is_manifest(path) {
+            self.tasks.found = None;
+        }
+    }
+
+    /// The folder was changed: what was found and reported is no longer
+    /// about it.
+    pub(super) fn reset_tasks(&mut self, cx: &mut Context<Self>) {
+        self.tasks.found = None;
+        self.tasks.store = Store::default();
+        self.sync_task_problems(cx);
+    }
+
+    // --- Choosing --------------------------------------------------------
+
+    /// Asks which of `tasks` to run, those run lately first.
+    fn pick_task(
+        &mut self,
+        tasks: &[Task],
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tasks = pick::ordered(tasks, &self.tasks.recent);
+        let kind = shell_of_tasks(cx);
+        let items = tasks
+            .iter()
+            .map(|task| QuickItem {
+                label: task.label().into(),
+                detail: task.command_line(kind).into(),
+                keys: None,
+            })
+            .collect();
+        let options = QuickInputOptions {
+            placeholder: placeholder.into(),
+            items,
+            empty_text: Some(
+                "No tasks found. \"Tasks: Configure Tasks\" starts .vireo/tasks.json.".into(),
+            ),
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            if let Some(task) = item.and_then(|index| tasks.get(index)) {
+                this.focus_active(window, cx);
+                this.start_task(task.clone(), window, cx);
+            }
+        });
+    }
+
+    /// Runs `then` with the task that is running, asking which when several
+    /// are.
+    fn with_running_task(
+        &mut self,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Task, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let running: Vec<Task> = self
+            .tasks
+            .recent
+            .iter()
+            .filter_map(|key| self.tasks.runs.get(key))
+            .filter(|run| matches!(run.state, RunState::Running { .. }))
+            .map(|run| run.task.clone())
+            .collect();
+        match running.as_slice() {
+            [] => notify(window, cx, "No task is running."),
+            [only] => then(self, only.clone(), window, cx),
+            _ => {
+                let kind = shell_of_tasks(cx);
+                let items = running
+                    .iter()
+                    .map(|task| QuickItem {
+                        label: task.label().into(),
+                        detail: task.command_line(kind).into(),
+                        keys: None,
+                    })
+                    .collect();
+                let options = QuickInputOptions {
+                    placeholder: placeholder.into(),
+                    items,
+                    ..QuickInputOptions::default()
+                };
+                self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+                    if let Some(task) = item.and_then(|index| running.get(index)) {
+                        this.focus_active(window, cx);
+                        then(this, task.clone(), window, cx);
+                    }
+                });
+            }
+        }
+    }
+
+    // --- Running ---------------------------------------------------------
+
+    /// Starts `task` in its terminal session, replacing a run of it that is
+    /// still going, and shows the session without taking the focus.
+    fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.task_root(window, cx) else {
+            return;
+        };
+        let cwd = task.cwd.clone().unwrap_or(root);
+        let key = task.key();
+        self.ensure_terminal(window, cx);
+        self.tasks.store.clear(&key);
+        self.tasks.recent.retain(|recent| *recent != key);
+        self.tasks.recent.insert(0, key.clone());
+        self.tasks.last = Some(key.clone());
+        self.tasks.runs.insert(
+            key,
+            Run {
+                task: task.clone(),
+                cwd: cwd.clone(),
+                matcher: ProblemMatcher::new(task.matcher),
+                started: Instant::now(),
+                state: RunState::Running { stopping: false },
+            },
+        );
+        let clear = settings(cx).tasks.clear_terminal;
+        if let Some((terminal, _)) = &self.terminal {
+            terminal.update(cx, |panel, cx| panel.run_task(task, &cwd, clear, cx));
+        }
+        self.bottom = Some(Tab::Terminal);
+        self.sync_task_problems(cx);
+        cx.notify();
+    }
+
+    /// Asks the process of `task` to end.
+    fn stop_task(&mut self, task: &Task, cx: &mut Context<Self>) {
+        let key = task.key();
+        if let Some(run) = self.tasks.runs.get_mut(&key)
+            && let RunState::Running { stopping } = &mut run.state
+        {
+            *stopping = true;
+        }
+        if let Some((terminal, _)) = &self.terminal {
+            terminal.update(cx, |panel, _| panel.terminate_task(&key));
+        }
+    }
+
+    /// The task `key` was asked to run again from its terminal.
+    pub(super) fn rerun_task(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(task) = self.tasks.runs.get(key).map(|run| run.task.clone()) {
+            self.start_task(task, window, cx);
+        }
+    }
+
+    /// The task `key` printed `lines`: the problems in them are reported.
+    pub(super) fn task_output(
+        &mut self,
+        key: &str,
+        lines: &[String],
+        restarted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(run) = self.tasks.runs.get_mut(key) else {
+            return;
+        };
+        if restarted {
+            // The lines come again from the top.
+            run.matcher = ProblemMatcher::new(run.task.matcher);
+            self.tasks.store.clear(key);
+        }
+        let found: Vec<Finding> = lines
+            .iter()
+            .flat_map(|line| run.matcher.feed(line))
+            .collect();
+        if self.tasks.store.add(key, &run.cwd, found) {
+            self.sync_task_problems(cx);
+        }
+    }
+
+    /// The task `key` ended: what its output still held back is reported and
+    /// the status bar tells how it went.
+    pub(super) fn task_exited(&mut self, key: &str, code: Option<i32>, cx: &mut Context<Self>) {
+        let Some(run) = self.tasks.runs.get_mut(key) else {
+            return;
+        };
+        let stopping = matches!(run.state, RunState::Running { stopping: true });
+        let rest = run.matcher.finish();
+        run.state = RunState::Done {
+            outcome: Outcome::of_exit(code, stopping),
+            took: run.started.elapsed(),
+        };
+        self.tasks.store.add(key, &run.cwd, rest);
+        self.sync_task_problems(cx);
+        cx.notify();
+    }
+
+    /// The tab of the task `key` was closed, which ended it.
+    pub(super) fn task_closed(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(run) = self.tasks.runs.get_mut(key)
+            && let RunState::Running { stopping } = &mut run.state
+        {
+            *stopping = true;
+        }
+        self.task_exited(key, None, cx);
+    }
+
+    /// The terminal is gone, and the tasks in it with it.
+    pub(super) fn tasks_lost_terminal(&mut self, cx: &mut Context<Self>) {
+        let keys: Vec<String> = self
+            .tasks
+            .runs
+            .iter()
+            .filter(|(_, run)| matches!(run.state, RunState::Running { .. }))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            if let Some(run) = self.tasks.runs.get_mut(&key) {
+                run.state = RunState::Done {
+                    outcome: Outcome::Stopped,
+                    took: run.started.elapsed(),
+                };
+            }
+        }
+        cx.notify();
+    }
+
+    /// The run the status bar shows.
+    pub(super) fn task_status(&self) -> Option<TaskStatus> {
+        let run = self.tasks.runs.get(self.tasks.last.as_ref()?)?;
+        Some(TaskStatus {
+            name: run.task.label(),
+            phase: match run.state {
+                RunState::Running { .. } => Phase::Running,
+                RunState::Done { outcome, took } => Phase::Done(outcome, took),
+            },
+        })
+    }
+
+    // --- Problems --------------------------------------------------------
+
+    /// The label a problem is listed under: the tool that found it, or the
+    /// task when the matcher cannot tell.
+    fn source_of(&self, key: &str, finding: &Finding) -> String {
+        if finding.source.is_empty() {
+            self.tasks
+                .runs
+                .get(key)
+                .map_or_else(|| key.to_owned(), |run| run.task.name.clone())
+        } else {
+            finding.source.to_owned()
+        }
+    }
+
+    /// The problems tasks reported, by file.
+    pub(super) fn task_problems(&self) -> BTreeMap<PathBuf, Vec<Problem>> {
+        let mut files: BTreeMap<PathBuf, Vec<Problem>> = BTreeMap::new();
+        for (key, reported) in self.tasks.store.all() {
+            files
+                .entry(reported.path.clone())
+                .or_default()
+                .push(problem_of(
+                    &reported.finding,
+                    &self.source_of(key, &reported.finding),
+                ));
+        }
+        files
+    }
+
+    /// How many errors and warnings tasks reported.
+    pub(super) fn task_counts(&self) -> (usize, usize) {
+        let count = |severity| {
+            self.tasks
+                .store
+                .all()
+                .filter(|(_, reported)| reported.finding.severity == severity)
+                .count()
+        };
+        (
+            count(matcher::Severity::Error),
+            count(matcher::Severity::Warning),
+        )
+    }
+
+    /// Shows what tasks reported in the Problems panel and in the editors.
+    fn sync_task_problems(&mut self, cx: &mut Context<Self>) {
+        let all = self.all_problems();
+        self.refresh_problems(all, cx);
+        let editors: Vec<_> = self.tabs().cloned().collect();
+        for editor in &editors {
+            self.apply_task_diagnostics(editor, cx);
+        }
+    }
+
+    /// Underlines in `editor` what tasks reported for its file.
+    pub(super) fn apply_task_diagnostics(
+        &self,
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
+            return;
+        };
+        let reported: Vec<(&str, &Reported)> = self.tasks.store.in_file(&path).collect();
+        let sources: Vec<String> = reported
+            .iter()
+            .map(|(key, reported)| self.source_of(key, &reported.finding))
+            .collect();
+        editor.update(cx, |view, cx| {
+            let buffer = view.editor().buffer();
+            let version = buffer.version();
+            let diagnostics = reported
+                .iter()
+                .zip(sources)
+                .filter_map(|((_, reported), source)| {
+                    let finding = &reported.finding;
+                    Some(Diagnostic {
+                        range: place::underline(
+                            buffer,
+                            finding.line,
+                            finding.column,
+                            finding.end_column,
+                        )?,
+                        severity: match finding.severity {
+                            matcher::Severity::Error => Severity::Error,
+                            matcher::Severity::Warning => Severity::Warning,
+                            matcher::Severity::Info => Severity::Information,
+                        },
+                        message: finding.message.clone(),
+                        source: Some(source),
+                        code: finding.code.clone(),
+                        code_url: None,
+                    })
+                })
+                .collect();
+            view.set_diagnostics_from(DIAGNOSTICS_ORIGIN, version, diagnostics, cx);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finding(severity: matcher::Severity, end_column: Option<u32>) -> Finding {
+        Finding {
+            path: "src/main.rs".to_owned(),
+            line: 9,
+            column: 18,
+            end_column,
+            severity,
+            message: "mismatched types\nexpected `u32`".to_owned(),
+            code: Some("E0308".to_owned()),
+            source: "cargo",
+        }
+    }
+
+    #[test]
+    fn a_problem_has_the_places_zero_based_and_the_label_it_was_given() {
+        let problem = problem_of(&finding(matcher::Severity::Warning, Some(24)), "cargo");
+
+        assert_eq!(problem.level, Level::Warning);
+        assert_eq!(problem.source.as_deref(), Some("cargo"));
+        assert_eq!(problem.message, "mismatched types\nexpected `u32`");
+        assert_eq!(problem.range.start, Position::new(8, 17));
+        assert_eq!(problem.range.end, Position::new(8, 23));
+        assert_eq!(problem.encoding, PositionEncoding::Utf16);
+    }
+
+    #[test]
+    fn without_an_end_the_problem_marks_its_start() {
+        let problem = problem_of(&finding(matcher::Severity::Error, None), "make");
+
+        assert_eq!(problem.level, Level::Error);
+        assert_eq!(problem.range.start, problem.range.end);
+        assert_eq!(
+            level_of(matcher::Severity::Info),
+            Level::Info,
+            "notes are information"
+        );
+    }
+}

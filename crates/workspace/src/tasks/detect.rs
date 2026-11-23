@@ -44,6 +44,33 @@ pub(crate) fn detect(root: &Path, auto: bool) -> Detected {
     detected
 }
 
+/// Whether a file is one tasks are read from, so that saving it makes the
+/// tasks stale.
+pub(crate) fn is_manifest(path: &Path) -> bool {
+    const NAMES: [&str; 11] = [
+        "Cargo.toml",
+        "package.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "package-lock.json",
+        "Makefile",
+        "makefile",
+        "GNUmakefile",
+        "justfile",
+        "Justfile",
+        ".justfile",
+    ];
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    NAMES.contains(&name)
+        || (name == config::FILE
+            && path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|dir| dir == config::DIR))
+}
+
 /// The first of `names` that is a file in `root`, read.
 fn read_first(root: &Path, names: &[&str]) -> Option<String> {
     names
@@ -196,6 +223,29 @@ mod tests {
             "cargo: test",
         ] {
             assert!(labels.contains(&expected.to_owned()), "{labels:?}");
+        }
+    }
+
+    #[test]
+    fn manifests_and_the_tasks_file_are_what_tasks_are_read_from() {
+        for path in [
+            "Cargo.toml",
+            "crates/a/package.json",
+            "Makefile",
+            "src/.justfile",
+            "yarn.lock",
+            ".vireo/tasks.json",
+        ] {
+            assert!(is_manifest(Path::new(path)), "{path}");
+        }
+        for path in [
+            "src/main.rs",
+            "tasks.json",
+            "other/tasks.json",
+            "Cargo.lock",
+            "",
+        ] {
+            assert!(!is_manifest(Path::new(path)), "{path}");
         }
     }
 

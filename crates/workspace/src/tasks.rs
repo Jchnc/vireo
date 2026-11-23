@@ -4,8 +4,10 @@
 //!
 //! Everything here is plain data and parsing, without windows or processes:
 //! `detect` reads the manifests, `config` reads the project's own tasks,
-//! `matcher` finds problems in output and `store` keeps them by task. The
-//! workspace runs the tasks in terminal sessions and shows what is found.
+//! `matcher` finds problems in output and `store` keeps them by task; `pick`
+//! orders lists and chooses the default tasks, `place` finds a problem's
+//! span in a file and `status` words how a run ended. The workspace runs the
+//! tasks in terminal sessions and shows what is found.
 
 use std::path::PathBuf;
 
@@ -15,6 +17,9 @@ pub(crate) mod ansi;
 pub(crate) mod config;
 pub(crate) mod detect;
 pub(crate) mod matcher;
+pub(crate) mod pick;
+pub(crate) mod place;
+pub(crate) mod status;
 pub(crate) mod store;
 
 pub(crate) use matcher::MatcherKind;

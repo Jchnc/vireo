@@ -63,6 +63,18 @@ pub(crate) const TEMPLATE: &str = "\
 }
 ";
 
+/// Writes [`TEMPLATE`] to `path`, with its folder, unless the file is
+/// there already.
+pub(crate) fn create_starter(path: &Path) -> std::io::Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(path, TEMPLATE)
+}
+
 /// The tasks of a file and what was wrong with the entries left out.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Parsed {
@@ -187,6 +199,19 @@ mod tests {
 
     fn root() -> PathBuf {
         std::env::temp_dir().join("vireo-config-test")
+    }
+
+    #[test]
+    fn the_starter_file_is_created_once_with_its_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(DIR).join(FILE);
+
+        create_starter(&path).expect("created");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), TEMPLATE);
+
+        std::fs::write(&path, "{}").expect("write");
+        create_starter(&path).expect("left alone");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "{}");
     }
 
     #[test]

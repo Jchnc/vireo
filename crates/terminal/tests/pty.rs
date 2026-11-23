@@ -376,3 +376,44 @@ fn respawning_over_a_running_shell_replaces_it() {
     assert_eq!(session.wait_for_exit(), Some(0));
     assert!(has_line(&session.terminal.snapshot(), "replaced"));
 }
+
+#[test]
+fn the_lines_a_command_printed_are_read_back_whole() {
+    let long = "x".repeat(150);
+    let mut options = run_script(
+        &format!("echo first line& echo {long}& echo last line"),
+        &format!("echo first line; echo {long}; echo last line"),
+    );
+    options.columns = 80;
+    let session = start(&options);
+    let mut reader = session.terminal.output_reader();
+
+    session.wait_for_exit();
+    let output = session.terminal.read_output(&mut reader, 1000, true);
+
+    assert!(!output.restarted);
+    let lines: Vec<&str> = output
+        .lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert_eq!(lines, ["first line", long.as_str(), "last line"]);
+}
+
+#[test]
+fn a_command_line_runs_in_the_default_shell_and_its_exit_code_is_reported() {
+    let options = TerminalOptions {
+        command: Some("echo vireo_default; exit 3".to_owned()),
+        ..TerminalOptions::default()
+    };
+    let session = start(&options);
+
+    assert_eq!(session.wait_for_exit(), Some(3));
+    let snapshot = session.terminal.snapshot();
+    assert!(
+        has_line(&snapshot, "vireo_default"),
+        "screen:\n{}",
+        snapshot.text()
+    );
+}

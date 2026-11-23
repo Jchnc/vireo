@@ -240,6 +240,71 @@ mod tests {
         assert!(!sources.contains(&""), "{found:#?}");
     }
 
+    /// Runs a failing `cargo build` in a real terminal, reads its output
+    /// the way a task session does and matches it.
+    #[test]
+    fn the_output_of_a_real_failed_build_is_matched_as_it_streams() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use vireo_terminal::{Terminal, TerminalEvent, TerminalOptions};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("src")).expect("mkdir");
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]
+name = \"broken\"
+version = \"0.1.0\"
+edition = \"2021\"
+",
+        )
+        .expect("write");
+        std::fs::write(
+            dir.path().join("src").join("main.rs"),
+            "fn main() {
+    let n: u32 = \"four\";
+    println!(\"{n}\");
+}
+",
+        )
+        .expect("write");
+        let options = TerminalOptions {
+            working_dir: Some(dir.path().to_path_buf()),
+            command: Some("cargo build --offline --color never".to_owned()),
+            env: vec![(
+                "CARGO_TARGET_DIR".to_owned(),
+                dir.path().join("target").to_string_lossy().into_owned(),
+            )],
+            columns: 100,
+            ..TerminalOptions::default()
+        };
+        let (sender, events) = mpsc::channel();
+        let terminal = Terminal::spawn(&options, move |event| {
+            let _ = sender.send(event);
+        })
+        .expect("a shell");
+        let mut reader = terminal.output_reader();
+        let mut matcher = ProblemMatcher::new(MatcherKind::Rustc);
+        let mut found = Vec::new();
+        let mut exited = false;
+        while !exited {
+            let event = events
+                .recv_timeout(Duration::from_secs(180))
+                .expect("the build to end");
+            exited = matches!(event, TerminalEvent::Exited(_));
+            let output = terminal.read_output(&mut reader, 1000, exited);
+            found.extend(output.lines.iter().flat_map(|line| matcher.feed(line)));
+        }
+        found.extend(matcher.finish());
+
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].code.as_deref(), Some("E0308"));
+        assert_eq!(found[0].path.replace('\\', "/"), "src/main.rs");
+        assert_eq!((found[0].line, found[0].column), (2, 18));
+        assert_eq!(found[0].end_column, Some(24));
+    }
+
     #[test]
     fn auto_reports_a_problem_once_when_several_matchers_know_the_line() {
         // The generic matcher reads every line of this file as well.

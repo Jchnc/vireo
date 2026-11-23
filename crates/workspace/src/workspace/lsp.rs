@@ -5,7 +5,7 @@
 //! requests arrive here as events and the answers go back through the
 //! view's methods, converted to byte offsets of the right text version.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -97,6 +97,8 @@ pub(crate) struct LspSummary {
     pub extra: Vec<String>,
     /// The checked out branch of the open folder.
     pub branch: Option<crate::branch_summary::BranchSummary>,
+    /// The task that ran last.
+    pub task: Option<super::tasks::TaskStatus>,
 }
 
 fn completion_kind(kind: Option<CompletionItemKind>) -> CompletionKind {
@@ -823,12 +825,7 @@ impl Workspace {
         self.lsp
             .raw_diagnostics
             .insert(path.clone(), diagnostics.to_vec());
-        let all = self
-            .lsp
-            .problems
-            .iter()
-            .map(|(path, problems)| (path.clone(), problems.clone()))
-            .collect();
+        let all = self.all_problems();
         self.refresh_problems(all, cx);
         self.apply_diagnostics(language, &path, version, diagnostics, cx);
     }
@@ -965,6 +962,20 @@ impl Workspace {
         }
     }
 
+    /// Every problem the language servers and the tasks reported, by file.
+    pub(super) fn all_problems(&self) -> Vec<(PathBuf, Vec<crate::problems_panel::Problem>)> {
+        let mut files: BTreeMap<PathBuf, Vec<crate::problems_panel::Problem>> = self
+            .lsp
+            .problems
+            .iter()
+            .map(|(path, problems)| (path.clone(), problems.clone()))
+            .collect();
+        for (path, problems) in self.task_problems() {
+            files.entry(path).or_default().extend(problems);
+        }
+        files.into_iter().collect()
+    }
+
     pub(super) fn lsp_summary(&self) -> LspSummary {
         let level_count = |level| {
             self.lsp
@@ -974,8 +985,9 @@ impl Workspace {
                 .filter(|problem| problem.level == level)
                 .count()
         };
-        let errors = level_count(crate::problems_panel::Level::Error);
-        let warnings = level_count(crate::problems_panel::Level::Warning);
+        let (task_errors, task_warnings) = self.task_counts();
+        let errors = level_count(crate::problems_panel::Level::Error) + task_errors;
+        let warnings = level_count(crate::problems_panel::Level::Warning) + task_warnings;
         let activity = self.lsp.servers.values().find_map(|server| {
             let name = server.handle.name();
             match server.status {
@@ -1002,6 +1014,7 @@ impl Workspace {
             stopped,
             extra: Vec::new(),
             branch: None,
+            task: None,
         }
     }
 }

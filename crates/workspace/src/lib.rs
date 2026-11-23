@@ -26,7 +26,6 @@ mod settings;
 mod settings_view;
 mod status_bar;
 mod tab_bar;
-#[expect(dead_code, reason = "the workspace runs tasks in the next commit")]
 mod tasks;
 mod terminal_panel;
 mod view_state;
