@@ -16,10 +16,10 @@ use crate::actions::{
     CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, CommandPalette, ConnectToHost,
     GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab,
     Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings,
-    PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs, SelectIndentation,
-    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowReplace,
-    ShowSearch, ShowSourceControl, ToggleBreadcrumbs, ToggleInlayHints, TogglePreview,
-    ToggleSidebar, ToggleTerminal, ToggleWordWrap,
+    OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers, Save, SaveAs,
+    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer,
+    ShowKeybindings, ShowReplace, ShowSearch, ShowSourceControl, ToggleBreadcrumbs,
+    ToggleInlayHints, TogglePreview, ToggleSidebar, ToggleTerminal, ToggleWordWrap,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -79,7 +79,8 @@ fn commands() -> Vec<Command> {
         command!("View: Toggle Terminal", ToggleTerminal),
         command!("Terminal: New Terminal", NewTerminal),
         command!("Preferences: Color Theme…", SelectTheme),
-        command!("Preferences: Open Settings", OpenSettings),
+        command!("Preferences: Settings", OpenSettings),
+        command!("Preferences: Open Settings (JSON)", OpenSettingsJson),
         command!("Preferences: Keyboard Shortcuts", ShowKeybindings),
         command!(
             "Preferences: Open Keyboard Shortcuts File",
@@ -472,6 +473,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_settings(window, cx);
         let all = self.tabs().cloned().collect();
         self.close_many(all, window, cx);
     }

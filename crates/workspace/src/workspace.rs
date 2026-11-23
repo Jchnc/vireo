@@ -11,6 +11,7 @@ mod project;
 mod refactor;
 mod remote;
 mod search_replace;
+mod settings_tab;
 mod sidebar;
 mod symbols;
 
@@ -38,6 +39,7 @@ use self::lsp::Lsp;
 pub(crate) use self::lsp::LspSummary;
 use self::outline::Outlines;
 use self::project::{Project, ProjectSource};
+use self::settings_tab::SettingsTab;
 use self::sidebar::Sidebar;
 use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
@@ -101,6 +103,8 @@ pub struct Workspace {
     preview_resizing: bool,
     /// The open comparison, shown while its tab is active.
     diff: Option<(Entity<crate::diff_view::DiffView>, Subscription)>,
+    /// The settings tab, after the files' tabs, while it is open.
+    settings: Option<SettingsTab>,
     remote_status: Option<String>,
     focus_handle: FocusHandle,
     _search_events: Subscription,
@@ -184,6 +188,7 @@ impl Workspace {
             preview_share: 0.5,
             preview_resizing: false,
             diff: None,
+            settings: None,
             remote_status: None,
             _search_events: search_events,
             focus_handle: cx.focus_handle(),
@@ -207,7 +212,11 @@ impl Workspace {
 
     // --- Items -----------------------------------------------------------
 
+    /// The editor showing, none while the settings tab does.
     fn active_editor(&self) -> Option<&Entity<EditorView>> {
+        if self.settings_active() {
+            return None;
+        }
         self.items.get(self.active).map(|item| &item.editor)
     }
 
@@ -223,6 +232,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_settings();
         let view = cx.new(|cx| {
             let mut view = EditorView::new(editor, window, cx);
             view.set_path(path, cx);
@@ -233,6 +243,7 @@ impl Workspace {
             window,
             |this, editor, event, window, cx| match *event {
                 EditorEvent::Changed => {
+                    this.sync_settings_guard(cx);
                     this.schedule_auto_save(editor, window, cx);
                     this.lsp_changed(editor, cx);
                     this.schedule_outline(editor, window, cx);
@@ -245,6 +256,7 @@ impl Workspace {
                     if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
                         if Self::settings_saved(&path, window, cx) {
                             this.sync_outlines(window, cx);
+                            this.settings_file_saved(window, cx);
                         }
                         Self::keybindings_saved(&path, window, cx);
                         this.apply_word_wrap(cx);
@@ -385,6 +397,7 @@ impl Workspace {
         if index >= self.items.len() {
             return;
         }
+        self.leave_settings();
         self.active = index;
         self.sync_preview(window, cx);
         self.focus_active(window, cx);
@@ -414,6 +427,7 @@ impl Workspace {
             self.preview = None;
         }
         self.sync_diff(cx);
+        self.sync_settings_guard(cx);
         self.save_session(cx);
         if index < self.active || self.active >= self.items.len() {
             self.active = self.active.saturating_sub(1);
@@ -439,6 +453,11 @@ impl Workspace {
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(settings) = self.active_settings() {
+            let handle = settings.focus_handle(cx);
+            window.focus(&handle, cx);
+            return;
+        }
         if let Some(diff) = self.active_diff(cx) {
             let handle = diff.focus_handle(cx);
             window.focus(&handle, cx);
@@ -492,6 +511,8 @@ impl Workspace {
         let mut parts = Vec::new();
         if let Some(editor) = self.active_editor() {
             parts.push(file_name(editor.read(cx).path()).to_string());
+        } else if self.settings_active() {
+            parts.push("Settings".to_owned());
         }
         if let Some(name) = self.folder_name() {
             parts.push(name);
@@ -715,21 +736,42 @@ impl Workspace {
     }
 
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.active_editor().cloned() {
+        if self.settings_active() {
+            self.close_settings(window, cx);
+        } else if let Some(editor) = self.active_editor().cloned() {
             self.close_item(&editor, window, cx);
         }
     }
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.items.is_empty() {
-            self.activate((self.active + 1) % self.items.len(), window, cx);
-        }
+        self.step_tab(true, window, cx);
     }
 
     fn previous_tab(&mut self, _: &PreviousTab, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.items.is_empty() {
-            let len = self.items.len();
-            self.activate((self.active + len - 1) % len, window, cx);
+        self.step_tab(false, window, cx);
+    }
+
+    /// Moves to the next or previous tab, wrapping around; the settings tab
+    /// comes last.
+    fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.items.len() + usize::from(self.settings.is_some());
+        if len == 0 {
+            return;
+        }
+        let current = if self.settings_active() {
+            self.items.len()
+        } else {
+            self.active
+        };
+        let next = if forward {
+            (current + 1) % len
+        } else {
+            (current + len - 1) % len
+        };
+        if next == self.items.len() {
+            self.show_settings(window, cx);
+        } else {
+            self.activate(next, window, cx);
         }
     }
 
@@ -904,6 +946,7 @@ impl Workspace {
     }
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.flush_settings(cx);
         if self.close_confirmed {
             return true;
         }
@@ -963,11 +1006,19 @@ impl Workspace {
         let theme = cx.theme();
         let folder = self.folder_name();
         // The path inside the folder tells apart files of the same name.
-        let file = self.active_editor().map(|editor| {
-            let path = editor.read(cx).path();
-            path.and_then(|path| self.relative_to_project(path))
-                .map_or_else(|| file_name(path), SharedString::from)
-        });
+        let file = self.active_editor().map_or_else(
+            || {
+                self.settings_active()
+                    .then(|| SharedString::from("Settings"))
+            },
+            |editor| {
+                let path = editor.read(cx).path();
+                Some(
+                    path.and_then(|path| self.relative_to_project(path))
+                        .map_or_else(|| file_name(path), SharedString::from),
+                )
+            },
+        );
         TitleBar::new().child(
             h_flex()
                 .gap_1p5()
@@ -1109,6 +1160,15 @@ impl Workspace {
     /// The editor area (tabs, editor, preview) and the status bar for the
     /// active tab, or the empty state without one.
     fn render_main(&mut self, width: Pixels, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
+        if let Some(settings) = self.active_settings().cloned() {
+            let tabs = tab_bar::render(self, cx);
+            let main = v_flex()
+                .size_full()
+                .child(tabs)
+                .child(div().flex_1().min_h_0().child(settings))
+                .into_any_element();
+            return (main, self.empty_status(cx));
+        }
         match self.active_editor().cloned() {
             Some(editor) => {
                 let tabs = tab_bar::render(self, cx);
@@ -1198,17 +1258,22 @@ impl Workspace {
             }
             None => (
                 self.render_empty(cx).into_any_element(),
-                status_bar::render_empty(
-                    &LspSummary {
-                        activity: self.remote_activity().map(|activity| activity.to_string()),
-                        branch: self.git.branch.clone(),
-                        ..self.lsp_summary()
-                    },
-                    cx,
-                )
-                .into_any_element(),
+                self.empty_status(cx),
             ),
         }
+    }
+
+    /// The status bar shown with no file in view.
+    fn empty_status(&self, cx: &Context<Self>) -> AnyElement {
+        status_bar::render_empty(
+            &LspSummary {
+                activity: self.remote_activity().map(|activity| activity.to_string()),
+                branch: self.git.branch.clone(),
+                ..self.lsp_summary()
+            },
+            cx,
+        )
+        .into_any_element()
     }
 }
 
@@ -1262,6 +1327,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_extensions_folder))
             .on_action(cx.listener(Self::reload_extensions))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::open_settings_json))
             .on_action(cx.listener(Self::open_keybindings_file))
             .on_action(cx.listener(Self::show_keybindings))
             .on_mouse_move(cx.listener(Self::resize_sidebar))

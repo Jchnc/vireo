@@ -15,10 +15,8 @@ pub enum Section {
 }
 
 impl Section {
-    /// Every section, in the order the editor lists them.
-    pub const ALL: [Self; 3] = [Self::Editor, Self::Files, Self::Window];
-
     /// The key of the section in the settings file.
+    #[cfg(test)]
     pub fn key(self) -> &'static str {
         match self {
             Self::Editor => "editor",

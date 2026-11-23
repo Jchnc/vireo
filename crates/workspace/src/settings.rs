@@ -8,9 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use vireo_ui::gpui::{App, Global};
 
-#[allow(dead_code, reason = "read by the settings tab")]
 pub(crate) mod catalogue;
-#[allow(dead_code, reason = "read by the settings tab")]
 pub(crate) mod document;
 
 const SETTINGS_FILE: &str = "settings.json";
