@@ -622,6 +622,8 @@ impl Render for QuickInput {
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
+            // A modal: clicks and the wheel never reach what it covers.
+            .occlude()
             .w(px(WIDTH))
             .overflow_hidden()
             .rounded(px(8.0))

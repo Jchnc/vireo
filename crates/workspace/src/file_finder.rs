@@ -356,6 +356,8 @@ impl Render for FileFinder {
             .on_action(cx.listener(Self::select_previous_page))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
+            // A modal: clicks and the wheel never reach what it covers.
+            .occlude()
             .w(px(WIDTH))
             .overflow_hidden()
             .rounded(px(6.0))

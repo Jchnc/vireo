@@ -21,7 +21,7 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_f
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DispatchPhase, Div, Entity,
-    EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
+    EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, HitboxBehavior, Hsla,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollEvent,
     ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     StyledText, Subscription, Task, TextRun, UniformListScrollHandle, Window, actions, canvas, div,
@@ -817,11 +817,12 @@ impl DiffView {
     fn sideways_wheel(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
         canvas(
-            |_, _, _| {},
-            move |bounds, (), window, _| {
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
                 let this = this.clone();
-                window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Capture || !bounds.contains(&event.position) {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    // The hitbox is not hovered under a popup covering the rows.
+                    if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
                         return;
                     }
                     let delta = event.delta.pixel_delta(px(20.0));
