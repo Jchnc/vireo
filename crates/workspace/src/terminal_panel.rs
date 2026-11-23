@@ -14,15 +14,20 @@ use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontStyle,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, NoAction, ParentElement as _, Pixels, Render, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _,
-    StyledText, Task, TextRun, UnderlineStyle, Window, canvas, div, font, px, rgb,
+    AnyElement, App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font,
+    FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, NoAction,
+    ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText, Task, TextRun,
+    UnderlineStyle, Window, canvas, div, font, px, rgb,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::bottom_tabs;
+
+mod links;
+
+use links::HoverLink;
 
 const KEY_CONTEXT: &str = "Terminal";
 const FONT_SIZE: f32 = 13.0;
@@ -49,6 +54,13 @@ pub(crate) fn init(cx: &mut App) {
 pub(crate) enum TerminalPanelEvent {
     /// The kill button was used: the shell should end.
     Close,
+    /// A file named in the output was opened: `line` and `column` are
+    /// one-based.
+    OpenFile {
+        path: PathBuf,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
 }
 
 /// One shell of the panel.
@@ -87,6 +99,10 @@ pub(crate) struct TerminalPanel {
     size: (u16, u16),
     selecting: bool,
     problem_count: usize,
+    /// Where the pointer was last seen over the panel.
+    pointer: Option<vireo_ui::gpui::Point<Pixels>>,
+    /// The link under the pointer while the open key is held.
+    hover: Option<HoverLink>,
 }
 
 impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
@@ -117,6 +133,8 @@ impl TerminalPanel {
             size: (0, 0),
             selecting: false,
             problem_count: 0,
+            pointer: None,
+            hover: None,
         };
         this.cell_width = cell_width(window, cx);
         this.add_session(cx);
@@ -301,6 +319,20 @@ impl TerminalPanel {
         })
     }
 
+    /// The line and column of the cell at `position`, if it is on the grid.
+    fn cell_inside(&self, position: vireo_ui::gpui::Point<Pixels>) -> Option<(usize, u16)> {
+        let bounds = self.grid_bounds.get().filter(|b| b.contains(&position))?;
+        let x = (position.x - bounds.left()).as_f32();
+        let y = (position.y - bounds.top()).as_f32();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "inside the grid"
+        )]
+        let (line, column) = ((y / LINE_HEIGHT) as usize, (x / self.cell_width) as u16);
+        (line < usize::from(self.size.1) && column < self.size.0).then_some((line, column))
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let mods = &keystroke.modifiers;
@@ -370,6 +402,9 @@ impl TerminalPanel {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        if event.modifiers.secondary(cx) && self.open_link_at(event.position, cx) {
+            return;
+        }
         let (Some(terminal), Some(point)) = (self.active_terminal(), self.cell_at(event.position))
         else {
             return;
@@ -388,6 +423,7 @@ impl TerminalPanel {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.update_hover(Some(event.position), event.modifiers.secondary(cx), cx);
         if !self.selecting || !event.dragging() {
             self.selecting = false;
             return;
@@ -460,8 +496,8 @@ impl TerminalPanel {
                     .size(px(16.0))
                     .rounded(px(3.0))
                     .invisible()
-                    .group_hover("terminal-chip", vireo_ui::gpui::Styled::visible)
-                    .when(selected, vireo_ui::gpui::Styled::visible)
+                    .group_hover("terminal-chip", Styled::visible)
+                    .when(selected, Styled::visible)
                     .hover(move |style| style.bg(hover))
                     .child(Icon::new(Lucide::X).with_size(px(11.0)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -751,6 +787,73 @@ fn line_text(
     (text.into(), runs)
 }
 
+impl TerminalPanel {
+    /// Selection, cursor and link underline, drawn over the text.
+    fn overlays(&self, snapshot: &Snapshot, focused: bool, cx: &App) -> Vec<AnyElement> {
+        let cell = self.cell_width;
+        let selection = cx.theme().selection;
+        let mut overlays = Vec::new();
+        for span in &snapshot.selection {
+            overlays.push(
+                div()
+                    .absolute()
+                    .left(px(f32::from(span.start_column) * cell))
+                    .top(px(f32::from(span.line) * LINE_HEIGHT))
+                    .w(px(f32::from(span.end_column + 1 - span.start_column) * cell))
+                    .h(px(LINE_HEIGHT))
+                    .bg(selection)
+                    .into_any_element(),
+            );
+        }
+        if let Some(cursor) = &snapshot.cursor {
+            let width = if cursor.wide { cell * 2.0 } else { cell };
+            let x = f32::from(cursor.column) * cell;
+            let y = f32::from(cursor.line) * LINE_HEIGHT;
+            let caret = color(cx.vireo_theme().colors.cursor);
+            overlays.push(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(width))
+                    .h(px(LINE_HEIGHT))
+                    .when(focused, |el| el.bg(Hsla::from(caret).opacity(0.7)))
+                    .when(!focused, |el| el.border_1().border_color(caret))
+                    .into_any_element(),
+            );
+        }
+        if let Some((left, top, width)) = self.hover_underline(cell) {
+            overlays.push(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(width))
+                    .h(px(1.0))
+                    .bg(color(cx.vireo_theme().colors.editor_foreground))
+                    .into_any_element(),
+            );
+        }
+        overlays
+    }
+}
+
+/// The lines of the grid as styled text.
+fn text_lines(snapshot: &Snapshot, palette: &Palette, mono: &Font) -> Vec<AnyElement> {
+    snapshot
+        .cells
+        .iter()
+        .map(|line| {
+            let (text, runs) = line_text(line, palette, mono);
+            div()
+                .h(px(LINE_HEIGHT))
+                .whitespace_nowrap()
+                .child(StyledText::new(text).with_runs(runs))
+                .into_any_element()
+        })
+        .collect()
+}
+
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fit();
@@ -759,52 +862,16 @@ impl Render for TerminalPanel {
         let theme = cx.theme().clone();
         let mono = font(theme.mono_font_family.clone());
         let focused = self.focus_handle.is_focused(window);
-        let cell = self.cell_width;
-        let selection = theme.selection;
 
-        let mut overlays = Vec::new();
-        let mut lines = Vec::new();
-        if let Some(snapshot) = &snapshot {
-            for span in &snapshot.selection {
-                overlays.push(
-                    div()
-                        .absolute()
-                        .left(px(f32::from(span.start_column) * cell))
-                        .top(px(f32::from(span.line) * LINE_HEIGHT))
-                        .w(px(f32::from(span.end_column + 1 - span.start_column) * cell))
-                        .h(px(LINE_HEIGHT))
-                        .bg(selection)
-                        .into_any_element(),
-                );
-            }
-            if let Some(cursor) = &snapshot.cursor {
-                let width = if cursor.wide { cell * 2.0 } else { cell };
-                let x = f32::from(cursor.column) * cell;
-                let y = f32::from(cursor.line) * LINE_HEIGHT;
-                let caret = color(cx.vireo_theme().colors.cursor);
-                overlays.push(
-                    div()
-                        .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .w(px(width))
-                        .h(px(LINE_HEIGHT))
-                        .when(focused, |el| el.bg(Hsla::from(caret).opacity(0.7)))
-                        .when(!focused, |el| el.border_1().border_color(caret))
-                        .into_any_element(),
-                );
-            }
-            for line in &snapshot.cells {
-                let (text, runs) = line_text(line, &palette, &mono);
-                lines.push(
-                    div()
-                        .h(px(LINE_HEIGHT))
-                        .whitespace_nowrap()
-                        .child(StyledText::new(text).with_runs(runs))
-                        .into_any_element(),
-                );
-            }
-        }
+        let (overlays, lines) = snapshot.as_ref().map_or_else(
+            || (Vec::new(), Vec::new()),
+            |snapshot| {
+                (
+                    self.overlays(snapshot, focused, cx),
+                    text_lines(snapshot, &palette, &mono),
+                )
+            },
+        );
 
         let bounds = Rc::clone(&self.grid_bounds);
         let entity = cx.entity().downgrade();
@@ -818,6 +885,7 @@ impl Render for TerminalPanel {
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
             .text_color(palette.foreground)
+            .when(self.hover.is_some(), Styled::cursor_pointer)
             .child(
                 canvas(
                     move |area, _, cx| {
@@ -846,6 +914,14 @@ impl Render for TerminalPanel {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.update_hover(this.pointer, event.modifiers.secondary(cx), cx);
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.update_hover(None, false, cx);
+                }
+            }))
             .child(self.render_header(cx))
             .child(grid)
             .when(self.exited(), |el| {

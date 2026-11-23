@@ -17,6 +17,7 @@ use crate::keys::{self, Key, KeyMode, Modifiers};
 use crate::listener::{Callback, Proxy, Shared, TerminalEvent, lock};
 use crate::options::{self, TerminalOptions};
 use crate::snapshot::{self, Snapshot};
+use crate::text::CellLine;
 
 /// Cell size assumed until the UI reports the real one with
 /// [`Terminal::resize`]; programs that ask for the pixel size get a sane answer.
@@ -314,6 +315,31 @@ impl Terminal {
         // snapshot is built still produces an event.
         self.shared.acknowledge_wakeup();
         snapshot::build(&*self.term.lock())
+    }
+
+    /// The text of every line, the history first: entry `n` is line `n` of
+    /// the scrollback followed by the screen.
+    pub fn cell_lines(&self) -> Vec<CellLine> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let columns = grid.columns();
+        let history = i32::try_from(grid.history_size()).unwrap_or(i32::MAX);
+        let screen = i32::try_from(grid.screen_lines()).unwrap_or(i32::MAX);
+        (-history..screen)
+            .map(|line| CellLine::from_row(&grid[Line(line)], columns))
+            .collect()
+    }
+
+    /// The text of the viewport line `line`, 0 at the top of the view, or
+    /// `None` below the last one.
+    pub fn viewport_line(&self, line: usize) -> Option<CellLine> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        if line >= grid.screen_lines() {
+            return None;
+        }
+        let line = i32::try_from(line).ok()? - i32::try_from(grid.display_offset()).ok()?;
+        Some(CellLine::from_row(&grid[Line(line)], grid.columns()))
     }
 
     /// The window title the program set, if any.
@@ -944,6 +970,25 @@ mod tests {
         assert_eq!(terminal.take_output(), Vec::<u8>::new());
         terminal.feed(b"");
         assert_eq!(terminal.snapshot().text(), "\n\n\n\n");
+    }
+
+    #[test]
+    fn lines_are_read_as_text_from_history_and_view() {
+        let terminal = Terminal::headless(20, 3);
+        terminal.feed(b"one\r\ntwo\r\nthree\r\nfour");
+
+        let all: Vec<_> = terminal
+            .cell_lines()
+            .iter()
+            .map(|line| line.text().to_owned())
+            .collect();
+        assert_eq!(all, ["one", "two", "three", "four"]);
+
+        let top = |terminal: &Terminal| terminal.viewport_line(0).map(|l| l.text().to_owned());
+        assert_eq!(top(&terminal).as_deref(), Some("two"));
+        terminal.scroll(1);
+        assert_eq!(top(&terminal).as_deref(), Some("one"));
+        assert!(terminal.viewport_line(3).is_none());
     }
 
     #[test]

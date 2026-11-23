@@ -1,7 +1,8 @@
 //! The bottom panel: the terminal or the list of problems.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use vireo_editor_core::Point;
 use vireo_ui::gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement, Subscription, Window,
 };
@@ -90,12 +91,52 @@ impl Workspace {
                         this.focus_active(window, cx);
                         cx.notify();
                     }
+                    TerminalPanelEvent::OpenFile { path, line, column } => {
+                        this.open_terminal_file(path, *line, *column, window, cx);
+                    }
                 },
             );
             self.terminal = Some((terminal, events));
             self.sync_problem_count(cx);
         }
         true
+    }
+
+    /// Opens a file named in the terminal's output and moves to the
+    /// one-based `line` and `column` it names.
+    fn open_terminal_file(
+        &mut self,
+        path: &Path,
+        line: Option<u32>,
+        column: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_path(path.to_path_buf(), window, cx);
+        let Some(line) = line else {
+            return;
+        };
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        if editor.read(cx).path() != Some(path) {
+            return;
+        }
+        editor.update(cx, |view, cx| {
+            let buffer = view.editor().buffer();
+            let row = (line as usize)
+                .saturating_sub(1)
+                .min(buffer.line_count().saturating_sub(1));
+            let text = buffer.line(row).to_string();
+            // Columns count characters, as compilers report them.
+            let wanted = column.map_or(0, |column| column.saturating_sub(1) as usize);
+            let column = text
+                .char_indices()
+                .nth(wanted)
+                .map_or(text.len(), |(byte, _)| byte);
+            let offset = buffer.point_to_offset(Point { row, column });
+            view.select_range(offset..offset, window, cx);
+        });
     }
 
     fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
