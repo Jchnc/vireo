@@ -116,7 +116,9 @@ Not yet available for remote folders: project search, watching for outside chang
 
 ## Settings
 
-Preferences: Open Settings (Ctrl+,) opens `settings.json` in the configuration directory; saving it applies it. Every key is optional:
+Preferences: Settings (Ctrl+,) opens the settings editor in a tab: a list of sections (Editor, Files, Window, Appearance for the color theme, Keyboard for the shortcuts) beside a row for every setting, with a search box that filters all of them by name, description or key. Each row has a switch, a number field, a dropdown or a text field, and a bar at its left edge when the value differs from the default; hover a row to reset it. Changes are written to `settings.json` at once (text and number fields after a short pause) and applied without a message; only values that differ from the defaults are written, and other keys in the file are kept. The tab waits and says so when the file has a mistake or has unsaved changes in an editor tab, and it follows the file when it changes on disk.
+
+Preferences: Open Settings (JSON), or the button in the settings tab's header, opens `settings.json` in the configuration directory; saving it applies it. Every key is optional:
 
 ```json
 {
