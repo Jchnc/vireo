@@ -5,7 +5,6 @@ use std::ops::Range;
 use vireo_editor_core::FindQuery;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{Input, InputEvent, InputState};
-use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -506,7 +505,7 @@ fn icon_button(
         .when(active, |el| el.bg(active_bg))
         .hover(move |style| style.bg(hover))
         .child(Icon::new(icon).with_size(px(14.0)))
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .tooltip(vireo_ui::tooltip(tip))
 }
 
 fn find_field(input: &Entity<InputState>, cx: &App) -> impl IntoElement + use<> {

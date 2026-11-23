@@ -1242,6 +1242,27 @@ fn menu_item(
     })
 }
 
+/// A menu item with its shortcut drawn as key caps at the right.
+fn keyed_menu_item(
+    panel: &WeakEntity<ProjectPanel>,
+    label: &'static str,
+    keys: &'static str,
+    run: impl Fn(&mut ProjectPanel, &mut Window, &mut Context<ProjectPanel>) + 'static,
+) -> PopupMenuItem {
+    let panel = panel.clone();
+    PopupMenuItem::element(move |_, _| {
+        h_flex()
+            .w_full()
+            .gap_6()
+            .justify_between()
+            .child(label)
+            .child(vireo_ui::Shortcut::new(keys).small())
+    })
+    .on_click(move |_, window, cx| {
+        let _ = panel.update(cx, |this, cx| run(this, window, cx));
+    })
+}
+
 fn build_menu(
     panel: &WeakEntity<ProjectPanel>,
     target: &Target,
@@ -1262,17 +1283,14 @@ fn build_menu(
 
     if !target.is_root {
         let path = target.path.clone();
-        let rename = menu_item(panel, "Rename…", move |this, window, cx| {
+        let rename = keyed_menu_item(panel, "Rename…", "F2", move |this, window, cx| {
             this.start_rename(&path, window, cx);
         });
         let (path, is_dir) = (target.path.clone(), target.is_dir);
-        let delete = menu_item(panel, "Delete", move |_, window, cx| {
+        let delete = keyed_menu_item(panel, "Delete", "Delete", move |_, window, cx| {
             ProjectPanel::confirm_delete(path.clone(), is_dir, window, cx);
         });
-        menu = menu
-            .item(rename.action(Box::new(Rename)))
-            .item(delete.action(Box::new(Delete)))
-            .separator();
+        menu = menu.item(rename).item(delete).separator();
     }
 
     let path = target.path.clone();

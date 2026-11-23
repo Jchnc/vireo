@@ -982,7 +982,7 @@ impl Workspace {
                 .child(text)
         };
         let hover = theme.list_hover;
-        let row = |id: SharedString, label: SharedString, detail: SharedString| {
+        let row = |id: SharedString, label: SharedString, detail: AnyElement| {
             h_flex()
                 .id(id)
                 .h(px(28.0))
@@ -998,16 +998,9 @@ impl Workspace {
                         .whitespace_nowrap()
                         .child(label),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .text_color(theme.muted_foreground)
-                        .child(detail),
-                )
+                .child(detail)
         };
+        let muted = theme.muted_foreground;
 
         let start_rows = start
             .into_iter()
@@ -1016,7 +1009,7 @@ impl Workspace {
                 row(
                     format!("start-{index}").into(),
                     label.into(),
-                    shortcut_label(keys).into(),
+                    vireo_ui::Shortcut::new(&shortcut_label(keys)).into_any_element(),
                 )
                 .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
             });
@@ -1034,11 +1027,19 @@ impl Workspace {
                     .parent()
                     .map(|parent| parent.display().to_string())
                     .unwrap_or_default();
-                row(format!("recent-{index}").into(), name.into(), parent.into()).on_click(
-                    cx.listener(move |this, _, window, cx| {
+                let parent = div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(muted)
+                    .child(parent)
+                    .into_any_element();
+                row(format!("recent-{index}").into(), name.into(), parent).on_click(cx.listener(
+                    move |this, _, window, cx| {
                         this.set_project(folder.clone(), window, cx);
-                    }),
-                )
+                    },
+                ))
             });
         let recent_rows: Vec<_> = recent_rows.collect();
 

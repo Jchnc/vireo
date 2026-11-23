@@ -17,7 +17,6 @@ use vireo_editor_view::{EditorEvent, EditorView, Language};
 use vireo_git::{DiffRow, Repository, RowKind, aligned_rows, changed_span};
 use vireo_language::{Highlight, Syntax};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -668,19 +667,17 @@ impl DiffView {
                     .gap_0p5()
                     .child(
                         header_button("diff-previous", IconName::ArrowUp, &theme)
-                            .tooltip(|w, cx| {
-                                Tooltip::new("Previous Change (Shift+F7)").build(w, cx)
-                            })
+                            .tooltip(vireo_ui::tooltip("Previous Change (Shift+F7)"))
                             .on_click(cx.listener(|this, _, _, cx| this.go_to_change(false, cx))),
                     )
                     .child(
                         header_button("diff-next", IconName::ArrowDown, &theme)
-                            .tooltip(|w, cx| Tooltip::new("Next Change (F7)").build(w, cx))
+                            .tooltip(vireo_ui::tooltip("Next Change (F7)"))
                             .on_click(cx.listener(|this, _, _, cx| this.go_to_change(true, cx))),
                     )
                     .child(
                         header_button("diff-open-file", IconName::FileText, &theme)
-                            .tooltip(|w, cx| Tooltip::new("Open File (Escape)").build(w, cx))
+                            .tooltip(vireo_ui::tooltip("Open File (Escape)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.close(&CloseDiff, window, cx);
                             })),

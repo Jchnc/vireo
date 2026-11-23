@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use vireo_git::{Change, Changes, FileChange, GitError, Repository};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, Textarea, TextareaState};
-use vireo_ui::gpui::component::tooltip::Tooltip;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -534,7 +533,7 @@ fn row_button(id: &'static str, icon: IconName, tip: &'static str, cx: &App) -> 
         .text_color(theme.muted_foreground)
         .hover(move |style| style.bg(hover))
         .child(Icon::new(icon).with_size(px(13.0)))
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .tooltip(vireo_ui::tooltip(tip))
 }
 
 impl ScmPanel {
