@@ -21,13 +21,14 @@ use vireo_ui::gpui::component::searchable_list::SearchableListItem;
 use vireo_ui::gpui::component::select::{Select, SelectEvent, SelectState};
 use vireo_ui::gpui::component::switch::Switch;
 use vireo_ui::gpui::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Theme, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex,
 };
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled, Subscription, Task, Window, div, px,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    px,
 };
 
 use crate::actions::{OpenKeybindingsFile, OpenSettingsJson, SelectTheme, ShowKeybindings};
@@ -605,13 +606,26 @@ impl SettingsView {
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let buttons = Page::ALL.into_iter().enumerate().map(|(index, page)| {
-            Button::new(("settings-page", index))
-                .ghost()
-                .small()
+            let selected = page == self.page;
+            let hover = theme.list_hover;
+            div()
+                .id(("settings-page", index))
                 .w_full()
-                .justify_start()
-                .label(page.title())
-                .selected(page == self.page)
+                .h(px(28.0))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded(px(4.0))
+                .text_size(px(13.0))
+                .cursor_pointer()
+                .when(selected, |el| {
+                    el.bg(theme.list_active).text_color(theme.foreground)
+                })
+                .when(!selected, |el| {
+                    el.text_color(theme.muted_foreground)
+                        .hover(move |style| style.bg(hover))
+                })
+                .child(page.title())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_page(page, window, cx);
                 }))
