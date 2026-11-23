@@ -16,9 +16,9 @@ use vireo_ui::OnLink;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     Anchor, AnyElement, Bounds, Context, Div, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Point, ScrollHandle,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas, deferred,
-    div, point, px, size,
+    IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, ParentElement as _, Pixels,
+    Point, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored,
+    canvas, deferred, div, point, px, size,
 };
 
 use self::content::Content;
@@ -75,6 +75,10 @@ pub(crate) struct Hover {
     diagnostics: Vec<Diagnostic>,
     content: Content,
     local: Option<Local>,
+    /// The source of the definition, while Ctrl is held.
+    peek: Option<Content>,
+    /// Whether the definition was asked for.
+    peeked: bool,
 }
 
 impl Hover {
@@ -84,7 +88,16 @@ impl Hover {
 
     /// Whether there is anything to show yet.
     pub(crate) fn has_content(&self) -> bool {
-        !self.content.is_empty() || !self.diagnostics.is_empty()
+        !self.content.is_empty() || !self.diagnostics.is_empty() || self.peek.is_some()
+    }
+
+    /// What the popup says, with the definition below it.
+    fn shown_content(&self) -> Content {
+        let mut content = self.content.clone();
+        if let Some(peek) = &self.peek {
+            content.append(peek.clone());
+        }
+        content
     }
 }
 
@@ -215,7 +228,12 @@ impl EditorView {
             .sticky
             .settle(step, window, cx, on_elapsed)
         {
-            Some(Step::Open(range)) => self.open_hover(range, cx),
+            Some(Step::Open(range)) => {
+                self.open_hover(range, cx);
+                if window.modifiers().secondary(cx) {
+                    self.request_peek(cx);
+                }
+            }
             Some(Step::Close) => {
                 self.features.hover.dismiss();
                 cx.notify();
@@ -287,6 +305,8 @@ impl EditorView {
             diagnostics,
             content: Content::default(),
             local,
+            peek: None,
+            peeked: false,
         });
         cx.emit(EditorEvent::HoverRequested {
             offset: range.start,
@@ -356,6 +376,44 @@ impl EditorView {
         {
             hover.content = local.content();
             cx.notify();
+        }
+    }
+
+    /// Ctrl went down or up: the definition of the hovered word shows below the popup while it is
+    /// held.
+    pub(crate) fn peek_modifiers(&mut self, held: bool, cx: &mut Context<Self>) {
+        if held {
+            self.request_peek(cx);
+        } else if let Some(hover) = self.features.hover.hover.as_mut()
+            && (hover.peek.take().is_some() || std::mem::take(&mut hover.peeked))
+        {
+            cx.notify();
+        }
+    }
+
+    fn request_peek(&mut self, cx: &mut Context<Self>) {
+        if let Some(hover) = self.features.hover.hover.as_mut()
+            && !std::mem::replace(&mut hover.peeked, true)
+        {
+            cx.emit(EditorEvent::DefinitionPeekRequested {
+                offset: hover.range.start,
+            });
+        }
+    }
+
+    /// Shows `text` (Markdown), the source of the definition of the word hovered at `offset`,
+    /// below the popup while Ctrl is still held.
+    pub fn show_peek(&mut self, offset: usize, text: &str, cx: &mut Context<Self>) {
+        if let Some(hover) = self.features.hover.hover.as_mut()
+            && hover.peeked
+            && hover.range.start <= offset
+            && offset <= hover.range.end
+        {
+            let content = Content::parse(text);
+            if !content.is_empty() {
+                hover.peek = Some(content);
+                cx.notify();
+            }
         }
     }
 
@@ -455,7 +513,7 @@ impl EditorView {
         });
         let sections = Painter::new("hover-text", on_link, cx).sections(
             &hover.diagnostics,
-            &hover.content,
+            &hover.shown_content(),
             cx,
         );
         let focus = self
@@ -546,6 +604,22 @@ pub(crate) fn replaces_popup(event: &KeyDownEvent) -> bool {
             keystroke.key.as_str(),
             "left" | "right" | "backspace" | "delete" | "enter" | "tab"
         )
+}
+
+/// The pointer leaving the editor, which the popups and the gutter need to hear of, and Ctrl
+/// going down or up, which shows the definition below the hover popup.
+pub(crate) fn hover_pointer(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
+    root.on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+        let held = event.modifiers.secondary(cx);
+        this.peek_modifiers(held, cx);
+    }))
+    .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+        if !*hovered {
+            this.hover_left(window, cx);
+            this.track_change_hover(None, cx);
+            this.blame_pointer_left(window, cx);
+        }
+    }))
 }
 
 /// While the popup is up, Escape closes it; once it has the focus, the keys
