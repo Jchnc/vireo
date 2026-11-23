@@ -11,7 +11,7 @@ use crate::cli::{self, tests_env};
 
 pub struct Sandbox {
     root: TempDir,
-    pub repo: Repository,
+    work: PathBuf,
 }
 
 fn git_available() -> bool {
@@ -52,10 +52,14 @@ impl Sandbox {
             git(&["config", "user.name", "Test"]);
             git(&["config", "user.email", "test@example.com"]);
         }
-        let repo = Repository::discover(&work)
+        Some(Self { root, work })
+    }
+
+    /// The repository, opened anew: git config changes made since are only seen by a new handle.
+    pub fn repo(&self) -> Repository {
+        Repository::discover(&self.work)
             .expect("discover")
-            .expect("repository");
-        Some(Self { root, repo })
+            .expect("repository")
     }
 
     /// A repository with an identity whose `origin` is an empty bare repository next to it.
@@ -65,7 +69,7 @@ impl Sandbox {
         std::fs::create_dir_all(&remote).expect("remote dir");
         run_in(&remote, &["init", "-q", "--bare", "-b", "trunk"]);
         run_in(
-            sb.repo.workdir(),
+            sb.work.as_path(),
             &["remote", "add", "origin", &remote.to_string_lossy()],
         );
         Some(sb)
@@ -94,7 +98,7 @@ impl Sandbox {
     }
 
     pub fn at(&self, rela: &str) -> PathBuf {
-        let mut path = self.repo.workdir().to_path_buf();
+        let mut path = self.work.as_path().to_path_buf();
         path.extend(rela.split('/'));
         path
     }
@@ -111,7 +115,7 @@ impl Sandbox {
 
     /// Runs git as the tests' author, the way the task's `-c user.*` setup does.
     pub fn git(&self, args: &[&str]) -> String {
-        run_in(self.repo.workdir(), args)
+        run_in(self.work.as_path(), args)
     }
 
     /// Writes `files`, stages everything and commits with `message`.

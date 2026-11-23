@@ -13,7 +13,7 @@ fn branches_list_tracking_counts_and_remote_branches() {
     sb.git(&["branch", "side"]);
     sb.commit_as(&[("a.txt", "two\n")], "Second: ahead of origin");
 
-    let branches = sb.repo.branches().expect("branches");
+    let branches = sb.repo().branches().expect("branches");
     let names: Vec<_> = branches.iter().map(|b| b.name.as_str()).collect();
     assert!(
         names.contains(&"trunk") && names.contains(&"side"),
@@ -50,15 +50,15 @@ fn creating_and_switching_branches() {
     let Some(sb) = Sandbox::new(true) else { return };
     sb.commit_as(&[("a.txt", "one\n")], "First");
 
-    sb.repo.create_branch("feature", None).expect("create");
-    assert_eq!(sb.repo.branch().as_deref(), Some("feature"));
+    sb.repo().create_branch("feature", None).expect("create");
+    assert_eq!(sb.repo().branch().as_deref(), Some("feature"));
     sb.commit_as(&[("a.txt", "feature\n")], "On feature");
 
-    sb.repo.switch_branch("trunk").expect("switch");
-    assert_eq!(sb.repo.branch().as_deref(), Some("trunk"));
+    sb.repo().switch_branch("trunk").expect("switch");
+    assert_eq!(sb.repo().branch().as_deref(), Some("trunk"));
     assert_eq!(sb.read("a.txt"), "one\n");
 
-    sb.repo
+    sb.repo()
         .create_branch("from-feature", Some("feature"))
         .expect("create from");
     assert_eq!(sb.read("a.txt"), "feature\n");
@@ -69,15 +69,15 @@ fn bad_branch_names_are_refused_before_git_sees_them() {
     let Some(sb) = Sandbox::new(true) else { return };
     sb.commit_files(&[("a.txt", "one\n")]);
     for name in ["", "  ", "-d", "a b", "x..y", "bad~name", "trailing."] {
-        let err = sb.repo.create_branch(name, None).expect_err(name);
+        let err = sb.repo().create_branch(name, None).expect_err(name);
         assert!(
             matches!(err, GitError::InvalidBranchName(_)),
             "{name}: {err}"
         );
     }
-    let err = sb.repo.switch_branch("--detach").expect_err("option");
+    let err = sb.repo().switch_branch("--detach").expect_err("option");
     assert!(matches!(err, GitError::InvalidBranchName(_)));
-    assert_eq!(sb.repo.branch().as_deref(), Some("trunk"));
+    assert_eq!(sb.repo().branch().as_deref(), Some("trunk"));
 }
 
 #[test]
@@ -89,13 +89,13 @@ fn switching_with_conflicting_changes_reports_gits_message() {
     sb.git(&["switch", "-q", "trunk"]);
     sb.write("a.txt", "dirty\n");
 
-    let err = sb.repo.switch_branch("other").expect_err("conflict");
+    let err = sb.repo().switch_branch("other").expect_err("conflict");
     assert!(
         err.detail().contains("would be overwritten"),
         "{}",
         err.detail()
     );
-    assert_eq!(sb.repo.branch().as_deref(), Some("trunk"));
+    assert_eq!(sb.repo().branch().as_deref(), Some("trunk"));
     assert_eq!(sb.read("a.txt"), "dirty\n");
 }
 
@@ -114,13 +114,13 @@ fn a_remote_branch_becomes_a_tracking_local_branch() {
     run_in(&other, &["push", "-q", "origin", "feature/x"]);
     sb.git(&["fetch", "-q"]);
 
-    sb.repo
+    sb.repo()
         .switch_remote_branch("origin/feature/x")
         .expect("switch");
-    assert_eq!(sb.repo.branch().as_deref(), Some("feature/x"));
+    assert_eq!(sb.repo().branch().as_deref(), Some("feature/x"));
     assert_eq!(sb.read("x.txt"), "x\n");
     let tracked = sb
-        .repo
+        .repo()
         .branches()
         .expect("branches")
         .into_iter()
@@ -129,11 +129,11 @@ fn a_remote_branch_becomes_a_tracking_local_branch() {
     assert_eq!(tracked.upstream.as_deref(), Some("origin/feature/x"));
 
     // With the local branch already there, choosing the remote one just switches to it.
-    sb.repo.switch_branch("trunk").expect("back");
-    sb.repo
+    sb.repo().switch_branch("trunk").expect("back");
+    sb.repo()
         .switch_remote_branch("origin/feature/x")
         .expect("again");
-    assert_eq!(sb.repo.branch().as_deref(), Some("feature/x"));
+    assert_eq!(sb.repo().branch().as_deref(), Some("feature/x"));
 }
 
 #[test]
@@ -143,11 +143,11 @@ fn a_new_branch_from_a_remote_branch_tracks_it() {
     };
     sb.commit_as(&[("a.txt", "one\n")], "First");
     sb.git(&["push", "-q", "-u", "origin", "trunk"]);
-    sb.repo
+    sb.repo()
         .create_branch("mine", Some("origin/trunk"))
         .expect("create");
     let mine = sb
-        .repo
+        .repo()
         .branches()
         .expect("branches")
         .into_iter()

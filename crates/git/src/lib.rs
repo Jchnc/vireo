@@ -18,6 +18,9 @@ mod repository;
 mod sandbox;
 mod side_by_side;
 mod status;
+mod sync;
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -30,3 +33,4 @@ pub use error::GitError;
 pub use repository::Repository;
 pub use side_by_side::{DiffRow, RowKind, aligned_rows, changed_span};
 pub use status::{FileStatus, Status};
+pub use sync::SyncStatus;

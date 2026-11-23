@@ -13,7 +13,7 @@ use crate::{Change, Changes, FileChange, GitError};
 
 impl Sandbox {
     fn changes(&self) -> Changes {
-        self.repo.changes().expect("changes")
+        self.repo().changes().expect("changes")
     }
 }
 
@@ -101,7 +101,7 @@ fn spaces_and_non_ascii_survive_the_round_trip() {
         sb.changes().unstaged,
         vec![change(&sb, rela, FileChange::Untracked)]
     );
-    sb.repo.stage(&[sb.at(rela)]).expect("stage");
+    sb.repo().stage(&[sb.at(rela)]).expect("stage");
     assert_eq!(
         sb.changes().staged,
         vec![change(&sb, rela, FileChange::Added)]
@@ -114,12 +114,12 @@ fn glob_characters_in_names_are_literal() {
     sb.commit_files(BASE);
     sb.write("star[1].txt", "s\n");
     sb.write("other.txt", "o\n");
-    sb.repo.stage(&[sb.at("star[1].txt")]).expect("stage");
+    sb.repo().stage(&[sb.at("star[1].txt")]).expect("stage");
     assert_eq!(
         sb.changes().staged,
         vec![change(&sb, "star[1].txt", FileChange::Added)]
     );
-    sb.repo.unstage(&[sb.at("star[1].txt")]).expect("unstage");
+    sb.repo().unstage(&[sb.at("star[1].txt")]).expect("unstage");
     assert!(sb.changes().staged.is_empty());
 }
 
@@ -131,7 +131,7 @@ fn stage_and_unstage_individual_files() {
     std::fs::remove_file(sb.at("b.txt")).expect("remove");
     sb.write("new.txt", "n\n");
 
-    sb.repo
+    sb.repo()
         .stage(&[sb.at("a.txt"), sb.at("b.txt"), sb.at("new.txt")])
         .expect("stage");
     let changes = sb.changes();
@@ -145,7 +145,7 @@ fn stage_and_unstage_individual_files() {
     );
     assert!(changes.unstaged.is_empty());
 
-    sb.repo
+    sb.repo()
         .unstage(&[sb.at("a.txt"), sb.at("new.txt")])
         .expect("unstage");
     let changes = sb.changes();
@@ -161,7 +161,7 @@ fn stage_and_unstage_individual_files() {
         ]
     );
     assert_eq!(sb.read("a.txt"), "changed\n", "unstaging keeps the file");
-    sb.repo.stage(&[]).expect("empty list is a no-op");
+    sb.repo().stage(&[]).expect("empty list is a no-op");
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn stage_all_and_unstage_all() {
     sb.write("n.txt", "n\n");
     sb.write("noise.log", "ignored\n");
 
-    sb.repo.stage_all().expect("stage_all");
+    sb.repo().stage_all().expect("stage_all");
     let changes = sb.changes();
     assert_eq!(
         changes.staged,
@@ -185,7 +185,7 @@ fn stage_all_and_unstage_all() {
     );
     assert!(changes.unstaged.is_empty(), "ignored files stay out");
 
-    sb.repo.unstage_all().expect("unstage_all");
+    sb.repo().unstage_all().expect("unstage_all");
     let changes = sb.changes();
     assert!(changes.staged.is_empty());
     assert_eq!(changes.unstaged.len(), 3);
@@ -196,20 +196,20 @@ fn staging_works_before_the_first_commit() {
     let Some(sb) = Sandbox::new(true) else { return };
     sb.write("a.txt", "a\n");
     sb.write("b.txt", "b\n");
-    assert!(sb.repo.head_summary().is_none());
-    assert!(sb.repo.last_commit_message().is_none());
+    assert!(sb.repo().head_summary().is_none());
+    assert!(sb.repo().last_commit_message().is_none());
 
-    sb.repo.stage(&[sb.at("a.txt")]).expect("stage");
+    sb.repo().stage(&[sb.at("a.txt")]).expect("stage");
     assert_eq!(
         sb.changes().staged,
         vec![change(&sb, "a.txt", FileChange::Added)]
     );
-    sb.repo.unstage(&[sb.at("a.txt")]).expect("unstage");
+    sb.repo().unstage(&[sb.at("a.txt")]).expect("unstage");
     assert!(sb.changes().staged.is_empty());
 
-    sb.repo.stage_all().expect("stage_all");
+    sb.repo().stage_all().expect("stage_all");
     assert_eq!(sb.changes().staged.len(), 2);
-    sb.repo.unstage_all().expect("unstage_all");
+    sb.repo().unstage_all().expect("unstage_all");
     assert!(sb.changes().staged.is_empty());
     assert_eq!(sb.changes().unstaged.len(), 2);
 }
@@ -229,7 +229,7 @@ fn discard_restores_tracked_and_deletes_untracked() {
     sb.write("sub/other.txt", "o\n");
     sb.write("noise.log", "ignored\n");
 
-    sb.repo
+    sb.repo()
         .discard(&[
             sb.at("a.txt"),
             sb.at("b.txt"),
@@ -262,7 +262,9 @@ fn discard_restores_tracked_and_deletes_untracked() {
         vec![change(&sb, "sub/other.txt", FileChange::Untracked)]
     );
 
-    sb.repo.discard(&[sb.at("sub")]).expect("discard a folder");
+    sb.repo()
+        .discard(&[sb.at("sub")])
+        .expect("discard a folder");
     assert!(!sb.at("sub/other.txt").exists());
 }
 
@@ -271,25 +273,28 @@ fn commit_and_amend_keep_the_message_verbatim() {
     let Some(sb) = Sandbox::new(true) else { return };
     let message = "Fix \"quotes\" and 'ticks' — café 日本語\n\nBody with $HOME, %PATH%, `back`\n  indented line\n# not a comment";
     sb.write("a.txt", "a\n");
-    sb.repo.stage_all().expect("stage");
-    let id = sb.repo.commit(message, false).expect("commit");
+    sb.repo().stage_all().expect("stage");
+    let id = sb.repo().commit(message, false).expect("commit");
     assert!(
         id.len() >= 7 && id.chars().all(|c| c.is_ascii_hexdigit()),
         "{id}"
     );
-    assert_eq!(sb.repo.last_commit_message().as_deref(), Some(message));
-    let (head, subject) = sb.repo.head_summary().expect("summary");
+    assert_eq!(sb.repo().last_commit_message().as_deref(), Some(message));
+    let (head, subject) = sb.repo().head_summary().expect("summary");
     assert_eq!(head, id);
     assert_eq!(subject, "Fix \"quotes\" and 'ticks' — café 日本語");
     assert!(sb.changes().is_empty());
 
     // Amending with a new message and one more staged file keeps a single commit.
     sb.write("b.txt", "b\n");
-    sb.repo.stage_all().expect("stage");
-    let amended = sb.repo.commit("Reworded\n\nline two", true).expect("amend");
+    sb.repo().stage_all().expect("stage");
+    let amended = sb
+        .repo()
+        .commit("Reworded\n\nline two", true)
+        .expect("amend");
     assert_ne!(amended, id);
     assert_eq!(
-        sb.repo.last_commit_message().as_deref(),
+        sb.repo().last_commit_message().as_deref(),
         Some("Reworded\n\nline two")
     );
     assert_eq!(sb.git(&["rev-list", "--count", "HEAD"]), "1");
@@ -300,11 +305,11 @@ fn commit_and_amend_keep_the_message_verbatim() {
 fn amend_can_reword_without_staged_changes() {
     let Some(sb) = Sandbox::new(true) else { return };
     sb.commit_files(BASE);
-    sb.repo
+    sb.repo()
         .commit("only the words change", true)
         .expect("amend");
     assert_eq!(
-        sb.repo.last_commit_message().as_deref(),
+        sb.repo().last_commit_message().as_deref(),
         Some("only the words change")
     );
 }
@@ -314,10 +319,10 @@ fn commit_failures_are_told_apart() {
     let Some(sb) = Sandbox::new(true) else { return };
     sb.commit_files(BASE);
     assert!(matches!(
-        sb.repo.commit("  \n\t", false),
+        sb.repo().commit("  \n\t", false),
         Err(GitError::EmptyMessage)
     ));
-    match sb.repo.commit("nothing staged", false) {
+    match sb.repo().commit("nothing staged", false) {
         Err(GitError::NothingToCommit(line)) => {
             assert!(
                 line.contains("nothing") || line.contains("no changes"),
@@ -331,8 +336,8 @@ fn commit_failures_are_told_apart() {
         return;
     };
     sb.write("a.txt", "a\n");
-    sb.repo.stage_all().expect("stage");
-    match sb.repo.commit("who am i", false) {
+    sb.repo().stage_all().expect("stage");
+    match sb.repo().commit("who am i", false) {
         Err(GitError::IdentityMissing(text)) => assert!(!text.is_empty()),
         other => panic!("unexpected {other:?}"),
     }
@@ -342,15 +347,15 @@ fn commit_failures_are_told_apart() {
 fn a_failing_hook_is_reported_as_a_command_error() {
     let Some(sb) = Sandbox::new(true) else { return };
     sb.write("a.txt", "a\n");
-    sb.repo.stage_all().expect("stage");
-    let hook = sb.repo.workdir().join(".git/hooks/pre-commit");
+    sb.repo().stage_all().expect("stage");
+    let hook = sb.repo().workdir().join(".git/hooks/pre-commit");
     std::fs::write(&hook, "#!/bin/sh\necho blocked by hook\nexit 1\n").expect("hook");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    match sb.repo.commit("try", false) {
+    match sb.repo().commit("try", false) {
         Err(GitError::Command { message, .. }) => assert!(message.contains("blocked by hook")),
         other => panic!("unexpected {other:?}"),
     }
@@ -361,23 +366,23 @@ fn diff_shows_unstaged_and_staged_hunks() {
     let Some(sb) = Sandbox::new(true) else { return };
     sb.commit_files(BASE);
     sb.write("a.txt", "alpha\nsecond\n");
-    let unstaged = sb.repo.diff(&sb.at("a.txt"), false).expect("diff");
+    let unstaged = sb.repo().diff(&sb.at("a.txt"), false).expect("diff");
     assert!(unstaged.contains("+second"), "{unstaged}");
     assert!(
-        sb.repo
+        sb.repo()
             .diff(&sb.at("a.txt"), true)
             .expect("diff")
             .is_empty()
     );
-    sb.repo.stage(&[sb.at("a.txt")]).expect("stage");
+    sb.repo().stage(&[sb.at("a.txt")]).expect("stage");
     assert!(
-        sb.repo
+        sb.repo()
             .diff(&sb.at("a.txt"), true)
             .expect("diff")
             .contains("+second")
     );
     assert!(
-        sb.repo
+        sb.repo()
             .diff(&sb.at("a.txt"), false)
             .expect("diff")
             .is_empty()
@@ -388,21 +393,21 @@ fn diff_shows_unstaged_and_staged_hunks() {
 fn paths_outside_the_working_tree_are_rejected() {
     let Some(sb) = Sandbox::new(true) else { return };
     let outside = sb
-        .repo
+        .repo()
         .workdir()
         .parent()
         .expect("parent")
         .join("elsewhere.txt");
     assert!(matches!(
-        sb.repo.stage(std::slice::from_ref(&outside)),
+        sb.repo().stage(std::slice::from_ref(&outside)),
         Err(GitError::OutsideRepository(_))
     ));
     assert!(matches!(
-        sb.repo.stage(&[PathBuf::from("../up.txt")]),
+        sb.repo().stage(&[PathBuf::from("../up.txt")]),
         Err(GitError::OutsideRepository(_))
     ));
     assert!(matches!(
-        sb.repo.discard(&[outside]),
+        sb.repo().discard(&[outside]),
         Err(GitError::OutsideRepository(_))
     ));
 }
@@ -455,14 +460,14 @@ fn index_text_reads_what_is_staged() {
     let Some(sb) = Sandbox::new(true) else { return };
     sb.commit_files(BASE);
     sb.write("a.txt", "staged\n");
-    sb.repo.stage(&[sb.at("a.txt")]).expect("stage");
+    sb.repo().stage(&[sb.at("a.txt")]).expect("stage");
     sb.write("a.txt", "on disk\n");
     assert_eq!(
-        sb.repo
+        sb.repo()
             .index_text(&sb.at("a.txt"))
             .expect("read")
             .as_deref(),
         Some("staged\n")
     );
-    assert_eq!(sb.repo.index_text(&sb.at("new.txt")).expect("read"), None);
+    assert_eq!(sb.repo().index_text(&sb.at("new.txt")).expect("read"), None);
 }
