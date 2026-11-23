@@ -18,6 +18,8 @@ pub enum Section {
     Git,
     /// How the window starts.
     Window,
+    /// How the workbench around the editors looks.
+    Workbench,
 }
 
 impl Section {
@@ -31,6 +33,7 @@ impl Section {
             Self::Tasks => "tasks",
             Self::Git => "git",
             Self::Window => "window",
+            Self::Workbench => "workbench",
         }
     }
 
@@ -43,6 +46,7 @@ impl Section {
             Self::Tasks => "Tasks",
             Self::Git => "Git",
             Self::Window => "Window",
+            Self::Workbench => "Workbench",
         }
     }
 
@@ -55,6 +59,7 @@ impl Section {
             Self::Tasks => "Which build and test tasks are offered and how they run.",
             Self::Git => "How git talks to remotes.",
             Self::Window => "How the window starts.",
+            Self::Workbench => "How the tabs and panels around the editors look.",
         }
     }
 }
@@ -430,6 +435,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "workbench.tab_style",
+        section: Section::Workbench,
+        group: "Tabs",
+        title: "Tab Style",
+        description: "Pills are rounded tabs on a calm strip; classic keeps flat tabs with separators.",
+        kind: Kind::Enum(&[("pills", "Pills"), ("classic", "Classic")]),
+    },
+    SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
         group: "Startup",
@@ -534,6 +547,7 @@ mod tests {
             Section::Tasks,
             Section::Git,
             Section::Window,
+            Section::Workbench,
         ] {
             let listed = groups(section);
             let titles: Vec<_> = listed.iter().map(|group| group.title).collect();

@@ -56,6 +56,7 @@ icon_assets!(
         Minimize2,
         Minus,
         Package,
+        PanelTop,
         Palette,
         Pencil,
         Plus,

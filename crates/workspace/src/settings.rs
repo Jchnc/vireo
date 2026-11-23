@@ -30,6 +30,8 @@ pub struct Settings {
     pub tasks: TaskSettings,
     /// Version control.
     pub git: GitSettings,
+    /// How the workbench around the editors looks.
+    pub workbench: WorkbenchSettings,
 }
 
 /// How text is edited and drawn.
@@ -255,6 +257,25 @@ impl Default for GitSettings {
             inline_blame: true,
         }
     }
+}
+
+/// How the workbench around the editors looks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkbenchSettings {
+    /// `pills` or `classic`.
+    pub tab_style: TabStyle,
+}
+
+/// How the tabs of the editors are drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabStyle {
+    /// Rounded pills on a calm strip; tab groups are tinted capsules.
+    #[default]
+    Pills,
+    /// Flat tabs side by side with separators; tab groups are underlined.
+    Classic,
 }
 
 /// How the terminal's cursor is drawn.
@@ -619,6 +640,16 @@ mod tests {
         assert!(!off.git.inline_blame);
         assert!(off.git.autofetch);
         assert!(Settings::parse(r#"{ "git": { "inline_blame": "yes" } }"#).is_err());
+    }
+
+    #[test]
+    fn tabs_are_pills_unless_set_to_classic() {
+        assert_eq!(Settings::default().workbench.tab_style, TabStyle::Pills);
+        let classic =
+            Settings::parse(r#"{ "workbench": { "tab_style": "classic" } }"#).expect("valid");
+        assert_eq!(classic.workbench.tab_style, TabStyle::Classic);
+        assert!(Settings::parse(r#"{ "workbench": { "tab_style": "flat" } }"#).is_err());
+        assert!(Settings::parse(r#"{ "workbench": { "tabstyle": "pills" } }"#).is_err());
     }
 
     #[test]
