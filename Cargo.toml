@@ -13,6 +13,7 @@ publish = false
 vireo-editor-core = { path = "crates/editor-core" }
 vireo-editor-view = { path = "crates/editor-view" }
 vireo-fs = { path = "crates/fs" }
+vireo-git = { path = "crates/git" }
 vireo-language = { path = "crates/language" }
 vireo-lsp = { path = "crates/lsp" }
 vireo-markdown = { path = "crates/markdown" }
@@ -47,6 +48,8 @@ grep-matcher = "0.1.9"
 grep-regex = "0.1.14"
 grep-searcher = "0.1.17"
 lsp-types = "0.97.0"
+gix = { version = "0.91.0", default-features = false, features = ["sha1", "status", "blob-diff", "revision", "max-performance", "parallel"] }
+imara-diff = "0.2.0"
 comrak = { version = "1.1.0", default-features = false }
 keyring = "4.2.0"
 russh = { version = "0.65.4", default-features = false, features = ["flate2", "ring", "rsa"] }
