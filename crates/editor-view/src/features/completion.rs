@@ -6,10 +6,11 @@ mod insert;
 mod layout;
 mod panel;
 mod resolve;
+mod snippet;
 
 use std::ops::Range;
 
-use vireo_editor_core::{Edit, TextChange};
+use vireo_editor_core::{Edit, TabStop};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -23,8 +24,8 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 use self::insert::plan;
 use self::layout::{Line, Viewport, place_menu, place_panel};
 pub use self::resolve::ResolvedCompletion;
+pub(super) use self::snippet::Snippet;
 use super::word_at;
-use crate::syntax::map_forward;
 use crate::view::{EditorEvent, EditorView};
 
 const MENU_ROWS: usize = 10;
@@ -48,6 +49,8 @@ pub enum CompletionKind {
     Module,
     /// A property or field.
     Property,
+    /// A snippet, which has places to type in.
+    Snippet,
     /// Anything else.
     Other,
 }
@@ -92,7 +95,7 @@ pub struct Completion {
     /// A snippet's tab stops in `insert_text`, in the order Tab visits
     /// them; the first is selected on insertion. Empty leaves the cursor
     /// after the text.
-    pub tab_stops: Vec<Range<usize>>,
+    pub stops: Vec<TabStop>,
     /// Edits to make along with the insertion, such as adding an import.
     /// Byte ranges of the text the item was made for; they are made, with
     /// the insertion, as one undo step.
@@ -102,15 +105,6 @@ pub struct Completion {
     pub resolve: Option<u64>,
 }
 
-/// A snippet being filled in: its tab stops, kept in place as the text
-/// changes, and the one the cursor is in.
-pub(super) struct Snippet {
-    stops: Vec<Range<usize>>,
-    current: usize,
-    /// Buffer version the stops refer to.
-    version: u64,
-}
-
 pub(super) struct CompletionMenu {
     pub(super) items: Vec<Completion>,
     /// Indices into `items` that match the typed prefix, best first.
@@ -118,6 +112,9 @@ pub(super) struct CompletionMenu {
     pub(super) selected: usize,
     /// Start of the word being completed.
     pub(super) start: usize,
+    /// Whether the panel beside the menu may show the selected item; a list
+    /// of the options of a placeholder has nothing to say about them.
+    pub(super) docs: bool,
     pub(super) scroll: UniformListScrollHandle,
     /// How far the panel beside the menu is scrolled.
     pub(super) panel_scroll: ScrollHandle,
@@ -148,23 +145,6 @@ impl CompletionMenu {
         self.scroll.scroll_to_item(row, strategy);
         self.panel_scroll.set_offset(point(px(0.0), px(0.0)));
     }
-}
-
-/// Where a snippet stop lies after `changes`: text typed at either edge
-/// joins it, so an empty stop grows with what is typed into it.
-fn map_stop(stop: &Range<usize>, changes: &[TextChange]) -> Range<usize> {
-    let mut start = stop.start;
-    for change in changes {
-        if start == change.start {
-            continue;
-        }
-        if start >= change.old_end {
-            start = start - change.old_end + change.new_end;
-        } else if start > change.start {
-            start = change.start;
-        }
-    }
-    start..map_forward(stop.end, changes).max(start)
 }
 
 /// Indices of `items` matching `typed`: prefix matches first, then
@@ -228,6 +208,19 @@ impl EditorView {
             .min()
             .unwrap_or(head)
             .min(head);
+        self.show_menu(items, start, true, cx);
+    }
+
+    /// Shows `items` for the word that starts at `start`; an empty list
+    /// closes the menu. `docs` says whether the items have a panel beside
+    /// the list.
+    pub(super) fn show_menu(
+        &mut self,
+        items: Vec<Completion>,
+        start: usize,
+        docs: bool,
+        cx: &mut Context<Self>,
+    ) {
         if items.is_empty() {
             self.features.menu = None;
         } else {
@@ -236,6 +229,7 @@ impl EditorView {
                 visible: Vec::new(),
                 selected: 0,
                 start,
+                docs,
                 scroll: UniformListScrollHandle::new(),
                 panel_scroll: ScrollHandle::new(),
                 requested: None,
@@ -256,7 +250,15 @@ impl EditorView {
             self.features.menu = None;
             return;
         }
-        let typed = self.editor().buffer().slice(start..head).to_string();
+        // A selected default, as in a snippet's placeholder, is not typed.
+        let end = self
+            .editor()
+            .selections()
+            .newest()
+            .range()
+            .start
+            .clamp(start, head);
+        let typed = self.editor().buffer().slice(start..end).to_string();
         if let Some(menu) = self.features.menu.as_mut() {
             menu.visible = filter(&menu.items, &typed);
             menu.select(0, ScrollStrategy::Top);
@@ -308,13 +310,26 @@ impl EditorView {
         let start = item.replace.start.min(head);
         // The word may have grown past the requested range while typing.
         let end = word_at(self.editor().buffer(), head).end.max(head);
+        self.insert_item(item, start..end, window, cx);
+    }
+
+    /// Replaces the text in `replaced` with the text of `item`, lined up
+    /// with the line it goes into, together with the edits that come with
+    /// it. A snippet is then filled in from its first stop.
+    pub(super) fn insert_item(
+        &mut self,
+        item: &Completion,
+        replaced: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Lines after the first line up with the line the text goes into.
         let (base, unit) = {
             let editor = self.editor();
             let rope = editor.buffer().rope();
-            let line_start = rope.line_to_byte(rope.byte_to_line(start));
+            let line_start = rope.line_to_byte(rope.byte_to_line(replaced.start));
             let base: String = rope
-                .byte_slice(line_start..start)
+                .byte_slice(line_start..replaced.start)
                 .chars()
                 .take_while(|c| *c == ' ' || *c == '\t')
                 .collect();
@@ -326,7 +341,7 @@ impl EditorView {
             };
             (base, unit)
         };
-        let insertion = plan(item, start..end, &base, &unit);
+        let insertion = plan(item, replaced, &base, &unit);
         self.apply(window, cx, |editor| {
             // Edits that do not fit the text any more leave the item's own.
             if !editor.apply_edits(insertion.edits.clone()) {
@@ -335,113 +350,16 @@ impl EditorView {
             }
             match insertion.stops.first() {
                 Some(first) => {
-                    editor.set_cursor(first.start, false);
-                    editor.set_cursor(first.end, true);
+                    let place = first.primary();
+                    editor.set_cursor(place.start, false);
+                    editor.set_cursor(place.end, true);
                 }
                 None => editor.set_cursor(insertion.at + insertion.text.len(), false),
             }
         });
         // A plain completion inside a snippet's stop keeps the snippet; its
         // stops follow the edit.
-        if insertion.stops.len() > 1 {
-            self.features.snippet = Some(Snippet {
-                stops: insertion.stops,
-                current: 0,
-                version: self.editor().buffer().version(),
-            });
-        }
-    }
-
-    /// Moves to the next (or previous) tab stop of the snippet being filled
-    /// in. Returns whether it did; the snippet ends when its last stop is
-    /// reached, when the cursor has left the current stop, or when its
-    /// stops can no longer be followed.
-    pub(crate) fn step_snippet(
-        &mut self,
-        forward: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.sync_snippet();
-        let Some(mut snippet) = self.features.snippet.take() else {
-            return false;
-        };
-        let head = self.editor().selections().newest().head;
-        let current = &snippet.stops[snippet.current];
-        if head < current.start || head > current.end {
-            return false;
-        }
-        let next = if forward {
-            snippet.current + 1
-        } else if let Some(previous) = snippet.current.checked_sub(1) {
-            previous
-        } else {
-            // Already at the first stop: stay there.
-            self.features.snippet = Some(snippet);
-            return true;
-        };
-        let Some(stop) = snippet.stops.get(next).cloned() else {
-            return false;
-        };
-        self.apply(window, cx, |editor| {
-            editor.set_cursor(stop.start, false);
-            editor.set_cursor(stop.end, true);
-        });
-        snippet.current = next;
-        if next + 1 < snippet.stops.len() {
-            self.features.snippet = Some(snippet);
-        }
-        true
-    }
-
-    /// Moves the snippet's stops through the edits made since they were
-    /// placed. The snippet ends when they cannot be followed or the cursor
-    /// has left it.
-    pub(crate) fn sync_snippet(&mut self) {
-        let Some(mut snippet) = self.features.snippet.take() else {
-            return;
-        };
-        let buffer = self.editor().buffer();
-        if snippet.version != buffer.version() {
-            let Some(changes) = buffer.changes_since(snippet.version) else {
-                return;
-            };
-            for stop in &mut snippet.stops {
-                *stop = map_stop(stop, &changes);
-            }
-            snippet.version = buffer.version();
-        }
-        let head = self.editor().selections().newest().head;
-        let start = snippet.stops.iter().map(|stop| stop.start).min();
-        let end = snippet.stops.iter().map(|stop| stop.end).max();
-        if start
-            .zip(end)
-            .is_some_and(|(start, end)| (start..=end).contains(&head))
-        {
-            self.features.snippet = Some(snippet);
-        }
-    }
-
-    /// The placeholders of the snippet being filled in that Tab has yet to
-    /// reach or can go back to: every stop but the current one and the
-    /// final cursor position.
-    pub(crate) fn snippet_placeholders(&self) -> Vec<Range<usize>> {
-        let Some(snippet) = &self.features.snippet else {
-            return Vec::new();
-        };
-        let last = snippet.stops.len().saturating_sub(1);
-        snippet
-            .stops
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| *index != snippet.current && *index != last)
-            .map(|(_, stop)| stop.clone())
-            .collect()
-    }
-
-    /// Stops following the snippet being filled in.
-    pub(crate) fn end_snippet(&mut self) -> bool {
-        self.features.snippet.take().is_some()
+        self.begin_snippet(insertion.stops, cx);
     }
 
     /// The completion menu and, beside it, the panel with the documentation
@@ -468,7 +386,8 @@ impl EditorView {
         let place = place_menu(line, (MENU_WIDTH, self.menu_height()), viewport);
         let at = point(px(place.frame.x), px(place.frame.y));
         let mut popups = vec![self.render_menu(at, cx)];
-        if self.appearance.completion_docs {
+        let docs = self.features.menu.as_ref().is_some_and(|menu| menu.docs);
+        if docs && self.appearance.completion_docs {
             let colors = kind_colors(cx);
             let tint = self
                 .features
@@ -582,7 +501,9 @@ fn kind_colors(cx: &Context<EditorView>) -> impl Fn(CompletionKind) -> Option<Hs
             CompletionKind::Constant => "constant",
             CompletionKind::Keyword => "keyword",
             CompletionKind::Property => "property",
-            CompletionKind::Variable | CompletionKind::Other => return None,
+            CompletionKind::Variable | CompletionKind::Snippet | CompletionKind::Other => {
+                return None;
+            }
         };
         theme
             .syntax
@@ -605,7 +526,7 @@ mod tests {
             filter_text: label.to_owned(),
             insert_text: label.to_owned(),
             replace: 0..0,
-            tab_stops: Vec::new(),
+            stops: Vec::new(),
             additional_edits: Vec::new(),
             resolve: None,
         }
@@ -623,24 +544,6 @@ mod tests {
         assert_eq!(filter(&items, "mu"), [2]);
         assert_eq!(filter(&items, ""), [0, 1, 2, 3]);
         assert_eq!(filter(&items, "zz"), Vec::<usize>::new());
-    }
-
-    #[test]
-    fn typing_into_a_stop_grows_it() {
-        let typed = |at: usize, len: usize| TextChange {
-            start: at,
-            old_end: at,
-            new_end: at + len,
-            start_point: vireo_editor_core::Point { row: 0, column: at },
-            old_end_point: vireo_editor_core::Point { row: 0, column: at },
-            new_end_point: vireo_editor_core::Point {
-                row: 0,
-                column: at + len,
-            },
-        };
-        assert_eq!(map_stop(&(4..4), &[typed(4, 3)]), 4..7);
-        assert_eq!(map_stop(&(4..6), &[typed(1, 2)]), 6..8);
-        assert_eq!(map_stop(&(4..6), &[typed(9, 2)]), 4..6);
     }
 
     #[test]

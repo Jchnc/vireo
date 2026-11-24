@@ -131,7 +131,7 @@ mod tests {
             filter_text: "HashMap".to_owned(),
             insert_text: "HashMap".to_owned(),
             replace: 0..0,
-            tab_stops: Vec::new(),
+            stops: Vec::new(),
             additional_edits: Vec::new(),
             resolve: Some(7),
         }

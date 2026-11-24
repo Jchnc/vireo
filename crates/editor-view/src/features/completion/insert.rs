@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use vireo_editor_core::Edit;
+use vireo_editor_core::{Edit, TabStop};
 
 use super::Completion;
 
@@ -17,9 +17,9 @@ pub(super) struct Insertion {
     pub text: String,
     /// Where `text` starts once all the edits are made.
     pub at: usize,
-    /// The tab stops of the snippet, as ranges of the text once all the
+    /// The tab stops of the snippet, as places in the text once all the
     /// edits are made.
-    pub stops: Vec<Range<usize>>,
+    pub stops: Vec<TabStop>,
 }
 
 /// The insertion of `item` in place of `replaced`. Lines after the first of
@@ -27,7 +27,7 @@ pub(super) struct Insertion {
 /// into, and tabs are `unit`. An extra edit that overlaps `replaced` cannot
 /// be made together with it and is left out.
 pub(super) fn plan(item: &Completion, replaced: Range<usize>, base: &str, unit: &str) -> Insertion {
-    let (text, stops) = indent_insertion(&item.insert_text, &item.tab_stops, base, unit);
+    let (text, stops) = indent_insertion(&item.insert_text, &item.stops, base, unit);
     let mut edits = vec![Edit {
         range: replaced.clone(),
         text: text.clone(),
@@ -49,7 +49,14 @@ pub(super) fn plan(item: &Completion, replaced: Range<usize>, base: &str, unit: 
     let at = replaced.start.saturating_add_signed(shift);
     let stops = stops
         .into_iter()
-        .map(|stop| at + stop.start..at + stop.end)
+        .map(|stop| TabStop {
+            ranges: stop
+                .ranges
+                .into_iter()
+                .map(|range| at + range.start..at + range.end)
+                .collect(),
+            choices: stop.choices,
+        })
         .collect();
     Insertion {
         edits,
@@ -60,13 +67,13 @@ pub(super) fn plan(item: &Completion, replaced: Range<usize>, base: &str, unit: 
 }
 
 /// `text` with `base` added after each line break and tabs turned into
-/// `unit`, with `stops` (byte ranges of `text`) moved to match.
+/// `unit`, with `stops` (places in `text`) moved to match.
 fn indent_insertion(
     text: &str,
-    stops: &[Range<usize>],
+    stops: &[TabStop],
     base: &str,
     unit: &str,
-) -> (String, Vec<Range<usize>>) {
+) -> (String, Vec<TabStop>) {
     if !text.contains(['\n', '\t']) {
         return (text.to_owned(), stops.to_vec());
     }
@@ -90,7 +97,14 @@ fn indent_insertion(
     let at = |offset: usize| moved.get(offset).copied().unwrap_or(out.len());
     let stops = stops
         .iter()
-        .map(|stop| at(stop.start)..at(stop.end))
+        .map(|stop| TabStop {
+            ranges: stop
+                .ranges
+                .iter()
+                .map(|range| at(range.start)..at(range.end))
+                .collect(),
+            choices: stop.choices.clone(),
+        })
         .collect();
     (out, stops)
 }
@@ -109,7 +123,7 @@ mod tests {
             filter_text: text.to_owned(),
             insert_text: text.to_owned(),
             replace: 0..0,
-            tab_stops: Vec::new(),
+            stops: Vec::new(),
             additional_edits: extra,
             resolve: None,
         }
@@ -122,15 +136,40 @@ mod tests {
         }
     }
 
+    fn stop(ranges: &[Range<usize>]) -> TabStop {
+        TabStop {
+            ranges: ranges.to_vec(),
+            choices: Vec::new(),
+        }
+    }
+
     #[test]
     fn snippets_line_up_with_their_line() {
-        let (text, stops) =
-            indent_insertion("for x in y {\n\tbody\n}", &[4..5, 14..18], "    ", "    ");
+        let stops = [TabStop::at(4..5), TabStop::at(14..18)];
+        let (text, stops) = indent_insertion("for x in y {\n\tbody\n}", &stops, "    ", "    ");
         assert_eq!(text, "for x in y {\n        body\n    }");
-        assert_eq!(&text[stops[0].clone()], "x");
-        assert_eq!(&text[stops[1].clone()], "body");
-        let (text, stops) = indent_insertion("plain", &[0..1, 5..5], "  ", "\t");
-        assert_eq!((text.as_str(), stops), ("plain", vec![0..1, 5..5]));
+        assert_eq!(&text[stops[0].primary()], "x");
+        assert_eq!(&text[stops[1].primary()], "body");
+        let (text, stops) =
+            indent_insertion("plain", &[TabStop::at(0..1), TabStop::at(5..5)], "  ", "\t");
+        assert_eq!(
+            (text.as_str(), stops),
+            ("plain", vec![TabStop::at(0..1), TabStop::at(5..5)])
+        );
+    }
+
+    #[test]
+    fn every_place_of_a_stop_and_its_choices_move_with_the_text() {
+        let mirrored = TabStop {
+            ranges: vec![3..4, 6..7],
+            choices: vec!["a".to_owned(), "b".to_owned()],
+        };
+        let (text, stops) = indent_insertion("{\n\ta\n\ta}", &[mirrored], "  ", "    ");
+        assert_eq!(text, "{\n      a\n      a}");
+        assert_eq!(stops[0].ranges, [8..9, 16..17]);
+        assert_eq!(&text[stops[0].ranges[0].clone()], "a");
+        assert_eq!(&text[stops[0].ranges[1].clone()], "a");
+        assert_eq!(stops[0].choices, ["a", "b"]);
     }
 
     #[test]
@@ -138,7 +177,7 @@ mod tests {
         let insertion = plan(&item("push", Vec::new()), 10..13, "", "");
         assert_eq!(insertion.edits, [edit(10..13, "push")]);
         assert_eq!((insertion.text.as_str(), insertion.at), ("push", 10));
-        assert_eq!(insertion.stops, Vec::<Range<usize>>::new());
+        assert_eq!(insertion.stops, Vec::<TabStop>::new());
     }
 
     #[test]
@@ -186,9 +225,12 @@ mod tests {
     #[test]
     fn stops_follow_the_text_to_where_it_lands() {
         let mut snippet = item("f()", vec![edit(0..0, "use a;\n")]);
-        snippet.tab_stops = vec![2..2, 3..3];
+        snippet.stops = vec![TabStop::at(2..2), stop(&[3..3, 3..3])];
         let insertion = plan(&snippet, 10..11, "", "");
         assert_eq!(insertion.at, 17);
-        assert_eq!(insertion.stops, [19..19, 20..20]);
+        assert_eq!(
+            insertion.stops,
+            [TabStop::at(19..19), stop(&[20..20, 20..20])]
+        );
     }
 }

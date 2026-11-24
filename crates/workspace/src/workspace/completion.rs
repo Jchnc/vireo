@@ -7,11 +7,12 @@ mod resolve;
 use std::time::Duration;
 
 use ropey::Rope;
+use vireo_editor_core::{Snippet, Variables};
 use vireo_editor_view::{Completion, CompletionDocs, CompletionKind, EditorView};
+use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types::{
     self, CompletionItem, CompletionItemKind, CompletionTextEdit, Documentation,
 };
-use vireo_lsp::{PositionEncoding, expand_snippet};
 use vireo_ui::gpui::{Context, Entity, Task, Window};
 
 use self::resolve::{Resolver, Step, additional_edits};
@@ -56,6 +57,7 @@ fn completion_kind(kind: Option<CompletionItemKind>) -> CompletionKind {
             | CompletionItemKind::VALUE,
         ) => CompletionKind::Constant,
         Some(CompletionItemKind::KEYWORD) => CompletionKind::Keyword,
+        Some(CompletionItemKind::SNIPPET) => CompletionKind::Snippet,
         _ => CompletionKind::Other,
     }
 }
@@ -81,6 +83,19 @@ fn detail_of(item: &CompletionItem) -> Option<String> {
         .map(|detail| detail.trim().to_owned())
 }
 
+/// Whether a snippet among `items` writes what is on the clipboard.
+fn mentions_clipboard(items: &[CompletionItem]) -> bool {
+    let edit_text = |item: &CompletionItem| match &item.text_edit {
+        Some(CompletionTextEdit::Edit(edit)) => Some(edit.new_text.clone()),
+        Some(CompletionTextEdit::InsertAndReplace(edit)) => Some(edit.new_text.clone()),
+        None => item.insert_text.clone(),
+    };
+    items.iter().any(|item| {
+        item.insert_text_format == Some(lsp_types::InsertTextFormat::SNIPPET)
+            && edit_text(item).is_some_and(|text| text.contains("CLIPBOARD"))
+    })
+}
+
 /// Where a request was made and in what text, which the answer is read in.
 struct Request<'a> {
     rope: &'a Rope,
@@ -89,6 +104,8 @@ struct Request<'a> {
     offset: usize,
     /// Where the word before the cursor starts.
     word_start: usize,
+    /// What the variables of the snippets stand for.
+    variables: &'a Variables,
 }
 
 impl Request<'_> {
@@ -114,9 +131,10 @@ impl Request<'_> {
         };
         // Snippets insert their default text with the first placeholder
         // selected.
-        let (insert_text, tab_stops) =
+        let (insert_text, stops) =
             if item.insert_text_format == Some(lsp_types::InsertTextFormat::SNIPPET) {
-                expand_snippet(&insert_text)
+                let expansion = Snippet::parse(&insert_text).expand_with(self.variables);
+                (expansion.text, expansion.stops)
             } else {
                 (insert_text, Vec::new())
             };
@@ -130,7 +148,7 @@ impl Request<'_> {
             kind: completion_kind(item.kind),
             insert_text,
             replace,
-            tab_stops,
+            stops,
             resolve,
         };
         (sort, completion)
@@ -187,15 +205,19 @@ impl Workspace {
             } else {
                 Vec::new()
             };
-            let first = this.update(cx, |this, _| {
+            let clipboard = mentions_clipboard(&result.items);
+            let started = this.update(cx, |this, cx| {
                 this.lsp.completion.debounce = None;
                 this.lsp.completion.request = None;
-                this.lsp
-                    .completion
-                    .resolver
-                    .start(editor.entity_id(), rope.clone(), encoding, kept)
+                let first = this.lsp.completion.resolver.start(
+                    editor.entity_id(),
+                    rope.clone(),
+                    encoding,
+                    kept,
+                );
+                (first, this.snippet_variables(&editor, clipboard, cx))
             });
-            let Ok(first) = first else {
+            let Ok((first, variables)) = started else {
                 return;
             };
             let request = Request {
@@ -203,6 +225,7 @@ impl Workspace {
                 encoding,
                 offset,
                 word_start,
+                variables: &variables,
             };
             let mut items: Vec<(String, Completion)> = result
                 .items
@@ -280,5 +303,96 @@ impl Workspace {
             }
             Step::Waiting | Step::Stale => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_lsp::lsp_types::{InsertTextFormat, Position, Range, TextEdit};
+
+    use super::*;
+
+    fn snippet(text: &str) -> CompletionItem {
+        CompletionItem {
+            label: "snip".to_owned(),
+            insert_text: Some(text.to_owned()),
+            insert_text_format: Some(InsertTextFormat::SNIPPET),
+            kind: Some(CompletionItemKind::SNIPPET),
+            ..CompletionItem::default()
+        }
+    }
+
+    fn complete(item: CompletionItem, variables: &Variables) -> Completion {
+        let rope = Rope::from_str("let x = sn");
+        Request {
+            rope: &rope,
+            encoding: PositionEncoding::Utf16,
+            offset: 10,
+            word_start: 8,
+            variables,
+        }
+        .completion(item, None)
+        .1
+    }
+
+    #[test]
+    fn a_snippet_item_keeps_its_stops_mirrors_and_choices() {
+        let item = complete(
+            snippet("fn ${1:name}(${2|a,b|}) { $1 $0 }"),
+            &Variables::default(),
+        );
+        assert_eq!(item.kind, CompletionKind::Snippet);
+        assert_eq!(item.insert_text, "fn name(a) { name  }");
+        assert_eq!(item.stops.len(), 3);
+        assert_eq!(item.stops[0].ranges, [3..7, 13..17]);
+        assert_eq!(item.stops[1].choices, ["a", "b"]);
+        assert_eq!(item.replace, 8..10);
+    }
+
+    #[test]
+    fn variables_take_their_values_from_where_the_snippet_goes() {
+        let variables = Variables {
+            file: Some("/work/src/lib.rs".into()),
+            selected_text: "picked".to_owned(),
+            ..Variables::default()
+        };
+        let item = complete(snippet("// $TM_FILENAME: $TM_SELECTED_TEXT$0"), &variables);
+        assert_eq!(item.insert_text, "// lib.rs: picked");
+    }
+
+    #[test]
+    fn plain_items_are_not_read_as_snippets() {
+        let plain = CompletionItem {
+            label: "cost".to_owned(),
+            insert_text: Some("$1 ${2:x}".to_owned()),
+            ..CompletionItem::default()
+        };
+        let item = complete(plain, &Variables::default());
+        assert_eq!(item.insert_text, "$1 ${2:x}");
+        assert_eq!(item.stops, []);
+    }
+
+    #[test]
+    fn the_text_edit_of_an_item_sets_what_it_replaces() {
+        let mut edited = snippet("x$0");
+        edited.text_edit = Some(CompletionTextEdit::Edit(TextEdit {
+            range: Range::new(Position::new(0, 4), Position::new(0, 9)),
+            new_text: "y$0".to_owned(),
+        }));
+        let item = complete(edited, &Variables::default());
+        assert_eq!((item.insert_text.as_str(), item.replace), ("y", 4..9));
+    }
+
+    #[test]
+    fn the_clipboard_is_read_only_for_snippets_that_use_it() {
+        assert!(mentions_clipboard(&[snippet("a ${CLIPBOARD:b}")]));
+        assert!(mentions_clipboard(&[snippet("a"), snippet("$CLIPBOARD")]));
+        assert!(!mentions_clipboard(&[snippet("$TM_FILENAME")]));
+        // Plain text that happens to say so is not a snippet.
+        let plain = CompletionItem {
+            insert_text: Some("CLIPBOARD".to_owned()),
+            ..CompletionItem::default()
+        };
+        assert!(!mentions_clipboard(&[plain]));
     }
 }

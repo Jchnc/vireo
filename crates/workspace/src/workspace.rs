@@ -34,6 +34,7 @@ mod saved_groups;
 mod search_replace;
 mod settings_tab;
 mod sidebar;
+mod snippets;
 mod state;
 mod symbols;
 mod sync;

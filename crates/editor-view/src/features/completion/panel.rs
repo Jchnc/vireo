@@ -65,14 +65,41 @@ fn docs_blocks(docs: &CompletionDocs) -> Option<Vec<Block>> {
     (!blocks.is_empty()).then_some(blocks)
 }
 
+/// What the panel shows as the code of `item`: its signature, or, for a
+/// snippet, the text it inserts, with its places to type holding their
+/// default text.
+fn headline(item: &Completion) -> String {
+    if item.kind == CompletionKind::Snippet {
+        item.insert_text.trim_end().to_owned()
+    } else {
+        signature(item)
+    }
+}
+
+/// The paragraph that tells what a snippet is for, when its detail says.
+fn description(item: &Completion) -> Option<Block> {
+    let text = item.detail.as_deref()?.trim();
+    (item.kind == CompletionKind::Snippet && !text.is_empty() && text != item.label).then(|| {
+        Block::Paragraph {
+            content: Inline {
+                text: text.to_owned(),
+                spans: Vec::new(),
+            },
+            line: 0,
+        }
+    })
+}
+
 /// What the panel says about `item`: its signature as code of `language`,
-/// then its documentation under a divider.
+/// then its documentation under a divider. A snippet has what it does,
+/// when that is said, above the text it inserts.
 pub(super) fn content(item: &Completion, language: Option<&str>) -> Content {
-    let mut blocks = vec![Block::Code {
+    let mut blocks: Vec<Block> = description(item).into_iter().collect();
+    blocks.push(Block::Code {
         language: language.map(str::to_owned),
-        code: signature(item),
+        code: headline(item),
         line: 0,
-    }];
+    });
     if let Some(docs) = item.documentation.as_ref().and_then(docs_blocks) {
         blocks.push(Block::Rule { line: 0 });
         blocks.extend(docs);
@@ -95,6 +122,7 @@ impl CompletionKind {
             Self::Keyword => "Keyword",
             Self::Module => "Module",
             Self::Property => "Property",
+            Self::Snippet => "Snippet",
             Self::Other => "Suggestion",
         }
     }
@@ -109,6 +137,7 @@ impl CompletionKind {
             Self::Keyword => IconName::Code,
             Self::Module => IconName::Package,
             Self::Property => IconName::Wrench,
+            Self::Snippet => IconName::TextCursorInput,
             Self::Other => IconName::Braces,
         }
     }
@@ -132,7 +161,7 @@ impl EditorView {
             .language()
             .map(|language| language.name().to_lowercase());
         let content = content(item, language.as_deref());
-        let (kind, copied) = (item.kind, signature(item));
+        let (kind, copied) = (item.kind, headline(item));
         let scroll = menu.panel_scroll.clone();
         let muted = cx.theme().muted_foreground;
 
@@ -167,7 +196,11 @@ impl EditorView {
             .child(
                 IconButton::new("completion-copy", IconName::Copy)
                     .row()
-                    .tooltip("Copy signature")
+                    .tooltip(if kind == CompletionKind::Snippet {
+                        "Copy snippet"
+                    } else {
+                        "Copy signature"
+                    })
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     }),
@@ -224,7 +257,7 @@ mod tests {
             filter_text: label.to_owned(),
             insert_text: label.to_owned(),
             replace: 0..0,
-            tab_stops: Vec::new(),
+            stops: Vec::new(),
             additional_edits: Vec::new(),
             resolve: None,
         }
@@ -258,6 +291,29 @@ mod tests {
                 line: 0
             }]
         );
+    }
+
+    #[test]
+    fn a_snippet_shows_what_it_inserts_under_what_it_is_for() {
+        let mut snippet = item("for", Some("Loop over items"), None);
+        snippet.kind = CompletionKind::Snippet;
+        snippet.insert_text = "for item in items {\n\t\n}\n".to_owned();
+        let content = content(&snippet, Some("rust"));
+        assert!(matches!(
+            &content.blocks[0],
+            Block::Paragraph { content, .. } if content.text == "Loop over items"
+        ));
+        assert!(matches!(
+            &content.blocks[1],
+            Block::Code { code, .. } if code == "for item in items {\n\t\n}"
+        ));
+        assert_eq!(content.blocks.len(), 2);
+        // Without a description, the code alone; a detail that repeats the
+        // label says nothing.
+        for detail in [None, Some("for")] {
+            snippet.detail = detail.map(str::to_owned);
+            assert_eq!(super::content(&snippet, None).blocks.len(), 1);
+        }
     }
 
     #[test]

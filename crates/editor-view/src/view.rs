@@ -648,6 +648,9 @@ impl EditorView {
                 self.refresh_find(false, false, window, cx);
             }
             self.features_after_edit(changed, cx);
+            if changed {
+                self.update_mirrors(window, cx);
+            }
             self.blame_moved(cx);
             self.marked = None;
             self.reveal_pending |= reveal;

@@ -18,7 +18,6 @@ mod inlays;
 mod position;
 mod registry;
 mod server;
-mod snippet;
 mod symbols;
 mod transport;
 mod uri;
@@ -38,6 +37,5 @@ pub use registry::{LanguageEntry, ServerRegistry};
 pub use server::{
     CompletionResult, FileEdits, LanguageServer, ServerConfig, ServerEvent, file_edits,
 };
-pub use snippet::expand_snippet;
 pub use symbols::Symbol;
 pub use uri::{path_from_uri, uri_from_path};
