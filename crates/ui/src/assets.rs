@@ -87,6 +87,7 @@ icon_assets!(
         RotateCcw,
         Rocket,
         Rows2,
+        Save,
         ScanText,
         Scissors,
         Search,

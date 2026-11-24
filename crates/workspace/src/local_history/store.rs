@@ -97,6 +97,47 @@ impl Store {
         Ok(Some(entry))
     }
 
+    /// The copies of the file at `path`, the latest first.
+    ///
+    /// # Errors
+    /// Fails when the index exists and cannot be read.
+    pub(crate) fn list(&self, path: &str) -> io::Result<Vec<Entry>> {
+        let mut entries = Index::read(&self.folder(path))?.entries;
+        entries.reverse();
+        Ok(entries)
+    }
+
+    /// The bytes of the copy `id` of the file at `path`.
+    ///
+    /// # Errors
+    /// Fails when the copy does not exist or cannot be read.
+    pub(crate) fn read(&self, path: &str, id: &str) -> io::Result<Vec<u8>> {
+        if !is_id(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not the id of a copy",
+            ));
+        }
+        std::fs::read(snapshot_path(&self.folder(path), id))
+    }
+
+    /// Forgets the copy `id` of the file at `path`, if there is one.
+    ///
+    /// # Errors
+    /// Fails when the index cannot be written.
+    pub(crate) fn delete(&self, path: &str, id: &str) -> io::Result<()> {
+        let folder = self.folder(path);
+        let mut index = Index::read(&folder)?;
+        let before = index.entries.len();
+        index.entries.retain(|entry| entry.id != id);
+        if index.entries.len() == before {
+            return Ok(());
+        }
+        index.write(&folder)?;
+        remove_copies(&folder, &[id.to_owned()]);
+        Ok(())
+    }
+
     /// Applies the limits to every file's copies, drops the ones whose
     /// content is gone and the content no index lists, and removes the
     /// folders left empty.
@@ -197,6 +238,12 @@ fn remove_copies(folder: &Path, ids: &[String]) {
             tracing::debug!(id, "cannot remove the copy: {err}");
         }
     }
+}
+
+/// Whether `id` is spelled as [`Index::next_id`] writes it, so it names a
+/// file inside the folder and nothing else.
+fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|ch| ch.is_ascii_digit() || ch == '-')
 }
 
 #[cfg(test)]
@@ -372,6 +419,63 @@ mod tests {
     fn pruning_without_a_store_does_nothing() {
         let (_dir, store) = store();
         store.prune(&Limits::default(), 10).expect("nothing to do");
+    }
+
+    #[test]
+    fn copies_are_listed_latest_first() {
+        let (_dir, store) = store();
+        for (at, text) in [(10, "one"), (20, "two"), (30, "three")] {
+            keep(&store, text, at);
+        }
+        let listed = store.list(PATH).expect("listed");
+        let times: Vec<u64> = listed.iter().map(|entry| entry.time).collect();
+        assert_eq!(times, [30, 20, 10]);
+        assert_eq!(store.read(PATH, &listed[0].id).expect("read"), b"three");
+    }
+
+    #[test]
+    fn a_deleted_copy_is_gone_from_the_list_and_from_disk() {
+        let (_dir, store) = store();
+        let first = keep(&store, "first", 1).expect("a copy");
+        keep(&store, "second", 2);
+        store.delete(PATH, &first.id).expect("deleted");
+        assert_eq!(texts(&store), ["second"]);
+        assert!(store.read(PATH, &first.id).is_err());
+        // Deleting it again is not an error.
+        store.delete(PATH, &first.id).expect("already gone");
+    }
+
+    #[test]
+    fn only_ids_of_copies_are_read() {
+        let (_dir, store) = store();
+        keep(&store, "text", 1);
+        for id in ["", "..", "../index", "index.json", "a/b", "x"] {
+            assert!(store.read(PATH, id).is_err(), "{id}");
+        }
+    }
+
+    #[test]
+    fn files_have_copies_of_their_own() {
+        let (_dir, store) = store();
+        let kept = |path: &str, text: &str| {
+            store
+                .snapshot(
+                    path,
+                    text.as_bytes(),
+                    Reason::Reloaded,
+                    1,
+                    &Limits::default(),
+                )
+                .expect("kept");
+        };
+        kept("/a.rs", "a");
+        kept("/b.rs", "b");
+        assert_eq!(store.list("/a.rs").expect("listed").len(), 1);
+        assert_eq!(
+            store.list("/b.rs").expect("listed")[0].reason,
+            Reason::Reloaded
+        );
+        assert_eq!(store.list("/c.rs").expect("listed"), vec![]);
     }
 
     #[test]

@@ -126,6 +126,7 @@ impl Workspace {
                     }
                 }
             })),
+            ..QuickInputHooks::default()
         };
         let editor = editor.clone();
         self.show_quick_input_full(

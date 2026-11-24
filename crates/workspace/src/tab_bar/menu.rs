@@ -129,13 +129,19 @@ impl TabMenu {
                 )
             })
             .when_some(local, |menu, path| {
-                menu.separator().item(
-                    MenuItem::new("View File History")
-                        .icon(Lucide::Clock)
-                        .on_view(&self.workspace, move |this, window, cx| {
-                            this.show_file_history(path.clone(), window, cx);
-                        }),
-                )
+                menu.separator()
+                    .item(
+                        MenuItem::new("View File History")
+                            .icon(Lucide::Clock)
+                            .on_view(&self.workspace, move |this, window, cx| {
+                                this.show_file_history(path.clone(), window, cx);
+                            }),
+                    )
+                    .item(self.item(
+                        "Show Local History",
+                        Lucide::FileClock,
+                        Workspace::show_local_history_of,
+                    ))
             })
             .when(markdown, |menu| menu.separator().item(self.preview_item()))
     }

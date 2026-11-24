@@ -8,6 +8,7 @@
 //! typing and saving never wait for a copy to be stored. Reading the list
 //! back is for the caller to do off the UI thread.
 
+mod age;
 mod hash;
 mod index;
 mod store;
@@ -16,9 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use vireo_git::Repository;
+use vireo_git::{Repository, RowKind, aligned_rows};
 
-pub(crate) use index::Reason;
+pub(crate) use age::ago;
+pub(crate) use index::{Entry, Reason};
 pub(crate) use store::{Limits, Store};
 
 use crate::persist;
@@ -159,6 +161,28 @@ fn prune_once(store: &Store, limits: Limits) {
     });
 }
 
+/// The text of a copy, as the editor reads a file: line breaks turned into
+/// `\n`, and a byte order mark left out. `None` when it is not text.
+pub(crate) fn text_of(bytes: &[u8], path: &Path) -> Option<String> {
+    vireo_editor_core::decode(bytes, path)
+        .ok()
+        .map(|loaded| loaded.rope.to_string())
+}
+
+/// The lines `current` has that `base` does not, and the lines of `base`
+/// that `current` lacks, counted as the comparison view counts them.
+pub(crate) fn line_changes(base: &str, current: &str) -> (usize, usize) {
+    if base == current {
+        return (0, 0);
+    }
+    let rows = aligned_rows(base, current);
+    let count = |kinds: [RowKind; 2]| rows.iter().filter(|row| kinds.contains(&row.kind)).count();
+    (
+        count([RowKind::Added, RowKind::Changed]),
+        count([RowKind::Removed, RowKind::Changed]),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +235,24 @@ mod tests {
         };
         assert!(fits(10, &limits));
         assert!(!fits(11, &limits));
+    }
+
+    #[test]
+    fn lines_are_counted_against_the_current_text() {
+        assert_eq!(line_changes("a\nb\n", "a\nb\n"), (0, 0));
+        assert_eq!(line_changes("a\nb\n", "a\nb\nc\nd\n"), (2, 0));
+        assert_eq!(line_changes("a\nb\nc\n", "a\n"), (0, 2));
+        // A line edited in place is one added and one removed.
+        assert_eq!(line_changes("a\nb\n", "a\nB\n"), (1, 1));
+    }
+
+    #[test]
+    fn a_copy_reads_as_the_editor_would_read_the_file() {
+        let path = Path::new("a.txt");
+        assert_eq!(
+            text_of(b"\xef\xbb\xbfone\r\ntwo\r\n", path).as_deref(),
+            Some("one\ntwo\n")
+        );
+        assert_eq!(text_of(&[0xff, 0xfe, 0x00], path), None);
     }
 }

@@ -23,6 +23,18 @@ pub(crate) enum Reason {
     Restored,
 }
 
+impl Reason {
+    /// The word the list shows.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Saved => "Saved",
+            Self::Reloaded => "Reloaded",
+            Self::Reverted => "Reverted",
+            Self::Restored => "Restored",
+        }
+    }
+}
+
 /// One kept copy of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Entry {

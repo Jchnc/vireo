@@ -2,6 +2,7 @@ mod blame;
 mod bottom;
 mod branches;
 mod commands;
+mod copies;
 mod crumbs;
 mod definition_peek;
 mod diff;
@@ -1332,6 +1333,7 @@ impl Workspace {
             .on_action(cx.listener(Self::connect_to_host))
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::open_changes))
+            .on_action(cx.listener(Self::show_local_history))
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::go_to_symbol_in_file))

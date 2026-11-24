@@ -30,6 +30,9 @@ type DismissedHook = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Wo
 /// Runs with the index of the choice that became highlighted.
 type HighlightedHook = Box<dyn Fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)>;
 
+/// Runs with the index of the choice and of the button of it that was clicked.
+type ActionHook = Box<dyn Fn(&mut Workspace, usize, usize, &mut Window, &mut Context<Workspace>)>;
+
 /// What a quick input reports besides its answer.
 #[derive(Default)]
 pub(super) struct QuickInputHooks {
@@ -37,6 +40,8 @@ pub(super) struct QuickInputHooks {
     pub dismissed: Option<DismissedHook>,
     /// The highlighted choice changed, for live previews.
     pub highlighted: Option<HighlightedHook>,
+    /// A button of a choice was clicked; the panel has closed by then.
+    pub action: Option<ActionHook>,
 }
 
 /// A question from an SSH session waiting for the user.
@@ -199,6 +204,7 @@ impl Workspace {
         let QuickInputHooks {
             mut dismissed,
             highlighted,
+            action,
         } = hooks;
         let events = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
             match event {
@@ -208,7 +214,9 @@ impl Workspace {
                     }
                     return;
                 }
-                QuickInputEvent::Confirmed { .. } | QuickInputEvent::Dismissed => {}
+                QuickInputEvent::Confirmed { .. }
+                | QuickInputEvent::Dismissed
+                | QuickInputEvent::Action { .. } => {}
             }
             this.quick_input = None;
             match event {
@@ -224,6 +232,14 @@ impl Workspace {
                 QuickInputEvent::Dismissed => {
                     if let Some(dismissed) = dismissed.take() {
                         dismissed(this, window, cx);
+                    }
+                }
+                QuickInputEvent::Action {
+                    item,
+                    action: button,
+                } => {
+                    if let Some(action) = &action {
+                        action(this, *item, *button, window, cx);
                     }
                 }
                 QuickInputEvent::Highlighted(_) => {}

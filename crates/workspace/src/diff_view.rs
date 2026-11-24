@@ -66,6 +66,8 @@ pub(crate) enum DiffBase {
     Index,
     /// The commit's first parent.
     Parent,
+    /// A copy kept in the local history, see [`DiffView::show_copy`].
+    Copy,
 }
 
 /// The newer side of the comparison.
@@ -83,8 +85,18 @@ pub(crate) enum DiffTarget {
 pub(crate) enum DiffEvent {
     /// Close the comparison and put the cursor on this 0-based line.
     OpenAt(Option<u32>),
+    /// Put the compared copy back in place of the editor's text.
+    Restore,
     /// The divider moved: the older side now takes this share of the width.
     Resized(f32),
+}
+
+/// A copy kept in the local history, shown as the older side.
+#[derive(Clone)]
+pub(crate) struct LocalCopy {
+    /// What names it in the header, such as `Saved, 3 min ago`.
+    pub label: SharedString,
+    pub text: Arc<str>,
 }
 
 /// One side's lines, ready to draw.
@@ -122,6 +134,8 @@ pub(crate) struct DiffView {
     target: DiffTarget,
     /// The commit compared with its parent, for [`DiffBase::Parent`] and [`DiffTarget::Commit`].
     revision: Option<FileCommit>,
+    /// The copy compared, for [`DiffBase::Copy`].
+    copy: Option<LocalCopy>,
     base_text: Option<Arc<str>>,
     /// The staged or committed text, when that is the newer side.
     target_text: Option<Arc<str>>,
@@ -175,6 +189,7 @@ impl DiffView {
             base,
             target,
             revision,
+            copy: None,
             base_text: None,
             target_text: None,
             snapshot: Arc::default(),
@@ -208,8 +223,24 @@ impl DiffView {
         self.revision.as_ref()
     }
 
+    /// The copy this compares with the editor's text, if any.
+    pub(crate) fn copy(&self) -> Option<&LocalCopy> {
+        self.copy.as_ref()
+    }
+
+    /// Compares `copy` with the editor's text, which the view follows.
+    pub(crate) fn show_copy(&mut self, copy: LocalCopy, cx: &mut Context<Self>) {
+        self.base_text = Some(copy.text.clone());
+        self.copy = Some(copy);
+        self.recompute(Duration::ZERO, cx);
+    }
+
     /// Reads the committed or staged texts again, as after staging.
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        // A copy does not change when the repository does.
+        if self.base == DiffBase::Copy {
+            return;
+        }
         let path = self.path.clone();
         let (base, target) = (self.base, self.target);
         let revision = self.revision.clone();
@@ -224,6 +255,7 @@ impl DiffView {
                         DiffBase::Parent => revision.map_or(Ok(None), |commit| {
                             repo.revision_text(&format!("{}^", commit.id), &commit.previous_path)
                         }),
+                        DiffBase::Copy => Ok(None),
                     };
                     let after = match target {
                         DiffTarget::WorkingTree => None,
@@ -697,8 +729,13 @@ impl DiffView {
             DiffBase::Head => "HEAD".into(),
             DiffBase::Index => "Staged".into(),
             DiffBase::Parent => commit("^").into(),
+            DiffBase::Copy => self
+                .copy
+                .as_ref()
+                .map_or_else(|| "Copy".into(), |copy| copy.label.clone()),
         };
         let right = match self.target {
+            DiffTarget::WorkingTree if self.base == DiffBase::Copy => "Current".into(),
             DiffTarget::WorkingTree => "Working Tree".into(),
             DiffTarget::Index => "Staged".into(),
             DiffTarget::Commit => commit("").into(),
@@ -751,6 +788,13 @@ impl DiffView {
             .child(
                 h_flex()
                     .gap_0p5()
+                    .when(self.base == DiffBase::Copy, |buttons| {
+                        buttons.child(
+                            header_button("diff-restore", IconName::RotateCcw)
+                                .tooltip("Restore This Version")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(DiffEvent::Restore))),
+                        )
+                    })
                     .child(
                         header_button("diff-previous", IconName::ArrowUp)
                             .tooltip("Previous Change (Shift+F7)")

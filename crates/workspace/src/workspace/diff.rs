@@ -1,6 +1,6 @@
 //! Showing a file's changes side by side in place of its editor.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use vireo_editor_core::Point;
 use vireo_editor_view::EditorView;
@@ -9,7 +9,7 @@ use vireo_ui::gpui::{App, AppContext as _, Context, Entity, Focusable as _, Wind
 
 use super::{TabKey, Workspace};
 use crate::actions::OpenChanges;
-use crate::diff_view::{DiffBase, DiffEvent, DiffTarget, DiffView};
+use crate::diff_view::{DiffBase, DiffEvent, DiffTarget, DiffView, LocalCopy};
 
 impl Workspace {
     /// Compares the active file with the last commit, or closes the
@@ -121,26 +121,62 @@ impl Workspace {
                     && view.sides() == sides
                     && view.revision() == revision.as_ref()
             });
-        let view = reuse.unwrap_or_else(|| {
-            let share = self.diff_share;
-            let view = cx
-                .new(|cx| DiffView::new(editor.clone(), path, sides, revision, share, window, cx));
-            let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-                DiffEvent::OpenAt(line) => this.close_diff(*line, window, cx),
-                DiffEvent::Resized(share) => {
-                    this.diff_share = *share;
-                    cx.notify();
-                }
-            });
-            self.diff = Some((view.clone(), events));
-            view
-        });
+        let view =
+            reuse.unwrap_or_else(|| self.new_diff(editor, path, sides, revision, window, cx));
         window.focus(&view.focus_handle(cx), cx);
         cx.notify();
     }
 
+    /// Opens the comparison of `copy`, kept in the local history, with the text of `editor`.
+    pub(super) fn show_copy_diff(
+        &mut self,
+        editor: &Entity<EditorView>,
+        copy: LocalCopy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
+            return;
+        };
+        let sides = (DiffBase::Copy, DiffTarget::WorkingTree);
+        let view = self.new_diff(editor, path, sides, None, window, cx);
+        view.update(cx, |view, cx| view.show_copy(copy, cx));
+        window.focus(&view.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Makes a comparison, which replaces the one open.
+    fn new_diff(
+        &mut self,
+        editor: &Entity<EditorView>,
+        path: PathBuf,
+        sides: (DiffBase, DiffTarget),
+        revision: Option<FileCommit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<DiffView> {
+        let share = self.diff_share;
+        let view =
+            cx.new(|cx| DiffView::new(editor.clone(), path, sides, revision, share, window, cx));
+        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+            DiffEvent::OpenAt(line) => this.close_diff(*line, window, cx),
+            DiffEvent::Restore => this.restore_compared_copy(window, cx),
+            DiffEvent::Resized(share) => {
+                this.diff_share = *share;
+                cx.notify();
+            }
+        });
+        self.diff = Some((view.clone(), events));
+        view
+    }
+
     /// Back to the editor, on `line` when given.
-    fn close_diff(&mut self, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_diff(
+        &mut self,
+        line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((view, _)) = self.diff.take() else {
             return;
         };
