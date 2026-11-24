@@ -73,6 +73,7 @@ actions!(
         ToggleBreadcrumbs,
         FocusBreadcrumbs,
         ToggleInlayHints,
+        ToggleEnvValues,
         RestartLanguageServers,
         RunTask,
         RunBuildTask,

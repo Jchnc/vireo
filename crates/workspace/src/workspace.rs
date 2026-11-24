@@ -11,6 +11,7 @@ mod dnd;
 mod documents;
 mod editor_area;
 mod editor_menu;
+mod env_values;
 mod extension_requests;
 mod focus;
 mod folds;
@@ -1441,6 +1442,7 @@ impl Workspace {
             .on_action(cx.listener(Self::toggle_breadcrumbs))
             .on_action(cx.listener(Self::focus_breadcrumbs))
             .on_action(cx.listener(Self::toggle_inlay_hints))
+            .on_action(cx.listener(Self::toggle_env_values))
             .on_action(cx.listener(Self::restart_language_servers))
             .on_action(cx.listener(Self::show_explorer))
             .on_action(cx.listener(Self::show_search))

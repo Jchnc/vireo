@@ -291,6 +291,15 @@ impl EditorView {
     /// The diagnostic or word around `offset`.
     fn hover_range_at(&self, offset: usize) -> Option<Range<usize>> {
         let buffer = self.editor.buffer();
+        // A hidden value is not hovered, whatever a server would say of it.
+        let at = buffer.offset_to_point(offset);
+        if self
+            .censor
+            .hidden_on(at.row)
+            .is_some_and(|columns| columns.contains(&at.column))
+        {
+            return None;
+        }
         let diagnostic = self
             .features
             .current(&buffer)

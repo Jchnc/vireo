@@ -1,8 +1,10 @@
 //! Mapping between the byte columns of a source line and the text shown for
-//! it, in which tabs are widened and inlay hints inserted.
+//! it, in which tabs are widened and inlay hints inserted, or a hidden value
+//! is drawn as bullets.
 
 use std::ops::Range;
 
+use unicode_width::UnicodeWidthChar as _;
 use vireo_ui::gpui::SharedString;
 
 use crate::geometry::TabMap;
@@ -35,14 +37,33 @@ pub(crate) struct Inserted {
     trailing: bool,
 }
 
+/// What replaces each character of a hidden value, one for each column it
+/// takes.
+const BULLET: char = '\u{2022}';
+
+/// A stretch of text shown as bullets, one for each column of the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Hidden {
+    /// Byte range in the tab-expanded text.
+    source: Range<usize>,
+    /// Byte range in the display text.
+    shown: Range<usize>,
+    /// For each character of the source, in order: where it starts in the
+    /// source and where its bullets start in the display text, both
+    /// counted from the start of their ranges.
+    chars: Vec<(usize, usize)>,
+}
+
 /// Source line to display text: tabs become spaces up to the next stop, and
-/// hints are inserted at their columns. Lines without either map by
-/// identity and store nothing.
+/// hints are inserted at their columns or a hidden value replaced by bullets.
+/// Lines without any map by identity and store nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DisplayMap {
     tabs: TabMap,
     /// In display order.
     hints: Vec<Inserted>,
+    /// A line has hints or a hidden value, not both.
+    hidden: Option<Hidden>,
 }
 
 impl Inserted {
@@ -63,6 +84,7 @@ impl DisplayMap {
                 Self {
                     tabs,
                     hints: Vec::new(),
+                    hidden: None,
                 },
             );
         }
@@ -93,8 +115,107 @@ impl DisplayMap {
             Self {
                 tabs,
                 hints: placed,
+                hidden: None,
             },
         )
+    }
+
+    /// Replaces the text at `columns`, a byte range of the source line, by
+    /// bullets, and returns the display text. A line with a hidden value shows
+    /// no hints.
+    pub(crate) fn hiding(text: &str, tabs: TabMap, columns: Range<usize>) -> (String, Self) {
+        let start = tabs.to_display(columns.start).min(text.len());
+        let end = tabs.to_display(columns.end).min(text.len());
+        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return (
+                text.to_owned(),
+                Self {
+                    tabs,
+                    ..Self::default()
+                },
+            );
+        }
+        let mut out = String::with_capacity(text.len());
+        out.push_str(&text[..start]);
+        let chars = text[start..end]
+            .char_indices()
+            .map(|(at, ch)| {
+                let bullets = (at, out.len() - start);
+                out.extend(std::iter::repeat_n(BULLET, ch.width().unwrap_or(0)));
+                bullets
+            })
+            .collect();
+        let shown = start..out.len();
+        out.push_str(&text[end..]);
+        (
+            out,
+            Self {
+                tabs,
+                hints: Vec::new(),
+                hidden: Some(Hidden {
+                    source: start..end,
+                    shown,
+                    chars,
+                }),
+            },
+        )
+    }
+
+    /// Where byte `expanded` of the tab-expanded text is in the display text:
+    /// the bullets move it, and inside a hidden value it is the start of the
+    /// bullets of the character it is in.
+    pub(crate) fn after_hiding(&self, expanded: usize) -> usize {
+        let Some(value) = &self.hidden else {
+            return expanded;
+        };
+        if expanded >= value.source.end {
+            expanded - value.source.len() + value.shown.len()
+        } else if expanded > value.source.start {
+            let at = expanded - value.source.start;
+            let index = value.chars.partition_point(|&(start, _)| start <= at);
+            value.shown.start + value.chars[index.saturating_sub(1)].1
+        } else {
+            expanded
+        }
+    }
+
+    /// The byte of the tab-expanded text that display byte `display` is, the
+    /// inverse of [`Self::after_hiding`]. Inside a hidden value it is the
+    /// nearer edge of the character whose bullets it is in.
+    fn before_hiding(&self, display: usize) -> usize {
+        let Some(value) = &self.hidden else {
+            return display;
+        };
+        if display >= value.shown.end {
+            display - value.shown.len() + value.source.len()
+        } else if display > value.shown.start {
+            let at = display - value.shown.start;
+            let index = value
+                .chars
+                .partition_point(|&(_, bullets)| bullets <= at)
+                .saturating_sub(1);
+            let (start, bullets) = value.chars[index];
+            let (next, next_bullets) = value
+                .chars
+                .get(index + 1)
+                .copied()
+                .unwrap_or((value.source.len(), value.shown.len()));
+            let edge = if (at - bullets) * 2 < next_bullets - bullets {
+                start
+            } else {
+                next
+            };
+            value.source.start + edge
+        } else {
+            display
+        }
+    }
+
+    /// The tab-expanded text and the display text of the hidden value.
+    pub(crate) fn hidden_range(&self) -> Option<(Range<usize>, Range<usize>)> {
+        self.hidden
+            .as_ref()
+            .map(|value| (value.source.clone(), value.shown.clone()))
     }
 
     /// The hints in the display text.
@@ -105,6 +226,9 @@ impl DisplayMap {
     /// Display byte index of source byte column `column`.
     pub(crate) fn to_display(&self, column: usize, side: Side) -> usize {
         let expanded = self.tabs.to_display(column);
+        if self.hidden.is_some() {
+            return self.after_hiding(expanded);
+        }
         let anchored = || self.hints.iter().filter(|hint| hint.at == expanded);
         let length = |hint: &Inserted| hint.range.len();
         let mut shift: usize = self
@@ -127,6 +251,9 @@ impl DisplayMap {
     /// Source byte column for display byte index `display`. Anywhere in a
     /// hint is its anchor; an index inside a tab snaps to its nearer edge.
     pub(crate) fn to_source(&self, display: usize) -> usize {
+        if self.hidden.is_some() {
+            return self.tabs.to_source(self.before_hiding(display));
+        }
         let mut shift = 0;
         for hint in &self.hints {
             if display <= hint.range.start {
@@ -296,5 +423,69 @@ mod tests {
         assert_eq!(text, "f( n: 1)");
         assert_eq!(&text[map.hints()[0].pill.clone()], "n:");
         assert_eq!(map.hints()[0].range, 2..6);
+    }
+
+    /// The display text and map of `line` with the columns `hidden` replaced.
+    fn hiding(line: &str, hidden: Range<usize>) -> (String, DisplayMap) {
+        let (text, tabs) = expand_tabs(line, 4);
+        DisplayMap::hiding(&text, tabs, hidden)
+    }
+
+    #[test]
+    fn hidden_values_become_a_bullet_for_each_character() {
+        let (text, map) = hiding("KEY=secret # c", 4..10);
+        assert_eq!(
+            text,
+            "KEY=\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022} # c"
+        );
+        assert_eq!(map.hints(), []);
+    }
+
+    #[test]
+    fn columns_map_through_hidden_values_and_back() {
+        let (text, map) = hiding("K=ab c", 2..6);
+        assert_eq!(text.chars().count(), 6);
+        // Before the value nothing moves; the bullets are three bytes each.
+        assert_eq!(map.to_display(2, Side::Caret), 2);
+        assert_eq!(map.to_display(3, Side::Caret), 5);
+        assert_eq!(map.to_display(6, Side::Caret), 14);
+        for column in 2..=6 {
+            let shown = map.to_display(column, Side::Caret);
+            assert_eq!(map.to_source(shown), column, "column {column}");
+        }
+        // Inside a bullet the nearer edge wins.
+        assert_eq!(map.to_source(3), 2);
+        assert_eq!(map.to_source(4), 3);
+    }
+
+    #[test]
+    fn wide_and_multibyte_characters_keep_their_columns() {
+        // A two-column character gives two bullets, an accented one a single one.
+        let (text, map) = hiding("K=\u{6f22}\u{e9}", 2..7);
+        assert_eq!(text, "K=\u{2022}\u{2022}\u{2022}");
+        assert_eq!(map.to_display(5, Side::Caret), 8);
+        assert_eq!(map.to_source(8), 5);
+        assert_eq!(map.to_display(7, Side::Caret), 11);
+        assert_eq!(map.to_source(11), 7);
+    }
+
+    #[test]
+    fn hiding_composes_with_tabs_and_text_after_the_value() {
+        let (text, map) = hiding("\tK=ab # c", 3..5);
+        assert_eq!(text, "    K=\u{2022}\u{2022} # c");
+        assert_eq!(map.to_display(5, Side::Caret), 12);
+        assert_eq!(map.to_source(12), 5);
+        assert_eq!(map.to_display(8, Side::Caret), 15);
+        assert_eq!(map.to_source(15), 8);
+    }
+
+    #[test]
+    fn an_empty_line_and_no_hidden_columns_map_by_identity() {
+        let (text, map) = hiding("", 0..0);
+        assert_eq!(text, "");
+        assert_eq!(map.to_display(0, Side::Caret), 0);
+        let (text, map) = hiding("a=b", 3..3);
+        assert_eq!(text, "a=b");
+        assert_eq!(map.to_source(2), 2);
     }
 }

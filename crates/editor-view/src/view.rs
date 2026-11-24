@@ -31,6 +31,7 @@ use crate::actions::{
 };
 use crate::appearance::Appearance;
 use crate::blame::{BlameCommit, InlineBlame, blame_keys};
+use crate::censor::Censor;
 use crate::changes::{Changes, change_keys};
 use crate::conflicts::{ConflictState, conflict_keys};
 use crate::element::{EditorElement, StickyUi};
@@ -287,6 +288,8 @@ pub struct EditorView {
     pub(crate) path: Option<PathBuf>,
     focus_handle: FocusHandle,
     pub(crate) lines: LineCache,
+    /// Values of a dotenv file drawn as bullets.
+    pub(crate) censor: Censor,
     pub(crate) style: Option<TextStyle>,
     pub(crate) layout: Option<Layout>,
     pub(crate) scroll_top: f32,
@@ -376,6 +379,7 @@ impl EditorView {
             path: None,
             focus_handle,
             lines: LineCache::default(),
+            censor: Censor::default(),
             style: None,
             layout: None,
             scroll_top: 0.0,
@@ -536,6 +540,34 @@ impl EditorView {
     /// Moves the inlay hints along the edits made since the last frame.
     pub(crate) fn sync_inlays(&mut self) {
         self.inlays.sync(&self.editor.buffer());
+    }
+
+    /// Whether the document is a list of `KEY=value` pairs whose values can
+    /// be hidden, such as a `.env` file.
+    pub fn holds_secrets(&self) -> bool {
+        self.language()
+            .is_some_and(|language| language.holds_secrets())
+    }
+
+    /// Whether the values of a dotenv file are hidden, apart from the one a
+    /// cursor is in.
+    pub fn hides_values(&self) -> bool {
+        self.censor.enabled()
+    }
+
+    /// Hides the values of a dotenv file, or shows them. The text is the
+    /// same either way: only how lines are drawn changes.
+    pub fn set_hides_values(&mut self, hide: bool, cx: &mut Context<Self>) {
+        if self.censor.set_enabled(hide) {
+            cx.notify();
+        }
+    }
+
+    /// Brings the hidden values up to date with the text and the cursors.
+    pub(crate) fn sync_censor(&mut self) {
+        let applies = self.holds_secrets();
+        self.censor
+            .sync(applies, &self.editor.buffer(), self.editor.selections());
     }
 
     /// The edited document.
@@ -931,9 +963,11 @@ impl EditorView {
         let marked = marked_columns(&buffer, self.marked.as_ref(), row);
         let (syntax, inlays) = (&self.syntax, &self.inlays);
         let frame = self.frame_highlights.as_slice();
+        let censor = &self.censor;
         let source = || RowSource {
             highlights: row_highlights(&buffer, syntax, frame, row),
             hints: inlays.line(buffer.rope(), row),
+            hidden: censor.hidden_on(row),
         };
         Some(self.lines.row(&buffer, row, style, marked, source, window))
     }

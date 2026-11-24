@@ -12,6 +12,7 @@ pub mod actions;
 mod appearance;
 mod blame;
 mod box_select;
+mod censor;
 mod changes;
 mod conflicts;
 mod display;

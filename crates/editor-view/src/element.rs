@@ -708,6 +708,7 @@ impl EditorView {
         self.sync_conflicts();
         self.sync_snippet();
         self.sync_inlays();
+        self.sync_censor();
         self.sync_folds();
         if self.reveal_pending {
             self.reveal_cursors();
@@ -716,6 +717,7 @@ impl EditorView {
             self.editor.buffer().version(),
             self.syntax.generation(),
             self.inlays.generation(),
+            self.censor.generation(),
             &style,
         ) {
             self.max_line_width = 0.0;
@@ -1339,10 +1341,16 @@ impl EditorView {
             let text = line
                 .slice(..line.len_chars().min(MAX_SHAPED_BYTES))
                 .to_string();
+            let hidden = self.censor.hidden_on(row);
             let marks = whitespace_marks(&text, mode, |column| {
                 own.iter().any(|(_, columns)| columns.contains(&column))
             });
-            for mark in marks {
+            // The gaps in a hidden value are not given away.
+            for mark in marks.into_iter().filter(|mark| {
+                !hidden
+                    .as_ref()
+                    .is_some_and(|hidden| hidden.contains(&mark.column))
+            }) {
                 for cell in grid.span_boxes(row, shaped_row, mark.column..mark.column + 1) {
                     if cell.right() < grid.bounds.left() || cell.left() > grid.bounds.right() {
                         continue;

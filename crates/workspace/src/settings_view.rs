@@ -1002,7 +1002,8 @@ mod tests {
                 "files.auto_save",
                 "files.trim_trailing_whitespace",
                 "files.insert_final_newline",
-                "files.format_on_save"
+                "files.format_on_save",
+                "files.env_censor"
             ]
         );
         let keyboard = listing(Page::Keyboard, "   ");

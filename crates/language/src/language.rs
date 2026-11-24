@@ -101,6 +101,12 @@ impl Language {
         self.def.block_comment
     }
 
+    /// Whether files of this language are `KEY=value` lists whose values are
+    /// secrets, which [`crate::secrets`] finds so an editor can hide them.
+    pub fn holds_secrets(&self) -> bool {
+        self.def.name == DOTENV
+    }
+
     /// Compiles the queries now instead of on first use.
     ///
     /// Compilation takes a few milliseconds per language, so callers that
@@ -257,6 +263,9 @@ fn dockerfile() -> tree_sitter::Language {
 fn make() -> tree_sitter::Language {
     tree_sitter_make::LANGUAGE.into()
 }
+
+/// Name of the language of `.env` files.
+const DOTENV: &str = "Dotenv";
 
 const SLASH_LINE: Option<&str> = Some("// ");
 const HASH_LINE: Option<&str> = Some("# ");
@@ -572,7 +581,7 @@ pub(crate) static DEFS: &[Def] = &[
         hidden: false,
     },
     Def {
-        name: "Dotenv",
+        name: DOTENV,
         aliases: &["env", "dotenv"],
         extensions: &[],
         file_names: &[".env", ".env.*", "*.env"],

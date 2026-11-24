@@ -13,6 +13,7 @@ use vireo_ui::gpui::{
 
 use super::Workspace;
 use super::dnd::Payload;
+use super::env_values;
 use super::groups::{Divider, DropTarget, Spot, TabKey};
 use vireo_ui::{Edge, Press, ResizeHandle};
 
@@ -357,9 +358,21 @@ fn render_editor(
     } else {
         width
     };
+    // The pill that shows the values of a `.env` file takes room from the
+    // breadcrumbs, which share its row.
+    let pill = diff
+        .is_none()
+        .then(|| env_values::pill(editor, cx))
+        .flatten();
+    let crumb_width = editor_width
+        - if pill.is_some() {
+            env_values::ROOM
+        } else {
+            0.0
+        };
     let crumbs = diff
         .is_none()
-        .then(|| breadcrumbs::render(workspace, editor, focused, editor_width, cx))
+        .then(|| breadcrumbs::render(workspace, editor, focused, crumb_width, cx))
         .flatten();
     let preview = previewing.then(|| render_preview(workspace, cx)).flatten();
     h_flex()
@@ -370,11 +383,13 @@ fn render_editor(
             None => el
                 .child(
                     v_flex()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .h_full()
                         .children(crumbs)
-                        .child(div().flex_1().min_h_0().child(editor.clone())),
+                        .child(div().flex_1().min_h_0().child(editor.clone()))
+                        .children(pill),
                 )
                 .children(preview),
         })
