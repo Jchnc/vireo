@@ -1,0 +1,537 @@
+//! The Stashes section of the Source Control panel: a collapsible list of the stashes, each of
+//! which opens into the files it changed, and a field to stash the current changes.
+//!
+//! The panel only lists and asks: [`StashRequest`]s go to the workspace, which runs them in the
+//! background and reports how they ended.
+
+use std::collections::{HashMap, HashSet};
+
+use vireo_git::{Change, Stash, StashKind};
+use vireo_ui::form::{FieldSize, IconButton, TextField};
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::ActiveTheme as _;
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
+use vireo_ui::gpui::{
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, Window, div, px,
+};
+use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
+
+use super::{FILE_INDENT, Row, ScmEvent, ScmPanel, letter_and_color, row_button, section_title};
+use crate::file_icons;
+
+/// What the panel asks the workspace to do with the stashes.
+#[derive(Clone)]
+pub(crate) enum StashRequest {
+    /// Stash the changes `kind` takes, with an optional message.
+    Push {
+        message: Option<String>,
+        kind: StashKind,
+    },
+    /// Put the stash's changes back, keeping it.
+    Apply(Stash),
+    /// Put the stash's changes back and drop it.
+    Pop(Stash),
+    /// Delete the stash, after asking.
+    Drop(Stash),
+    /// Make a branch from the stash, after asking its name.
+    Branch(Stash),
+    /// Compare one of the stash's files with the commit it was made on.
+    OpenFile { stash: Stash, change: Change },
+}
+
+/// The files of one stash, as far as they are known.
+pub(super) enum StashFiles {
+    Loading,
+    Ready(Vec<Change>),
+    Failed(String),
+}
+
+/// A line of the Stashes section.
+#[derive(Clone)]
+pub(super) enum StashRow {
+    Header,
+    /// The field to stash the current changes.
+    Compose,
+    Item(usize),
+    File(usize, usize),
+    /// Muted text: nothing to list, or why.
+    Note(SharedString),
+}
+
+/// What the panel keeps about stashes.
+pub(super) struct Stashes {
+    pub list: Vec<Stash>,
+    pub open: bool,
+    message: Entity<InputState>,
+    /// Stashes opened into their files, by id.
+    expanded: HashSet<String>,
+    files: HashMap<String, StashFiles>,
+    loads: HashMap<String, Task<()>>,
+    _events: Subscription,
+}
+
+impl Stashes {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<ScmPanel>) -> Self {
+        let message =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Stash message (optional)"));
+        let events = cx.subscribe_in(
+            &message,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.push_stash(StashKind::Tracked, window, cx);
+                }
+            },
+        );
+        Self {
+            list: Vec::new(),
+            open: false,
+            message,
+            expanded: HashSet::new(),
+            files: HashMap::new(),
+            loads: HashMap::new(),
+            _events: events,
+        }
+    }
+
+    /// The rows of the section, which is always the last one.
+    pub(super) fn rows(&self) -> Vec<Row> {
+        stash_rows(self.open, &self.list, &self.expanded, &self.files)
+    }
+
+    /// Takes the stashes just read, forgetting what was loaded for the ones that are gone.
+    pub(super) fn set(&mut self, list: Vec<Stash>) {
+        let alive: HashSet<&str> = list.iter().map(|stash| stash.id.as_str()).collect();
+        self.expanded.retain(|id| alive.contains(id.as_str()));
+        self.files.retain(|id, _| alive.contains(id.as_str()));
+        self.loads.retain(|id, _| alive.contains(id.as_str()));
+        self.list = list;
+    }
+}
+
+/// The rows of the section: its header, and when it is open the field, then each stash with its
+/// files when opened.
+fn stash_rows(
+    open: bool,
+    list: &[Stash],
+    expanded: &HashSet<String>,
+    files: &HashMap<String, StashFiles>,
+) -> Vec<Row> {
+    let mut rows = vec![Row::Stash(StashRow::Header)];
+    if !open {
+        return rows;
+    }
+    rows.push(Row::Stash(StashRow::Compose));
+    if list.is_empty() {
+        rows.push(note("No stashes."));
+    }
+    for (index, stash) in list.iter().enumerate() {
+        rows.push(Row::Stash(StashRow::Item(index)));
+        if !expanded.contains(&stash.id) {
+            continue;
+        }
+        match files.get(&stash.id) {
+            Some(StashFiles::Ready(found)) if found.is_empty() => {
+                rows.push(note("The stash has no changes."));
+            }
+            Some(StashFiles::Ready(found)) => {
+                rows.extend((0..found.len()).map(|file| Row::Stash(StashRow::File(index, file))));
+            }
+            Some(StashFiles::Failed(error)) => rows.push(note(error.clone())),
+            Some(StashFiles::Loading) | None => rows.push(note("Reading the stash…")),
+        }
+    }
+    rows
+}
+
+fn note(text: impl Into<SharedString>) -> Row {
+    Row::Stash(StashRow::Note(text.into()))
+}
+
+impl ScmPanel {
+    pub(super) fn render_stash_row(
+        &self,
+        index: usize,
+        row: &StashRow,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        Some(match row {
+            StashRow::Header => self.render_stashes_header(index, cx),
+            StashRow::Compose => self.render_stash_compose(index, cx),
+            StashRow::Item(at) => self.render_stash(index, self.stashes.list.get(*at)?, cx),
+            StashRow::File(at, file) => {
+                let stash = self.stashes.list.get(*at)?;
+                let Some(StashFiles::Ready(files)) = self.stashes.files.get(&stash.id) else {
+                    return None;
+                };
+                self.render_stash_file(index, stash, files.get(*file)?, cx)
+            }
+            StashRow::Note(text) => ListRow::new(("scm-stash-note", index))
+                .w_full()
+                .indent(FILE_INDENT)
+                .passive()
+                .label(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text.clone()),
+                )
+                .into_any_element(),
+        })
+    }
+
+    fn render_stashes_header(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let open = self.stashes.open;
+        ListRow::new(("scm-stashes", index))
+            .w_full()
+            .disclosure(if open {
+                Disclosure::Expanded
+            } else {
+                Disclosure::Collapsed
+            })
+            .label(section_title("Stashes", &theme))
+            .actions([
+                row_button("stash-changes", IconName::Archive, "Stash Changes").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.push_stash(StashKind::Tracked, window, cx);
+                    }),
+                ),
+            ])
+            .trailing(CountBadge::new(self.stashes.list.len()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.stashes.open = !this.stashes.open;
+                this.rebuild_rows();
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// The field that names a stash, with the button that makes it and the variants in its menu.
+    fn render_stash_compose(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let panel = cx.entity().downgrade();
+        let button = div()
+            .id("scm-stash-menu")
+            .child(
+                IconButton::new("scm-stash-button", IconName::Archive)
+                    .inside(FieldSize::Small)
+                    .tooltip("Stash Changes…"),
+            )
+            .dropdown_menu(move |_, _| {
+                let item = |label: &'static str, icon, kind| {
+                    MenuItem::new(label)
+                        .icon(icon)
+                        .on_view(&panel, move |this, window, cx| {
+                            this.push_stash(kind, window, cx);
+                        })
+                };
+                Menu::new()
+                    .item(item("Stash", IconName::Archive, StashKind::Tracked))
+                    .item(item(
+                        "Stash, Including Untracked",
+                        IconName::FilePlus,
+                        StashKind::IncludeUntracked,
+                    ))
+                    .item(item(
+                        "Stash, Keeping the Index",
+                        IconName::Layers,
+                        StashKind::KeepIndex,
+                    ))
+                    .item(item(
+                        "Stash Staged Changes Only",
+                        IconName::Check,
+                        StashKind::StagedOnly,
+                    ))
+            });
+        ListRow::new(("scm-stash-compose", index))
+            .w_full()
+            .indent(FILE_INDENT)
+            .passive()
+            .field(TextField::new("scm-stash-message", &self.stashes.message).trailing(button))
+            .into_any_element()
+    }
+
+    fn render_stash(&self, index: usize, stash: &Stash, cx: &mut Context<Self>) -> AnyElement {
+        let expanded = self.stashes.expanded.contains(&stash.id);
+        let label = if stash.message.trim().is_empty() {
+            stash.name()
+        } else {
+            stash.message.clone()
+        };
+        let mut detail: Vec<String> = stash.branch.clone().into_iter().collect();
+        detail.push(stash.date.clone());
+        let (apply, pop, drop, branch) =
+            (stash.clone(), stash.clone(), stash.clone(), stash.clone());
+        let toggled = stash.clone();
+        let menu = (cx.entity().downgrade(), stash.clone());
+        ListRow::new(("scm-stash", index))
+            .w_full()
+            .disclosure(if expanded {
+                Disclosure::Expanded
+            } else {
+                Disclosure::Collapsed
+            })
+            .indent(FILE_INDENT - 6.0)
+            .icon(IconName::Archive)
+            .label(label)
+            .detail(detail.join(" · "))
+            .actions([
+                row_button("stash-apply", IconName::ArchiveRestore, "Apply Stash").on_click(
+                    cx.listener(move |_, _, _, cx| {
+                        cx.emit(ScmEvent::Stash(StashRequest::Apply(apply.clone())));
+                    }),
+                ),
+                row_button(
+                    "stash-pop",
+                    IconName::PackageOpen,
+                    "Pop Stash (Apply and Drop)",
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ScmEvent::Stash(StashRequest::Pop(pop.clone())));
+                })),
+                row_button(
+                    "stash-branch",
+                    IconName::GitBranchPlus,
+                    "Create Branch from Stash…",
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ScmEvent::Stash(StashRequest::Branch(branch.clone())));
+                })),
+                row_button("stash-drop", IconName::Trash, "Drop Stash…").on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        cx.emit(ScmEvent::Stash(StashRequest::Drop(drop.clone())));
+                    },
+                )),
+            ])
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_stash(&toggled, cx)))
+            .context_menu(move |_, _| stash_menu(&menu.0, &menu.1))
+            .into_any_element()
+    }
+
+    fn render_stash_file(
+        &self,
+        index: usize,
+        stash: &Stash,
+        change: &Change,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (letter, color) = letter_and_color(&change.kind, &theme);
+        let name = change.path.file_name().map_or_else(
+            || change.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let dir = self
+            .root
+            .as_ref()
+            .and_then(|root| change.path.parent()?.strip_prefix(root).ok())
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_default();
+        let request = StashRequest::OpenFile {
+            stash: stash.clone(),
+            change: change.clone(),
+        };
+        ListRow::new(("scm-stash-file", index))
+            .w_full()
+            .indent(FILE_INDENT + 18.0)
+            .file_icon(file_icons::of_name(&name, IconName::FileText, cx))
+            .label(div().child(name))
+            .detail(dir)
+            .trailing(
+                div()
+                    .w(px(12.0))
+                    .text_size(px(11.0))
+                    .text_color(color)
+                    .child(letter),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(ScmEvent::Stash(request.clone()));
+            }))
+            .into_any_element()
+    }
+
+    /// Hands the workspace what the field holds, as a new stash.
+    pub(super) fn push_stash(
+        &mut self,
+        kind: StashKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.stashes.message.read(cx).value().trim().to_owned();
+        self.stashes
+            .message
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.emit(ScmEvent::Stash(StashRequest::Push {
+            message: (!text.is_empty()).then_some(text),
+            kind,
+        }));
+    }
+
+    /// Opens a stash into the files it changed, or closes it again.
+    pub(super) fn toggle_stash(&mut self, stash: &Stash, cx: &mut Context<Self>) {
+        if !self.stashes.expanded.remove(&stash.id) {
+            self.stashes.expanded.insert(stash.id.clone());
+            if !self.stashes.files.contains_key(&stash.id) {
+                self.load_stash_files(stash.id.clone(), cx);
+            }
+        }
+        self.rebuild_rows();
+        cx.notify();
+    }
+
+    /// Reads the files of a stash in the background.
+    fn load_stash_files(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.stashes.files.insert(id.clone(), StashFiles::Loading);
+        let key = id.clone();
+        let stored = id.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    super::open(&root).and_then(|repo| repo.stash_files(&id))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let files = match read {
+                    Ok(files) => StashFiles::Ready(files),
+                    Err(err) => StashFiles::Failed(err.detail()),
+                };
+                this.stashes.files.insert(key.clone(), files);
+                this.rebuild_rows();
+                cx.notify();
+            });
+        });
+        self.stashes.loads.insert(stored, task);
+    }
+}
+
+/// The right-click menu of a stash.
+fn stash_menu(panel: &vireo_ui::gpui::WeakEntity<ScmPanel>, stash: &Stash) -> Menu {
+    let item = |label: &'static str, icon, make: fn(Stash) -> StashRequest| {
+        let stash = stash.clone();
+        MenuItem::new(label)
+            .icon(icon)
+            .on_view(panel, move |_, _, cx| {
+                cx.emit(ScmEvent::Stash(make(stash.clone())));
+            })
+    };
+    let toggled = stash.clone();
+    Menu::new()
+        .item(item("Apply", IconName::ArchiveRestore, StashRequest::Apply))
+        .item(item("Pop", IconName::PackageOpen, StashRequest::Pop))
+        .item(
+            MenuItem::new("Show Changes")
+                .icon(IconName::GitCompare)
+                .on_view(panel, move |this, _, cx| this.toggle_stash(&toggled, cx)),
+        )
+        .separator()
+        .item(item(
+            "Create Branch…",
+            IconName::GitBranchPlus,
+            StashRequest::Branch,
+        ))
+        .separator()
+        .item(item("Drop…", IconName::Trash, StashRequest::Drop).danger())
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_git::FileChange;
+
+    use super::*;
+
+    fn stash(index: usize, id: &str) -> Stash {
+        Stash {
+            index,
+            id: id.into(),
+            message: format!("stash {index}"),
+            branch: Some("main".into()),
+            date: "now".into(),
+        }
+    }
+
+    fn describe(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|row| match row {
+                Row::Stash(StashRow::Header) => "header".to_owned(),
+                Row::Stash(StashRow::Compose) => "compose".to_owned(),
+                Row::Stash(StashRow::Item(at)) => format!("stash {at}"),
+                Row::Stash(StashRow::File(at, file)) => format!("file {at}.{file}"),
+                Row::Stash(StashRow::Note(text)) => format!("note {text}"),
+                _ => "other".to_owned(),
+            })
+            .collect()
+    }
+
+    fn change(name: &str) -> Change {
+        Change {
+            path: name.into(),
+            kind: FileChange::Modified,
+        }
+    }
+
+    #[test]
+    fn a_closed_section_is_only_its_header() {
+        let list = [stash(0, "a")];
+        let rows = stash_rows(false, &list, &HashSet::new(), &HashMap::new());
+        assert_eq!(describe(&rows), ["header"]);
+    }
+
+    #[test]
+    fn an_open_section_without_stashes_says_so_under_the_field() {
+        let rows = stash_rows(true, &[], &HashSet::new(), &HashMap::new());
+        assert_eq!(describe(&rows), ["header", "compose", "note No stashes."]);
+    }
+
+    #[test]
+    fn opened_stashes_list_their_files_while_others_stay_closed() {
+        let list = [stash(0, "a"), stash(1, "b"), stash(2, "c")];
+        let expanded: HashSet<String> = ["a", "c"].map(String::from).into();
+        let files = HashMap::from([
+            (
+                "a".to_owned(),
+                StashFiles::Ready(vec![change("x.rs"), change("y.rs")]),
+            ),
+            ("c".to_owned(), StashFiles::Loading),
+        ]);
+        let rows = stash_rows(true, &list, &expanded, &files);
+        assert_eq!(
+            describe(&rows),
+            [
+                "header",
+                "compose",
+                "stash 0",
+                "file 0.0",
+                "file 0.1",
+                "stash 1",
+                "stash 2",
+                "note Reading the stash…",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stash_that_failed_to_read_or_has_no_files_says_why() {
+        let list = [stash(0, "a"), stash(1, "b")];
+        let expanded: HashSet<String> = ["a", "b"].map(String::from).into();
+        let files = HashMap::from([
+            ("a".to_owned(), StashFiles::Failed("boom".to_owned())),
+            ("b".to_owned(), StashFiles::Ready(Vec::new())),
+        ]);
+        let rows = stash_rows(true, &list, &expanded, &files);
+        assert_eq!(
+            describe(&rows)[2..],
+            [
+                "stash 0",
+                "note boom",
+                "stash 1",
+                "note The stash has no changes."
+            ]
+        );
+    }
+}

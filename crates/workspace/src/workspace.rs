@@ -33,6 +33,7 @@ mod saved_groups;
 mod search_replace;
 mod settings_tab;
 mod sidebar;
+mod stash;
 mod state;
 mod symbols;
 mod sync;
@@ -1388,7 +1389,13 @@ impl Render for Workspace {
 
         let root = Self::workbench_actions(
             Self::group_actions(
-                Self::layout_actions(Self::task_actions(Self::git_actions(v_flex(), cx), cx), cx),
+                Self::layout_actions(
+                    Self::task_actions(
+                        Self::stash_actions(Self::git_actions(v_flex(), cx), cx),
+                        cx,
+                    ),
+                    cx,
+                ),
                 cx,
             ),
             cx,
