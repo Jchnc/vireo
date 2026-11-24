@@ -109,7 +109,8 @@ impl Workspace {
             let settings = settings::settings(cx);
             (settings.editor, settings.git)
         };
-        for editor in self.tabs() {
+        // Every view, a host out of sight too: it decides what the others show.
+        for editor in self.items.iter().map(|item| &item.editor) {
             editor.update(cx, |view, cx| {
                 view.set_soft_wrap(config.word_wrap.is_on(), cx);
                 view.set_appearance(config.appearance(), window, cx);

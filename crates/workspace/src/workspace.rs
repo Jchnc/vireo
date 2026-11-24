@@ -1064,7 +1064,22 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: Then,
     ) {
-        if !is_dirty(editor, cx) || self.docs.has_other_views(editor.entity_id()) {
+        if self.docs.has_other_views(editor.entity_id()) {
+            then(self, window, cx);
+        } else {
+            self.ask_to_save(editor, window, cx, then);
+        }
+    }
+
+    // Asks to save unsaved changes in `editor` before `then` goes on.
+    fn ask_to_save(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Then,
+    ) {
+        if !is_dirty(editor, cx) {
             then(self, window, cx);
             return;
         }
@@ -1136,7 +1151,7 @@ impl Workspace {
             [] => return true,
             [editor] => {
                 let editor = editor.clone();
-                self.confirm_discard(&editor, window, cx, close);
+                self.ask_to_save(&editor, window, cx, close);
             }
             _ => {
                 let names = dirty

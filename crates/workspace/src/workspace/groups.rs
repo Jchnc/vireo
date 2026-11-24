@@ -568,6 +568,17 @@ impl Workspace {
         self.area.groups.join_all();
         let groups = &self.area.groups;
         self.area.strips.retain(|id, _| groups.get(*id).is_some());
+        // Views of one document that now share a group are one tab too many.
+        let joined = self.focused_group();
+        let mut shown = std::collections::HashSet::new();
+        let extra: Vec<_> = self
+            .group_editors_ref(joined)
+            .filter(|view| !shown.insert(self.doc_id(view)))
+            .cloned()
+            .collect();
+        for view in &extra {
+            self.remove_item(view, window, cx);
+        }
         self.groups_changed(window, cx);
     }
 }

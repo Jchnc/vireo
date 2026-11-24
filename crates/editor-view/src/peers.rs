@@ -176,6 +176,13 @@ impl EditorView {
         self.sync_folds();
         self.marked = None;
         self.clear_hover();
+        // The view that does the shared work may not be drawn, as when its
+        // tab is closed while others show the document; it does not wait
+        // for a frame to bring the tree and the fold ranges up to date.
+        if self.leads() {
+            self.reparse(cx);
+            self.schedule_fold_ranges(cx);
+        }
         if self.find.is_some() {
             self.refresh_find(false, false, window, cx);
         }
