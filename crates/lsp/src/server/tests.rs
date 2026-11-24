@@ -119,6 +119,9 @@ fn client_capabilities_are_valid_lsp() {
         .completion_item
         .expect("item");
     assert_eq!(item.snippet_support, Some(true));
+    // What the client takes later, for the item that is selected.
+    let lazy = item.resolve_support.expect("resolve support").properties;
+    assert_eq!(lazy, ["documentation", "detail", "additionalTextEdits"]);
     assert!(text_document.code_action.is_some());
     assert!(text_document.inlay_hint.is_some());
     assert_eq!(
@@ -799,6 +802,37 @@ fn completion_normalizes_lists_arrays_and_null() {
         contexts[1],
         &json!({"triggerKind": 2, "triggerCharacter": "."})
     );
+}
+
+#[test]
+fn completion_resolve_is_supported_when_the_server_says_so() {
+    let cases = [
+        (
+            json!({"completionProvider": {"resolveProvider": true}}),
+            true,
+        ),
+        (
+            json!({"completionProvider": {"resolveProvider": false}}),
+            false,
+        ),
+        (json!({"completionProvider": {}}), false),
+        (json!({}), false),
+    ];
+    for (capabilities, expected) in cases {
+        let harness = start(
+            capabilities.clone(),
+            canned(vec![("textDocument/hover", vec![Value::Null])]),
+        );
+        // An answer means the handshake is over, so the capabilities are known.
+        let rope = Rope::from_str("x");
+        block_on(harness.server.hover(&file("a.txt"), &rope, point(0, 0))).expect("hover");
+        assert_eq!(
+            harness.server.supports_completion_resolve(),
+            expected,
+            "{capabilities}"
+        );
+        harness.finish();
+    }
 }
 
 #[test]
