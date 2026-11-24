@@ -19,6 +19,7 @@ tracing-subscriber.workspace = true
 vireo-platform.workspace = true
 vireo-theme.workspace = true
 vireo-ui.workspace = true
+vireo-update.workspace = true
 vireo-workspace.workspace = true
 
 [dev-dependencies]
@@ -33,6 +34,9 @@ harness = false
 [[bench]]
 name = "phases"
 harness = false
+
+[build-dependencies]
+embed-resource.workspace = true
 
 [lints]
 workspace = true

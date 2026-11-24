@@ -8,6 +8,13 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+resvg = { version = "0.46.0", default-features = false }
+serde_json.workspace = true
+vireo-update.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

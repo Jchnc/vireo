@@ -1,3 +1,8 @@
+mod dist;
+mod icon;
+mod keys;
+mod tools;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,7 +12,7 @@ use anyhow::{Context, Result, bail};
 
 const TARGET_WARN_BYTES: u64 = 10 * GIB;
 const GIB: u64 = 1 << 30;
-const USAGE: &str = "usage: cargo xtask <command>\n\ncommands:\n  clean            reclaim disk space (stale build artifacts, git objects)\n  bench [crate]    run the benchmarks and timing reports, of one crate if named";
+const USAGE: &str = "usage: cargo xtask <command>\n\ncommands:\n  clean            reclaim disk space (stale build artifacts, git objects)\n  bench [crate]    run the benchmarks and timing reports, of one crate if named\n  dist [options]   build the Windows release: portable zip, installer, update feed\n                   (--version V, --sign-key FILE, --notes FILE, --skip-installer)\n  icon             draw crates/app/resources/vireo.ico from the SVG files beside it\n  keygen DIR       make the key pair that signs updates, in a folder outside the repository";
 
 /// What `cargo xtask bench` runs: Criterion benchmarks, and the ignored
 /// timing tests of code that cannot be benchmarked from outside its crate.
@@ -73,10 +78,16 @@ fn run() -> Result<()> {
     let mut args = env::args().skip(1);
     let command = args.next();
     let root = workspace_root();
-    if command.as_deref() == Some("bench") {
-        return bench(&root, args.next().as_deref());
+    match command.as_deref() {
+        Some("bench") => return bench(&root, args.next().as_deref()),
+        Some("icon") => return icon::run(&root),
+        Some("keygen") => return keys::run(&root, args.next().map(PathBuf::from)),
+        _ => {}
     }
     let target = target_dir(&root)?;
+    if command.as_deref() == Some("dist") {
+        return dist::run(&root, &target, args, env!("CARGO_PKG_VERSION"));
+    }
 
     let target_size = dir_size(&target);
     if target_size > TARGET_WARN_BYTES {

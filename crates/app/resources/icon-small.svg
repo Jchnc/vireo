@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- The same icon for the small sizes: no gloss, a larger and bolder bird that survives 16 pixels. -->
+  <defs>
+    <linearGradient id="tile" x1="40" y1="12" x2="216" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6f9cff"/>
+      <stop offset="1" stop-color="#2858cf"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
+  <g transform="translate(36 38) scale(7.3)" fill="none" stroke="#ffffff" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20"/>
+    <path d="m20 7 2 .5-2 .5"/>
+    <path d="M10 18v3"/>
+    <path d="M14 17.75V21"/>
+    <path d="M7 18a6 6 0 0 0 3.84-10.61"/>
+    <circle cx="16" cy="7" r="1.1" fill="#ffffff" stroke="none"/>
+  </g>
+</svg>
