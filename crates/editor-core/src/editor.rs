@@ -966,6 +966,18 @@ impl Editor {
     /// around them. Ranges refer to the current text and must not overlap.
     /// Returns false, changing nothing, when they are invalid.
     pub fn apply_edits(&mut self, edits: Vec<Edit>) -> bool {
+        self.apply_checked(edits, true)
+    }
+
+    /// Like [`Editor::apply_edits`], for edits that belong to what was just
+    /// typed, such as the copies of a snippet's placeholder that follow it:
+    /// they join the undo step of the typing under way instead of being a
+    /// step of their own.
+    pub fn apply_edits_with_typing(&mut self, edits: Vec<Edit>) -> bool {
+        self.apply_checked(edits, false)
+    }
+
+    fn apply_checked(&mut self, edits: Vec<Edit>, isolated: bool) -> bool {
         if edits.is_empty() {
             return true;
         }
@@ -985,7 +997,7 @@ impl Editor {
         if !valid {
             return false;
         }
-        self.edit_transform(sorted, true);
+        self.edit_transform(sorted, isolated);
         true
     }
 
@@ -1579,6 +1591,33 @@ mod tests {
         e.undo();
         assert_eq!(e.buffer.rope().to_string(), "let a = 1;\nlet b = a;");
         assert!(!e.apply_edits(vec![Edit {
+            range: 3..99,
+            text: String::new(),
+        }]));
+    }
+
+    #[test]
+    fn edits_with_typing_undo_together_with_it() {
+        let mut e = editor("a| b");
+        e.type_text("x");
+        assert!(e.apply_edits_with_typing(vec![Edit {
+            range: 3..4,
+            text: "x".to_owned(),
+        }]));
+        assert_eq!(render(&e), "ax| x");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "a b");
+
+        // Edits of their own are a step of their own.
+        let mut e = editor("a| b");
+        e.type_text("x");
+        assert!(e.apply_edits(vec![Edit {
+            range: 3..4,
+            text: "x".to_owned(),
+        }]));
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "ax b");
+        assert!(!e.apply_edits_with_typing(vec![Edit {
             range: 3..99,
             text: String::new(),
         }]));
