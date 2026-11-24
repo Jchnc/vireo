@@ -3,8 +3,10 @@
 //! One thread writes them, each through a temporary file that replaces the
 //! target. A file asked for again before an earlier request was written is
 //! written once, with what the latest request says, so a later write never
-//! loses to an earlier one. [`flush`] waits for the queue to empty, for the
-//! moment a window closes.
+//! loses to an earlier one. [`run`] queues other work that touches the disk,
+//! such as keeping a snapshot, behind the writes asked for before it and
+//! without ever merging with another job. [`flush`] waits for the queue to
+//! empty, for the moment a window closes.
 
 use std::collections::VecDeque;
 use std::io;
@@ -20,10 +22,19 @@ const FLUSH_LIMIT: Duration = Duration::from_secs(2);
 /// happens off the UI thread as well.
 type Render = Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>;
 
+/// Work that touches the disk and runs on its own, see [`run`].
+type Task = Box<dyn FnOnce() + Send>;
+
+/// One request in the queue.
+enum Job {
+    Write(PathBuf, Render),
+    Run(Task),
+}
+
 #[derive(Default)]
 struct Queue {
-    /// Files to write, oldest request first, one per path.
-    pending: VecDeque<(PathBuf, Render)>,
+    /// Requests, oldest first, with one write per path.
+    pending: VecDeque<Job>,
     /// Whether a file is being written right now.
     busy: bool,
     closed: bool,
@@ -67,10 +78,24 @@ impl Writer {
     ) {
         let mut queue = self.shared.lock();
         let render: Render = Box::new(render);
-        match queue.pending.iter_mut().find(|(queued, _)| *queued == path) {
-            Some((_, slot)) => *slot = render,
-            None => queue.pending.push_back((path, render)),
+        let queued = queue.pending.iter_mut().find_map(|job| match job {
+            Job::Write(queued, slot) if *queued == path => Some(slot),
+            _ => None,
+        });
+        match queued {
+            Some(slot) => *slot = render,
+            None => queue.pending.push_back(Job::Write(path, render)),
         }
+        self.shared.changed.notify_all();
+    }
+
+    /// Queues `job` behind everything asked for so far. Unlike a write it
+    /// is never replaced by a later request.
+    pub(crate) fn run(&self, job: impl FnOnce() + Send + 'static) {
+        self.shared
+            .lock()
+            .pending
+            .push_back(Job::Run(Box::new(job)));
         self.shared.changed.notify_all();
     }
 
@@ -104,7 +129,7 @@ impl Drop for Writer {
 /// Writes the queue, oldest request first, until the writer is dropped.
 fn work(shared: &Shared) {
     loop {
-        let (path, render) = {
+        let job = {
             let mut queue = shared.lock();
             loop {
                 if let Some(job) = queue.pending.pop_front() {
@@ -120,8 +145,13 @@ fn work(shared: &Shared) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        if let Err(err) = render().and_then(|contents| store(&path, &contents)) {
-            tracing::warn!(path = %path.display(), "cannot write the file: {err}");
+        match job {
+            Job::Write(path, render) => {
+                if let Err(err) = render().and_then(|contents| store(&path, &contents)) {
+                    tracing::warn!(path = %path.display(), "cannot write the file: {err}");
+                }
+            }
+            Job::Run(task) => task(),
         }
         shared.lock().busy = false;
         shared.changed.notify_all();
@@ -140,6 +170,11 @@ static WRITER: OnceLock<Writer> = OnceLock::new();
 /// Queues `path` on the writer every window shares.
 pub(crate) fn write(path: PathBuf, render: impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static) {
     WRITER.get_or_init(Writer::new).write(path, render);
+}
+
+/// Queues `job` on the writer every window shares.
+pub(crate) fn run(job: impl FnOnce() + Send + 'static) {
+    WRITER.get_or_init(Writer::new).run(job);
 }
 
 /// Waits for the files queued so far to be written.
@@ -278,6 +313,29 @@ mod tests {
         writer.flush();
         assert_eq!(text(&ok), "fine");
         assert!(!dir.path().join("bad").exists());
+    }
+
+    #[test]
+    fn jobs_run_in_order_with_the_writes_and_are_never_merged() {
+        let dir = TempDir::new().expect("temp dir");
+        let writer = Writer::new();
+        let (order, seen) = mpsc::channel::<&'static str>();
+        let path = dir.path().join("file");
+        let (first, second) = (order.clone(), order.clone());
+        writer.run(move || first.send("first").expect("the test listens"));
+        let record = order.clone();
+        writer.write(path.clone(), move || {
+            record.send("write").expect("the test listens");
+            Ok(b"x".to_vec())
+        });
+        writer.run(move || second.send("second").expect("the test listens"));
+        writer.flush();
+        drop(order);
+        assert_eq!(
+            seen.iter().collect::<Vec<_>>(),
+            ["first", "write", "second"]
+        );
+        assert_eq!(text(&path), "x");
     }
 
     #[test]

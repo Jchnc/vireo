@@ -15,6 +15,7 @@ mod group;
 mod group_actions;
 mod keybindings;
 mod keymap;
+mod local_history;
 mod markdown_preview;
 mod persist;
 mod problems_panel;

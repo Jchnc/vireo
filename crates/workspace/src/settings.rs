@@ -511,6 +511,13 @@ pub fn settings(cx: &App) -> Settings {
     cx.try_global::<Settings>().cloned().unwrap_or_default()
 }
 
+/// The local history settings in effect.
+pub fn local_history_settings(cx: &App) -> LocalHistorySettings {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.local_history.clone())
+        .unwrap_or_default()
+}
+
 /// The terminal settings in effect.
 pub fn terminal_settings(cx: &App) -> TerminalSettings {
     cx.try_global::<Settings>()

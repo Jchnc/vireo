@@ -16,6 +16,7 @@ mod groups;
 mod history;
 mod hunks;
 mod inlays;
+mod local_history;
 mod lsp;
 mod navigate;
 mod operations;
@@ -975,6 +976,7 @@ impl Workspace {
             .detach();
             return;
         }
+        self.keep_before_save(editor, cx);
         match editor.update(cx, EditorView::save) {
             None => Self::save_as_then(editor, window, cx, then),
             Some(Ok(())) => then(self, window, cx),
