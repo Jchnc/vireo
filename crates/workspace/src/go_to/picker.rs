@@ -24,8 +24,8 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{CountBadge, ListRow};
 
 use super::entries::{
-    CommandEntry, SymbolEntry, WorkspaceEntry, branch_hits, command_hits, suggested_hits,
-    symbol_hits, workspace_hits,
+    CommandEntry, SymbolEntry, WorkspaceEntry, branch_hits, command_hits, prefix_hits,
+    suggested_hits, symbol_hits, workspace_hits,
 };
 use super::files::file_hit;
 use super::list::{self, Group, Hit, Key, Row, Section, Target};
@@ -199,9 +199,9 @@ impl GoTo {
             state.set_value(sources.query.clone(), window, cx);
             state
         });
-        let changed = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+        let changed = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::Change) {
-                this.query_changed(cx);
+                this.query_changed(window, cx);
             }
         });
         let handle = input.focus_handle(cx);
@@ -228,7 +228,7 @@ impl GoTo {
             finished: false,
             _subscriptions: [changed, blurred],
         };
-        this.query_changed(cx);
+        this.query_changed(window, cx);
         this
     }
 
@@ -238,7 +238,7 @@ impl GoTo {
 
     /// Reads the box again: what it asks for is searched, and what the
     /// other sections hold is matched against it at once.
-    fn query_changed(&mut self, cx: &mut Context<Self>) {
+    fn query_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.text(cx);
         let query = Query::parse(&typed);
         self.moved = false;
@@ -246,9 +246,9 @@ impl GoTo {
             Mode::All => {
                 let (file, jump) = split_jump(query.text);
                 self.jump = jump;
-                self.search_files(file.trim().to_owned(), cx);
+                self.search_files(file.trim().to_owned(), window, cx);
             }
-            Mode::Commands | Mode::Symbols | Mode::Workspace | Mode::Line => {
+            Mode::Commands | Mode::Symbols | Mode::Workspace | Mode::Line | Mode::Help => {
                 self.ranking = Task::ready(());
                 self.files = Found::default();
                 self.jump = None;
@@ -260,7 +260,7 @@ impl GoTo {
 
     /// Starts ranking the files for `text` in the background; the files of
     /// the last query stay listed until the new ones arrive.
-    fn search_files(&mut self, text: String, cx: &mut Context<Self>) {
+    fn search_files(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if text.is_empty() {
             self.ranking = Task::ready(());
             self.files = Found::default();
@@ -273,17 +273,17 @@ impl GoTo {
         let paths = Arc::clone(&self.sources.paths);
         let boosts = Arc::clone(&self.sources.boosts);
         let root = self.sources.root.clone();
-        self.ranking = cx.spawn(async move |this, cx| {
+        self.ranking = cx.spawn_in(window, async move |this, cx| {
             let query = text.clone();
             let (hits, total) = cx
                 .background_executor()
                 .spawn(async move { rank(&search, &query, &paths, &boosts, &root) })
                 .await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.files = Found { text, hits, total };
                 this.rebuild(cx);
                 if let Some(beside) = this.confirm_after.take() {
-                    this.confirm_at(this.selected, beside, cx);
+                    this.confirm_at(this.selected, beside, window, cx);
                 }
             })
             .ok();
@@ -373,6 +373,7 @@ impl GoTo {
                 Section::Symbols,
                 symbol_hits(&self.sources.symbols, text),
             )],
+            Mode::Help => vec![Group::new(Section::Prefixes, prefix_hits())],
             Mode::Workspace => vec![Group::new(
                 Section::Workspace,
                 workspace_hits(&self.workspace.entries, text),
@@ -453,7 +454,7 @@ impl GoTo {
     }
 
     /// Chooses the hit on line `at`, or shows the rest of its section.
-    fn confirm_at(&mut self, at: usize, beside: bool, cx: &mut Context<Self>) {
+    fn confirm_at(&mut self, at: usize, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.finished {
             return;
         }
@@ -468,6 +469,13 @@ impl GoTo {
                     return;
                 };
                 let target = hit.target.clone();
+                // A prefix is typed, not chosen: the picker stays open.
+                if let Target::Prefix(prefix) = target {
+                    self.input.update(cx, |input, cx| {
+                        input.set_value(prefix.to_string(), window, cx);
+                    });
+                    return;
+                }
                 self.finished = true;
                 cx.emit(GoToEvent::Chosen { target, beside });
             }
@@ -520,12 +528,12 @@ impl GoTo {
         self.select(list::step_group(&self.rows, self.selected, false), cx);
     }
 
-    fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_at(self.selected, false, cx);
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_at(self.selected, false, window, cx);
     }
 
-    fn confirm_beside(&mut self, _: &ConfirmBeside, _: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_at(self.selected, true, cx);
+    fn confirm_beside(&mut self, _: &ConfirmBeside, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_at(self.selected, true, window, cx);
     }
 
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
@@ -587,7 +595,9 @@ impl GoTo {
             .selected(at == self.selected)
             .icon(hit.icon)
             .label(div().text_color(foreground).child(label))
-            .on_click(cx.listener(move |this, _, _, cx| this.confirm_at(at, false, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.confirm_at(at, false, window, cx);
+            }));
         if !hit.detail.is_empty() {
             row = row
                 .detail(highlighted(&hit.detail, &hit.detail_ranges, cx))
@@ -612,7 +622,9 @@ impl GoTo {
                     .text_color(theme.muted_foreground)
                     .child(format!("Show all ({hidden})")),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.confirm_at(at, false, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.confirm_at(at, false, window, cx);
+            }))
             .into_any_element()
     }
 
@@ -634,6 +646,7 @@ impl GoTo {
             Mode::Workspace if query.text.trim().is_empty() => "Type the name of a symbol",
             Mode::Workspace if self.looking() => "Searching…",
             Mode::Symbols | Mode::Workspace => "No matching symbols",
+            Mode::Help => "",
             Mode::All if self.searching(query) => "",
             Mode::All if query.text.trim().is_empty() => {
                 "Type to search files, symbols and commands"

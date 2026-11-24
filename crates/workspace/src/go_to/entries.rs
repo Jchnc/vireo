@@ -13,6 +13,7 @@ use vireo_ui::gpui::assets::IconName;
 
 use super::kinds::describe;
 use super::list::{Hit, Target};
+use super::query::PREFIXES;
 use crate::breadcrumbs::glyph;
 use crate::quick_input::match_text;
 
@@ -151,6 +152,25 @@ pub(crate) fn workspace_hits(symbols: &[WorkspaceEntry], text: &str) -> Vec<Hit>
             }
         },
     )
+}
+
+/// One hit for each prefix, saying what it is for.
+pub(crate) fn prefix_hits() -> Vec<Hit> {
+    PREFIXES
+        .iter()
+        .map(|&(prefix, title, about)| {
+            let icon = match prefix {
+                '>' => IconName::Command,
+                '@' => IconName::Braces,
+                '#' => IconName::Boxes,
+                _ => IconName::CornerDownRight,
+            };
+            Hit {
+                keys: Some(prefix.to_string().into()),
+                ..Hit::new(Target::Prefix(prefix), icon, title, about)
+            }
+        })
+        .collect()
 }
 
 /// What a branch row says after its name: that it is the current one, then
@@ -434,6 +454,15 @@ mod tests {
         let hits = branch_hits(&branches, "pars");
         assert_eq!(labels(&hits), ["feat/parser"]);
         assert_eq!(hits[0].label_ranges, vec![5..9]);
+    }
+
+    #[test]
+    fn every_prefix_has_a_hit_that_types_it() {
+        let hits = prefix_hits();
+        assert_eq!(hits.len(), PREFIXES.len());
+        assert_eq!(hits[0].target, Target::Prefix('>'));
+        assert_eq!(hits[0].keys.as_deref(), Some(">"));
+        assert_eq!(hits[1].label, "Symbols in file");
     }
 
     #[test]

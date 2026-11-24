@@ -33,6 +33,8 @@ pub(crate) enum Section {
     Suggested,
     /// The line a `:42` names.
     Line,
+    /// What the prefixes do.
+    Prefixes,
 }
 
 impl Section {
@@ -47,6 +49,7 @@ impl Section {
             Self::Workspace => "Symbols in workspace",
             Self::Suggested => "Suggested commands",
             Self::Line => "Go to line",
+            Self::Prefixes => "Prefixes",
         }
     }
 
@@ -59,6 +62,7 @@ impl Section {
             Self::Workspace => IconName::Boxes,
             Self::Commands | Self::Suggested => IconName::Command,
             Self::Line => IconName::CornerDownRight,
+            Self::Prefixes => IconName::Keyboard,
         }
     }
 
@@ -67,9 +71,9 @@ impl Section {
         match self {
             Self::Recent => 8,
             Self::Files => 6,
-            Self::Branches => 4,
             Self::Symbols | Self::Workspace | Self::Commands | Self::Suggested => 5,
             Self::Line => 1,
+            Self::Branches | Self::Prefixes => 4,
         }
     }
 }
@@ -85,6 +89,8 @@ pub(crate) enum Target {
     Symbol(usize),
     /// Runs a command.
     Command(CommandId),
+    /// Puts a prefix in the box, to pick what is listed.
+    Prefix(char),
     /// Switches to a branch.
     Branch(Branch),
     /// Opens a file at a place a language server named.

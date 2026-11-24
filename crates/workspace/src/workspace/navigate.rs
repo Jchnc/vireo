@@ -207,6 +207,8 @@ impl Workspace {
             }
             Target::Command(id) => self.run_command(id, window, cx),
             Target::Branch(branch) => self.switch_to(branch, window, cx),
+            // The picker types a prefix itself and stays open.
+            Target::Prefix(_) => {}
             Target::Location {
                 path,
                 range,

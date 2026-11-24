@@ -20,7 +20,21 @@ pub(crate) enum Mode {
     Workspace,
     /// A line of the file being edited: `:42`.
     Line,
+    /// The list of prefixes: `?`.
+    Help,
 }
+
+/// The prefixes that pick what is listed, with what each is for.
+pub(crate) const PREFIXES: [(char, &str, &str); 4] = [
+    ('>', "Commands", "Run a command, as the palette does"),
+    ('@', "Symbols in file", "Go to a function, type or heading"),
+    (
+        '#',
+        "Symbols in workspace",
+        "Search the symbols of every file",
+    ),
+    (':', "Line", "Go to a line of this file, as :42 or :42:7"),
+];
 
 /// What is typed, read for what it asks of the picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +54,7 @@ impl<'a> Query<'a> {
             Some('@') => Mode::Symbols,
             Some('#') => Mode::Workspace,
             Some(':') => Mode::Line,
+            Some('?') => Mode::Help,
             _ => {
                 return Self {
                     mode: Mode::All,
@@ -149,6 +164,12 @@ mod tests {
         assert_eq!(Query::parse("@").mode, Mode::Symbols);
         assert_eq!(Query::parse("@ parse").text, "parse");
         assert_eq!(Query::parse("#Parser").mode, Mode::Workspace);
+        assert_eq!(Query::parse("?").mode, Mode::Help);
+        assert_eq!(Query::parse("?x").text, "x");
+        // Every prefix picks a mode of its own.
+        for (prefix, _, _) in PREFIXES {
+            assert_ne!(Query::parse(&prefix.to_string()).mode, Mode::All);
+        }
         // A colon later on belongs to the file, as in `main.rs:42`.
         assert_eq!(Query::parse("main.rs:42").mode, Mode::All);
         assert_eq!(Query::parse("").mode, Mode::All);
