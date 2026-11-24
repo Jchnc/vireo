@@ -41,7 +41,7 @@ impl Workspace {
             self.area.groups.focus(group);
         }
         self.sync_settings_guard(cx);
-        self.sync_diff(cx);
+        self.sync_diff(window, cx);
         self.focus_active(window, cx);
         // A search field that has never been drawn does not take focus, so
         // it is focused again once the tab is on screen.

@@ -196,6 +196,9 @@ pub struct Workspace {
     diff_share: f32,
     /// The open comparison, shown while its tab is active.
     diff: Option<(Entity<crate::diff_view::DiffView>, Subscription)>,
+    /// The editor that was opened only to show the comparison: it closes with the comparison,
+    /// unless the file is edited or the user goes on in it.
+    diff_tab: Option<Entity<EditorView>>,
     /// The file the go-to picker is choosing the other side of a comparison for.
     comparing: Option<PathBuf>,
     /// The settings tab, after the files' tabs, while it is open.
@@ -284,6 +287,7 @@ impl Workspace {
             preview_resizing: false,
             diff_share: DIFF_SHARE_DEFAULT,
             diff: None,
+            diff_tab: None,
             comparing: None,
             settings: None,
             commit_graph: None,
@@ -361,6 +365,7 @@ impl Workspace {
     ) {
         match event {
             EditorEvent::Changed => {
+                self.keep_diff_tab_if_shown(editor);
                 self.sync_settings_guard(cx);
                 self.schedule_auto_save(editor, window, cx);
                 self.lsp_changed(editor, cx);
@@ -688,7 +693,7 @@ impl Workspace {
         {
             self.preview = None;
         }
-        self.sync_diff(cx);
+        self.sync_diff(window, cx);
         self.sync_settings_guard(cx);
         self.save_session(cx);
         self.sync_preview(window, cx);
@@ -973,7 +978,7 @@ impl Workspace {
 
     /// Points the preview at the active tab when that is Markdown too.
     fn sync_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_diff(cx);
+        self.sync_diff(window, cx);
         let Some(preview) = self.preview.clone() else {
             return;
         };

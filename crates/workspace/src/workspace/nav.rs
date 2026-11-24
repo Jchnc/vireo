@@ -226,7 +226,9 @@ impl Workspace {
         self.nav.arrival = None;
         match location {
             Location::File { path, line, column } => {
-                // A comparison stands in for its file: going to the file leaves it.
+                // A comparison stands in for its file: going to the file leaves it, and the file
+                // stays when it was opened for the comparison.
+                self.keep_diff_tab_of(&path, cx);
                 self.close_diff(None, window, cx);
                 let jump = Jump {
                     line: line as usize,
@@ -243,6 +245,7 @@ impl Workspace {
             }
             Location::Diff(spot) => self.open_diff_spot(&spot, window, cx),
             Location::Commits { place, filter } => {
+                self.close_diff(None, window, cx);
                 self.show_commits_at(&place, &filter, window, cx);
             }
         }
