@@ -263,7 +263,7 @@ impl ListRow {
     /// set as well wins.
     #[must_use]
     pub fn file_icon(mut self, icon: FileIcon) -> Self {
-        self.icon = Some(Icon::new(icon.glyph()));
+        self.icon = Some(icon.glyph());
         self.file_icon = Some(icon);
         self
     }
@@ -346,7 +346,7 @@ impl RenderOnce for ListRow {
         let (muted, ring) = (theme.muted_foreground, theme.ring);
         let icon_color = self
             .icon_color
-            .or_else(|| self.file_icon.and_then(|icon| icon.color(cx)))
+            .or_else(|| self.file_icon.as_ref().and_then(|icon| icon.color(cx)))
             .unwrap_or(muted)
             .opacity(self.icon_opacity);
         let icon_side = px(size.icon());

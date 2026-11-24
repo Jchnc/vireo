@@ -19,13 +19,14 @@ use vireo_ui::gpui::component::{
 };
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled, WeakEntity,
-    Window, div, px,
+    App, AppContext as _, Context, Div, ElementId, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollHandle, Stateful,
+    StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
 };
 
 use super::Workspace;
 use crate::actions::ShowOnboarding;
+use crate::file_icons;
 use crate::persist;
 use crate::settings::{self, AutoSave, Settings, TabPosition};
 
@@ -38,7 +39,7 @@ const DONE_FILE: &str = "onboarding.json";
 /// Files an earlier run leaves in the configuration folder.
 const EARLIER_FILES: [&str; 3] = ["settings.json", "theme.json", "recent-folders.json"];
 /// The most the choices of a step take before they scroll.
-const BODY_HEIGHT: f32 = 440.0;
+const BODY_HEIGHT: f32 = 540.0;
 /// What the card needs besides the choices: its header, footer and the window's margin.
 const CHROME_HEIGHT: f32 = 260.0;
 
@@ -260,6 +261,73 @@ impl Onboarding {
         cx.notify();
     }
 
+    /// Shows the icon theme called `name` and keeps it in the settings.
+    fn set_icon_theme(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        workspace.update(cx, |workspace, cx| {
+            workspace.apply_setting(
+                "workbench.icon_theme",
+                json!(name),
+                |settings| name.clone_into(&mut settings.workbench.icon_theme),
+                window,
+                cx,
+            );
+        });
+        file_icons::choose_theme(name, cx);
+        cx.notify();
+    }
+
+    /// A choice of icon theme for each installed one: a few of its icons
+    /// above its name.
+    fn render_icon_themes(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (muted, primary) = (theme.muted_foreground, theme.primary);
+        let active = vireo_ui::active_icon_theme_name(cx);
+        let choices =
+            vireo_ui::icon_theme_names(cx)
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let chosen = active.as_deref() == Some(name.as_str());
+                    let icons = vireo_ui::icon_theme_samples(&name, cx)
+                        .into_iter()
+                        .map(|icon| {
+                            icon.glyph()
+                                .with_size(px(16.0))
+                                .text_color(icon.color(cx).unwrap_or(muted))
+                        });
+                    let picked = name.clone();
+                    Self::choice_card(("icon-theme", index), chosen, cx)
+                        .flex_col()
+                        .gap_2()
+                        .px_3()
+                        .py_2p5()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.set_icon_theme(&picked, window, cx);
+                        }))
+                        .child(h_flex().gap_1p5().children(icons))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if chosen { primary } else { muted })
+                                .child(name),
+                        )
+                });
+        v_flex()
+            .gap_2()
+            .pt_3()
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("File icon theme"),
+            )
+            .child(h_flex().flex_wrap().gap_2().children(choices))
+    }
+
     fn render_themes(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let active = vireo_ui::active_theme_name(cx);
         let names = vireo_ui::theme_names(cx);
@@ -340,31 +408,48 @@ impl Onboarding {
                     el.border_b_1().border_color(border.opacity(0.5))
                 })
         });
-        let position = settings.workbench.tab_position;
+        v_flex()
+            .child(v_flex().children(rows))
+            .child(Self::render_positions(settings.workbench.tab_position, cx))
+            .child(Self::render_icon_themes(cx))
+    }
+
+    /// A card that offers one choice among several, outlined in the accent
+    /// when it is the one in effect.
+    fn choice_card(id: impl Into<ElementId>, chosen: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        let (primary, border) = (theme.primary, theme.border);
+        div()
+            .id(id)
+            .flex()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(if chosen { primary } else { border })
+            .bg(if chosen {
+                primary.opacity(0.09)
+            } else {
+                theme.foreground.opacity(0.02)
+            })
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(move |style| style.border_color(primary.opacity(0.6)))
+    }
+
+    /// Where the tabs go: along the top or down the side.
+    fn render_positions(position: TabPosition, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (muted, primary) = (theme.muted_foreground, theme.primary);
         let choices = POSITIONS
             .iter()
             .enumerate()
             .map(|(index, (value, _, label, icon))| {
                 let chosen = *value == position;
-                div()
-                    .id(("position", index))
+                Self::choice_card(("position", index), chosen, cx)
                     .flex_1()
-                    .flex()
                     .items_center()
                     .gap_2p5()
                     .px_3()
                     .py_2p5()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(if chosen { primary } else { border })
-                    .bg(if chosen {
-                        primary.opacity(0.09)
-                    } else {
-                        theme.foreground.opacity(0.02)
-                    })
-                    .cursor_pointer()
-                    .tab_index(0)
-                    .focus_visible(move |style| style.border_color(primary.opacity(0.6)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_position(index, window, cx);
                     }))
@@ -380,18 +465,16 @@ impl Onboarding {
                             .child(*label),
                     )
             });
-        v_flex().child(v_flex().children(rows)).child(
-            v_flex()
-                .gap_2()
-                .pt_3()
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child("Where the tabs go"),
-                )
-                .child(h_flex().gap_2().children(choices)),
-        )
+        v_flex()
+            .gap_2()
+            .pt_3()
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Where the tabs go"),
+            )
+            .child(h_flex().gap_2().children(choices))
     }
 }
 

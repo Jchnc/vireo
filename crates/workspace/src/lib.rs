@@ -63,6 +63,7 @@ pub fn init(cx: &mut App) {
     if let Some(problem) = problem {
         tracing::warn!("settings.json has a mistake, using defaults: {problem}");
     }
+    file_icons::install(&settings.workbench.icon_theme, cx);
     settings.apply(cx);
     vireo_editor_view::init(cx);
     actions::init(cx);

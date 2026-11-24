@@ -216,6 +216,22 @@ fn rejects_themes_that_are_not_toml() {
 }
 
 #[test]
+fn rejects_icon_themes_that_are_not_json() {
+    let text = error_text(&format!(
+        "{MINIMAL}[[icon_themes]]
+path = \"icons.toml\"
+"
+    ));
+    assert!(text.contains("must be a `.json` file"), "{text}");
+    let text = error_text(&format!(
+        "{MINIMAL}[[icon_themes]]
+path = \"../icons.json\"
+"
+    ));
+    assert!(text.contains("relative path"), "{text}");
+}
+
+#[test]
 fn rejects_bad_language_entries() {
     let cases = [
         (
@@ -350,6 +366,32 @@ fn load_checks_that_referenced_files_exist() {
     assert_eq!(
         extension.theme_paths(),
         [root.path().join("b").join("themes/dusk.toml")]
+    );
+}
+
+#[test]
+fn contributed_icon_themes_must_exist() {
+    let root = TempDir::new().unwrap();
+    let themed = format!(
+        "{}[[icon_themes]]
+path = \"icons/dusk.json\"
+",
+        manifest_with("c", "")
+    );
+    write_extension(root.path(), "c", &themed);
+    let error = Extension::load(&root.path().join("c"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("icon theme `icons/dusk.json` does not exist"),
+        "{error}"
+    );
+    fs::create_dir_all(root.path().join("c/icons")).unwrap();
+    fs::write(root.path().join("c/icons/dusk.json"), "{}").unwrap();
+    let extension = Extension::load(&root.path().join("c")).unwrap();
+    assert_eq!(
+        extension.icon_theme_paths(),
+        [root.path().join("c").join("icons/dusk.json")]
     );
 }
 

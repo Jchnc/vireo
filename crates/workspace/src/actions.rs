@@ -48,6 +48,7 @@ actions!(
         CloseFolder,
         ToggleTerminal,
         SelectTheme,
+        SelectIconTheme,
         OpenExtensionsFolder,
         ReloadExtensions,
         OpenSettings,

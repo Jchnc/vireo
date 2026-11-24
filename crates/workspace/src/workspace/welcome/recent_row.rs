@@ -14,6 +14,7 @@ use vireo_ui::gpui::{
 };
 
 use super::tile;
+use crate::file_icons;
 use crate::workspace::Workspace;
 use crate::workspace::recent::Folder;
 
@@ -44,11 +45,9 @@ pub(super) fn render(
     let theme = cx.theme();
     let (hover, active, radius) = (theme.list_hover, theme.list_active, theme.radius);
     let group = SharedString::from(format!("recent-{}", place.index));
-    let icon = if folder.branch.is_some() {
-        IconName::FolderGit
-    } else {
-        IconName::Folder
-    };
+    // The icon the folder has in the tree, in the accent of the page.
+    let name = folder.path.file_name().and_then(|name| name.to_str());
+    let icon = file_icons::folder(name.unwrap_or_default(), false, cx).glyph();
     let open = folder.path.clone();
     div()
         .id(("recent", place.index))

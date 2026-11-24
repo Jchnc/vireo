@@ -33,6 +33,9 @@ pub struct Manifest {
     /// Contributed theme files.
     #[serde(default)]
     pub themes: Vec<ThemeContribution>,
+    /// Contributed icon theme files.
+    #[serde(default)]
+    pub icon_themes: Vec<IconThemeContribution>,
     /// Contributed language associations.
     #[serde(default)]
     pub languages: Vec<LanguageContribution>,
@@ -54,6 +57,15 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct ThemeContribution {
     /// Path of the `.toml` theme, relative to the extension folder.
+    pub path: String,
+}
+
+/// An icon theme file shipped by an extension.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IconThemeContribution {
+    /// Path of the `.json` icon theme, relative to the extension folder. The
+    /// SVG files it names are read from beside it.
     pub path: String,
 }
 
@@ -189,6 +201,16 @@ impl Manifest {
                 return Err(fail(
                     &theme.path,
                     format!("theme `{}` must be a `.toml` file", theme.path),
+                ));
+            }
+        }
+        for theme in &self.icon_themes {
+            check_relative(&theme.path, "icon theme path")
+                .map_err(|message| fail(&theme.path, message))?;
+            if !has_extension(&theme.path, "json") {
+                return Err(fail(
+                    &theme.path,
+                    format!("icon theme `{}` must be a `.json` file", theme.path),
                 ));
             }
         }

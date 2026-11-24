@@ -582,6 +582,16 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "workbench.icon_theme",
+        section: Section::Workbench,
+        group: "Icons",
+        title: "File Icon Theme",
+        description: "The name of the icon theme that draws files and folders. Use Preferences: File Icon Theme to see them; yours go in the icon-themes folder of the configuration.",
+        kind: Kind::Text {
+            placeholder: "Vireo",
+        },
+    },
+    SettingSpec {
         key: "local_history.enabled",
         section: Section::LocalHistory,
         group: "Recording",

@@ -7,11 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use vireo_search::{Boost, PathSearch, byte_ranges};
-use vireo_ui::FileIcon;
 use vireo_ui::gpui::assets::IconName;
 
 use super::frecency::Ranked;
-use super::list::{Hit, Target};
+use super::list::{Hit, HitIcon, Target};
 use super::query::Jump;
 
 /// A relative path split for display, with match highlights as byte ranges
@@ -93,7 +92,7 @@ pub(crate) fn file_hit(root: &Path, path: &str, positions: &[u32], jump: Option<
                 path: absolute(root, path),
                 jump,
             },
-            FileIcon::of_name(parts.name),
+            HitIcon::OfFile,
             parts.name.to_owned(),
             parts.dir.to_owned(),
         )

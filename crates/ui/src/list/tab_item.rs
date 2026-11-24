@@ -371,7 +371,7 @@ impl TabItem {
     /// showing draws it fainter.
     #[must_use]
     pub fn file_icon(mut self, icon: FileIcon) -> Self {
-        self.icon = Some(Icon::new(icon.glyph()));
+        self.icon = Some(icon.glyph());
         self.file_icon = Some(icon);
         self
     }
@@ -492,13 +492,17 @@ impl RenderOnce for TabItem {
             .hover(move |style| style.bg(hover).text_color(hover_text));
         let base = shaped(base, shape, selected, &look, theme);
         // A hue, when the file has one, otherwise what a pill's icon always had.
-        let hue = self.file_icon.and_then(|icon| icon.color(cx)).map(|hue| {
-            if selected {
-                hue
-            } else {
-                hue.opacity(QUIET_ICON)
-            }
-        });
+        let hue = self
+            .file_icon
+            .as_ref()
+            .and_then(|icon| icon.color(cx))
+            .map(|hue| {
+                if selected {
+                    hue
+                } else {
+                    hue.opacity(QUIET_ICON)
+                }
+            });
         let icon_color =
             hue.or(matches!(shape, TabShape::Pill | TabShape::Row).then_some(look.dot));
         let mark = (shape == TabShape::Row && selected).then(|| row_mark(look.border));

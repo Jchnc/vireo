@@ -171,7 +171,7 @@ The snippets of the language of the file are in the completion list, found by th
 - Tabs are pills by default: the strip is a calm, slightly recessed track, and each tab is a rounded pill with an icon for its kind of file, its name and a slot at its end that shows a dot while the file has unsaved changes and turns into a close button under the pointer. Idle pills are muted and light up when hovered; the selected one is raised with a soft edge, and rings in the accent color while its editor group is the focused one. Tabs picked together with Ctrl+click are tinted with the accent. A strip with more tabs than fit scrolls sideways and fades at the edge that has tabs behind it; the selected tab scrolls into view. In the pill style a tab group is a capsule tinted with the group's color, holding a solid label pill with the name (a dot while it has none) and the group's tabs; collapsed, only the label shows, with a count. The bar showing where a drop lands is a slim line in the accent color between pills, in the group's color where the drop would join a group, and the lifted copy that follows the pointer is a floating pill. `workbench.tab_style` set to `classic` (or the Workbench page of the settings editor) brings back flat tabs with separators, a line under tab groups and a line along the focused strip; it applies at once.
 - `workbench.tab_position` set to `side` (or Tab Position on the Workbench page of the settings editor) draws the tabs of every editor group as a list down its left side instead of a strip along its top, and applies at once. The list is 200 pixels wide by default; drag its right edge to resize it, double-click the edge to bring the width back, and the width is remembered with the window layout. A header shows how many tabs the group has, with the group's buttons (Open Changes, Preview, Split Editor). Each tab is a row with its file icon, name and, when two files share a name, the folder; a dot shows while the file has unsaved changes and turns into a close button under the pointer (a middle click closes it too). The selected row is raised, with a short bar at its left that is accent-colored while its group has the focus, and rows picked with Ctrl+click are tinted. A tab group is a header row with a chevron, its colored label and name, and its tabs follow, indented under a line in the group's color; click the header to collapse them, and right-click it for the group's panel, as on the strip. Drag a row to reorder it, onto a tab group's rows to join it, onto another group's list to move it; a line in the accent color (or the group's) shows where the drop lands, and the list scrolls when the pointer nears its top or bottom while you drag. A list with more tabs than fit scrolls, with a slim scrollbar that appears while you scroll and a soft fade over the top or bottom edge that has tabs out of view behind it, and the selected tab scrolls into view. The right-click menu is the strip's.
 - The values in `.env` files (`.env`, `.env.local`, `.env.example` and the like) are drawn as bullets, one for each character, while the keys stay readable. Only the drawing changes: the text, copying, searching and saving see the real values. A value shows while a cursor is in it, so it can be edited, and hides again when the cursor leaves; of a value over several lines, such as a private key, only the lines with a cursor show. Quotes, `export` and commented-out assignments are understood. A pill at the right end of the breadcrumbs row (or over the top right of the text when breadcrumbs are off) reads Show values or Hide values and switches every `.env` file at once; "View: Toggle Hidden .env Values" in the command palette does the same. The choice is kept in `files.env_censor` (Hide .env Values on the Files page of the settings editor), which defaults to `true`.
-- Files wear an icon for their kind wherever they are listed: the file tree, the tabs (of every style), the Ctrl+P picker, search results, the changes list, the Problems panel, the breadcrumbs and the preview that follows a dragged tab. The icons are one family of line glyphs, drawn in a muted hue per language or kind of file: Rust, TypeScript, JavaScript, Python, Go, C and C++, C#, Java, Kotlin, Swift, Ruby, PHP, HTML, CSS and Sass, JSON, YAML, TOML, Markdown, SQL, shell and PowerShell, images, archives, fonts, spreadsheets, lock files and `.env` files, and names such as `Cargo.toml`, `package.json`, `README`, `LICENSE`, `.gitignore`, `Makefile` and `Dockerfile`. Folders stay plain, open or closed. The hues come from the theme (see Themes) and read in both Vireo Dark and Vireo Light. `workbench.file_icons` set to `false` (or the Workbench page of the settings editor) brings back the generic file icon; it applies at once.
+- Files wear an icon for their kind wherever they are listed: the file tree, the tabs (of every style), the Ctrl+P picker, search results, the changes list, the Problems panel, the Test Explorer, the breadcrumbs, the recent folders of the welcome page and the preview that follows a dragged tab. Which icon a name gets is the choice of the icon theme (see Icon themes): the bundled Vireo draws one family of line glyphs in a muted hue per language or kind of file, and gives common folders such as `src`, `tests`, `docs`, `.github`, `node_modules`, `target` and `dist` icons of their own, open or closed. The hues come from the color theme (see Themes) and read in both Vireo Dark and Vireo Light. `workbench.file_icons` set to `false` (or the Workbench page of the settings editor) brings back the generic file and folder icons; it applies at once.
 - The Markdown preview scrolls with the editor in both directions, and the divider between them can be dragged, and a double click on it restores an even split. Images next to the document (relative paths, absolute paths and `file:` addresses) are drawn when they are alone in their paragraph; web images show their description. Select its text and copy it with Ctrl+C; links open web pages in the browser, local files in a tab and `#anchors` at their heading.
 - If Vireo crashes, the message and backtrace are saved to `crash.log` in the configuration directory.
 - Setting `VIREO_CONFIG_DIR` to an absolute path makes Vireo keep its settings, themes, key bindings and session there instead, which gives a separate profile, for example for a development build.
@@ -365,7 +365,8 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
   "workbench": {
     "tab_style": "pills",
     "tab_position": "top",
-    "file_icons": true
+    "file_icons": true,
+    "icon_theme": "Vireo"
   },
   "local_history": {
     "enabled": true,
@@ -446,6 +447,32 @@ Merge conflicts take their tints from an optional `[merge]` table: `current`, `i
 The lanes of the commit graph take their colors from an optional `[graph]` table of eight muted colors, `lane_1` to `lane_8`, which the lanes use in turn; a theme that leaves it out gets the hues of its `[file_icons]` table.
 
 Vireo writes `theme.schema.json` next to your themes so editors with TOML schema support validate and complete them. Saving a theme file applies it immediately.
+
+## Icon themes
+
+Vireo ships three icon themes: Vireo, Vireo Minimal (the same glyphs with no color) and Vireo Vivid (its own filled glyphs for the common kinds of file and folder). Choose one with Preferences: File Icon Theme (the Preferences menu, or the Appearance page of the settings editor), which previews each theme in the tree, the tabs and the lists as you move through the list; the first-run setup offers the same choice. The choice is `workbench.icon_theme` in `settings.json`; a name that matches no theme gets the default, Vireo.
+
+Your own are JSON files in the `icon-themes` folder next to your color themes (`%APPDATA%\Vireo\icon-themes` on Windows, `~/.config/vireo/icon-themes` on Linux, `~/Library/Application Support/Vireo/icon-themes` on macOS); the picker reads the folder each time it opens. An extension can ship them too, with an `[[icon_themes]]` entry in its manifest. A theme maps names to icons and may extend another, setting only what it changes:
+
+```json
+{
+  "$schema": "./icon-theme.schema.json",
+  "name": "My Icons",
+  "extends": "Vireo",
+  "icons": {
+    "crab": { "svg": "crab.svg", "color": "orange" },
+    "box": { "lucide": "package" }
+  },
+  "file_names": { "cargo.toml": "box" },
+  "file_extensions": { "rs": "crab", "toml": { "icon": "file-cog", "color": "teal" } },
+  "file_globs": [{ "pattern": "*.test.ts", "icon": "flask-conical", "color": "green" }],
+  "languages": { "rust": "crab" },
+  "folder_names": { "src": { "icon": "folder-code", "color": "blue" } },
+  "folder_names_open": { "src": { "icon": "folder-open", "color": "blue" } }
+}
+```
+
+An icon is the name of an entry of `icons`, or else the name of a Lucide icon that Vireo carries (`file-code`, `folder-git-2`, ...). An entry of `icons` is a Lucide icon (`lucide`) or an SVG file beside the theme (`svg`, at most 64 KiB, drawn in one color: only where it paints matters, and partly transparent shapes make lighter areas). A color is a slot of the color theme's palette (`red`, `orange`, `yellow`, `green`, `teal`, `cyan`, `blue`, `violet`, `pink` or `neutral`), so the icon follows the color theme, or a fixed `#rrggbb`. A file takes the first icon that says so, in this order: its whole name (`file_names`, ignoring case), a pattern (`file_globs`, tried in order; `*` stands for any run of characters, `?` for one and `{a,b}` for either), its extension (`file_extensions`; `d.ts` is tried before `ts`), its language (`languages`, which reaches files that an extension's file associations gave a language), and finally `file`. A folder takes the icon of its name from `folder_names` or `folder_names_open`, and a folder with no open icon keeps its closed one, or else `folder` and `folder_open`. Vireo writes `icon-theme.schema.json` next to your icon themes for editors that validate JSON; files that do not load are reported in the log and skipped.
 
 ## Disk maintenance
 
