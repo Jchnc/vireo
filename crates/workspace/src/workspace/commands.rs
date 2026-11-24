@@ -65,6 +65,7 @@ fn commands() -> Vec<Command> {
     [
         code_commands(),
         workbench_commands(),
+        merge_commands(),
         task_commands(),
         editor_commands(),
     ]
@@ -179,6 +180,29 @@ fn workbench_commands() -> Vec<Command> {
         command!("Tabs: Remove from Group", RemoveTabFromGroup),
         command!("Tabs: Collapse/Expand Group", ToggleTabGroup),
         command!("Tabs: Reopen Saved Group…", ReopenSavedGroup),
+    ]
+}
+
+/// Moving between merge conflicts and settling them.
+fn merge_commands() -> Vec<Command> {
+    vec![
+        command!("Merge: Go to Next Conflict", editor::NextConflict),
+        command!("Merge: Go to Previous Conflict", editor::PreviousConflict),
+        command!("Merge: Accept Current Change", editor::AcceptCurrent),
+        command!("Merge: Accept Incoming Change", editor::AcceptIncoming),
+        command!("Merge: Accept Both Changes", editor::AcceptBoth),
+        command!(
+            "Merge: Accept All Current Changes",
+            editor::AcceptAllCurrent
+        ),
+        command!(
+            "Merge: Accept All Incoming Changes",
+            editor::AcceptAllIncoming
+        ),
+        command!(
+            "Merge: Compare the Sides of the Conflict",
+            editor::CompareConflict
+        ),
     ]
 }
 

@@ -119,6 +119,14 @@ vireo_ui::gpui::actions!(
         ShowHunk,
         StageHunk,
         StageSelectedRanges,
+        NextConflict,
+        PreviousConflict,
+        AcceptCurrent,
+        AcceptIncoming,
+        AcceptBoth,
+        AcceptAllCurrent,
+        AcceptAllIncoming,
+        CompareConflict,
     ]
 );
 

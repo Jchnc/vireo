@@ -145,6 +145,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens the comparison of two texts given whole, as the two sides of a merge conflict, over
+    /// the text of `editor`.
+    pub(super) fn show_sides_diff(
+        &mut self,
+        editor: &Entity<EditorView>,
+        (base, target): (LocalCopy, LocalCopy),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
+            return;
+        };
+        let sides = (DiffBase::Copy, DiffTarget::Text);
+        let view = self.new_diff(editor, path, sides, None, window, cx);
+        view.update(cx, |view, cx| view.show_sides(base, target, cx));
+        window.focus(&view.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     /// Makes a comparison, which replaces the one open.
     fn new_diff(
         &mut self,

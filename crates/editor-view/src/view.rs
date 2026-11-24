@@ -32,6 +32,7 @@ use crate::actions::{
 use crate::appearance::Appearance;
 use crate::blame::{BlameCommit, InlineBlame, blame_keys};
 use crate::changes::{Changes, change_keys};
+use crate::conflicts::{ConflictState, conflict_keys};
 use crate::element::{EditorElement, StickyUi};
 use crate::features::Features;
 use crate::folding::{FoldUi, fold_keys};
@@ -121,6 +122,18 @@ pub enum EditorEvent {
     Revealed,
     /// Lines were folded or unfolded.
     FoldsChanged,
+    /// The user asked to compare the two sides of a merge conflict: the whole text with the
+    /// conflict settled each way.
+    ConflictCompareRequested {
+        /// Names the current side, as `Current (HEAD)`.
+        current_label: String,
+        /// The text with the conflict settled as the current side has it.
+        current_text: String,
+        /// Names the incoming side.
+        incoming_label: String,
+        /// The text with the conflict settled as the incoming side has it.
+        incoming_text: String,
+    },
     /// A run button was clicked, or chosen in its menu: `action` is wanted for
     /// `runnable`; answer how it goes with [`EditorView::set_run_states`].
     RunRequested {
@@ -268,6 +281,8 @@ pub struct EditorView {
     pub(crate) features: Features,
     /// How the text differs from the last commit.
     pub(crate) changes: Changes,
+    /// The merge conflicts in the text.
+    pub(crate) conflicts: ConflictState,
     /// Who last changed the line at the cursor.
     pub(crate) blame: InlineBlame,
     /// Inlay hints shown inside the text.
@@ -339,6 +354,7 @@ impl EditorView {
             sticky: StickyUi::default(),
             features: Features::default(),
             changes: Changes::default(),
+            conflicts: ConflictState::default(),
             blame: InlineBlame::default(),
             inlays: Inlays::default(),
             menu_source: None,
@@ -520,7 +536,12 @@ impl EditorView {
         let Some(path) = self.path.clone() else {
             return Ok(false);
         };
-        self.run(false, window, cx, |editor| editor.reload(&path))
+        let changed = self.run(false, window, cx, |editor| editor.reload(&path))?;
+        if changed {
+            // The file may now hold conflicts a merge just wrote.
+            self.conflicts.forget();
+        }
+        Ok(changed)
     }
 
     /// Selects `range` (byte offsets, clamped to the text) and scrolls it
@@ -931,6 +952,10 @@ impl EditorView {
             self.run_item(index, RunAction::Run, cx);
             return;
         }
+        if let Some((index, action)) = self.conflict_hit(event.position) {
+            self.run_conflict_link(index, action, window, cx);
+            return;
+        }
         if let Some(index) = self.change_hit(event.position) {
             self.dismiss_popups(cx);
             self.toggle_peek(index, cx);
@@ -1048,6 +1073,7 @@ impl EditorView {
                 self.track_gutter_hover(event.position, cx);
                 self.track_change_hover(Some(event.position), cx);
                 self.track_run_hover(event.position, cx);
+                self.track_conflict_hover(event.position, cx);
                 self.blame_pointer(event.position, window, cx);
                 if hover.is_none() && event.pressed_button.is_none() {
                     self.hover_moved(event.position, window, cx);
@@ -1440,11 +1466,15 @@ fn row_highlights(
         .collect()
 }
 
-/// The commands of the features drawn over the text: completion, hover, find, folding and changes.
+/// The commands of the features drawn over the text: completion, hover, find, folding, changes
+/// and merge conflicts.
 fn feature_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
     blame_keys(
-        change_keys(
-            fold_keys(find_keys(hover_keys(completion_keys(root, cx), cx), cx), cx),
+        conflict_keys(
+            change_keys(
+                fold_keys(find_keys(hover_keys(completion_keys(root, cx), cx), cx), cx),
+                cx,
+            ),
             cx,
         ),
         cx,

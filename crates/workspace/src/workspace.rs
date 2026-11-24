@@ -81,6 +81,7 @@ use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
     OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview,
 };
+use crate::diff_view::LocalCopy;
 use crate::go_to::GoTo;
 use crate::keybindings::shortcut;
 use crate::markdown_preview::MarkdownPreview;
@@ -342,6 +343,22 @@ impl Workspace {
             }
             EditorEvent::ChangesRequested => self.show_changes_of(editor, window, cx),
             EditorEvent::HistoryRequested => self.show_history_of(editor, window, cx),
+            EditorEvent::ConflictCompareRequested {
+                current_label,
+                current_text,
+                incoming_label,
+                incoming_text,
+            } => {
+                let side = |label: String, text: String| LocalCopy {
+                    label: label.into(),
+                    text: Arc::from(text),
+                };
+                let sides = (
+                    side(current_label, current_text),
+                    side(incoming_label, incoming_text),
+                );
+                self.show_sides_diff(editor, sides, window, cx);
+            }
             EditorEvent::RunRequested { runnable, action } => {
                 self.run_requested(editor, runnable, action, window, cx);
             }

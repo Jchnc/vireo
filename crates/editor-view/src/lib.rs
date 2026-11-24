@@ -14,6 +14,7 @@ mod blame;
 mod box_select;
 mod changes;
 mod completion_tip;
+mod conflicts;
 mod display;
 mod edit_map;
 mod element;

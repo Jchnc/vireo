@@ -230,3 +230,37 @@ fn a_marker_split_between_chunks_is_still_found() {
     }
     assert!(!rope_has_start_marker(&Rope::new()));
 }
+
+#[test]
+fn each_accept_is_one_undo_step() {
+    use crate::{Buffer, Editor};
+
+    let text = format!("{TWO_WAY}middle\n{DIFF3}");
+    let mut editor = Editor::new(Buffer::new(&text));
+
+    // One conflict, then another straight after: two steps, not one.
+    let conflicts = find_in_rope(editor.buffer().rope());
+    let first = conflicts[0].resolve(editor.buffer().rope(), Resolution::Current);
+    assert!(editor.apply_edits(vec![first]));
+    let after_first = editor.buffer().rope().to_string();
+    let conflicts = find_in_rope(editor.buffer().rope());
+    assert_eq!(conflicts.len(), 1);
+    let second = conflicts[0].resolve(editor.buffer().rope(), Resolution::Incoming);
+    assert!(editor.apply_edits(vec![second]));
+
+    editor.undo();
+    assert_eq!(editor.buffer().rope().to_string(), after_first);
+    editor.undo();
+    assert_eq!(editor.buffer().rope().to_string(), text);
+    editor.redo();
+    assert_eq!(editor.buffer().rope().to_string(), after_first);
+
+    // Accepting every conflict at once is one step.
+    editor.undo();
+    let rope = editor.buffer().rope().clone();
+    let all = resolve_all(&rope, &find_in_rope(&rope), Resolution::Both);
+    assert!(editor.apply_edits(all));
+    assert_eq!(find_in_rope(editor.buffer().rope()), []);
+    editor.undo();
+    assert_eq!(editor.buffer().rope().to_string(), text);
+}
