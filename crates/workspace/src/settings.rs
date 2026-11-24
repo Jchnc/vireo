@@ -56,6 +56,8 @@ pub struct EditorSettings {
     pub insert_spaces: bool,
     /// Follow the indentation a file already uses when it is opened.
     pub detect_indentation: bool,
+    /// Move pasted code to the indentation of the cursor, in the style of the file.
+    pub smart_paste: bool,
     /// Type closing brackets and quotes along with opening ones.
     pub auto_close_brackets: bool,
     /// `on` wraps long lines at the edge of the editor instead of
@@ -406,6 +408,7 @@ impl Default for EditorSettings {
             tab_size: 4,
             insert_spaces: true,
             detect_indentation: true,
+            smart_paste: true,
             auto_close_brackets: true,
             word_wrap: WordWrap::Off,
             breadcrumbs: true,
@@ -619,6 +622,14 @@ mod tests {
         assert!(Settings::parse(r#"{ "files": { "auto_save": "after_delay" } }"#).is_ok());
         let wrapped = Settings::parse(r#"{ "editor": { "word_wrap": "on" } }"#).expect("valid");
         assert!(wrapped.editor.word_wrap.is_on());
+    }
+
+    #[test]
+    fn smart_paste_is_on_unless_turned_off() {
+        assert!(Settings::default().editor.smart_paste);
+        let off = Settings::parse(r#"{ "editor": { "smart_paste": false } }"#).expect("valid");
+        assert!(!off.editor.smart_paste);
+        assert!(Settings::parse(r#"{ "editor": { "smart_paste": "off" } }"#).is_err());
     }
 
     #[test]

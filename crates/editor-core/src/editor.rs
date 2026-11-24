@@ -28,6 +28,9 @@ pub struct EditorSettings {
     /// Close brackets and quotes as they are typed, wrap selections in them
     /// and delete an empty pair with one backspace.
     pub auto_close: bool,
+    /// Move pasted code to the indentation of the cursor, as [`Editor::paste_indented`] does;
+    /// the view chooses between that and [`Editor::paste`] by it.
+    pub smart_paste: bool,
 }
 
 impl Default for EditorSettings {
@@ -36,6 +39,7 @@ impl Default for EditorSettings {
             tab_width: 4,
             insert_spaces: true,
             auto_close: true,
+            smart_paste: true,
         }
     }
 }

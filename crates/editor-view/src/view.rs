@@ -24,8 +24,8 @@ use crate::actions::{
     DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReferences, FindReplace,
     FormatDocument, GoToDefinition, Home, JumpToBracket, KEY_CONTEXT, MoveDown, MoveLeft,
     MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
-    MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, Redo, RenameSymbol, SelectAll,
-    SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
+    MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, PastePlain, Redo, RenameSymbol,
+    SelectAll, SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
     SelectPageUp, SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft,
     SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
 };
@@ -62,6 +62,9 @@ const MENU_PAGE: isize = 8;
 
 /// Marks clipboard text that was copied as whole lines.
 const LINE_MODE: &str = "vireo-line-mode";
+/// Starts the metadata of clipboard text copied from the middle of a line, which goes on with
+/// the indentation of that line in columns.
+const MID_LINE: &str = "vireo-mid-line:";
 
 /// Changes of an [`EditorView`] that the surrounding UI may want to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1243,18 +1246,27 @@ impl EditorView {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(self.editor.settings().smart_paste, window, cx);
+    }
+
+    /// Pastes as copied, whatever the setting for moving pasted code says.
+    fn paste_plain(&mut self, _: &PastePlain, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(false, window, cx);
+    }
+
+    fn paste_clipboard(&mut self, smart: bool, window: &Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
         let Some(text) = item.text() else { return };
-        let clipboard = ClipboardText {
-            line_mode: item
-                .metadata()
-                .is_some_and(|metadata| metadata == LINE_MODE),
-            text,
-            first_line_indent: None,
-        };
-        self.apply(window, cx, |editor| editor.paste(&clipboard));
+        let clipboard = clipboard_from(text, item.metadata().map(String::as_str));
+        self.apply(window, cx, |editor| {
+            if smart {
+                editor.paste_indented(&clipboard);
+            } else {
+                editor.paste(&clipboard);
+            }
+        });
     }
 
     // ---- text input (see input.rs) ----
@@ -1283,12 +1295,33 @@ fn write_clipboard(clipboard: ClipboardText, cx: &mut App) {
     if clipboard.text.is_empty() {
         return;
     }
-    let item = if clipboard.line_mode {
-        ClipboardItem::new_string_with_metadata(clipboard.text, LINE_MODE.to_owned())
-    } else {
-        ClipboardItem::new_string(clipboard.text)
+    let item = match clipboard_metadata(&clipboard) {
+        Some(metadata) => ClipboardItem::new_string_with_metadata(clipboard.text, metadata),
+        None => ClipboardItem::new_string(clipboard.text),
     };
     cx.write_to_clipboard(item);
+}
+
+/// What travels with copied text besides the text: that it is whole lines, or the indentation of
+/// the line its first line came out of.
+fn clipboard_metadata(clipboard: &ClipboardText) -> Option<String> {
+    if clipboard.line_mode {
+        return Some(LINE_MODE.to_owned());
+    }
+    clipboard
+        .first_line_indent
+        .map(|indent| format!("{MID_LINE}{indent}"))
+}
+
+/// The clipboard text for `text` and the `metadata` it came with, if any.
+fn clipboard_from(text: String, metadata: Option<&str>) -> ClipboardText {
+    ClipboardText {
+        line_mode: metadata == Some(LINE_MODE),
+        first_line_indent: metadata
+            .and_then(|metadata| metadata.strip_prefix(MID_LINE))
+            .and_then(|indent| indent.parse().ok()),
+        text,
+    }
 }
 
 /// The part of the composing range that lies on `row`, in byte columns.
@@ -1413,6 +1446,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_plain))
             .child(EditorElement::new(cx.entity()))
             .children(popups)
             .context_menu({
@@ -1566,4 +1600,43 @@ fn find_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div>
     .on_action(cx.listener(|this, _: &JumpToBracket, window, cx| {
         this.apply(window, cx, Editor::jump_to_bracket);
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip(text: &str, line_mode: bool, first_line_indent: Option<usize>) -> ClipboardText {
+        ClipboardText {
+            text: text.to_owned(),
+            line_mode,
+            first_line_indent,
+        }
+    }
+
+    #[test]
+    fn what_travels_with_copied_text_comes_back_from_the_clipboard() {
+        for copied in [
+            clip("a\nb", false, None),
+            clip("a\nb", false, Some(0)),
+            clip("call(\n    x\n)", false, Some(12)),
+            clip("a\n", true, None),
+        ] {
+            let metadata = clipboard_metadata(&copied);
+            let back = clipboard_from(copied.text.clone(), metadata.as_deref());
+            assert_eq!(back, copied);
+        }
+    }
+
+    #[test]
+    fn text_from_elsewhere_or_with_odd_metadata_is_plain() {
+        assert_eq!(clipboard_from("a".into(), None), clip("a", false, None));
+        for metadata in ["", "vireo-mid-line:", "vireo-mid-line:x", "other"] {
+            assert_eq!(
+                clipboard_from("a".into(), Some(metadata)),
+                clip("a", false, None),
+                "{metadata}"
+            );
+        }
+    }
 }

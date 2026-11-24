@@ -201,6 +201,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "editor.smart_paste",
+        section: Section::Editor,
+        group: "Indentation",
+        title: "Smart Paste",
+        description: "Move pasted code to the indentation of the cursor; Paste Plain leaves it as copied.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "editor.line_numbers",
         section: Section::Editor,
         group: "Display",
