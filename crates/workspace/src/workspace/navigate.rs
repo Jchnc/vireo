@@ -46,6 +46,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_go_to_on(query, None, window, cx);
+    }
+
+    /// Opens the picker with `query` in its box and the selection on the
+    /// symbol that starts at `start`, when one is given and listed.
+    pub(super) fn show_go_to_on(
+        &mut self,
+        query: String,
+        start: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A picker still open is replaced: its editor goes back as it was.
+        self.finish_preview(false, cx);
         let (root, paths): (PathBuf, Arc<[Arc<str>]>) = match &self.project {
             Some(project) => (
                 project.root.clone(),
@@ -89,8 +103,13 @@ impl Workspace {
                     this.search_workspace_symbols(&picker.downgrade(), query.clone(), window, cx);
                     return;
                 }
+                GoToEvent::Previewing(place) => {
+                    this.preview_place(*place, cx);
+                    return;
+                }
                 GoToEvent::Chosen { target, beside } => {
                     this.go_to = None;
+                    this.finish_preview(true, cx);
                     let joining = this.area.joining.take();
                     this.go_to_target(target, *beside, window, cx);
                     if let (Some((_, id)), Target::File { path, .. }) = (joining, target) {
@@ -99,18 +118,24 @@ impl Workspace {
                 }
                 GoToEvent::Dismissed => {
                     this.go_to = None;
+                    this.finish_preview(false, cx);
                     this.area.joining = None;
                     this.focus_active(window, cx);
                 }
             }
             cx.notify();
         });
+        if let Some(offset) = start {
+            picker.update(cx, |picker, cx| picker.start_on(offset, cx));
+        }
         let handle = picker.focus_handle(cx);
         window.focus(&handle, cx);
         if let (None, Some(editor)) = (known, editor) {
             self.request_symbols(&editor, picker.downgrade(), window, cx);
         }
         self.request_branches(picker.downgrade(), window, cx);
+        // The picker said what it rests on before this listened.
+        self.preview_place(picker.read(cx).place(), cx);
         self.go_to = Some((picker, events));
         cx.notify();
     }

@@ -27,7 +27,11 @@ pub(crate) enum Mode {
 /// The prefixes that pick what is listed, with what each is for.
 pub(crate) const PREFIXES: [(char, &str, &str); 4] = [
     ('>', "Commands", "Run a command, as the palette does"),
-    ('@', "Symbols in file", "Go to a function, type or heading"),
+    (
+        '@',
+        "Symbols in file",
+        "Go to a function, type or heading; @: groups them by kind",
+    ),
     (
         '#',
         "Symbols in workspace",
@@ -66,6 +70,20 @@ impl<'a> Query<'a> {
         Self {
             mode,
             text: input[1..].trim_start(),
+        }
+    }
+}
+
+/// What follows `@` to list the symbols grouped by kind.
+const GROUP_MARK: char = ':';
+
+impl<'a> Query<'a> {
+    /// For a query of symbols: what to look for, and whether to list them
+    /// grouped by kind, as `@:` asks.
+    pub(crate) fn symbol_search(&self) -> (&'a str, bool) {
+        match self.text.strip_prefix(GROUP_MARK) {
+            Some(rest) => (rest.trim(), true),
+            None => (self.text.trim(), false),
         }
     }
 }
@@ -173,6 +191,18 @@ mod tests {
         // A colon later on belongs to the file, as in `main.rs:42`.
         assert_eq!(Query::parse("main.rs:42").mode, Mode::All);
         assert_eq!(Query::parse("").mode, Mode::All);
+    }
+
+    #[test]
+    fn a_colon_after_the_at_sign_groups_the_symbols() {
+        fn search(input: &str) -> (&str, bool) {
+            Query::parse(input).symbol_search()
+        }
+        assert_eq!(search("@parse"), ("parse", false));
+        assert_eq!(search("@"), ("", false));
+        assert_eq!(search("@:"), ("", true));
+        assert_eq!(search("@: parse "), ("parse", true));
+        assert_eq!(search("@ :parse"), ("parse", true));
     }
 
     #[test]

@@ -19,7 +19,6 @@ use vireo_ui::gpui::{App, AppContext as _, Context, Entity, EntityId, Task, Wind
 use super::Workspace;
 use super::lsp::lsp_range_to_offsets;
 use super::symbols::offered;
-use crate::actions::GoToSymbolInFile;
 use crate::breadcrumbs::{Entry, Outline};
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::settings;
@@ -186,8 +185,9 @@ impl Workspace {
             .collect()
     }
 
-    /// Lists the symbols of the active file with the one at `index` of the
-    /// server's list marked, as for the segment of a breadcrumb.
+    /// Lists the symbols of the active file in the go-to picker, with the one
+    /// at `index` of the server's list selected, as for the segment of a
+    /// breadcrumb.
     pub(crate) fn show_outline_symbols(
         &mut self,
         index: usize,
@@ -197,12 +197,16 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
-        let Some(cached) = self.outlines.cached.get(&editor.entity_id()) else {
-            self.go_to_symbol_in_file(&GoToSymbolInFile, window, cx);
-            return;
-        };
-        let (symbols, encoding) = (Arc::clone(&cached.symbols), cached.encoding);
-        self.choose_symbol_in_file(&editor, &symbols, encoding, Some(index), window, cx);
+        let start = self
+            .outlines
+            .cached
+            .get(&editor.entity_id())
+            .and_then(|cached| {
+                let symbol = cached.symbols.get(index)?;
+                let rope = editor.read(cx).editor().buffer().rope();
+                Some(lsp_range_to_offsets(rope, symbol.range, cached.encoding).start)
+            });
+        self.show_go_to_on("@".to_owned(), start, window, cx);
     }
 
     /// Lists what is in the folder `dir` and opens the one chosen: a file

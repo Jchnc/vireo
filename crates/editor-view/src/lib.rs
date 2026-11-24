@@ -38,6 +38,7 @@ mod syntax;
 #[cfg(test)]
 mod timing;
 mod view;
+mod viewpoint;
 mod wrap;
 
 pub use appearance::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Whitespace};
@@ -51,6 +52,7 @@ pub use menu::MenuContext;
 pub use runs::{RunAction, RunState};
 pub use syntax::languages;
 pub use view::{EditorEvent, EditorView};
+pub use viewpoint::Viewpoint;
 pub use vireo_language::{
     FoldKind, FoldRange, Language, LanguageRegistry, Runnable, RunnableKind, SYMBOL_LINK,
 };

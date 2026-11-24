@@ -26,7 +26,8 @@ use vireo_ui::list::{CountBadge, ListRow};
 use super::assemble::{Inputs, assemble};
 use super::entries::{CommandEntry, SymbolEntry, WorkspaceEntry};
 use super::files::rank;
-use super::list::{self, Group, Hit, Key, Row, Section, Target};
+use super::list::{self, Group, Hit, Key, Layout, Row, Section, Target};
+use super::preview::Place;
 use super::query::{Jump, Mode, Query, split_jump};
 use crate::quick_input::{label_text, palette_field};
 
@@ -95,6 +96,9 @@ pub(crate) enum GoToEvent {
     /// [`GoTo::set_workspace_symbols`] and hand the request to
     /// [`GoTo::hold_lookup`], so a newer one cancels it.
     SearchWorkspace(String),
+    /// The selection came to rest on a place of the file being edited, or
+    /// off every such place: the editor shows it without going there.
+    Previewing(Option<Place>),
     /// The picker lost focus or was cancelled.
     Dismissed,
 }
@@ -163,6 +167,8 @@ pub(crate) struct GoTo {
     /// hit on top is chosen once they are listed. Whether to open it beside.
     confirm_after: Option<bool>,
     expanded: HashSet<Section>,
+    /// The place the selection last told the editor to show.
+    previewing: Option<Place>,
     scroll: UniformListScrollHandle,
     // Replacing the task cancels the previous search, so only the latest
     // query ever delivers results.
@@ -216,6 +222,7 @@ impl GoTo {
             moved: false,
             confirm_after: None,
             expanded: HashSet::new(),
+            previewing: None,
             scroll: UniformListScrollHandle::new(),
             ranking: Task::ready(()),
             debounce: Task::ready(()),
@@ -378,7 +385,7 @@ impl GoTo {
         let typed = self.text(cx);
         let query = Query::parse(&typed);
         self.groups = self.assemble(&query);
-        self.rows = list::rows(&self.groups, &self.expanded, query.mode == Mode::All);
+        self.rows = list::rows(&self.groups, &self.expanded, layout_of(&query));
         let kept = self
             .key
             .as_ref()
@@ -389,7 +396,42 @@ impl GoTo {
         if kept.is_none() && !self.rows.is_empty() {
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
+        self.preview(cx);
         cx.notify();
+    }
+
+    /// Tells the editor which place the selection rests on, when that is not
+    /// what it was told last. Nothing is computed that grows with the text:
+    /// the place is a number the hit already holds.
+    fn preview(&mut self, cx: &mut Context<Self>) {
+        if self.finished {
+            return;
+        }
+        let place = match self.rows.get(self.selected) {
+            Some(&Row::Hit(group, hit)) => self
+                .groups
+                .get(group)
+                .and_then(|group| group.hits.get(hit))
+                .and_then(|hit| Place::of(&hit.target)),
+            _ => None,
+        };
+        if place != self.previewing {
+            self.previewing = place;
+            cx.emit(GoToEvent::Previewing(place));
+        }
+    }
+
+    /// The place the editor was last told to show.
+    pub(crate) fn place(&self) -> Option<Place> {
+        self.previewing
+    }
+
+    /// Puts the selection on the symbol that starts at `offset`, when it is
+    /// listed.
+    pub(crate) fn start_on(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let key = Key::Hit(Section::Symbols, Target::Symbol(offset));
+        let at = list::find(&self.rows, &self.groups, &key);
+        self.select(at, cx);
     }
 
     fn select(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
@@ -400,6 +442,7 @@ impl GoTo {
         self.moved = true;
         self.key = list::key_of(&self.rows, &self.groups, at);
         self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        self.preview(cx);
         cx.notify();
     }
 
@@ -608,6 +651,17 @@ impl GoTo {
                 "Type to search files, symbols and commands"
             }
             Mode::All => "No matching files, symbols or commands",
+        }
+    }
+}
+
+/// How the sections for what is typed are laid out.
+fn layout_of(query: &Query<'_>) -> Layout {
+    match query.mode {
+        Mode::All => Layout::Mixed,
+        Mode::Symbols if query.symbol_search().1 => Layout::Grouped,
+        Mode::Commands | Mode::Symbols | Mode::Workspace | Mode::Line | Mode::Help => {
+            Layout::Single
         }
     }
 }

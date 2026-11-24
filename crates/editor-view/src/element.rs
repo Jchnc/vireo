@@ -66,6 +66,8 @@ const REVEAL_MARGIN_LINES: f32 = 3.0;
 const REVEAL_MARGIN_COLUMNS: f32 = 3.0;
 const IDLE_BAR_OPACITY: f32 = 0.55;
 const UNFOCUSED_SELECTION_OPACITY: f32 = 0.5;
+/// How much of the selection color tints a line shown by a peek.
+const PEEK_OPACITY: f32 = 0.45;
 /// How far the background of an inlay hint reaches past its text, and how
 /// far it keeps from the top and bottom of its row.
 const HINT_PAD: f32 = 2.0;
@@ -105,6 +107,8 @@ pub(crate) struct Frame {
     selection: Hsla,
     cursor: Hsla,
     active_rows: Vec<Bounds<Pixels>>,
+    /// The line a peek shows, with its tint.
+    peek: Option<(Bounds<Pixels>, Hsla)>,
     selections: Vec<Bounds<Pixels>>,
     cursors: Vec<Bounds<Pixels>>,
     /// Whether the cursors are only outlined, as in a window not in use.
@@ -257,6 +261,9 @@ impl Element for EditorElement {
         window.paint_quad(fill(frame.bounds, frame.background));
         for row in &frame.active_rows {
             window.paint_quad(fill(*row, frame.active_line));
+        }
+        if let Some((band, tint)) = frame.peek {
+            window.paint_quad(fill(band, tint));
         }
         frame.inline.paint_bands(window);
 
@@ -586,6 +593,7 @@ impl EditorView {
             },
             cursor: to_hsla(colors.cursor),
             active_rows: decorations.active_rows,
+            peek: self.peek_band(&rows, &grid, selection_color),
             selections: decorations.selections,
             cursors: decorations.cursors,
             hollow_cursors: !focused,
@@ -1143,6 +1151,19 @@ impl EditorView {
         let start = all.partition_point(|selection| selection.range().end < first);
         let len = all[start..].partition_point(|selection| selection.range().start <= last);
         &all[start..start + len]
+    }
+
+    /// The band over the line a peek shows, tinted with `color`, when that
+    /// line is on screen.
+    fn peek_band(
+        &self,
+        rows: &Visible,
+        grid: &Grid,
+        color: Hsla,
+    ) -> Option<(Bounds<Pixels>, Hsla)> {
+        let line = self.peeked?;
+        rows.index_of(line)?;
+        Some((grid.band(line), color.opacity(PEEK_OPACITY)))
     }
 
     /// Active line bands, selection rectangles and cursors of the visible rows.
