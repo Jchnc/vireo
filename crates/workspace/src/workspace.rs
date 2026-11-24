@@ -330,6 +330,9 @@ impl Workspace {
             }
             EditorEvent::ChangesRequested => self.show_changes_of(editor, window, cx),
             EditorEvent::HistoryRequested => self.show_history_of(editor, window, cx),
+            EditorEvent::RunRequested { runnable, action } => {
+                self.run_requested(editor, runnable, action, window, cx);
+            }
         }
     }
 
@@ -356,6 +359,7 @@ impl Workspace {
         Self::apply_editor_settings(&view, window, cx);
         self.restore_file_state(&view, cx);
         self.apply_task_diagnostics(&view, cx);
+        self.apply_run_states(&view, cx);
         Self::emit_extension_event(&view, false, cx);
         let key = TabKey::Editor(view.entity_id());
         let item = Item {

@@ -4,7 +4,9 @@
 //! [`EditorEvent`]s and is answered through plain methods, so a language
 //! server, a linter or a test can drive it alike.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
 use vireo_editor_core::{Buffer, TextChange};
@@ -20,7 +22,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::ListRow;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
-use crate::hover::{Hover, HoverState};
+use crate::hover::HoverState;
 use crate::rows::Visible;
 use crate::syntax::{Languages, map_forward};
 use crate::view::{EditorEvent, EditorView};
@@ -142,6 +144,13 @@ struct Signature {
     active: Option<Range<usize>>,
 }
 
+/// What [`Features::current`] answered last.
+struct Cached {
+    /// The buffer version and the generation it was worked out for.
+    key: (u64, u64),
+    items: Rc<[Diagnostic]>,
+}
+
 /// The diagnostics one origin reported, for the text of one version.
 struct DiagnosticSet {
     origin: String,
@@ -154,6 +163,10 @@ pub(crate) struct Features {
     /// One set per origin, so that what a language server reports and what
     /// a build reports do not replace each other.
     diagnostics: Vec<DiagnosticSet>,
+    /// Bumped whenever a set changes, which outdates `cache`.
+    generation: u64,
+    /// The answer of `current` for a buffer version and generation.
+    cache: RefCell<Option<Cached>>,
     signature: Option<Signature>,
     menu: Option<CompletionMenu>,
     pub(crate) hover: HoverState,
@@ -173,6 +186,7 @@ impl Features {
         mut items: Vec<Diagnostic>,
     ) {
         items.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.severity));
+        self.generation += 1;
         let position = self.diagnostics.iter().position(|set| set.origin == origin);
         match (position, items.is_empty()) {
             (Some(index), true) => {
@@ -195,31 +209,46 @@ impl Features {
     }
 
     /// Every origin's diagnostics, moved through the edits made since they
-    /// were reported.
-    pub(crate) fn current(&self, buffer: &Buffer) -> Vec<Diagnostic> {
-        self.diagnostics
+    /// were reported. Frames that follow each other share the answer.
+    pub(crate) fn current(&self, buffer: &Buffer) -> Rc<[Diagnostic]> {
+        let key = (buffer.version(), self.generation);
+        if let Some(cached) = &*self.cache.borrow()
+            && cached.key == key
+        {
+            return Rc::clone(&cached.items);
+        }
+        let items: Rc<[Diagnostic]> = self
+            .diagnostics
             .iter()
-            .flat_map(|set| {
-                if set.version == buffer.version() {
-                    return set.items.clone();
-                }
-                let Some(changes) = buffer.changes_since(set.version) else {
-                    return Vec::new();
-                };
-                set.items
-                    .iter()
-                    .map(|diagnostic| {
-                        let start = map_forward(diagnostic.range.start, &changes);
-                        let end = map_forward(diagnostic.range.end, &changes).max(start);
-                        Diagnostic {
-                            range: start..end,
-                            ..diagnostic.clone()
-                        }
-                    })
-                    .collect()
-            })
-            .collect()
+            .flat_map(|set| moved_through_edits(set, buffer))
+            .collect();
+        *self.cache.borrow_mut() = Some(Cached {
+            key,
+            items: Rc::clone(&items),
+        });
+        items
     }
+}
+
+/// The diagnostics of `set` at the text of `buffer` now.
+fn moved_through_edits(set: &DiagnosticSet, buffer: &Buffer) -> Vec<Diagnostic> {
+    if set.version == buffer.version() {
+        return set.items.clone();
+    }
+    let Some(changes) = buffer.changes_since(set.version) else {
+        return Vec::new();
+    };
+    set.items
+        .iter()
+        .map(|diagnostic| {
+            let start = map_forward(diagnostic.range.start, &changes);
+            let end = map_forward(diagnostic.range.end, &changes).max(start);
+            Diagnostic {
+                range: start..end,
+                ..diagnostic.clone()
+            }
+        })
+        .collect()
 }
 
 /// Underline color of each severity.
@@ -372,7 +401,8 @@ impl EditorView {
     ) -> Vec<(usize, Range<usize>, Severity)> {
         let buffer = self.editor().buffer();
         let mut out = Vec::new();
-        let mut diagnostics = self.features.current(buffer);
+        let current = self.features.current(buffer);
+        let mut diagnostics: Vec<&Diagnostic> = current.iter().collect();
         diagnostics.sort_by_key(|diagnostic| std::cmp::Reverse(diagnostic.severity));
         for diagnostic in diagnostics {
             let from = buffer.offset_to_point(diagnostic.range.start);
@@ -738,8 +768,8 @@ impl EditorView {
         {
             popups.push(self.render_signature(origin, cx));
         }
-        if let Some(start) = self.features.hover.shown().map(Hover::range_start)
-            && let Some(origin) = self.position_of(start, window)
+        if self.features.hover.shown().is_some()
+            && let Some(origin) = self.hover_origin(window)
         {
             popups.push(self.render_hover(origin, cx));
         }
@@ -979,8 +1009,8 @@ mod tests {
     fn messages(features: &Features, buffer: &Buffer) -> Vec<String> {
         let mut messages: Vec<String> = features
             .current(buffer)
-            .into_iter()
-            .map(|diagnostic| diagnostic.message)
+            .iter()
+            .map(|diagnostic| diagnostic.message.clone())
             .collect();
         messages.sort();
         messages

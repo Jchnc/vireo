@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use vireo_editor_view::{Appearance, CursorShape, LineNumbers, Whitespace};
+use vireo_editor_view::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Whitespace};
 use vireo_ui::gpui::{App, Global};
 
 pub(crate) mod catalogue;
@@ -86,6 +86,14 @@ pub struct EditorSettings {
     pub sticky_scroll: bool,
     /// How many of those headers show at most, from 1 to 10.
     pub sticky_scroll_max_lines: usize,
+    /// Which diagnostics are written after the end of their line: `off`,
+    /// `errors`, `warnings` (errors too) or `all`.
+    pub inline_diagnostics: InlineDiagnosticStyle,
+    /// Tint the line of a diagnostic written after it.
+    pub diagnostic_line_highlight: bool,
+    /// Show a play button in the gutter beside programs and tests, which
+    /// runs them as a task.
+    pub run_buttons: bool,
 }
 
 /// How the cursor is drawn.
@@ -99,6 +107,21 @@ pub enum CursorStyle {
     Block,
     /// A bar under the character.
     Underline,
+}
+
+/// Which diagnostics are written after their line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InlineDiagnosticStyle {
+    /// None.
+    Off,
+    /// Errors.
+    Errors,
+    /// Errors and warnings.
+    #[default]
+    Warnings,
+    /// Everything, down to hints.
+    All,
 }
 
 /// Which line numbers the gutter shows.
@@ -344,6 +367,9 @@ impl Default for EditorSettings {
             folding: true,
             sticky_scroll: true,
             sticky_scroll_max_lines: 5,
+            inline_diagnostics: InlineDiagnosticStyle::Warnings,
+            diagnostic_line_highlight: true,
+            run_buttons: true,
         }
     }
 }
@@ -374,6 +400,14 @@ impl EditorSettings {
             folding: self.folding,
             sticky_scroll: self.sticky_scroll,
             sticky_max_lines: self.sticky_scroll_max_lines.clamp(1, 10),
+            inline_diagnostics: match self.inline_diagnostics {
+                InlineDiagnosticStyle::Off => InlineDiagnostics::Off,
+                InlineDiagnosticStyle::Errors => InlineDiagnostics::Errors,
+                InlineDiagnosticStyle::Warnings => InlineDiagnostics::Warnings,
+                InlineDiagnosticStyle::All => InlineDiagnostics::All,
+            },
+            diagnostic_line_highlight: self.diagnostic_line_highlight,
+            run_buttons: self.run_buttons,
         }
     }
 }
@@ -546,7 +580,10 @@ mod tests {
                 "indent_guides": false,
                 "folding": false,
                 "sticky_scroll": false,
-                "sticky_scroll_max_lines": 99
+                "sticky_scroll_max_lines": 99,
+                "inline_diagnostics": "all",
+                "diagnostic_line_highlight": false,
+                "run_buttons": false
             } }"#,
         )
         .expect("valid")
@@ -565,12 +602,16 @@ mod tests {
                 sticky_scroll: false,
                 // Out of range values are kept within it.
                 sticky_max_lines: 10,
+                inline_diagnostics: InlineDiagnostics::All,
+                diagnostic_line_highlight: false,
+                run_buttons: false,
             }
         );
         for bad in [
             r#"{ "editor": { "cursor_style": "beam" } }"#,
             r#"{ "editor": { "line_numbers": "true" } }"#,
             r#"{ "editor": { "render_whitespace": "some" } }"#,
+            r#"{ "editor": { "inline_diagnostics": "warning" } }"#,
         ] {
             assert!(Settings::parse(bad).is_err(), "{bad}");
         }

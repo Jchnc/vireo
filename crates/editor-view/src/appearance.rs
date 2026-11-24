@@ -4,6 +4,8 @@
 //! cursors and characters is plain math here, so it can be tested without a
 //! window.
 
+use crate::features::Severity;
+
 /// Width of the line cursor.
 pub(crate) const CURSOR_WIDTH: f32 = 2.0;
 /// Thickness of the underline cursor.
@@ -54,6 +56,32 @@ pub enum Whitespace {
     All,
 }
 
+/// Which diagnostics are written out after the end of their line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InlineDiagnostics {
+    /// None; the underlines and the hover popup tell.
+    Off,
+    /// Errors.
+    Errors,
+    /// Errors and warnings.
+    #[default]
+    Warnings,
+    /// Everything, down to hints.
+    All,
+}
+
+impl InlineDiagnostics {
+    /// Whether a diagnostic of `severity` is written after its line.
+    pub(crate) fn shows(self, severity: Severity) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Errors => severity == Severity::Error,
+            Self::Warnings => severity <= Severity::Warning,
+            Self::All => true,
+        }
+    }
+}
+
 /// The choices that set how an editor looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
@@ -79,6 +107,12 @@ pub struct Appearance {
     pub sticky_scroll: bool,
     /// How many of those headers show at most.
     pub sticky_max_lines: usize,
+    /// Which diagnostics are written after the end of their line.
+    pub inline_diagnostics: InlineDiagnostics,
+    /// Whether the line of a written diagnostic is tinted in its color.
+    pub diagnostic_line_highlight: bool,
+    /// Whether play buttons in the gutter run the programs and tests of the file.
+    pub run_buttons: bool,
 }
 
 impl Default for Appearance {
@@ -93,6 +127,9 @@ impl Default for Appearance {
             folding: true,
             sticky_scroll: true,
             sticky_max_lines: 5,
+            inline_diagnostics: InlineDiagnostics::Warnings,
+            diagnostic_line_highlight: true,
+            run_buttons: true,
         }
     }
 }
@@ -237,6 +274,26 @@ mod tests {
         assert_eq!(displayed_number(LineNumbers::Relative, 9, 9), 10);
         assert!(LineNumbers::Relative.shown());
         assert!(!LineNumbers::Off.shown());
+    }
+
+    #[test]
+    fn each_level_writes_the_severities_up_to_its_own() {
+        let levels = [
+            (InlineDiagnostics::Off, [false; 4]),
+            (InlineDiagnostics::Errors, [true, false, false, false]),
+            (InlineDiagnostics::Warnings, [true, true, false, false]),
+            (InlineDiagnostics::All, [true; 4]),
+        ];
+        let severities = [
+            Severity::Error,
+            Severity::Warning,
+            Severity::Information,
+            Severity::Hint,
+        ];
+        for (level, expected) in levels {
+            let shown = severities.map(|severity| level.shows(severity));
+            assert_eq!(shown, expected, "{level:?}");
+        }
     }
 
     #[test]

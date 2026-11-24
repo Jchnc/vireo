@@ -5,6 +5,7 @@ use std::rc::Rc;
 use vireo_ui::gpui::{Bounds, Context, Hsla, Pixels, Point, ShapedLine, Window, point, px, size};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use super::inline::Inline;
 use super::{Grid, shape_text};
 use crate::lines::{ShapedRow, TextStyle};
 use crate::rows::Visible;
@@ -30,13 +31,16 @@ impl EditorView {
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
         style: &TextStyle,
+        inline: &Inline,
         (window, cx): (&Window, &Context<Self>),
     ) -> Option<Ghost> {
         self.blame.text = None;
         let head = self.editor().selections().newest().head;
         let row = self.editor().buffer().offset_to_point(head).row;
         let index = rows.index_of(row)?;
-        if self.folds.folded_at(row).is_some() {
+        // A line with a diagnostic written after it has no room for the
+        // blame as well; the problem is the more urgent of the two.
+        if self.folds.folded_at(row).is_some() || inline.has(row) {
             return None;
         }
         let text = self.blame_text(row)?;

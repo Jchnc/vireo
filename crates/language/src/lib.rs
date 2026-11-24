@@ -10,6 +10,7 @@ mod folds;
 mod highlight;
 mod language;
 mod registry;
+mod runnables;
 mod syntax;
 
 pub use docs::{Documentation, SYMBOL_LINK};
@@ -17,4 +18,5 @@ pub use folds::{FoldKind, FoldRange, from_indentation, normalize};
 pub use highlight::{Highlight, HighlightSpan};
 pub use language::{Language, QueryCompileError};
 pub use registry::LanguageRegistry;
+pub use runnables::{Runnable, RunnableKind};
 pub use syntax::{MAX_PARSE_BYTES, Syntax};

@@ -8,7 +8,7 @@ use std::time::Duration;
 use vireo_editor_core::{
     Buffer, ClipboardText, Editor, LoadError, Motion, Point as BufferPoint, SaveError, Selections,
 };
-use vireo_language::HighlightSpan;
+use vireo_language::{HighlightSpan, Runnable};
 use vireo_ui::gpui::{
     App, Bounds, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable, HitboxId,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -40,9 +40,11 @@ use crate::geometry::{
 };
 use crate::hover::{hover_keys, hover_pointer};
 use crate::inlays::{InlayHint, Inlays};
+use crate::inline::InlineState;
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
 use crate::menu::{MenuSource, editor_menu};
 use crate::rows::RowMap;
+use crate::runs::{RunAction, Runs};
 use crate::syntax::SyntaxState;
 use crate::wrap::{Rows, move_visually};
 
@@ -117,6 +119,14 @@ pub enum EditorEvent {
     Revealed,
     /// Lines were folded or unfolded.
     FoldsChanged,
+    /// A run button was clicked, or chosen in its menu: `action` is wanted for
+    /// `runnable`; answer how it goes with [`EditorView::set_run_states`].
+    RunRequested {
+        /// The program or test the button belongs to.
+        runnable: Runnable,
+        /// What to do with it.
+        action: RunAction,
+    },
     /// Fixes and refactorings for the selection are wanted.
     CodeActionsRequested {
         /// Byte offset where the selection starts.
@@ -232,6 +242,10 @@ pub struct EditorView {
     pub(crate) folds: Folds,
     /// What the view keeps of folding besides the folds themselves.
     pub(crate) fold_ui: FoldUi,
+    /// Where the diagnostics written after lines were drawn.
+    pub(crate) inline: InlineState,
+    /// The play buttons in the gutter.
+    pub(crate) runs: Runs,
     /// The headers pinned over the top of the text.
     pub(crate) sticky: StickyUi,
     pub(crate) features: Features,
@@ -300,6 +314,8 @@ impl EditorView {
             rows: RowMap::default(),
             folds: Folds::default(),
             fold_ui: FoldUi::default(),
+            inline: InlineState::default(),
+            runs: Runs::default(),
             sticky: StickyUi::default(),
             features: Features::default(),
             changes: Changes::default(),
@@ -402,7 +418,11 @@ impl EditorView {
         let blink_changed = self.appearance.cursor_blinking != appearance.cursor_blinking;
         let folding_changed = self.appearance.folding != appearance.folding
             || self.appearance.sticky_scroll != appearance.sticky_scroll;
+        let runs_changed = self.appearance.run_buttons != appearance.run_buttons;
         self.appearance = appearance;
+        if runs_changed {
+            self.refresh_runnables();
+        }
         if blink_changed {
             self.restart_blink(window, cx);
         }
@@ -870,6 +890,10 @@ impl EditorView {
             return;
         }
 
+        if let Some(index) = self.run_hit(event.position) {
+            self.run_item(index, RunAction::Run, cx);
+            return;
+        }
         if let Some(index) = self.change_hit(event.position) {
             self.dismiss_popups(cx);
             self.toggle_peek(index, cx);
@@ -961,6 +985,7 @@ impl EditorView {
                 }
                 self.track_gutter_hover(event.position, cx);
                 self.track_change_hover(Some(event.position), cx);
+                self.track_run_hover(event.position, cx);
                 self.blame_pointer(event.position, window, cx);
                 if hover.is_none() && event.pressed_button.is_none() {
                     self.hover_moved(event.position, window, cx);

@@ -24,6 +24,7 @@ mod found;
 mod geometry;
 mod hover;
 mod inlays;
+mod inline;
 mod input;
 mod lines;
 mod menu;
@@ -31,6 +32,7 @@ mod occurrences;
 mod peek;
 mod popup;
 mod rows;
+mod runs;
 mod sticky;
 mod syntax;
 #[cfg(test)]
@@ -38,7 +40,7 @@ mod timing;
 mod view;
 mod wrap;
 
-pub use appearance::{Appearance, CursorShape, LineNumbers, Whitespace};
+pub use appearance::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Whitespace};
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use changes::Hunk;
 pub use features::{
@@ -46,9 +48,12 @@ pub use features::{
 };
 pub use inlays::{InlayHint, InlayKind};
 pub use menu::MenuContext;
+pub use runs::{RunAction, RunState};
 pub use syntax::languages;
 pub use view::{EditorEvent, EditorView};
-pub use vireo_language::{FoldKind, FoldRange, Language, LanguageRegistry, SYMBOL_LINK};
+pub use vireo_language::{
+    FoldKind, FoldRange, Language, LanguageRegistry, Runnable, RunnableKind, SYMBOL_LINK,
+};
 
 /// Registers the key bindings and the bundled languages. Call once at
 /// startup.
