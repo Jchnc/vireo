@@ -30,6 +30,7 @@ mod inline;
 mod input;
 mod lines;
 mod menu;
+mod minimap;
 mod occurrences;
 mod peek;
 mod popup;

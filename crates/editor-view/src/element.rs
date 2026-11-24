@@ -34,12 +34,14 @@ use crate::view::{Axis, EditorEvent, EditorView, Layout};
 mod ghost;
 mod inline;
 mod marks;
+mod minimap;
 mod run;
 mod sticky;
 
 use ghost::Ghost;
 use inline::Inline;
 use marks::FoldMarks;
+pub(crate) use minimap::{Grip, Minimap};
 use run::RunButtons;
 use sticky::Sticky;
 pub(crate) use sticky::StickyUi;
@@ -130,6 +132,8 @@ pub(crate) struct Frame {
     inline: Inline,
     /// The play buttons in the gutter.
     run: RunButtons,
+    /// The overview along the right edge.
+    minimap: Option<Minimap>,
     /// Where the pointer changes its shape or a click lands.
     hitboxes: Hitboxes,
     /// Over each shortened inlay hint, what shows its whole label.
@@ -301,6 +305,9 @@ impl Element for EditorElement {
         for (thumb, color) in &frame.bars {
             window.paint_quad(fill(*thumb, *color).corner_radii(px(BAR_RADIUS)));
         }
+        if let Some(minimap) = &frame.minimap {
+            minimap.paint(window);
+        }
     }
 }
 
@@ -416,8 +423,16 @@ impl EditorElement {
         let hitbox = frame.hitbox.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             // A dragged pointer stays captured, so it keeps counting as hovered.
-            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            if hitbox.is_hovered(window) {
                 view.update(cx, |view, cx| view.mouse_move(event, window, cx));
+            } else if view.read(cx).minimap.hover {
+                view.update(cx, |view, cx| {
+                    view.minimap.hover = false;
+                    cx.notify();
+                });
             }
         });
 
@@ -520,6 +535,8 @@ impl EditorView {
         let colors = &theme.colors;
         let (style, layout) = self.lay_out(bounds, window, cx);
         let (line_height, gutter) = (layout.line_height, layout.gutter);
+        // The minimap sits beside the text, which gets what is left.
+        let (full, bounds) = (bounds, layout.bounds);
 
         if self.reveal_pending {
             self.reveal_pending = false;
@@ -572,16 +589,17 @@ impl EditorView {
             window,
         );
         let bars = self.thumbs(to_hsla(colors.scrollbar_thumb));
+        let minimap = self.minimap_frame(cx);
 
         Frame {
-            hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            hitbox: window.insert_hitbox(full, HitboxBehavior::Normal),
             text_hitbox: window.insert_hitbox(text_bounds, HitboxBehavior::Normal),
             text_cursor: if self.hover_bar.is_some() {
                 CursorStyle::Arrow
             } else {
                 CursorStyle::IBeam
             },
-            bounds,
+            bounds: full,
             text_bounds,
             line_height: px(line_height),
             background,
@@ -616,6 +634,7 @@ impl EditorView {
             ghost,
             inline,
             run,
+            minimap,
             hint_tips: Vec::new(),
             run_tips: Vec::new(),
         }
@@ -641,6 +660,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> (TextStyle, Layout) {
         let mut style = TextStyle::resolve(self.editor().settings().tab_width, window, cx);
+        let (bounds, minimap) = self.split_minimap(bounds);
         let line_count = self.editor().buffer().line_count();
         let folds = fold_width(self.appearance.folding);
         let layout = Layout {
@@ -653,6 +673,7 @@ impl EditorView {
                 folds,
             ),
             folds,
+            minimap,
         };
         style.wrap_columns = self
             .soft_wrap

@@ -45,6 +45,7 @@ use crate::inlays::{InlayHint, Inlays};
 use crate::inline::InlineState;
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
 use crate::menu::{MenuSource, editor_menu, keyboard_menu_anchor};
+use crate::minimap::MinimapState;
 use crate::rows::RowMap;
 use crate::runs::{RunAction, Runs};
 use crate::syntax::SyntaxState;
@@ -183,6 +184,8 @@ pub(crate) struct Layout {
     pub gutter: f32,
     /// Width of the fold column inside the gutter.
     pub folds: f32,
+    /// Where the minimap is, beside `bounds`, when it shows.
+    pub minimap: Option<Bounds<Pixels>>,
 }
 
 impl Layout {
@@ -223,7 +226,14 @@ pub(crate) enum DragShape {
 
 pub(crate) enum Drag {
     Selection(SelectionDrag),
-    Thumb { axis: Axis, grab: f32 },
+    Thumb {
+        axis: Axis,
+        grab: f32,
+    },
+    /// The slider of the minimap, held `grab` pixels from its top.
+    Minimap {
+        grab: f32,
+    },
 }
 
 /// A code editor view over an [`Editor`].
@@ -249,6 +259,7 @@ pub struct EditorView {
     pub(crate) cursor_visible: bool,
     pub(crate) hover_bar: Option<Axis>,
     pub(crate) dragging_bar: Option<Axis>,
+    pub(crate) minimap: MinimapState,
     pub(crate) syntax: SyntaxState,
     /// Whether long lines wrap at the edge of the view.
     pub(crate) soft_wrap: bool,
@@ -328,6 +339,7 @@ impl EditorView {
             cursor_visible: true,
             hover_bar: None,
             dragging_bar: None,
+            minimap: MinimapState::default(),
             syntax: SyntaxState::default(),
             soft_wrap: false,
             appearance: Appearance::default(),
@@ -681,7 +693,7 @@ impl EditorView {
 
     // ---- scrolling ----
 
-    fn scroll_limits(&self) -> Option<(f32, f32)> {
+    pub(crate) fn scroll_limits(&self) -> Option<(f32, f32)> {
         let layout = self.layout?;
         let content = self.max_line_width + self.style.as_ref()?.digit_width;
         let max_left = if self.rows.columns().is_some() {
@@ -907,6 +919,10 @@ impl EditorView {
             return;
         }
 
+        if self.over_minimap(event.position) {
+            self.minimap_press(event, hitbox, window, cx);
+            return;
+        }
         if let Some(bar) = self.bar_at(event.position) {
             let (cursor, thumb_start, thumb_length) = match bar.axis {
                 Axis::Vertical => (event.position.y, bar.thumb.top(), bar.thumb.size.height),
@@ -1039,7 +1055,16 @@ impl EditorView {
                 let (axis, grab) = (*axis, *grab);
                 self.drag_thumb(axis, grab, event.position, cx);
             }
+            Some(Drag::Minimap { grab }) => {
+                let grab = *grab;
+                self.drag_minimap(grab, event.position, cx);
+            }
             None => {
+                let over = self.over_minimap(event.position);
+                if over != self.minimap.hover {
+                    self.minimap.hover = over;
+                    cx.notify();
+                }
                 let hover = self.bar_at(event.position).map(|bar| bar.axis);
                 if hover != self.hover_bar {
                     self.hover_bar = hover;
@@ -1049,7 +1074,7 @@ impl EditorView {
                 self.track_change_hover(Some(event.position), cx);
                 self.track_run_hover(event.position, cx);
                 self.blame_pointer(event.position, window, cx);
-                if hover.is_none() && event.pressed_button.is_none() {
+                if hover.is_none() && !over && event.pressed_button.is_none() {
                     self.hover_moved(event.position, window, cx);
                 }
             }
