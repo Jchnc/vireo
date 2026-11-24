@@ -28,8 +28,12 @@ use crate::quick_input::{QuickColumn, QuickInputOptions, QuickItem};
 /// The names a row of a list spells out before it says how many more.
 const SHOWN_NAMES: usize = 3;
 
-/// The width of the cell that says where the tabs of a row were, in pixels.
-const PLACE_WIDTH: f32 = 130.0;
+/// The width of the cell that says which folder the file of a row is in, or how many tabs it
+/// closed, in pixels.
+const FOLDER_WIDTH: f32 = 150.0;
+
+/// The width of the cell that says which groups the tabs of a row were in, in pixels.
+const PLACE_WIDTH: f32 = 110.0;
 
 /// The width of the cell that says how long ago they closed, in pixels.
 const AGE_WIDTH: f32 = 64.0;
@@ -401,6 +405,7 @@ impl Workspace {
             label: listing(&names).into(),
             tooltip: Some(tooltip.into()),
             columns: vec![
+                QuickColumn::new(self.closed_folder(tabs), FOLDER_WIDTH),
                 QuickColumn::new(closure.places(), PLACE_WIDTH),
                 QuickColumn::new(ago(now, closure.closed_at()), AGE_WIDTH).end(),
             ],
@@ -415,17 +420,22 @@ impl Workspace {
             Some(Page::Commits) => item.icon = Some(Lucide::GitGraph),
             None => {}
         }
-        item.detail = match tabs {
+        item
+    }
+
+    /// Where the file of a row is, or how many tabs the row closed. The cells of a row line up
+    /// only when the row has no detail of its own.
+    fn closed_folder(&self, tabs: &[ClosedTab]) -> String {
+        match tabs {
             [
                 ClosedTab {
                     page: Page::File(path),
                     ..
                 },
-            ] => self.folder_text(path).into(),
-            [_] => "".into(),
-            _ => format!("{} tabs", tabs.len()).into(),
-        };
-        item
+            ] => self.folder_text(path),
+            [_] => String::new(),
+            _ => format!("{} tabs", tabs.len()),
+        }
     }
 
     /// The folder of `path` as the lists show it: relative to the open
