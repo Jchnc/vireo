@@ -1,17 +1,18 @@
 //! What the panel shows where there is nothing to list: no folder, no repository to track the
-//! folder, and a working tree with nothing in it to commit.
+//! folder, and a working tree with nothing in it to commit, which takes a line.
 
 use vireo_git::HeadCommit;
-use vireo_ui::form::{Button, ButtonKind};
+use vireo_ui::form::{Button, ButtonKind, FieldSize};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::{
-    AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, Context, Div, FontWeight, Hsla, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use vireo_ui::tip::Tipped;
+use vireo_ui::list::ListRow;
+use vireo_ui::tip::{Tip, Tipped};
 
-use super::{ScmEvent, ScmPanel, icon_tile};
+use super::{ScmEvent, ScmPanel};
 use crate::local_history::{ago, now_seconds};
 use vireo_ui::zoom::zoomed;
 
@@ -50,18 +51,30 @@ impl ScmPanel {
         .children(self.render_error(cx).map(|error| div().mt_3().w_full().child(error)))
     }
 
-    /// Nothing to commit: says so, and shows the commit the work stands on.
+    /// Nothing to commit: says so in a line, and shows the commit the work stands on in another.
     pub(super) fn render_clean(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        state_card(
-            IconName::CircleCheck,
-            theme.success,
-            "Working tree clean",
-            "Everything is committed. New changes will show up here.",
-            &theme,
-        )
-        .children(self.head.as_ref().map(|head| last_commit(head, &theme, cx)))
-        .into_any_element()
+        v_flex()
+            .flex_none()
+            .px_1()
+            .pb_1p5()
+            .child(
+                h_flex()
+                    .h(zoomed(FieldSize::Small.height()))
+                    .px(px(6.0))
+                    .gap_1p5()
+                    .items_center()
+                    .text_size(zoomed(12.0))
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        Icon::new(IconName::CircleCheck)
+                            .with_size(px(13.0))
+                            .text_color(theme.success.opacity(0.85)),
+                    )
+                    .child("Working tree clean"),
+            )
+            .children(self.head.as_ref().map(|head| last_commit(head, &theme, cx)))
+            .into_any_element()
     }
 }
 
@@ -110,59 +123,22 @@ pub(crate) fn state_card(
         )
 }
 
-/// The last commit: its subject, its id and how long ago it was made. Opens the commit graph.
+/// The last commit as one muted row: its subject and how long ago it was made, with its id in
+/// the tip. Opens the commit graph.
 fn last_commit(head: &HeadCommit, theme: &Theme, cx: &mut Context<ScmPanel>) -> impl IntoElement {
     let age = ago(now_seconds(), u64::try_from(head.time).unwrap_or(0));
-    let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+    let muted = theme.muted_foreground;
     Tipped::new(
         "scm-last-commit-tip",
-        "Show Commit Graph",
-        h_flex()
-            .id("scm-last-commit")
-            .mt_3()
+        Tip::new("Show Commit Graph").detail(format!("{} · {age}", head.id)),
+        ListRow::new("scm-last-commit")
             .w_full()
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .items_center()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary.opacity(0.5))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .child(icon_tile(IconName::GitCommitHorizontal, theme.primary))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(zoomed(12.5))
-                            .text_color(theme.foreground)
-                            .child(head.subject.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .text_size(zoomed(11.0))
-                            .text_color(muted)
-                            .child(
-                                div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .child(head.id.clone()),
-                            )
-                            .child("·")
-                            .child(age),
-                    ),
-            )
-            .child(
-                Icon::new(IconName::ChevronRight)
-                    .with_size(px(14.0))
-                    .text_color(muted),
-            )
+            .icon(IconName::GitCommitHorizontal)
+            .icon_opacity(0.8)
+            .label(div().text_color(muted).child(head.subject.clone()))
+            .detail(age)
+            .keep_detail()
+            .detail_end()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ScmEvent::ShowCommitGraph))),
     )
 }

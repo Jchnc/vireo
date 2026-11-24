@@ -32,6 +32,7 @@ pub struct TextArea {
     size: FieldSize,
     invalid: bool,
     disabled: bool,
+    quiet: bool,
     style: StyleRefinement,
 }
 
@@ -44,6 +45,7 @@ impl TextArea {
             size: FieldSize::default(),
             invalid: false,
             disabled: false,
+            quiet: false,
             style: StyleRefinement::default(),
         }
     }
@@ -59,6 +61,13 @@ impl TextArea {
     #[must_use]
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
+        self
+    }
+
+    /// Blends the field with its surface: a soft tint without a border until it has the focus.
+    #[must_use]
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
         self
     }
 
@@ -87,6 +96,7 @@ impl RenderOnce for TextArea {
             .size(self.size)
             .invalid(self.invalid)
             .disabled(self.disabled)
+            .quiet(self.quiet)
             .auto_height(true)
             .items_start()
             .refine_style(&self.style)

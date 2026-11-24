@@ -438,7 +438,8 @@ impl RenderOnce for ListRow {
                         .min_w(zoomed(LABEL_MIN_WIDTH))
                         .child(label)
                 } else if has_detail {
-                    div().flex_none().whitespace_nowrap().child(label)
+                    // The detail gives way first; the label is cut off once it has none left.
+                    truncated(div().flex_shrink_1()).child(label)
                 } else {
                     truncated(div().flex_1().child(label))
                 })

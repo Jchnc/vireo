@@ -1,6 +1,6 @@
 //! Source control in the sidebar: the branch and how it stands against its upstream, the commit
 //! message, and staged, unstaged and untracked changes with buttons to stage, unstage and discard
-//! them. Where there is nothing to show, it says why and what to do.
+//! them. Where there is nothing to show, it says why and what to do, in a line.
 //!
 //! Every git call runs on a background thread; the panel shows the result
 //! and asks the workspace to refresh the tree colors and gutters after.
@@ -14,13 +14,13 @@ use vireo_ui::confirm::{Prompt, confirm};
 use vireo_ui::form::IconButton;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, TextareaState};
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
-    Window, div, px, uniform_list,
+    Window, div, uniform_list,
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
 use vireo_ui::loading::SkeletonRows;
@@ -31,7 +31,7 @@ use crate::branch_summary::BranchSummary;
 use crate::file_icons;
 use crate::{local_history, settings};
 
-mod branch_card;
+mod branch_bar;
 mod composer;
 mod merge;
 mod message;
@@ -178,8 +178,8 @@ impl ScmPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Commit message")
-                .auto_grow(2, 8)
+                .placeholder(composer::message_placeholder())
+                .auto_grow(1, 8)
         });
         let subscription = cx.subscribe_in(
             &message,
@@ -569,7 +569,7 @@ impl ScmPanel {
             })
             .label(section_title(title, &theme))
             .actions(actions)
-            .trailing(CountBadge::new(count))
+            .trailing(CountBadge::new(count).quiet())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(section, cx)))
             .into_any_element()
     }
@@ -622,15 +622,9 @@ impl ScmPanel {
         actions
     }
 
-    fn render_file(
-        &self,
-        index: usize,
-        section: Section,
-        change: &Change,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let (letter, color) = letter_and_color(&change.kind, &theme);
+    /// The name of a changed file, and the folder it is in below the root; empty at the root,
+    /// where there is nothing to say.
+    fn file_name_and_dir(&self, change: &Change) -> (String, String) {
         let name = change.path.file_name().map_or_else(
             || change.path.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
@@ -641,6 +635,19 @@ impl ScmPanel {
             .and_then(|root| change.path.parent()?.strip_prefix(root).ok())
             .map(|dir| dir.display().to_string())
             .unwrap_or_default();
+        (name, dir)
+    }
+
+    fn render_file(
+        &self,
+        index: usize,
+        section: Section,
+        change: &Change,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (letter, color) = letter_and_color(&change.kind, &theme);
+        let (name, dir) = self.file_name_and_dir(change);
         let deleted = change.kind == FileChange::Deleted;
         let open_path = change.path.clone();
         let row = ListRow::new(("scm-file", index))
@@ -656,14 +663,14 @@ impl ScmPanel {
         let trailing = if section == Section::Conflicts {
             self.merge_trailing(change, cx)
         } else {
-            status_badge(letter, color).into_any_element()
+            status_glyph(letter, color).into_any_element()
         };
         row.label(
             div()
                 .when(deleted, vireo_ui::gpui::Styled::line_through)
                 .child(name),
         )
-        .detail(dir)
+        .when(!dir.is_empty(), |row| row.detail(dir))
         .trailing(trailing)
         .actions(self.file_actions(section, change, cx))
         .clickable(!deleted)
@@ -713,30 +720,13 @@ fn section_title(title: &str, theme: &vireo_ui::gpui::component::Theme) -> impl 
         .child(title.to_uppercase())
 }
 
-/// A small rounded tile that holds an icon, tinted with its color.
-pub(crate) fn icon_tile(icon: IconName, color: Hsla) -> impl IntoElement {
+/// The letter that tells what happened to a file, in its color and without a tile around it.
+fn status_glyph(letter: &'static str, color: Hsla) -> impl IntoElement {
     div()
         .flex_none()
-        .size(zoomed(24.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.0))
-        .bg(color.opacity(0.14))
-        .child(Icon::new(icon).with_size(zoomed(14.0)).text_color(color))
-}
-
-/// The letter that tells what happened to a file, on a tile tinted with its color.
-fn status_badge(letter: &'static str, color: Hsla) -> impl IntoElement {
-    div()
-        .flex_none()
-        .size(zoomed(16.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.0))
-        .bg(color.opacity(0.16))
-        .text_size(zoomed(10.0))
+        .w(zoomed(12.0))
+        .text_center()
+        .text_size(zoomed(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color)
         .child(letter)
@@ -765,7 +755,7 @@ impl Render for ScmPanel {
             .track_focus(&self.focus_handle)
             .size_full()
             .text_size(zoomed(13.0))
-            .children(self.render_branch_card(cx))
+            .children(self.render_branch_bar(cx))
             .child(self.render_commit_box(cx))
             .children(self.is_clean().then(|| self.render_clean(cx)))
             .child(

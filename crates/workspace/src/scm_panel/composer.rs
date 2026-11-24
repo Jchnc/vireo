@@ -1,8 +1,7 @@
-//! The commit box: the message with how its subject stands, the split button that commits, and
-//! the error that stopped the last operation.
+//! The commit box: the message, a line under it with how the subject stands and the split button
+//! that commits, and the error that stopped the last operation.
 
-use vireo_ui::Shortcut;
-use vireo_ui::form::{IconButton, SplitButton, TextArea};
+use vireo_ui::form::{FieldSize, IconButton, SplitButton, TextArea};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -24,8 +23,13 @@ const COMMIT_KEYS: &str = if cfg!(target_os = "macos") {
     "Ctrl+Enter"
 };
 
+/// What the empty message box says, with the key that commits.
+pub(super) fn message_placeholder() -> String {
+    format!("Message ({COMMIT_KEYS} to commit)")
+}
+
 impl ScmPanel {
-    /// The message box with what is known of its subject, the commit button and the last error.
+    /// The message box, the line under it and the last error.
     pub(super) fn render_commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let message = self.message.read(cx).value().to_string();
         let counts = Counts::of(
@@ -35,40 +39,38 @@ impl ScmPanel {
         );
         let blocker = message::blocker(self.busy, self.amend, self.has_changes(), &message);
         v_flex()
-            .p_2()
-            .gap_1p5()
-            .child(TextArea::new("scm-message", &self.message))
-            .child(self.render_message_footer(&message, cx))
-            .child(self.render_commit_button(blocker, counts, cx))
+            .flex_none()
+            .px_2()
+            .pt_1()
+            .pb_1p5()
+            .gap_1()
+            .child(TextArea::new("scm-message", &self.message).quiet(true))
+            .child(
+                h_flex()
+                    .h(zoomed(FieldSize::Small.height()))
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(self.render_message_hint(&message, cx))
+                    .child(self.render_commit_button(blocker, counts, cx)),
+            )
             .children(self.render_error(cx))
     }
 
-    /// Under the message: the amend notice or the length of the subject, and the key that commits.
-    fn render_message_footer(&self, message: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Left of the commit button: the amend notice or the length of the subject.
+    fn render_message_hint(&self, message: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let notice: Option<AnyElement> = if self.amend {
             Some(Self::render_amend_notice(&theme, cx))
         } else {
             message::subject_hint(message).map(|hint| subject_counter(hint, &theme))
         };
-        h_flex()
-            .h(zoomed(18.0))
-            .px_0p5()
-            .items_center()
-            .justify_between()
-            .gap_2()
+        div()
+            .min_w_0()
+            .overflow_hidden()
             .text_size(zoomed(11.0))
             .text_color(theme.muted_foreground)
-            .child(div().min_w_0().overflow_hidden().children(notice))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .items_center()
-                    .child(Shortcut::new(COMMIT_KEYS).subtle())
-                    // The amend notice needs the room.
-                    .when(!self.amend, |el| el.child("to commit")),
-            )
+            .children(notice)
     }
 
     /// The chip that says the next commit rewrites the last one, and ends it when clicked.
@@ -76,7 +78,7 @@ impl ScmPanel {
         let warning = theme.warning;
         Tipped::new(
             "scm-amending-tip",
-            Tip::new("Stop amending"),
+            Tip::new("Stop amending the last commit"),
             h_flex()
                 .id("scm-amending")
                 .h(zoomed(18.0))
@@ -90,7 +92,7 @@ impl ScmPanel {
                 .cursor_pointer()
                 .hover(move |style| style.bg(warning.opacity(0.24)))
                 .child(Icon::new(IconName::Pencil).with_size(px(11.0)))
-                .child("Amending last commit")
+                .child("Amending")
                 .child(Icon::new(IconName::X).with_size(px(11.0)))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_amend(window, cx))),
         )
@@ -106,22 +108,22 @@ impl ScmPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let (amend, can_amend) = (self.amend, self.head.is_some());
-        let tooltip = blocker.map_or_else(
-            || message::commit_tooltip(amend, counts),
-            |blocker| blocker.reason().to_owned(),
-        );
+        // The key that commits is told only while there is a commit to make.
+        let tip = match blocker {
+            Some(blocker) => Tip::new(blocker.reason()),
+            None => Tip::new(message::commit_tooltip(amend, counts)).keys(COMMIT_KEYS),
+        };
         let panel = cx.entity().downgrade();
         SplitButton::new("scm-commit", message::commit_label(amend, counts.staged))
-            .icon(IconName::Check)
+            .size(FieldSize::Small)
             .disabled(blocker.is_some())
             .busy(self.busy)
-            .tooltip(Tip::new(tooltip))
+            .tooltip(tip)
             .menu_tooltip("More Commit Actions")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.commit(AfterCommit::Nothing, window, cx);
             }))
             .menu(move |_, _| commit_menu(&panel, amend, can_amend, blocker))
-            .w_full()
     }
 
     /// Why the last operation failed, or why the repository could not be read.
@@ -140,8 +142,6 @@ impl ScmPanel {
                 .pl_2()
                 .pr_1()
                 .rounded(theme.radius)
-                .border_1()
-                .border_color(danger.opacity(0.35))
                 .bg(danger.opacity(0.1))
                 .child(
                     div().flex_none().pt(px(2.0)).child(
