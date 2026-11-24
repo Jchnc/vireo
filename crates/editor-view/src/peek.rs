@@ -18,6 +18,7 @@ use crate::changes::{Hunk, hunk_at};
 use crate::features::LineChangeKind;
 use crate::geometry::count_f32;
 use crate::view::{BAR_THICKNESS, EditorEvent, EditorView};
+use vireo_ui::zoom::zoomed;
 
 /// Lines of the body that show before it scrolls.
 const MAX_BODY_LINES: usize = 12;
@@ -250,7 +251,7 @@ impl EditorView {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(zoomed(12.5))
                     .text_color(theme.foreground)
                     .child(title),
             )
@@ -258,7 +259,7 @@ impl EditorView {
                 div()
                     .flex_1()
                     .ml_2()
-                    .text_size(px(12.0))
+                    .text_size(zoomed(12.0))
                     .text_color(theme.muted_foreground)
                     .child(counts),
             )

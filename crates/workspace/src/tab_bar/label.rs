@@ -22,6 +22,7 @@ use super::style::{Capsule, Mark, Metrics};
 use crate::drag::{DraggedTabGroup, GroupChip};
 use crate::group::{GroupId, TabGroupId};
 use crate::workspace::{RENAME_CONTEXT, Workspace};
+use vireo_ui::zoom::zoomed;
 
 /// Side of the dot that stands for a name.
 const DOT: f32 = 12.0;
@@ -83,13 +84,13 @@ impl Label {
             .items_center()
             .justify_center()
             .gap(px(6.0))
-            .h(px(metrics.label))
-            .min_w(px(metrics.label))
+            .h(zoomed(metrics.label))
+            .min_w(zoomed(metrics.label))
             .px(px(metrics.label_pad))
             .rounded(px(metrics.label_radius))
             .bg(self.color)
             .text_color(ink)
-            .text_size(px(11.5))
+            .text_size(zoomed(11.5))
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|style| style.opacity(0.88))
             .children(
@@ -113,12 +114,12 @@ impl Label {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .min_w(px(16.0))
-                        .h(px(16.0))
+                        .min_w(zoomed(16.0))
+                        .h(zoomed(16.0))
                         .px(px(4.0))
                         .rounded_full()
                         .bg(ink.opacity(0.2))
-                        .text_size(px(10.5))
+                        .text_size(zoomed(10.5))
                         .child(self.count.to_string()),
                 )
             })
@@ -133,7 +134,7 @@ impl Label {
                 .text_color(self.color)
                 .into_any_element(),
             None => div()
-                .size(px(LIST_DOT))
+                .size(zoomed(LIST_DOT))
                 .rounded_full()
                 .bg(self.color)
                 .into_any_element(),
@@ -152,7 +153,7 @@ impl Label {
                 div()
                     .flex()
                     .flex_none()
-                    .size(px(ICON + 2.0))
+                    .size(zoomed(ICON + 2.0))
                     .items_center()
                     .justify_center()
                     .child(mark),
@@ -163,7 +164,7 @@ impl Label {
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(px(12.0))
+                    .text_size(zoomed(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink)
                     .child(name),
@@ -180,7 +181,7 @@ impl Label {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(zoomed(11.0))
                     .text_color(muted)
                     .child(self.count.to_string()),
             )
@@ -200,7 +201,7 @@ impl Label {
     fn dot(&self) -> impl IntoElement + use<> {
         div()
             .flex_none()
-            .size(px(DOT))
+            .size(zoomed(DOT))
             .rounded_full()
             .bg(self.color)
             .hover(|style| style.opacity(0.8))
@@ -211,12 +212,12 @@ impl Label {
         div()
             .key_context(RENAME_CONTEXT)
             .flex_none()
-            .w(px(FIELD_WIDTH))
-            .h(px(FieldSize::Small.height()))
+            .w(zoomed(FIELD_WIDTH))
+            .h(zoomed(FieldSize::Small.height()))
             .child(
                 TextField::new(("tab-group-name", id.get() as usize), input)
                     .size(FieldSize::Small)
-                    .text_size(px(12.0))
+                    .text_size(zoomed(12.0))
                     .h_full(),
             )
     }
@@ -256,7 +257,7 @@ impl Label {
                 side::heading(base, self.capsule, self.color, self.collapsed).child(content)
             }
             Mark::Underline => base
-                .h(px(self.metrics.bar))
+                .h(zoomed(self.metrics.bar))
                 .px(px(if self.is_dot() && !editing { 9.0 } else { 5.0 }))
                 .border_b_1()
                 .border_color(border)
@@ -267,7 +268,7 @@ impl Label {
                         .left_0()
                         .right_0()
                         .bottom_0()
-                        .h(px(LINE))
+                        .h(zoomed(LINE))
                         .bg(line),
                 ),
             Mark::Capsule => {

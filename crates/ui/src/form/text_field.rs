@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use super::frame::{Chrome, FieldFrame};
 use super::size::FieldSize;
+use crate::zoom::zoomed;
 
 /// A one-line text field in the shared frame.
 ///
@@ -217,7 +218,7 @@ impl RenderOnce for TextField {
                 .child(frame)
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(zoomed(12.0))
                         .line_height(px(16.0))
                         .text_color(danger)
                         .child(message),

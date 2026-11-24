@@ -15,6 +15,7 @@ use super::grid::{CHOICES_CONTEXT, MoveDown, MoveLeft, MoveRight, MoveUp, Pick, 
 use crate::group::{GroupIcon, GroupId, TabGroupId};
 use crate::tab_bar::{icons, palette};
 use crate::workspace::Workspace;
+use vireo_ui::zoom::zoomed;
 
 /// How many cells a row has: "no icon" and the icons fill three rows.
 const COLUMNS: usize = 7;
@@ -123,7 +124,7 @@ impl Render for IconGrid {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .size(px(CELL))
+                    .size(zoomed(CELL))
                     .rounded(px(8.0))
                     .border_1()
                     .border_color(if on_cursor {

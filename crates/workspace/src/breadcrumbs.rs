@@ -27,6 +27,7 @@ use crate::actions::{BREADCRUMBS_CONTEXT, BreadcrumbNext, BreadcrumbOpen, Breadc
 use crate::file_icons;
 use crate::settings::settings;
 use crate::workspace::{Workspace, file_name};
+use vireo_ui::zoom::zoomed;
 
 /// Height of the bar. The header of the Markdown preview shares it, so that
 /// the two line up.
@@ -182,10 +183,10 @@ pub(crate) fn trailing_button(
     let button = Button::new(id, label)
         .icon(icon)
         .size(FieldSize::Small)
-        .h(px(BUTTON_HEIGHT))
+        .h(zoomed(BUTTON_HEIGHT))
         .px_2()
         .rounded(px(4.0))
-        .text_size(px(11.5));
+        .text_size(zoomed(11.5));
     match lit {
         Some(color) => button
             .bg(color.opacity(0.18))
@@ -199,11 +200,11 @@ fn bar(theme: &Theme, background: Hsla) -> Div {
     h_flex()
         .flex_none()
         .w_full()
-        .h(px(HEIGHT))
+        .h(zoomed(HEIGHT))
         .px(px(MARGIN))
         .overflow_hidden()
         .bg(background)
-        .text_size(px(TEXT_SIZE))
+        .text_size(zoomed(TEXT_SIZE))
         .text_color(theme.muted_foreground)
 }
 
@@ -307,7 +308,7 @@ fn frame(id: impl Into<ElementId>) -> Stateful<Div> {
     h_flex()
         .id(id)
         .flex_none()
-        .h(px(SEGMENT_HEIGHT))
+        .h(zoomed(SEGMENT_HEIGHT))
         .px_1()
         .gap_1()
         .rounded(px(SEGMENT_RADIUS))
@@ -316,7 +317,7 @@ fn frame(id: impl Into<ElementId>) -> Stateful<Div> {
 fn separator(theme: &Theme) -> impl IntoElement + use<> {
     div()
         .flex_none()
-        .w(px(trail::SEPARATOR))
+        .w(zoomed(trail::SEPARATOR))
         .flex()
         .justify_center()
         .text_color(theme.muted_foreground.opacity(0.6))
@@ -374,7 +375,7 @@ fn render_segment(
         .child(
             div()
                 .min_w_0()
-                .max_w(px(trail::MAX_SEGMENT))
+                .max_w(zoomed(trail::MAX_SEGMENT))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()

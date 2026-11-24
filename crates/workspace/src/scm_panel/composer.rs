@@ -15,6 +15,7 @@ use vireo_ui::tip::{Tip, Tipped};
 
 use super::message::{self, Blocker, Counts, SubjectHint, SubjectLevel};
 use super::{AfterCommit, Load, ScmPanel};
+use vireo_ui::zoom::zoomed;
 
 /// The key that commits from the message box: Command on macOS, Control elsewhere.
 const COMMIT_KEYS: &str = if cfg!(target_os = "macos") {
@@ -51,12 +52,12 @@ impl ScmPanel {
             message::subject_hint(message).map(|hint| subject_counter(hint, &theme))
         };
         h_flex()
-            .h(px(18.0))
+            .h(zoomed(18.0))
             .px_0p5()
             .items_center()
             .justify_between()
             .gap_2()
-            .text_size(px(11.0))
+            .text_size(zoomed(11.0))
             .text_color(theme.muted_foreground)
             .child(div().min_w_0().overflow_hidden().children(notice))
             .child(
@@ -78,7 +79,7 @@ impl ScmPanel {
             Tip::new("Stop amending"),
             h_flex()
                 .id("scm-amending")
-                .h(px(18.0))
+                .h(zoomed(18.0))
                 .pl_1p5()
                 .pr_1()
                 .gap_1()
@@ -153,7 +154,7 @@ impl ScmPanel {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.0))
+                        .text_size(zoomed(12.0))
                         .text_color(theme.foreground)
                         .child(text),
                 )

@@ -39,6 +39,7 @@ mod controls;
 use controls::{
     CONTROL_WIDTH, SettingRow, empty_state, group_card, group_title, nav_item, page_header,
 };
+use vireo_ui::zoom::zoomed;
 
 /// Pause after the last keystroke in a field before it is written.
 const WRITE_DELAY: Duration = Duration::from_millis(400);
@@ -684,7 +685,7 @@ impl SettingsView {
         });
         v_flex()
             .flex_none()
-            .w(px(NAV_WIDTH))
+            .w(zoomed(NAV_WIDTH))
             .h_full()
             .p_3()
             .gap_0p5()
@@ -696,7 +697,7 @@ impl SettingsView {
                     .px_2p5()
                     .pt_1()
                     .pb_2()
-                    .text_size(px(11.0))
+                    .text_size(zoomed(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted_foreground)
                     .child("SETTINGS"),
@@ -709,10 +710,10 @@ impl SettingsView {
         let search = SearchField::new("settings-search", &self.query)
             .size(FieldSize::Large)
             .flex_1()
-            .text_size(px(ROW_TEXT));
+            .text_size(zoomed(ROW_TEXT));
         h_flex()
             .flex_none()
-            .h(px(56.0))
+            .h(zoomed(56.0))
             .px_6()
             .justify_center()
             .items_center()
@@ -721,7 +722,7 @@ impl SettingsView {
             .child(
                 h_flex()
                     .w_full()
-                    .max_w(px(CONTENT_WIDTH - 48.0))
+                    .max_w(zoomed(CONTENT_WIDTH - 48.0))
                     .gap_3()
                     .items_center()
                     .child(search)
@@ -758,7 +759,7 @@ impl SettingsView {
         h_flex().flex_none().px_6().pt_4().justify_center().child(
             h_flex()
                 .w_full()
-                .max_w(px(CONTENT_WIDTH - 48.0))
+                .max_w(zoomed(CONTENT_WIDTH - 48.0))
                 .px_3()
                 .py_2()
                 .gap_3()
@@ -767,7 +768,7 @@ impl SettingsView {
                 .border_1()
                 .border_color(theme.warning.opacity(0.5))
                 .bg(theme.warning.opacity(0.12))
-                .text_size(px(12.5))
+                .text_size(zoomed(12.5))
                 .child(
                     Icon::new(Lucide::TriangleAlert)
                         .small()
@@ -791,7 +792,7 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let mut content = v_flex()
             .w_full()
-            .max_w(px(CONTENT_WIDTH))
+            .max_w(zoomed(CONTENT_WIDTH))
             .px_6()
             .pb_10()
             .when(!searching, |el| {
@@ -897,7 +898,7 @@ impl SettingsView {
                 || div().into_any_element(),
                 |input| {
                     NumberField::new(id, spec.title, input)
-                        .w(px(CONTROL_WIDTH))
+                        .w(zoomed(CONTROL_WIDTH))
                         .invalid(invalid)
                         .disabled(locked)
                         .into_any_element()
@@ -907,7 +908,7 @@ impl SettingsView {
                 || div().into_any_element(),
                 |input| {
                     TextField::new(id, input)
-                        .w(px(CONTROL_WIDTH))
+                        .w(zoomed(CONTROL_WIDTH))
                         .invalid(invalid)
                         .disabled(locked)
                         .into_any_element()
@@ -917,7 +918,7 @@ impl SettingsView {
                 || div().into_any_element(),
                 |select| {
                     SelectField::new(id, spec.title, select)
-                        .w(px(CONTROL_WIDTH))
+                        .w(zoomed(CONTROL_WIDTH))
                         .disabled(locked)
                         .into_any_element()
                 },
@@ -934,7 +935,7 @@ impl SettingsView {
             .when_some(current, |el, name| {
                 el.child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(zoomed(12.0))
                         .text_color(theme.muted_foreground)
                         .child(name),
                 )

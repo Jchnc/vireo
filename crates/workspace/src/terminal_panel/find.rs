@@ -19,6 +19,7 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::TerminalPanel;
+use vireo_ui::zoom::zoomed;
 
 actions!(
     terminal_find,
@@ -305,8 +306,8 @@ impl TerminalPanel {
                     .absolute()
                     .left(px(f32::from(found.cells.start) * self.metrics.cell_width))
                     .top(px(f32::from(line) * self.metrics.line_height))
-                    .w(px(cells * self.metrics.cell_width))
-                    .h(px(self.metrics.line_height))
+                    .w(zoomed(cells * self.metrics.cell_width))
+                    .h(zoomed(self.metrics.line_height))
                     .rounded(px(2.0))
                     .bg(fill)
                     .when(bar.current == Some(index), |el| {
@@ -379,7 +380,7 @@ impl TerminalPanel {
                 .absolute()
                 .top(px(6.0))
                 .right(px(18.0))
-                .w(px(WIDTH))
+                .w(zoomed(WIDTH))
                 .p_1()
                 .gap_1()
                 .items_center()
@@ -388,17 +389,17 @@ impl TerminalPanel {
                 .border_color(theme.border)
                 .bg(theme.popover)
                 .shadow_md()
-                .text_size(px(13.0))
+                .text_size(zoomed(13.0))
                 .child(field.flex_1())
                 .child(
                     div()
                         .flex_none()
-                        .w(px(74.0))
+                        .w(zoomed(74.0))
                         .px_1()
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .text_size(px(12.0))
+                        .text_size(zoomed(12.0))
                         .text_color(if failed {
                             theme.danger
                         } else {

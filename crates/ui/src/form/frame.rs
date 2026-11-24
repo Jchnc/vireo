@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 
 use super::size::FieldSize;
+use crate::zoom::zoomed;
 
 /// How much a disabled control fades.
 pub(crate) const DISABLED_OPACITY: f32 = 0.5;
@@ -197,7 +198,7 @@ impl RenderOnce for FieldFrame {
             .min_w_0()
             .when(grows, |el| el.min_h(height))
             .when(!grows, |el| el.h(height))
-            .text_size(px(self.size.text()))
+            .text_size(zoomed(self.size.text()))
             .text_color(theme.foreground)
             .when(framed, |el| {
                 el.rounded(theme.radius)

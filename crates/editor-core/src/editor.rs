@@ -20,6 +20,12 @@ use crate::search::{self, FindError, FindQuery};
 use crate::selection::{Motion, Selection, Selections};
 use crate::shared::{EditorId, Shared, next_editor_id};
 
+mod expand;
+mod transform;
+
+pub use expand::SelectionHistory;
+pub use transform::Case;
+
 /// Indentation preferences used by tab, outdent and cursor movement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorSettings {
@@ -1706,7 +1712,7 @@ mod tests {
     /// Builds an editor from text with markers: `|` cursor, `{a}` forward
     /// selection, `<a>` reversed selection. The last marker is the newest.
     /// `«` and `»` stand for literal braces, which the markers would hide.
-    fn editor(marked: &str) -> Editor {
+    pub(super) fn editor(marked: &str) -> Editor {
         let mut text = String::new();
         let mut items = Vec::new();
         let mut open = 0;
@@ -1728,7 +1734,7 @@ mod tests {
         editor
     }
 
-    fn render(editor: &Editor) -> String {
+    pub(super) fn render(editor: &Editor) -> String {
         let text = editor.buffer().rope().to_string();
         let mut marks: Vec<(usize, char)> = Vec::new();
         for s in editor.selections() {
@@ -1761,7 +1767,7 @@ mod tests {
         out
     }
 
-    fn run(marked: &str, command: impl FnOnce(&mut Editor)) -> String {
+    pub(super) fn run(marked: &str, command: impl FnOnce(&mut Editor)) -> String {
         let mut e = editor(marked);
         command(&mut e);
         render(&e)

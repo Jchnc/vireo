@@ -8,26 +8,27 @@ use vireo_editor_view::actions as editor;
 use vireo_editor_view::{EditorView, languages};
 use vireo_ui::gpui::{Action, App, Context, Entity, Window};
 
-use super::Workspace;
 use super::groups::TabKey;
 use super::remote::QuickInputHooks;
+use super::{Then, Workspace};
 use crate::actions::{
-    CheckoutBranch, CloseAllTabs, CloseBottomPanel, CloseOtherTabs, CloseTab, CloseTabsToRight,
-    CollapseAllFolders, CommandPalette, ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit,
-    ExplainError, FocusActiveEditor, FocusBreadcrumbs, FocusNextPart, FocusPreviousPart,
-    FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull, GitPush, GitStash, GitStashApply,
-    GitStashBranch, GitStashDrop, GitStashIncludeUntracked, GitStashKeepIndex, GitStashPop,
-    GitStashShowChanges, GitStashStaged, GitSync, GoToFile, GoToLine, GoToSymbolInFile,
-    GoToSymbolInWorkspace, InsertSnippet, NavigateBack, NavigateForward, NewFile, NewTerminal,
-    NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile,
-    OpenSettings, OpenSettingsJson, PreviousTab, RefreshExplorer, ReloadExtensions,
+    CheckoutBranch, CloseAllTabs, CloseBottomPanel, CloseFolder, CloseOtherTabs, CloseTab,
+    CloseTabsToRight, CollapseAllFolders, CommandPalette, ConfigureSnippets, ConfigureTasks,
+    ConnectToHost, Exit, ExplainError, FocusActiveEditor, FocusBreadcrumbs, FocusNextPart,
+    FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull, GitPush,
+    GitStash, GitStashApply, GitStashBranch, GitStashDrop, GitStashIncludeUntracked,
+    GitStashKeepIndex, GitStashPop, GitStashShowChanges, GitStashStaged, GitSync, GoToFile,
+    GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, InsertSnippet, NavigateBack,
+    NavigateForward, NewFile, NewTerminal, NextProblem, NextTab, Open, OpenChanges,
+    OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings, OpenSettingsJson,
+    PreviousProblem, PreviousTab, RefreshExplorer, ReloadExtensions, ResetZoom,
     RestartLanguageServers, RestartTask, RevealActiveFile, RunBuildTask, RunTask, RunTestTask,
     Save, SaveAll, SaveAs, SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme,
     ShowAbout, ShowCommitGraph, ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowReplace,
     ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleAutoSave,
     ToggleBreadcrumbs, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
-    ToggleTerminal, ToggleWordWrap, ViewFileHistory,
+    ToggleTerminal, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
 use crate::go_to::{CommandEntry, CommandId};
 use crate::group::Batch;
@@ -90,6 +91,7 @@ fn code_commands() -> Vec<Command> {
         command!("File: Save As…", SaveAs),
         command!("File: Save All", SaveAll),
         command!("File: Toggle Auto Save", ToggleAutoSave),
+        command!("File: Close Folder", CloseFolder),
         command!("File: Exit", Exit),
         command!("File: Show Local History", ShowLocalHistory),
         command!("Go Back", NavigateBack),
@@ -101,6 +103,8 @@ fn code_commands() -> Vec<Command> {
         command!("Go to Definition", editor::GoToDefinition),
         command!("Go to Matching Bracket", editor::JumpToBracket),
         command!("Go to Next Change", editor::NextChange),
+        command!("Go to Next Problem", NextProblem),
+        command!("Go to Previous Problem", PreviousProblem),
         command!("Go to Previous Change", editor::PreviousChange),
         command!("Fold", editor::Fold),
         command!("Unfold", editor::Unfold),
@@ -132,6 +136,9 @@ fn workbench_commands() -> Vec<Command> {
     vec![
         command!("Remote: Connect to Host…", ConnectToHost),
         command!("Markdown: Toggle Preview", TogglePreview),
+        command!("View: Zoom In", ZoomIn),
+        command!("View: Zoom Out", ZoomOut),
+        command!("View: Reset Zoom", ResetZoom),
         command!("View: Toggle Sidebar", ToggleSidebar),
         command!("View: Toggle Word Wrap", ToggleWordWrap),
         command!("View: Toggle Minimap", ToggleMinimap),
@@ -275,6 +282,28 @@ fn editor_commands() -> Vec<Command> {
         command!("Editor: Change Indentation…", SelectIndentation),
         command!("Editor: Change Line Endings…", SelectLineEnding),
         command!("Editor: Toggle Line Comment", editor::ToggleComment),
+        command!("Editor: Toggle Block Comment", editor::ToggleBlockComment),
+        command!("Editor: Expand Selection", editor::ExpandSelection),
+        command!("Editor: Shrink Selection", editor::ShrinkSelection),
+        command!("Editor: Join Lines", editor::JoinLines),
+        command!("Editor: Sort Lines Ascending", editor::SortLinesAscending),
+        command!("Editor: Sort Lines Descending", editor::SortLinesDescending),
+        command!(
+            "Editor: Transform to Uppercase",
+            editor::TransformToUppercase
+        ),
+        command!(
+            "Editor: Transform to Lowercase",
+            editor::TransformToLowercase
+        ),
+        command!(
+            "Editor: Transform to Title Case",
+            editor::TransformToTitleCase
+        ),
+        command!(
+            "Editor: Trim Trailing Whitespace",
+            editor::TrimTrailingWhitespace
+        ),
         command!("Editor: Trigger Suggestions", editor::ShowCompletions),
         command!("Editor: Show Hover", editor::ShowHover),
         command!("Editor: Select All", editor::SelectAll),
@@ -626,6 +655,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_all_then(Box::new(|_, _, _| {}), window, cx);
+    }
+
+    /// Closes every tab that is not locked, asking about the unsaved ones, and then runs `then`.
+    /// Nothing runs after an answer of Cancel.
+    pub(super) fn close_all_then(
+        &mut self,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let batch = self.area.closed.begin();
         if !self.area.groups.is_locked(&TabKey::Settings) {
             self.close_settings_in(batch, window, cx);
@@ -635,7 +675,7 @@ impl Workspace {
         }
         let all = self.tabs().cloned().collect();
         let all = self.without_locked(all);
-        self.close_many_in(batch, all, window, cx);
+        self.close_many_then(batch, all, then, window, cx);
     }
 
     pub(crate) fn close_others(
@@ -698,11 +738,24 @@ impl Workspace {
     pub(super) fn close_many_in(
         &mut self,
         batch: Batch,
+        editors: Vec<Entity<EditorView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_many_then(batch, editors, Box::new(|_, _, _| {}), window, cx);
+    }
+
+    /// As [`Self::close_many_in`], and `then` runs once the last one is closed.
+    pub(super) fn close_many_then(
+        &mut self,
+        batch: Batch,
         mut editors: Vec<Entity<EditorView>>,
+        then: Then,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if editors.is_empty() {
+            then(self, window, cx);
             return;
         }
         let editor = editors.remove(0);
@@ -713,7 +766,7 @@ impl Workspace {
             cx,
             Box::new(move |this, window, cx| {
                 this.close_remembering(batch, &target, window, cx);
-                this.close_many_in(batch, editors, window, cx);
+                this.close_many_then(batch, editors, then, window, cx);
             }),
         );
     }

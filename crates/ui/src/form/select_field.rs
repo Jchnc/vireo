@@ -6,11 +6,12 @@ use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::{Icon, Sizable as _, Size, StyledExt as _};
 use gpui_kit::{
     App, ElementId, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StyleRefinement, Styled, Window, px,
+    StyleRefinement, Styled, Window,
 };
 
 use super::frame::FieldFrame;
 use super::size::FieldSize;
+use crate::zoom::zoomed;
 
 /// A dropdown in the shared frame. The choices and the selection live in the
 /// caller's [`SelectState`], whose events report what was picked.
@@ -109,7 +110,7 @@ where
             .accessibility_label(self.label)
             .icon(Icon::new(IconName::ChevronDown))
             .h_full()
-            .text_size(px(self.size.text()));
+            .text_size(zoomed(self.size.text()));
         if let Some(placeholder) = self.placeholder {
             select = select.placeholder(placeholder);
         }

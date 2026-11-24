@@ -15,6 +15,7 @@ use gpui_kit::{
 use vireo_theme::Color;
 
 use crate::theme::{ActiveVireoTheme as _, color};
+use crate::zoom::zoomed;
 
 /// Padding of the card, which the close button floats over.
 const PADDING: (f32, f32) = (12.0, 14.0);
@@ -117,7 +118,7 @@ impl Toast {
         let tone = Hsla::from(color(self.kind.tone(cx)));
         div()
             .flex_none()
-            .size(px(BADGE))
+            .size(zoomed(BADGE))
             .flex()
             .items_center()
             .justify_center()
@@ -125,7 +126,11 @@ impl Toast {
             .bg(tone.opacity(TINT))
             .border_1()
             .border_color(tone.opacity(RING))
-            .child(Icon::new(self.kind.icon()).size(px(12.0)).text_color(tone))
+            .child(
+                Icon::new(self.kind.icon())
+                    .size(zoomed(12.0))
+                    .text_color(tone),
+            )
             .into_any_element()
     }
 
@@ -133,7 +138,7 @@ impl Toast {
     fn text(&self, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let message = div()
-            .text_size(px(12.5))
+            .text_size(zoomed(12.5))
             .line_height(px(18.0))
             .text_color(theme.muted_foreground)
             .child(self.message.clone());
@@ -143,7 +148,7 @@ impl Toast {
                 .gap_0p5()
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(zoomed(13.0))
                         .line_height(px(LINE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
@@ -153,7 +158,7 @@ impl Toast {
                 .into_any_element(),
             None => div()
                 .min_w_0()
-                .text_size(px(13.0))
+                .text_size(zoomed(13.0))
                 .line_height(px(LINE))
                 .text_color(theme.foreground)
                 .child(self.message.clone())

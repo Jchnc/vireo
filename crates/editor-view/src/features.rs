@@ -27,6 +27,7 @@ use crate::hover::HoverState;
 use crate::rows::Visible;
 use crate::syntax::{Languages, map_forward};
 use crate::view::{EditorEvent, EditorView};
+use vireo_ui::zoom::zoomed;
 
 const POPUP_MAX_WIDTH: f32 = 560.0;
 
@@ -468,7 +469,7 @@ impl EditorView {
                         .rounded(px(6.0))
                         .shadow_md()
                         .font(font(mono))
-                        .text_size(px(12.5))
+                        .text_size(zoomed(12.5))
                         .child(
                             StyledText::new(signature.label.clone()).with_highlights(highlights),
                         ),

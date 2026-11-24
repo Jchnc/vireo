@@ -4,13 +4,14 @@
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Styled as _, Window, div, px,
+    MouseUpEvent, ParentElement as _, Styled as _, Window, div,
 };
 use vireo_ui::{Edge, Press, ResizeHandle};
 
 use super::{TITLE_BAR_HEIGHT, Workspace};
 use crate::status_bar;
 use crate::view_state::{BOTTOM_HEIGHT, BOTTOM_HEIGHT_DEFAULT};
+use vireo_ui::zoom::zoomed;
 
 /// The height the editor area keeps while the panel is dragged taller.
 const MIN_EDITOR_HEIGHT: f32 = 120.0;
@@ -140,7 +141,7 @@ impl Workspace {
             .relative()
             .when(self.panel.maximized, |panel| panel.flex_1().min_h_0())
             .when(!self.panel.maximized, |panel| {
-                panel.flex_none().h(px(self.panel.shown(body)))
+                panel.flex_none().h(zoomed(self.panel.shown(body)))
             })
             .child(view)
             .child(

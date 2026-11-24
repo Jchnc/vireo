@@ -1,5 +1,6 @@
 //! The small pill that counts what a row holds.
 
+use crate::zoom::zoomed;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, px};
 
@@ -29,7 +30,7 @@ impl RenderOnce for CountBadge {
             .px_1p5()
             .rounded(px(8.0))
             .bg(theme.secondary)
-            .text_size(px(11.0))
+            .text_size(zoomed(11.0))
             .text_color(theme.muted_foreground)
             .child(self.count.to_string())
     }

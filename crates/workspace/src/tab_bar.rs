@@ -48,6 +48,7 @@ use crate::settings::{self, TabStyle};
 use crate::workspace::{TabKey, Workspace, file_name, is_dirty};
 use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::menu::ContextMenuExt as _;
+use vireo_ui::zoom::zoomed;
 
 /// Registers the keys of the tab group panel.
 pub(crate) fn init(cx: &mut App) {
@@ -380,11 +381,11 @@ pub(crate) fn render(
     h_flex()
         .id(("tab-bar", id))
         .relative()
-        .h(px(metrics.bar))
+        .h(zoomed(metrics.bar))
         .flex_none()
         .w_full()
         .bg(theme.tab_bar)
-        .text_size(px(12.5))
+        .text_size(zoomed(12.5))
         .when(metrics.ruled, |el| {
             el.border_b_1().border_color(theme.border)
         })
@@ -398,7 +399,7 @@ pub(crate) fn render(
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(2.0))
+                    .h(zoomed(2.0))
                     .bg(theme.primary.opacity(0.85)),
             )
         })
@@ -506,13 +507,13 @@ fn edge_fade(axis: Axis, start: bool, size: f32, track: Hsla) -> impl IntoElemen
         Axis::Horizontal => fade
             .top_0()
             .bottom_0()
-            .w(px(size))
+            .w(zoomed(size))
             .when(start, Styled::left_0)
             .when(!start, Styled::right_0),
         Axis::Vertical => fade
             .left_0()
             .right_0()
-            .h(px(size))
+            .h(zoomed(size))
             .when(start, Styled::top_0)
             .when(!start, Styled::bottom_0),
     }
@@ -528,12 +529,12 @@ fn drop_bar(x: f32, color: Hsla, metrics: &Metrics) -> impl IntoElement {
         .top(px(metrics.drop_inset))
         .bottom(px(metrics.drop_inset))
         .left(px(x - width / 2.0))
-        .w(px(width))
+        .w(zoomed(width))
         .flex()
         .justify_center()
         .rounded_full()
         .when(metrics.glow > 0.0, |el| el.bg(color.opacity(0.22)))
-        .child(div().h_full().w(px(BAR_WIDTH)).rounded_full().bg(color))
+        .child(div().h_full().w(zoomed(BAR_WIDTH)).rounded_full().bg(color))
 }
 
 /// The empty stretch after the last tab, where a file dropped opens in the
@@ -550,14 +551,14 @@ fn strip_end(
         .id(("tab-strip-end", group.get()))
         .flex_1()
         .when(axis == Axis::Horizontal, |el| {
-            el.min_w(px(metrics.lead))
+            el.min_w(zoomed(metrics.lead))
                 .h_full()
                 .when(!metrics.ruled, |el| {
                     el.border_b_1().border_color(theme.border)
                 })
         })
         .when(axis == Axis::Vertical, |el| {
-            el.min_h(px(metrics.lead)).w_full()
+            el.min_h(zoomed(metrics.lead)).w_full()
         })
         .drag_over::<DraggedFile>(move |style, _, _, _| style.bg(highlight))
         .on_drop(cx.listener(move |this, file: &DraggedFile, window, cx| {

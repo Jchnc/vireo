@@ -8,6 +8,7 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::TerminalPanel;
 use super::metrics::Metrics;
+use vireo_ui::zoom::zoomed;
 
 /// Thickness of a bar or underline cursor.
 const CURSOR_THICKNESS: f32 = 2.0;
@@ -27,8 +28,10 @@ impl TerminalPanel {
                     .absolute()
                     .left(px(f32::from(span.start_column) * cell))
                     .top(px(f32::from(span.line) * line_height))
-                    .w(px(f32::from(span.end_column + 1 - span.start_column) * cell))
-                    .h(px(line_height))
+                    .w(zoomed(
+                        f32::from(span.end_column + 1 - span.start_column) * cell,
+                    ))
+                    .h(zoomed(line_height))
                     .bg(selection)
                     .into_any_element(),
             );
@@ -43,8 +46,8 @@ impl TerminalPanel {
                     .absolute()
                     .left(px(left))
                     .top(px(top))
-                    .w(px(width))
-                    .h(px(1.0))
+                    .w(zoomed(width))
+                    .h(zoomed(1.0))
                     .bg(color(cx.vireo_theme().colors.editor_foreground))
                     .into_any_element(),
             );
@@ -74,16 +77,16 @@ fn cursor_overlay(
         .absolute()
         .left(px(x))
         .top(px(y))
-        .w(px(width))
-        .h(px(metrics.line_height));
+        .w(zoomed(width))
+        .h(zoomed(metrics.line_height));
     let drawn = if !focused || cursor.shape == CursorShape::HollowBlock {
         cell.border_1().border_color(caret)
     } else {
         match cursor.shape {
-            CursorShape::Beam => cell.w(px(CURSOR_THICKNESS)).bg(caret),
+            CursorShape::Beam => cell.w(zoomed(CURSOR_THICKNESS)).bg(caret),
             CursorShape::Underline => cell
                 .top(px(y + metrics.line_height - CURSOR_THICKNESS))
-                .h(px(CURSOR_THICKNESS))
+                .h(zoomed(CURSOR_THICKNESS))
                 .bg(caret),
             CursorShape::Block | CursorShape::HollowBlock => cell.bg(caret.opacity(0.7)),
         }

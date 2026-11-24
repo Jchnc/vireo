@@ -24,6 +24,7 @@ use crate::group::{Axis, Group, Node, Side, Split, Zone};
 use crate::keybindings::shortcut;
 use crate::settings::{self, TabPosition};
 use crate::{breadcrumbs, explain_panel, markdown_preview, tab_bar};
+use vireo_ui::zoom::zoomed;
 
 /// The most of a group's width that the panel explaining a diagnostic may take.
 const EXPLAIN_MAX_SHARE: f32 = 0.5;
@@ -171,8 +172,8 @@ fn render_divider(
     let ring = theme.ring;
     let split = split.to_vec();
     let line = div()
-        .when(horizontal, |el| el.mx_auto().w(px(2.0)).h_full())
-        .when(!horizontal, |el| el.my_auto().h(px(2.0)).w_full())
+        .when(horizontal, |el| el.mx_auto().w(zoomed(2.0)).h_full())
+        .when(!horizontal, |el| el.my_auto().h(zoomed(2.0)).w_full())
         .when(active, |el| el.bg(ring))
         .group_hover(name.clone(), move |style| style.bg(ring.opacity(0.7)));
     div()
@@ -183,14 +184,14 @@ fn render_divider(
             el.top_0()
                 .bottom_0()
                 .left(px(-3.0))
-                .w(px(6.0))
+                .w(zoomed(6.0))
                 .cursor(CursorStyle::ResizeLeftRight)
         })
         .when(!horizontal, |el| {
             el.left_0()
                 .right_0()
                 .top(px(-3.0))
-                .h(px(6.0))
+                .h(zoomed(6.0))
                 .cursor(CursorStyle::ResizeUpDown)
         })
         .child(line)
@@ -430,7 +431,7 @@ fn render_explanation(
     Some(
         div()
             .flex_none()
-            .w(px(width))
+            .w(zoomed(width))
             .h_full()
             .border_l_1()
             .border_color(border)
@@ -477,7 +478,7 @@ fn render_placeholder(cx: &mut Context<Workspace>) -> AnyElement {
         .items_center()
         .justify_center()
         .bg(vireo_ui::color(cx.vireo_theme().colors.editor_background))
-        .text_size(px(12.5))
+        .text_size(zoomed(12.5))
         .text_color(theme.muted_foreground)
         .child(hint)
         .into_any_element()
@@ -533,7 +534,7 @@ fn render_drop_zone(drop: DropTarget, theme: &Theme) -> AnyElement {
                         .rounded_full()
                         .bg(accent)
                         .text_color(theme.primary_foreground)
-                        .text_size(px(12.0))
+                        .text_size(zoomed(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .shadow_md()
                         .child(zone_label(drop.zone, drop.files, drop.copy)),

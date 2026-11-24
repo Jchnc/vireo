@@ -14,6 +14,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::tip::Tipped;
+use vireo_ui::zoom::zoomed;
 
 /// Width of the column the controls of a page share.
 pub(super) const CONTROL_WIDTH: f32 = 208.0;
@@ -35,7 +36,7 @@ pub(super) fn page_header(title: &'static str, summary: &'static str, theme: &Th
         .pb_2()
         .child(
             div()
-                .text_size(px(20.0))
+                .text_size(zoomed(20.0))
                 .line_height(px(26.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
@@ -43,7 +44,7 @@ pub(super) fn page_header(title: &'static str, summary: &'static str, theme: &Th
         )
         .child(
             div()
-                .text_size(px(TEXT))
+                .text_size(zoomed(TEXT))
                 .text_color(theme.muted_foreground)
                 .child(summary),
         )
@@ -55,7 +56,7 @@ pub(super) fn group_title(title: &'static str, theme: &Theme) -> Div {
         .pt_6()
         .pb_2()
         .px_1()
-        .text_size(px(12.0))
+        .text_size(zoomed(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted_foreground)
         .child(title)
@@ -71,7 +72,7 @@ pub(super) fn group_card(rows: Vec<AnyElement>, theme: &Theme) -> Div {
         .bg(theme.secondary);
     for (index, row) in rows.into_iter().enumerate() {
         if index > 0 {
-            card = card.child(div().h(px(1.0)).mx_4().bg(theme.border.opacity(0.6)));
+            card = card.child(div().h(zoomed(1.0)).mx_4().bg(theme.border.opacity(0.6)));
         }
         card = card.child(row);
     }
@@ -86,21 +87,21 @@ pub(super) fn empty_state(query: &str, theme: &Theme) -> Div {
         .py_16()
         .child(
             Icon::new(Lucide::SearchX)
-                .size(px(28.0))
+                .size(zoomed(28.0))
                 .text_color(theme.muted_foreground.opacity(0.7)),
         )
         .child(
             div()
-                .text_size(px(14.0))
+                .text_size(zoomed(14.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.foreground)
                 .child("No settings found"),
         )
         .child(
             div()
-                .max_w(px(360.0))
+                .max_w(zoomed(360.0))
                 .text_center()
-                .text_size(px(12.0))
+                .text_size(zoomed(12.0))
                 .text_color(theme.muted_foreground)
                 .child(format!(
                     "Nothing matches \u{201c}{}\u{201d}. Try another word, or part of a setting's key.",
@@ -223,14 +224,14 @@ impl SettingRow {
                     div()
                         .invisible()
                         .group_hover(id, Styled::visible)
-                        .text_size(px(11.0))
+                        .text_size(zoomed(11.0))
                         .font_family(theme.mono_font_family.clone())
                         .text_color(theme.muted_foreground.opacity(0.8))
                         .child(key),
                 )
             });
         let description = div()
-            .text_size(px(12.0))
+            .text_size(zoomed(12.0))
             .line_height(px(17.0))
             .text_color(theme.muted_foreground)
             .child(self.description);
@@ -242,10 +243,10 @@ impl SettingRow {
                 h_flex()
                     .items_center()
                     .gap_1()
-                    .child(div().flex_none().w(px(RESET_SLOT)).children(self.reset))
+                    .child(div().flex_none().w(zoomed(RESET_SLOT)).children(self.reset))
                     .child(
                         h_flex()
-                            .min_w(px(CONTROL_WIDTH))
+                            .min_w(zoomed(CONTROL_WIDTH))
                             .justify_end()
                             .child(self.control),
                     ),
@@ -253,8 +254,8 @@ impl SettingRow {
             .when_some(self.error, |el, error| {
                 el.child(
                     div()
-                        .w(px(CONTROL_WIDTH))
-                        .text_size(px(12.0))
+                        .w(zoomed(CONTROL_WIDTH))
+                        .text_size(zoomed(12.0))
                         .line_height(px(16.0))
                         .text_color(theme.danger)
                         .child(error),
@@ -268,7 +269,7 @@ impl SettingRow {
             .gap_6()
             .px_4()
             .py_3()
-            .text_size(px(TEXT))
+            .text_size(zoomed(TEXT))
             .when(self.first, |el| el.rounded_t(CARD_RADIUS - px(1.0)))
             .when(self.last, |el| el.rounded_b(CARD_RADIUS - px(1.0)))
             .hover(move |style| style.bg(hover))
@@ -294,7 +295,7 @@ fn modified_dot(id: &'static str, theme: &Theme) -> impl IntoElement {
         .absolute()
         .left(px(6.0))
         .top(px(18.0))
-        .size(px(6.0))
+        .size(zoomed(6.0))
         .rounded_full()
         .bg(theme.primary);
     Tipped::new(id, "Changed from the default", dot)

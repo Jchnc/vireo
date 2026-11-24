@@ -30,6 +30,7 @@ use super::list::{self, Group, Hit, Key, Layout, Row, Section, Target};
 use super::preview::Place;
 use super::query::{Jump, Mode, Query, split_jump};
 use crate::quick_input::{label_text, palette_field};
+use vireo_ui::zoom::zoomed;
 
 const KEY_CONTEXT: &str = "GoTo";
 const WIDTH: f32 = 640.0;
@@ -571,7 +572,7 @@ impl GoTo {
             .icon(group.section.icon())
             .label(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(zoomed(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted_foreground)
                     .child(group.section.title().to_uppercase()),
@@ -693,11 +694,11 @@ impl Render for GoTo {
 
         let body = if self.rows.is_empty() {
             div()
-                .h(px(ROW_HEIGHT))
+                .h(zoomed(ROW_HEIGHT))
                 .px_2()
                 .flex()
                 .items_center()
-                .text_size(px(12.0))
+                .text_size(zoomed(12.0))
                 .text_color(muted)
                 .child(self.empty_text(&query))
                 .into_any_element()
@@ -711,7 +712,7 @@ impl Render for GoTo {
                 cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
             )
             .track_scroll(&self.scroll)
-            .h(px(height))
+            .h(zoomed(height))
             .into_any_element()
         };
 
@@ -728,7 +729,7 @@ impl Render for GoTo {
             .on_action(cx.listener(Self::cancel))
             // A modal: clicks and the wheel never reach what it covers.
             .occlude()
-            .w(px(WIDTH))
+            .w(zoomed(WIDTH))
             .overflow_hidden()
             .rounded(px(8.0))
             .border_1()
@@ -738,7 +739,7 @@ impl Render for GoTo {
             .shadow_lg()
             .child(
                 div()
-                    .h(px(INPUT_HEIGHT))
+                    .h(zoomed(INPUT_HEIGHT))
                     .w_full()
                     .flex_none()
                     .border_b_1()

@@ -15,6 +15,7 @@ use vireo_ui::tip::{Tip, Tipped};
 use super::{ScmEvent, ScmPanel, icon_tile};
 use crate::actions::{CheckoutBranch, GitPublish, GitPull, GitPush, GitSync};
 use crate::branch_summary::{BranchSummary, commits};
+use vireo_ui::zoom::zoomed;
 
 impl ScmPanel {
     /// The branch card; nothing before the branch is known.
@@ -134,12 +135,12 @@ fn sync_row(branch: &BranchSummary, theme: &vireo_ui::gpui::component::Theme) ->
             })
     });
     h_flex()
-        .min_h(px(FieldSize::Small.height()))
+        .min_h(zoomed(FieldSize::Small.height()))
         .px_1()
         .gap_2()
         .items_center()
         .justify_between()
-        .text_size(px(11.5))
+        .text_size(zoomed(11.5))
         .text_color(muted)
         .child(div().min_w_0().flex_1().child(standing))
         .children(button)
@@ -160,13 +161,13 @@ fn sync_pill(
         h_flex()
             .id(id)
             .flex_none()
-            .h(px(18.0))
+            .h(zoomed(18.0))
             .px_1p5()
             .gap_0p5()
             .items_center()
             .rounded(px(9.0))
             .bg(color.opacity(0.14))
-            .text_size(px(11.0))
+            .text_size(zoomed(11.0))
             .text_color(color)
             .cursor_pointer()
             .hover(move |style| style.bg(color.opacity(0.26)))

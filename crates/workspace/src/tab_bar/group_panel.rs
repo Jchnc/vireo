@@ -25,6 +25,7 @@ use crate::group::{GroupId, TabGroupId};
 use crate::workspace::Workspace;
 
 pub(crate) use self::grid::init;
+use vireo_ui::zoom::zoomed;
 
 /// How wide the panel is, which the color row and icon grid fill exactly.
 const WIDTH: f32 = 260.0;
@@ -36,16 +37,16 @@ fn caption(title: &'static str, value: Option<&'static str>, muted: Hsla) -> imp
         .flex_none()
         .items_center()
         .justify_between()
-        .h(px(20.0))
+        .h(zoomed(20.0))
         .px(px(8.0))
-        .text_size(px(10.5))
+        .text_size(zoomed(10.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(muted)
         .child(title.to_uppercase())
         .children(value.map(|value| {
             div()
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.5))
+                .text_size(zoomed(11.5))
                 .child(value)
         }))
 }

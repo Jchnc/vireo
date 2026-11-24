@@ -14,7 +14,7 @@ use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, px,
+    Task, Window, div,
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
 use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
@@ -23,6 +23,7 @@ use super::{
     FILE_INDENT, Row, ScmEvent, ScmPanel, letter_and_color, row_button, section_title, status_badge,
 };
 use crate::file_icons;
+use vireo_ui::zoom::zoomed;
 
 /// What the panel asks the workspace to do with the stashes.
 #[derive(Clone)]
@@ -177,7 +178,7 @@ impl ScmPanel {
                 .passive()
                 .label(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(zoomed(12.0))
                         .text_color(cx.theme().muted_foreground)
                         .child(text.clone()),
                 )

@@ -12,7 +12,7 @@ use vireo_ui::gpui::{
 };
 
 use super::{Workspace, is_markdown};
-use crate::actions::{OpenFolder, ShowSearch};
+use crate::actions::{CloseFolder, OpenFolder, ShowSearch};
 use crate::local_history::Reason;
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
 
@@ -77,6 +77,35 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| this.set_project(root, window, cx));
         })
         .detach();
+    }
+
+    /// Closes the open folder and every tab, which asks about the files that are not saved, and
+    /// shows the welcome page. Nothing is closed when the answer to a question is Cancel.
+    pub(super) fn close_folder(
+        &mut self,
+        _: &CloseFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.is_none() {
+            return;
+        }
+        self.close_all_then(Box::new(Self::drop_project), window, cx);
+    }
+
+    /// Lets go of the open folder, and of what watches, indexes and searches it.
+    fn drop_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.project = None;
+        self.search_panel.update(cx, |panel, cx| {
+            panel.set_root(None, SearchIndex::default().handle(), cx);
+        });
+        self.scm.0.update(cx, |panel, cx| panel.set_root(None, cx));
+        self.refresh_git(cx);
+        self.reset_tasks(cx);
+        self.lsp_restart(window, cx);
+        self.save_session(cx);
+        self.sync_window_title(window, cx);
+        cx.notify();
     }
 
     /// Makes the local folder `root` the open folder, replacing any previous

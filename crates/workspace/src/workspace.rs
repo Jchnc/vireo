@@ -34,6 +34,7 @@ mod panel;
 mod perf;
 mod preferences;
 mod preview;
+mod problems;
 mod project;
 mod recent;
 mod refactor;
@@ -55,6 +56,7 @@ mod tab_list;
 mod tasks;
 mod views;
 mod visits;
+mod zoom;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -111,6 +113,7 @@ use crate::view_state::{
     COMMIT_DETAILS_HEIGHT_DEFAULT, CommitColumns, DIFF_SHARE_DEFAULT, PREVIEW_SHARE,
     PREVIEW_SHARE_DEFAULT,
 };
+use vireo_ui::zoom::zoomed;
 
 const UNTITLED: &str = "Untitled";
 // Where the quick-open panel hangs from: just below the title bar.
@@ -357,6 +360,7 @@ impl Workspace {
                 cx.notify();
             }
             EditorEvent::Revealed => self.reveal_editor_area(cx),
+            EditorEvent::FontZoomRequested { inward } => Self::zoom_editor_font(inward, cx),
             EditorEvent::Scrolled => {
                 self.remember_soon(cx);
                 self.inlay_viewport_moved(editor, window, cx);
@@ -1299,7 +1303,7 @@ impl Workspace {
             .gap_1p5()
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_size(px(12.0))
+            .text_size(zoomed(12.0))
             .when_some(folder, |el, folder| {
                 el.child(div().text_color(theme.foreground).child(folder))
             })
@@ -1351,7 +1355,7 @@ impl Workspace {
         let heading = |text: &'static str| {
             div()
                 .pb_1()
-                .text_size(px(11.0))
+                .text_size(zoomed(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.muted_foreground)
                 .child(text)
@@ -1403,12 +1407,12 @@ impl Workspace {
             .bg(vireo_ui::color(cx.vireo_theme().colors.editor_background))
             .child(
                 v_flex()
-                    .w(px(420.0))
+                    .w(zoomed(420.0))
                     .gap_6()
-                    .text_size(px(13.0))
+                    .text_size(zoomed(13.0))
                     .child(
                         div()
-                            .text_size(px(24.0))
+                            .text_size(zoomed(24.0))
                             .font_weight(FontWeight::LIGHT)
                             .text_color(theme.muted_foreground)
                             .child("Vireo"),
@@ -1523,6 +1527,12 @@ impl Workspace {
             .on_action(cx.listener(Self::open_settings_json))
             .on_action(cx.listener(Self::open_keybindings_file))
             .on_action(cx.listener(Self::show_keybindings))
+            .on_action(cx.listener(Self::next_problem))
+            .on_action(cx.listener(Self::previous_problem))
+            .on_action(cx.listener(Self::zoom_in))
+            .on_action(cx.listener(Self::zoom_out))
+            .on_action(cx.listener(Self::reset_zoom))
+            .on_action(cx.listener(Self::close_folder))
     }
 }
 
@@ -1543,6 +1553,8 @@ impl Render for Workspace {
         if let Some(overlay) = &self.perf_overlay {
             overlay.read(cx).frame_started();
         }
+        // Sizes in rems, such as the padding and gaps of the rows, follow the zoom.
+        window.set_rem_size(vireo_ui::zoom::rem_size());
         self.sync_panel(cx);
         self.crumbs.measure_with(window);
         self.watch_layout(cx);

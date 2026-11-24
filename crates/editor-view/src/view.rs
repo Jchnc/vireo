@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use vireo_editor_core::{
     BoxCorner, Buffer, ClipboardText, Editor, LoadError, Motion, Point as BufferPoint, SaveError,
-    Selections,
+    SelectionHistory, Selections,
 };
 use vireo_language::{HighlightSpan, Runnable};
 use vireo_ui::gpui::{
@@ -27,7 +27,7 @@ use crate::actions::{
     Outdent, PageDown, PageUp, Paste, PastePlain, Redo, RenameSymbol, SelectAll, SelectDown,
     SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown, SelectPageUp,
     SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft, SelectWordRight,
-    ShowCompletions, Tab, ToggleComment, Undo,
+    ShowCompletions, Tab, Undo,
 };
 use crate::appearance::Appearance;
 use crate::blame::{BlameCommit, InlineBlame, blame_keys};
@@ -95,6 +95,12 @@ pub enum EditorEvent {
         /// Whether an answer is wanted at once instead of when the selection
         /// has rested.
         immediate: bool,
+    },
+    /// The wheel was turned with Ctrl held, asking for the text to be made larger when `inward`
+    /// and smaller otherwise.
+    FontZoomRequested {
+        /// Whether to zoom in.
+        inward: bool,
     },
     /// The panel beside the completion list was shown or hidden from the
     /// keyboard; the setting should follow.
@@ -314,6 +320,8 @@ pub struct EditorView {
     pub(crate) dragging_bar: Option<Axis>,
     pub(crate) minimap: MinimapState,
     pub(crate) syntax: SyntaxState,
+    /// The selections from before the selection last grew, to shrink back to.
+    pub(crate) selection_history: SelectionHistory,
     /// Whether long lines wrap at the edge of the view.
     pub(crate) soft_wrap: bool,
     /// Cursor, gutter and whitespace choices.
@@ -399,6 +407,7 @@ impl EditorView {
             dragging_bar: None,
             minimap: MinimapState::default(),
             syntax: SyntaxState::default(),
+            selection_history: SelectionHistory::default(),
             soft_wrap: false,
             appearance: Appearance::default(),
             rows: RowMap::default(),
@@ -850,6 +859,14 @@ impl EditorView {
     pub(crate) fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let Some(layout) = self.layout else { return };
         let mut delta = event.delta.pixel_delta(px(layout.line_height));
+        if event.modifiers.control && self.appearance.mouse_wheel_zoom {
+            if delta.y != px(0.0) {
+                cx.emit(EditorEvent::FontZoomRequested {
+                    inward: delta.y > px(0.0),
+                });
+            }
+            return;
+        }
         if matches!(event.delta, ScrollDelta::Pixels(_)) {
             // Touchpads rarely scroll along one axis exactly; locking to the
             // dominant axis stops text from drifting sideways.
@@ -1351,18 +1368,6 @@ impl EditorView {
         });
     }
 
-    fn toggle_comment(&mut self, _: &ToggleComment, window: &mut Window, cx: &mut Context<Self>) {
-        // Plain text and block-comment-only languages have no line comment to
-        // toggle.
-        let prefix = self
-            .language()
-            .and_then(|language| language.line_comment())
-            .map(str::to_owned);
-        if let Some(prefix) = prefix {
-            self.apply(window, cx, |e| e.toggle_line_comment(&prefix));
-        }
-    }
-
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         write_clipboard(self.editor.copy(), cx);
     }
@@ -1498,6 +1503,8 @@ macro_rules! edit_actions {
     }};
 }
 
+pub(crate) use edit_actions;
+
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popups = self.render_popups(window, cx);
@@ -1556,7 +1563,7 @@ impl Render for EditorView {
                 e.set_cursor(head, false);
             },
         });
-        let root = root
+        let root = Self::command_actions(root, cx)
             .on_action(cx.listener(Self::toggle_comment))
             .on_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 this.move_rows(true, false, 1, window, cx);

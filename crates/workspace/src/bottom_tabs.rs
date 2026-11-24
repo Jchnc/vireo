@@ -6,12 +6,13 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex};
 use vireo_ui::gpui::{
     AnyElement, App, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    div, px,
+    div,
 };
 use vireo_ui::list::{TabItem, TabShape};
 
 use crate::actions::{CloseBottomPanel, ToggleMaximizedPanel, ToggleProblems, ToggleTerminal};
 use crate::keybindings::with_shortcut;
+use vireo_ui::zoom::zoomed;
 
 pub(crate) const HEIGHT: f32 = 30.0;
 
@@ -51,7 +52,7 @@ pub(crate) fn header(
         format!("PROBLEMS {problems}")
     };
     h_flex()
-        .h(px(HEIGHT))
+        .h(zoomed(HEIGHT))
         .flex_none()
         .px_3()
         .gap_3()

@@ -42,6 +42,7 @@ use crate::workspace::file_name;
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
+use vireo_ui::zoom::zoomed;
 
 const REPARSE_DELAY: Duration = Duration::from_millis(80);
 const MAX_WIDTH: f32 = 780.0;
@@ -485,7 +486,7 @@ impl Render for MarkdownPreview {
         let blocks = document.blocks.iter().enumerate().map(|(index, block)| {
             div()
                 .w_full()
-                .max_w(px(MAX_WIDTH))
+                .max_w(zoomed(MAX_WIDTH))
                 .mx_auto()
                 .px_8()
                 .child(render_block(block, &ctx, &format!("b{index}"), cx))
@@ -511,12 +512,12 @@ impl Render for MarkdownPreview {
             .track_scroll(&self.scroll)
             .text_color(ctx.theme.foreground)
             .font_family(ctx.ui_font.clone())
-            .text_size(px(BODY_SIZE))
+            .text_size(zoomed(BODY_SIZE))
             .line_height(px(BODY_SIZE * 1.6))
             .children(blocks)
             // Room to scroll the last blocks to the top, as the editor
             // scrolls past its last line; anchors near the end land there.
-            .child(div().flex_none().h(px(
+            .child(div().flex_none().h(zoomed(
                 (self.scroll.bounds().size.height.as_f32() - TOP_PADDING * 3.0).max(0.0),
             )));
 
@@ -558,14 +559,14 @@ impl MarkdownPreview {
         let name = file_name(self.source.read(cx).path());
         h_flex()
             .flex_none()
-            .h(px(breadcrumbs::HEIGHT))
+            .h(zoomed(breadcrumbs::HEIGHT))
             .pl(px(HEADER_INSET))
             .pr_1()
             .gap_1p5()
             .items_center()
             .border_b_1()
             .border_color(theme.border)
-            .text_size(px(12.0))
+            .text_size(zoomed(12.0))
             .child(
                 Icon::new(Lucide::BookOpenText)
                     .with_size(px(13.0))
@@ -629,7 +630,7 @@ fn link_chip(url: &SharedString, ctx: &Ctx) -> impl IntoElement + use<> {
         .border_color(theme.border)
         .bg(theme.popover)
         .shadow_md()
-        .text_size(px(12.0))
+        .text_size(zoomed(12.0))
         .text_color(theme.popover_foreground)
         .child(
             Icon::new(link_icon(url))
@@ -662,7 +663,7 @@ pub(crate) fn render_block(block: &Block, ctx: &Ctx, id: &str, cx: &App) -> AnyE
                 .mt_2()
                 .pb(px(if border { 6.0 } else { 0.0 }))
                 .when(border, |el| el.border_b_1().border_color(theme.border))
-                .text_size(px(size))
+                .text_size(zoomed(size))
                 .line_height(px(size * 1.3))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(*level >= 6, |el| el.text_color(theme.muted_foreground))
@@ -687,12 +688,16 @@ pub(crate) fn render_block(block: &Block, ctx: &Ctx, id: &str, cx: &App) -> AnyE
             rows,
             ..
         } => render_table(alignments, header, rows, ctx, id),
-        Block::Rule { .. } => div().my_2().h(px(1.0)).bg(theme.border).into_any_element(),
+        Block::Rule { .. } => div()
+            .my_2()
+            .h(zoomed(1.0))
+            .bg(theme.border)
+            .into_any_element(),
         Block::Html { html, .. } => div()
             .p_2()
             .rounded(px(4.0))
             .bg(ctx.code_background)
-            .text_size(px(12.5))
+            .text_size(zoomed(12.5))
             .child(plain_text(
                 html,
                 ctx,
@@ -804,7 +809,7 @@ fn render_code(language: Option<&str>, code: &str, ctx: &Ctx, id: &str, cx: &App
         .bg(ctx.code_background)
         .border_1()
         .border_color(ctx.theme.border)
-        .text_size(px(12.5))
+        .text_size(zoomed(12.5))
         .line_height(px(19.0))
         .child(div().whitespace_nowrap().child(SelectableText::new(
             SharedString::from(format!("{id}-text")),
@@ -871,7 +876,7 @@ fn render_item(
     let gutter: AnyElement = match (item.task, marker) {
         (Some(checked), _) => div()
             .mt(px(4.0))
-            .size(px(14.0))
+            .size(zoomed(14.0))
             .flex()
             .items_center()
             .justify_center()
@@ -907,7 +912,7 @@ fn render_item(
         .child(
             div()
                 .flex_none()
-                .w(px(22.0))
+                .w(zoomed(22.0))
                 .flex()
                 .justify_end()
                 .child(gutter),
@@ -975,7 +980,7 @@ fn render_table(
         let align = alignments.get(column).copied().unwrap_or(Align::None);
         div()
             .w(relative(widths[column].share))
-            .min_w(px(widths[column].min))
+            .min_w(zoomed(widths[column].min))
             .px_3()
             .py_1p5()
             .when(column + 1 < columns, |el| {

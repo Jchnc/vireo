@@ -10,6 +10,7 @@ use gpui_kit::{
 
 use crate::form::FieldSize;
 use crate::tip::{self, Tip};
+use crate::zoom::zoomed;
 
 /// Size of the icons of an entry.
 const ICON: f32 = 13.0;
@@ -124,7 +125,7 @@ impl RenderOnce for StatusItem {
             .gap_1()
             .whitespace_nowrap()
             .when(self.chip, |el| {
-                el.h(px(FieldSize::Small.height())).rounded(radius)
+                el.h(zoomed(FieldSize::Small.height())).rounded(radius)
             })
             .when(!self.chip, Styled::h_full)
             .when(clickable, |el| {

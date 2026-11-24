@@ -15,6 +15,7 @@ use vireo_editor_core::TextChange;
 
 use crate::{
     docs::{self, Documentation},
+    expand,
     folds::{self, FoldRange},
     highlight::{HighlightSpan, RawSpan, flatten},
     language::{InjectionQuery, Language},
@@ -135,6 +136,24 @@ impl Syntax {
             }
         });
         flatten(&mut raw)
+    }
+
+    /// The smallest range of the syntax that holds `range` and is larger than
+    /// it, or `None` once `range` is as large as the document. Growing again and
+    /// again goes from a word to what is around it, one step of the syntax at a
+    /// time. `rope` must be the text this syntax was parsed from.
+    pub fn grow_range(&self, rope: &Rope, range: Range<usize>) -> Option<Range<usize>> {
+        let end = range.end.min(rope.len_bytes());
+        let range = range.start.min(end)..end;
+        let layers = self
+            .layers
+            .iter()
+            .filter(|layer| layer.bounds.start <= range.start && range.end <= layer.bounds.end)
+            .map(|layer| &layer.tree);
+        std::iter::once(&self.tree)
+            .chain(layers)
+            .filter_map(|tree| expand::grow(tree.root_node(), rope, &range))
+            .min_by_key(Range::len)
     }
 
     /// The lines that can fold, from the nodes of the tree that span lines and

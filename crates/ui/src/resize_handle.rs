@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use crate::zoom::zoomed;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -153,9 +154,9 @@ impl RenderOnce for ResizeHandle {
             .when(active, Styled::visible)
             .map(|line| {
                 if edge.is_vertical() {
-                    line.top_0().bottom_0().left(offset).w(px(thickness))
+                    line.top_0().bottom_0().left(offset).w(zoomed(thickness))
                 } else {
-                    line.left_0().right_0().top(offset).h(px(thickness))
+                    line.left_0().right_0().top(offset).h(zoomed(thickness))
                 }
             });
         div()
@@ -166,9 +167,9 @@ impl RenderOnce for ResizeHandle {
             .map(|handle| {
                 let outside = px(-HIT / 2.0);
                 match edge {
-                    Edge::Left => handle.top_0().bottom_0().left(outside).w(px(HIT)),
-                    Edge::Right => handle.top_0().bottom_0().right(outside).w(px(HIT)),
-                    Edge::Top => handle.left_0().right_0().top(outside).h(px(HIT)),
+                    Edge::Left => handle.top_0().bottom_0().left(outside).w(zoomed(HIT)),
+                    Edge::Right => handle.top_0().bottom_0().right(outside).w(zoomed(HIT)),
+                    Edge::Top => handle.left_0().right_0().top(outside).h(zoomed(HIT)),
                 }
             })
             .child(line)

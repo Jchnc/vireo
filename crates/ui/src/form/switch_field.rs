@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use super::frame::DISABLED_OPACITY;
 use super::size::FieldSize;
+use crate::zoom::zoomed;
 
 type Changed = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 
@@ -208,7 +209,7 @@ impl RenderOnce for CheckField {
         let side = box_side(self.size);
         let check = div()
             .flex_none()
-            .size(px(side))
+            .size(zoomed(side))
             .flex()
             .items_center()
             .justify_center()
@@ -231,7 +232,7 @@ impl RenderOnce for CheckField {
             .flex()
             .items_center()
             .gap(px(self.size.gap() + 2.0))
-            .text_size(px(self.size.text()))
+            .text_size(zoomed(self.size.text()))
             .text_color(theme.muted_foreground)
             .when(disabled, |el| el.opacity(DISABLED_OPACITY))
             .when(!disabled, |el| {

@@ -29,6 +29,7 @@ use crate::breadcrumbs;
 use crate::keybindings::with_shortcut;
 use crate::markdown_preview::{CopySelection, Ctx, plain_text, render_block};
 use crate::problems_panel::Level;
+use vireo_ui::zoom::zoomed;
 
 /// The key context of the panel, in which Escape closes it.
 pub(crate) const KEY_CONTEXT: &str = "ExplainPanel";
@@ -262,7 +263,7 @@ impl Render for ExplainPanel {
                     v_flex()
                         .gap_3()
                         .child(origin_note(&explanation.origin, &ctx))
-                        .child(div().h(px(1.0)).bg(theme.border))
+                        .child(div().h(zoomed(1.0)).bg(theme.border))
                         .children(document.blocks.iter().enumerate().map(|(index, block)| {
                             render_block(block, &ctx, &format!("x{index}"), cx)
                         }))
@@ -298,7 +299,7 @@ impl Render for ExplainPanel {
                             .gap_4()
                             .text_color(theme.foreground)
                             .font_family(theme.font_family.clone())
-                            .text_size(px(BODY_SIZE))
+                            .text_size(zoomed(BODY_SIZE))
                             .line_height(px(BODY_SIZE * 1.6))
                             .child(self.render_card(&ctx, cx))
                             .child(self.render_actions(cx))
@@ -314,14 +315,14 @@ impl ExplainPanel {
         let theme = &ctx.theme;
         h_flex()
             .flex_none()
-            .h(px(breadcrumbs::HEIGHT))
+            .h(zoomed(breadcrumbs::HEIGHT))
             .pl(px(HEADER_INSET))
             .pr_1()
             .gap_1p5()
             .items_center()
             .border_b_1()
             .border_color(theme.border)
-            .text_size(px(12.0))
+            .text_size(zoomed(12.0))
             .child(
                 Icon::new(Lucide::Lightbulb)
                     .with_size(px(13.0))
@@ -390,7 +391,7 @@ impl ExplainPanel {
             .border_color(theme.border)
             .bg(Hsla::from(color(cx.vireo_theme().colors.surface)))
             .overflow_hidden()
-            .child(div().flex_none().w(px(3.0)).bg(tone))
+            .child(div().flex_none().w(zoomed(3.0)).bg(tone))
             .child(
                 v_flex()
                     .flex_1()
@@ -423,7 +424,7 @@ impl ExplainPanel {
                             .gap_x_3()
                             .gap_y_1()
                             .pl(px(22.0))
-                            .text_size(px(12.0))
+                            .text_size(zoomed(12.0))
                             .text_color(theme.muted_foreground)
                             .child(
                                 div()
@@ -495,7 +496,7 @@ fn origin_note(origin: &Origin, ctx: &Ctx) -> impl IntoElement + use<> {
         .flex_wrap()
         .gap_x_1p5()
         .items_center()
-        .text_size(px(11.5))
+        .text_size(zoomed(11.5))
         .text_color(ctx.theme.muted_foreground)
         .child(Icon::new(icon).with_size(px(12.0)))
         .child(lead)

@@ -18,6 +18,7 @@ use crate::settings::{self, TabStyle};
 use crate::tab_bar::stack_depth;
 use crate::workspace::{TabKey, file_name};
 use vireo_ui::list::pill_surface;
+use vireo_ui::zoom::zoomed;
 
 /// How much of the dragged tab's own look its preview keeps.
 const PREVIEW_OPACITY: f32 = 0.92;
@@ -85,7 +86,7 @@ impl Render for DragChip {
             .border_color(theme.border)
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
-            .text_size(px(12.0))
+            .text_size(zoomed(12.0))
             .shadow_md()
             .child(self.label.clone())
     }
@@ -155,7 +156,7 @@ impl Render for TabChip {
             .flex()
             .items_center()
             .gap_1p5()
-            .h(px(metrics.tab))
+            .h(zoomed(metrics.tab))
             .px_3()
             .when(!pills, |el| el.when_some(self.width, Styled::w))
             .rounded(radius)
@@ -163,7 +164,7 @@ impl Render for TabChip {
             .border_color(ring)
             .bg(surface)
             .text_color(theme.tab_active_foreground)
-            .text_size(px(12.5))
+            .text_size(zoomed(12.5))
             .shadow_lg()
             .child(
                 Icon::new(icon.glyph())
@@ -185,13 +186,13 @@ impl Render for TabChip {
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .min_w(px(18.0))
-                        .h(px(18.0))
+                        .min_w(zoomed(18.0))
+                        .h(zoomed(18.0))
                         .px_1()
                         .rounded_full()
                         .bg(theme.primary)
                         .text_color(theme.primary_foreground)
-                        .text_size(px(10.5))
+                        .text_size(zoomed(10.5))
                         .font_weight(vireo_ui::gpui::FontWeight::SEMIBOLD)
                         .child(self.count.to_string()),
                 )
@@ -230,7 +231,7 @@ impl Render for GroupChip {
             .flex()
             .items_center()
             .when(!pills, |el| {
-                el.h(px(metrics.bar))
+                el.h(zoomed(metrics.bar))
                     .px(px(5.0))
                     .when_some(group.width, Styled::w)
             })
@@ -240,13 +241,13 @@ impl Render for GroupChip {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .h(px(metrics.label))
-                    .min_w(px(metrics.label))
+                    .h(zoomed(metrics.label))
+                    .min_w(zoomed(metrics.label))
                     .px(px(metrics.label_pad))
                     .rounded(px(metrics.label_radius))
                     .bg(group.color)
                     .text_color(group.ink)
-                    .text_size(px(11.5))
+                    .text_size(zoomed(11.5))
                     .font_weight(vireo_ui::gpui::FontWeight::SEMIBOLD)
                     .shadow_lg()
                     .child(group.name.clone()),

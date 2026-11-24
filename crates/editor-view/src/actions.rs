@@ -86,6 +86,16 @@ vireo_ui::gpui::actions!(
         DuplicateLines,
         DeleteLines,
         ToggleComment,
+        ToggleBlockComment,
+        JoinLines,
+        SortLinesAscending,
+        SortLinesDescending,
+        TransformToUppercase,
+        TransformToLowercase,
+        TransformToTitleCase,
+        TrimTrailingWhitespace,
+        ExpandSelection,
+        ShrinkSelection,
         CollapseSelections,
         ShowCompletions,
         ShowHover,
@@ -204,6 +214,9 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary!("shift-d"), DuplicateLines, context),
         KeyBinding::new(secondary!("shift-k"), DeleteLines, context),
         KeyBinding::new(secondary!("/"), ToggleComment, context),
+        KeyBinding::new("shift-alt-a", ToggleBlockComment, context),
+        KeyBinding::new("ctrl-j", JoinLines, context),
+        KeyBinding::new(chord!("x"), TrimTrailingWhitespace, context),
         KeyBinding::new("ctrl-space", ShowCompletions, context),
         KeyBinding::new("f12", GoToDefinition, context),
         KeyBinding::new(
@@ -245,6 +258,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", CollapseSelections, context),
     ];
     bindings.extend(word_bindings(context));
+    bindings.extend(expand_bindings(context));
     bindings.extend(fold_level_bindings(context));
     bindings.extend(change_bindings(context));
     #[cfg(target_os = "macos")]
@@ -310,6 +324,22 @@ fn conflict_bindings() -> Vec<KeyBinding> {
     ]
 }
 
+// Growing the selection to the syntax around it and back. The keys VS Code uses on macOS
+// are taken there by selecting words, so the chord with Control is used instead.
+fn expand_bindings(context: Option<&str>) -> Vec<KeyBinding> {
+    if cfg!(target_os = "macos") {
+        vec![
+            KeyBinding::new("ctrl-cmd-shift-right", ExpandSelection, context),
+            KeyBinding::new("ctrl-cmd-shift-left", ShrinkSelection, context),
+        ]
+    } else {
+        vec![
+            KeyBinding::new("shift-alt-right", ExpandSelection, context),
+            KeyBinding::new("shift-alt-left", ShrinkSelection, context),
+        ]
+    }
+}
+
 // Kept separate because the keystroke strings must be 'static literals.
 fn word_bindings(context: Option<&str>) -> Vec<KeyBinding> {
     if cfg!(target_os = "macos") {
@@ -356,6 +386,24 @@ mod tests {
     #[test]
     fn default_bindings_parse() {
         assert!(bindings().len() > 40);
+    }
+
+    // Two commands on the same keys in one context would leave one of them unreachable.
+    #[test]
+    fn no_keys_are_bound_to_two_commands() {
+        let all = bindings();
+        for (index, binding) in all.iter().enumerate() {
+            for other in &all[index + 1..] {
+                assert!(
+                    binding.keystrokes() != other.keystrokes()
+                        || binding.action().name() == other.action().name(),
+                    "{:?} is bound to {} and to {}",
+                    binding.keystrokes(),
+                    binding.action().name(),
+                    other.action().name()
+                );
+            }
+        }
     }
 
     #[test]

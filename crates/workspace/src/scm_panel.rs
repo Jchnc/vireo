@@ -38,6 +38,7 @@ mod states;
 
 pub(crate) use stashes::StashRequest;
 use stashes::{StashRow, Stashes};
+use vireo_ui::zoom::zoomed;
 
 /// How far a file's row is set in under the header of its section.
 const FILE_INDENT: f32 = 12.0;
@@ -683,7 +684,7 @@ pub(crate) fn status_letter(kind: &FileChange) -> &'static str {
 /// The small capitals over a section of the panel.
 fn section_title(title: &str, theme: &vireo_ui::gpui::component::Theme) -> impl IntoElement {
     div()
-        .text_size(px(11.0))
+        .text_size(zoomed(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted_foreground)
         .child(title.to_uppercase())
@@ -693,7 +694,7 @@ fn section_title(title: &str, theme: &vireo_ui::gpui::component::Theme) -> impl 
 fn icon_tile(icon: IconName, color: Hsla) -> impl IntoElement {
     div()
         .flex_none()
-        .size(px(24.0))
+        .size(zoomed(24.0))
         .flex()
         .items_center()
         .justify_center()
@@ -706,13 +707,13 @@ fn icon_tile(icon: IconName, color: Hsla) -> impl IntoElement {
 fn status_badge(letter: &'static str, color: Hsla) -> impl IntoElement {
     div()
         .flex_none()
-        .size(px(16.0))
+        .size(zoomed(16.0))
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(4.0))
         .bg(color.opacity(0.16))
-        .text_size(px(10.0))
+        .text_size(zoomed(10.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color)
         .child(letter)
@@ -740,7 +741,7 @@ impl Render for ScmPanel {
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
-            .text_size(px(13.0))
+            .text_size(zoomed(13.0))
             .children(self.render_branch_card(cx))
             .child(self.render_commit_box(cx))
             .children(self.is_clean().then(|| self.render_clean(cx)))

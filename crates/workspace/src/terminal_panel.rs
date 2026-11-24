@@ -40,6 +40,7 @@ mod tasks;
 use find::FindBar;
 use links::HoverLink;
 use metrics::{Metrics, cell_pixels};
+use vireo_ui::zoom::zoomed;
 
 const KEY_CONTEXT: &str = "Terminal";
 const PADDING: f32 = 8.0;
@@ -621,7 +622,7 @@ impl TerminalPanel {
         let extra = h_flex()
             .gap_1()
             .children(chips)
-            .child(div().w(px(6.0)))
+            .child(div().w(zoomed(6.0)))
             .child(
                 button("terminal-new", Lucide::Plus, "New Terminal (Ctrl+Shift+`)").on_click(
                     cx.listener(|this, _, window, cx| {
@@ -871,7 +872,7 @@ fn text_lines(
         .map(|line| {
             let (text, runs) = line_text(line, palette, mono);
             div()
-                .h(px(line_height))
+                .h(zoomed(line_height))
                 .whitespace_nowrap()
                 .child(StyledText::new(text).with_runs(runs))
                 .into_any_element()
@@ -920,7 +921,7 @@ impl TerminalPanel {
             .m(px(PADDING))
             .overflow_hidden()
             .font(mono.clone())
-            .text_size(px(self.metrics.font_size))
+            .text_size(zoomed(self.metrics.font_size))
             .line_height(px(self.metrics.line_height))
             .text_color(palette.foreground)
             .when(self.hover.is_some(), Styled::cursor_pointer)
@@ -1007,7 +1008,7 @@ impl Render for TerminalPanel {
                     div()
                         .px_3()
                         .pb_2()
-                        .text_size(px(12.0))
+                        .text_size(zoomed(12.0))
                         .text_color(theme.muted_foreground)
                         .child(self.exit_notice()),
                 )

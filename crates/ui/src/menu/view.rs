@@ -26,6 +26,7 @@ use super::{
 };
 use crate::Shortcut;
 use crate::tip::{self, Tip};
+use crate::zoom::zoomed;
 
 const MIN_WIDTH: f32 = 220.0;
 const MAX_WIDTH: f32 = 380.0;
@@ -499,7 +500,7 @@ impl MenuView {
             .flex_none()
             .items_center()
             .gap(px(ROW_PADDING))
-            .h(px(ROW_HEIGHT))
+            .h(zoomed(ROW_HEIGHT))
             .px(px(ROW_PADDING))
             .rounded(px(ROW_RADIUS))
             .cursor_default()
@@ -531,7 +532,7 @@ impl MenuView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(ICON_SIZE))
+                        .size(zoomed(ICON_SIZE))
                         .text_color(icon_tone)
                         .children(icon.map(|icon| Icon::new(icon).with_size(px(ICON_SIZE))))
                         .children(item.swatch.filter(|_| icon.is_none()).map(dot)),
@@ -563,7 +564,7 @@ impl MenuView {
             Entry::Item(item) => self.render_item(ix, item, theme, cx).into_any_element(),
             Entry::Separator => div()
                 .flex_none()
-                .h(px(1.0))
+                .h(zoomed(1.0))
                 .mx(px(4.0))
                 .my(px(4.0))
                 .bg(theme.border)
@@ -613,7 +614,7 @@ impl MenuView {
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .h(px(QUICK_HEIGHT))
+                    .h(zoomed(QUICK_HEIGHT))
                     .rounded(px(ROW_RADIUS))
                     .cursor_default()
                     .text_color(tone)
@@ -695,7 +696,7 @@ fn shadow(dark: bool) -> Vec<BoxShadow> {
 fn dot(color: Hsla) -> impl IntoElement {
     div()
         .flex_none()
-        .size(px(DOT_SIZE))
+        .size(zoomed(DOT_SIZE))
         .rounded_full()
         .bg(color)
 }
@@ -715,7 +716,7 @@ fn swatch_row(
         .flex_none()
         .items_center()
         .gap(px(6.0))
-        .h(px(ROW_HEIGHT + 4.0))
+        .h(zoomed(ROW_HEIGHT + 4.0))
         .px(px(ROW_PADDING))
         .children(swatches.iter().enumerate().map(|(at, swatch)| {
             let (color, mark) = (swatch.color, swatch.mark);
@@ -726,7 +727,7 @@ fn swatch_row(
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(SWATCH_SIZE))
+                .size(zoomed(SWATCH_SIZE))
                 .rounded_full()
                 .bg(color)
                 .border_1()
@@ -756,7 +757,7 @@ fn header(text: &SharedString, first: bool, muted: Hsla) -> impl IntoElement + u
         .px(px(ROW_PADDING))
         .pt(px(if first { 4.0 } else { 9.0 }))
         .pb(px(3.0))
-        .text_size(px(10.5))
+        .text_size(zoomed(10.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(muted)
         .child(text.to_uppercase())
@@ -845,15 +846,15 @@ impl Render for MenuView {
             .flex()
             .flex_col()
             .gap(px(1.0))
-            .min_w(px(MIN_WIDTH))
-            .max_w(px(MAX_WIDTH))
+            .min_w(zoomed(MIN_WIDTH))
+            .max_w(zoomed(MAX_WIDTH))
             .when_some(self.width, |menu, width| {
-                menu.w(px(width)).min_w(px(width)).max_w(px(width))
+                menu.w(zoomed(width)).min_w(zoomed(width)).max_w(zoomed(width))
             })
             .p(px(PADDING))
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
-            .text_size(px(TEXT_SIZE))
+            .text_size(zoomed(TEXT_SIZE))
             .border_1()
             .border_color(theme.border)
             .rounded(px(8.0))

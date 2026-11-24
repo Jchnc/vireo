@@ -47,6 +47,7 @@ use vireo_theme::Color;
 use crate::form::{Button, ButtonKind, CheckField, FieldSize};
 use crate::scrollbar::popup_scrollbar;
 use crate::theme::{ActiveVireoTheme as _, color};
+use crate::zoom::zoomed;
 
 /// Width of the card.
 const WIDTH: f32 = 456.0;
@@ -299,7 +300,7 @@ pub fn confirm(window: &mut Window, cx: &mut App, request: Prompt) -> Task<Answe
             let (surface, radius) = (theme.popover, theme.radius_lg);
             let body = body.clone();
             dialog
-                .w(px(WIDTH))
+                .w(zoomed(WIDTH))
                 .p_0()
                 .bg(surface)
                 .rounded(radius)
@@ -400,7 +401,7 @@ impl Body {
         let tone = Hsla::from(color(self.request.kind.tone(cx)));
         div()
             .flex_none()
-            .size(px(BADGE))
+            .size(zoomed(BADGE))
             .flex()
             .items_center()
             .justify_center()
@@ -410,7 +411,7 @@ impl Body {
             .border_color(tone.opacity(RING))
             .child(
                 Icon::new(self.request.kind.icon())
-                    .size(px(18.0))
+                    .size(zoomed(18.0))
                     .text_color(tone),
             )
             .into_any_element()
@@ -429,7 +430,7 @@ impl Body {
             .child(
                 v_flex()
                     .id("confirm-items")
-                    .max_h(px(LIST_MAX_HEIGHT))
+                    .max_h(zoomed(LIST_MAX_HEIGHT))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .px_2p5()
@@ -438,7 +439,7 @@ impl Body {
                     .children(self.request.items.iter().map(|item| {
                         div()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(zoomed(12.5))
                             .line_height(px(20.0))
                             .text_color(theme.foreground)
                             .child(item.clone())
@@ -457,7 +458,7 @@ impl Body {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(zoomed(15.0))
                     .line_height(px(22.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
@@ -466,7 +467,7 @@ impl Body {
             .when_some(self.request.message.clone(), |el, message| {
                 el.child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(zoomed(13.0))
                         .line_height(px(19.0))
                         .text_color(theme.muted_foreground)
                         .child(message),

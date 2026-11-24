@@ -7,6 +7,7 @@
 
 mod docs;
 mod dotenv;
+mod expand;
 mod folds;
 mod highlight;
 mod language;

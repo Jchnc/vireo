@@ -15,6 +15,7 @@ use super::grid::{CHOICES_CONTEXT, MoveLeft, MoveRight, Pick, Step, step};
 use crate::group::{GroupId, TabGroupColor, TabGroupId};
 use crate::tab_bar::palette;
 use crate::workspace::Workspace;
+use vireo_ui::zoom::zoomed;
 
 /// Side of a swatch, and of the ring that frames it.
 const SWATCH: f32 = 20.0;
@@ -103,7 +104,7 @@ impl Render for ColorRow {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .size(px(CELL))
+                    .size(zoomed(CELL))
                     .rounded_full()
                     .border_2()
                     .border_color(if on_cursor {
@@ -118,7 +119,7 @@ impl Render for ColorRow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(SWATCH))
+                            .size(zoomed(SWATCH))
                             .rounded_full()
                             .bg(fill)
                             .border_1()
