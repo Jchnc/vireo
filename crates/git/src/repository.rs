@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gix::discover::upwards;
 
+use crate::cli::run_checked;
 use crate::error::GitError;
 
 /// How many commits [`Repository::ahead_behind`] counts on each side before giving up.
@@ -61,6 +62,17 @@ impl Repository {
             return Ok(None);
         };
         Ok(Some(Self { inner, workdir }))
+    }
+
+    /// Creates a repository in the folder `path`, which is left as it is if it holds one already,
+    /// and opens it. Callers offer this only for folders that lie in no repository, since it makes
+    /// a nested one inside any other.
+    ///
+    /// # Errors
+    /// Fails when git cannot run or the folder cannot be written to.
+    pub fn init(path: &Path) -> Result<Self, GitError> {
+        run_checked(path, &["init", "--quiet"], None, false)?;
+        Self::discover(path)?.ok_or_else(|| GitError::OutsideRepository(path.to_path_buf()))
     }
 
     pub(crate) fn inner(&self) -> &gix::Repository {

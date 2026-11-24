@@ -8,6 +8,17 @@ use crate::cli::{self, chunks, run, run_checked};
 use crate::error::GitError;
 use crate::repository::Repository;
 
+/// The commit `HEAD` points at, as much of it as a summary shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeadCommit {
+    /// The abbreviated object id.
+    pub id: String,
+    /// The first line of the message.
+    pub subject: String,
+    /// When it was committed, in seconds since the Unix epoch.
+    pub time: i64,
+}
+
 impl Repository {
     /// Stages `paths` (files or folders, absolute or relative to the working tree), including
     /// deletions.
@@ -209,12 +220,12 @@ impl Repository {
         (out.success && !text.is_empty()).then_some(text)
     }
 
-    /// Abbreviated id and subject line of `HEAD`. `None` before the first commit.
+    /// The abbreviated id, subject line and commit time of `HEAD`. `None` before the first commit.
     #[must_use]
-    pub fn head_summary(&self) -> Option<(String, String)> {
+    pub fn head_commit(&self) -> Option<HeadCommit> {
         let out = run(
             self.workdir(),
-            &["log", "-1", "--format=%h%x09%s"],
+            &["log", "-1", "--format=%h%x09%ct%x09%s"],
             None,
             true,
         )
@@ -223,8 +234,11 @@ impl Repository {
             return None;
         }
         let text = String::from_utf8_lossy(&out.stdout);
-        let (id, subject) = text.trim_end().split_once('\t')?;
-        Some((id.to_owned(), subject.to_owned()))
+        let mut fields = text.trim_end().splitn(3, '\t');
+        let id = fields.next()?.to_owned();
+        let time = fields.next()?.parse().ok()?;
+        let subject = fields.next()?.to_owned();
+        Some(HeadCommit { id, subject, time })
     }
 
     /// Unified diff of `path`, between the index and the disk, or between `HEAD` and the index when

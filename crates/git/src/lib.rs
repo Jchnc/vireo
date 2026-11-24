@@ -61,6 +61,7 @@ pub use graph::{GraphCommit, GraphPage, GraphQuery, GraphRef, GraphScope, RefKin
 pub use graph_walk::GraphWalk;
 pub use history::FileCommit;
 pub use lanes::{Edge, GraphRow, LaneLayout, PALETTE};
+pub use ops::HeadCommit;
 pub use repository::Repository;
 pub use rewrite::{PickOutcome, ResetMode};
 pub use side_by_side::{DiffRow, RowKind, aligned_rows, changed_span};
