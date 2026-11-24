@@ -11,7 +11,10 @@ use vireo_ui::menu::{Menu, MenuItem};
 use super::palette;
 use crate::actions::{CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, TogglePreview};
 use crate::group::{Side, TabGroup};
-use crate::group_actions::{RemoveTabFromGroup, ReopenSavedGroup, SplitDown, SplitRight};
+use crate::group_actions::{
+    RemoveTabFromGroup, ReopenClosedTab, ReopenSavedGroup, ShowRecentlyClosed, SplitDown,
+    SplitRight,
+};
 use crate::workspace::{TabKey, Workspace, is_markdown};
 
 /// The right-click menu of one tab.
@@ -51,6 +54,45 @@ impl TabMenu {
         })
     }
 
+    /// The items that close this tab and others.
+    fn close_section(&self, menu: Menu) -> Menu {
+        menu.item(
+            self.item("Close", Lucide::X, |this, editor, window, cx| {
+                this.close_item(editor, window, cx);
+            })
+            .hint(CloseTab),
+        )
+        .item(
+            self.item("Close Others", Lucide::CopyX, |this, editor, window, cx| {
+                this.close_others(editor, window, cx);
+            })
+            .hint(CloseOtherTabs),
+        )
+        .item(
+            self.item(
+                "Close to the Right",
+                Lucide::ArrowRightToLine,
+                Workspace::close_to_right,
+            )
+            .hint(CloseTabsToRight),
+        )
+        .item(
+            self.item("Close Saved", Lucide::CircleCheck, |this, _, window, cx| {
+                this.close_saved(window, cx);
+            }),
+        )
+        .item(
+            self.item("Close All", Lucide::ListX, |this, editor, window, cx| {
+                let group = this
+                    .group_of(editor)
+                    .unwrap_or_else(|| this.focused_group());
+                let all = this.without_locked(this.group_editors(group));
+                this.close_many(all, window, cx);
+            })
+            .hint(CloseAllTabs),
+        )
+    }
+
     pub(super) fn build(&self, cx: &App) -> Menu {
         let workspace = self.workspace.upgrade();
         let local = self
@@ -64,42 +106,11 @@ impl TabMenu {
                 .and_then(|workspace| workspace.read(cx).relative_to_project(path))
         });
         let markdown = is_markdown(&self.editor, cx);
-        Menu::new()
-            .item(
-                self.item("Close", Lucide::X, |this, editor, window, cx| {
-                    this.close_item(editor, window, cx);
-                })
-                .hint(CloseTab),
-            )
-            .item(
-                self.item("Close Others", Lucide::CopyX, |this, editor, window, cx| {
-                    this.close_others(editor, window, cx);
-                })
-                .hint(CloseOtherTabs),
-            )
-            .item(
-                self.item(
-                    "Close to the Right",
-                    Lucide::ArrowRightToLine,
-                    Workspace::close_to_right,
-                )
-                .hint(CloseTabsToRight),
-            )
-            .item(
-                self.item("Close Saved", Lucide::CircleCheck, |this, _, window, cx| {
-                    this.close_saved(window, cx);
-                }),
-            )
-            .item(
-                self.item("Close All", Lucide::ListX, |this, editor, window, cx| {
-                    let group = this
-                        .group_of(editor)
-                        .unwrap_or_else(|| this.focused_group());
-                    let all = this.without_locked(this.group_editors(group));
-                    this.close_many(all, window, cx);
-                })
-                .hint(CloseAllTabs),
-            )
+        self.close_section(Menu::new())
+            .separator()
+            .when_some(workspace.as_ref(), |menu, workspace| {
+                reopen_section(menu, workspace.read(cx).has_closed_tabs())
+            })
             .separator()
             .item(self.item(
                 "Open to the Side",
@@ -251,6 +262,21 @@ impl TabMenu {
                 }
             })
     }
+}
+
+/// The items that open closed tabs again, which wait for there to be
+/// some.
+fn reopen_section(menu: Menu, any: bool) -> Menu {
+    menu.item(
+        MenuItem::action("Reopen Closed Tab", ReopenClosedTab)
+            .icon(Lucide::ArchiveRestore)
+            .disabled(!any),
+    )
+    .item(
+        MenuItem::action("Recently Closed…", ShowRecentlyClosed)
+            .icon(Lucide::Archive)
+            .disabled(!any),
+    )
 }
 
 const REVEAL: &str = if cfg!(target_os = "macos") {

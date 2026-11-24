@@ -12,6 +12,7 @@ use super::stash::slash_path;
 use super::{TabKey, Workspace};
 use crate::actions::ShowCommitGraph;
 use crate::commit_graph::{Base, CommitGraph, CommitGraphEvent};
+use crate::group::Batch;
 use crate::local_history::ago;
 
 /// The open Commits tab.
@@ -86,9 +87,21 @@ impl Workspace {
 
     /// Closes the Commits tab; the tab next to it shows again.
     pub(crate) fn close_commit_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let batch = self.area.closed.begin();
+        self.close_commit_graph_in(batch, window, cx);
+    }
+
+    /// As [`Self::close_commit_graph`], as part of the closing step `batch`.
+    pub(super) fn close_commit_graph_in(
+        &mut self,
+        batch: Batch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.commit_graph.take().is_none() {
             return;
         }
+        self.remember_closed(batch, TabKey::Commits, cx);
         self.remove_tab(TabKey::Commits);
         self.groups_changed(window, cx);
     }

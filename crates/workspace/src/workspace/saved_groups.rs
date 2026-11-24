@@ -1,6 +1,5 @@
 //! Keeping a tab group by name in the folder, and opening it again later.
 
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use vireo_ui::gpui::component::WindowExt as _;
@@ -8,12 +7,10 @@ use vireo_ui::gpui::{Context, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+use super::reopen::{listing, still_there};
 use crate::group::{GroupId, SavedGroup, TabGroupId};
 use crate::group_actions::ReopenSavedGroup;
 use crate::quick_input::{QuickInputOptions, QuickItem};
-
-/// The files a picker shows of a group before it says how many more.
-const SHOWN_FILES: usize = 3;
 
 impl Workspace {
     /// The folder groups are kept in: the project's, or none for a window
@@ -110,7 +107,7 @@ impl Workspace {
         let files: Vec<PathBuf> = saved
             .files
             .iter()
-            .filter(|file| vireo_remote::is_remote_path(file) || file.is_file())
+            .filter(|file| still_there(file))
             .cloned()
             .collect();
         if files.is_empty() {
@@ -133,19 +130,9 @@ fn item(saved: &SavedGroup) -> QuickItem {
         .filter_map(|file| file.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    let more = names.len().saturating_sub(SHOWN_FILES);
-    let mut detail = names
-        .iter()
-        .take(SHOWN_FILES)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if more > 0 {
-        let _ = write!(detail, " and {more} more");
-    }
     QuickItem {
         label: saved.name.clone().into(),
-        detail: detail.into(),
+        detail: listing(&names).into(),
         tooltip: Some(names.join("\n").into()),
         ..QuickItem::default()
     }

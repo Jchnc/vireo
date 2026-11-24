@@ -18,7 +18,9 @@ use vireo_ui::gpui::{
 
 use super::Workspace;
 use super::tab_groups::TabGroupRename;
-use crate::group::{Group, GroupId, Groups, History, Shape, Side, TabGroupId, TabGroups, Zone};
+use crate::group::{
+    ClosedTabs, Group, GroupId, Groups, History, Shape, Side, TabGroupId, TabGroups, Zone,
+};
 use crate::group_actions::{
     CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup, FocusPreviousGroup,
     JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup, SplitDown, SplitRight,
@@ -117,6 +119,8 @@ pub(super) struct EditorArea {
     pub(super) rename: Option<TabGroupRename>,
     /// The last change made to a tab group, which can be taken back.
     pub(super) history: History<TabKey>,
+    /// The tabs closed lately, which can be opened again.
+    pub(super) closed: ClosedTabs,
     /// The tab group a file asked for in the quick open panel joins.
     pub(super) joining: Option<(GroupId, TabGroupId)>,
     pub(super) measured: Measured,
@@ -435,6 +439,8 @@ impl Workspace {
             .on_action(cx.listener(Self::remove_tab_from_group))
             .on_action(cx.listener(Self::toggle_tab_group_command))
             .on_action(cx.listener(Self::reopen_saved_group))
+            .on_action(cx.listener(Self::reopen_closed_tab))
+            .on_action(cx.listener(Self::show_recently_closed))
             .on_action(cx.listener(Self::cancel_tab_group_rename))
     }
 
@@ -562,18 +568,19 @@ impl Workspace {
                 && !self.area.groups.is_locked(&key)
         };
         let (settings, commits) = (closable(TabKey::Settings), closable(TabKey::Commits));
+        let batch = self.area.closed.begin();
         if settings {
-            self.close_settings(window, cx);
+            self.close_settings_in(batch, window, cx);
         }
         if commits {
-            self.close_commit_graph(window, cx);
+            self.close_commit_graph_in(batch, window, cx);
         }
         self.close_group_if_empty(id);
         let editors = self.without_locked(self.group_editors(id));
         if editors.is_empty() {
             self.groups_changed(window, cx);
         } else {
-            self.close_many(editors, window, cx);
+            self.close_many_in(batch, editors, window, cx);
         }
     }
 

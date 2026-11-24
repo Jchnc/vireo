@@ -7,6 +7,7 @@
 //! Sizes are weights: a child takes its weight's share of its branch.
 
 mod arrange;
+mod closed;
 mod history;
 mod saved;
 mod shape;
@@ -15,6 +16,7 @@ mod zone;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::closed::{Batch, ClosedTab, ClosedTabs, Closure, Membership, Page};
 pub(crate) use self::history::{Change, History};
 pub(crate) use self::saved::{SavedGroup, SavedGroups};
 #[cfg(test)]

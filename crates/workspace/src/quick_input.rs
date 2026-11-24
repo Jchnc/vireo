@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use vireo_ui::FileIcon;
 use vireo_ui::form::{CheckField, FieldSize, IconButton, SearchField, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
@@ -47,6 +48,8 @@ pub(crate) fn init(cx: &mut App) {
 pub(crate) struct QuickItem {
     /// Drawn before the label, muted, when the rows of a list tell kinds apart.
     pub icon: Option<IconName>,
+    /// The icon of a file, in its hue, drawn in place of [`Self::icon`].
+    pub file_icon: Option<FileIcon>,
     /// Main text, matched against what is typed. A `Category: ` prefix is
     /// drawn muted.
     pub label: SharedString,
@@ -511,6 +514,7 @@ impl QuickInput {
                 };
                 let QuickItem {
                     icon,
+                    file_icon,
                     detail,
                     keys,
                     columns,
@@ -528,6 +532,7 @@ impl QuickInput {
                     .w_full()
                     .selected(index == self.selected)
                     .when_some(icon, ListRow::icon)
+                    .when_some(file_icon, ListRow::file_icon)
                     .label(label_text(&label, &ranges, cx))
                     .when(!detail.is_empty(), |row| row.detail(detail).keep_detail())
                     .when_some(keys, |row, keys| {

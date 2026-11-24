@@ -7,6 +7,7 @@ use vireo_ui::toast::Toast;
 
 use super::{TabKey, Workspace, is_dirty};
 use crate::actions::OpenSettings;
+use crate::group::Batch;
 use crate::settings::{Settings, settings_path};
 use crate::settings_view::{SettingsEvent, SettingsView};
 
@@ -79,6 +80,17 @@ impl Workspace {
 
     /// Closes the settings tab; the tab next to it shows again.
     pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let batch = self.area.closed.begin();
+        self.close_settings_in(batch, window, cx);
+    }
+
+    /// As [`Self::close_settings`], as part of the closing step `batch`.
+    pub(super) fn close_settings_in(
+        &mut self,
+        batch: Batch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(SettingsTab {
             view,
             _events: events,
@@ -86,6 +98,7 @@ impl Workspace {
         else {
             return;
         };
+        self.remember_closed(batch, TabKey::Settings, cx);
         self.remove_tab(TabKey::Settings);
         // Changes still waiting for their pause are applied now, as the
         // view's own events can no longer reach the workspace.

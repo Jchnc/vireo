@@ -92,7 +92,7 @@ impl Workspace {
 
     /// As [`Self::show_in_group`], joining the tab group of `place` when it is
     /// next to the place.
-    fn show_in_place(
+    pub(super) fn show_in_place(
         &mut self,
         source: &Entity<EditorView>,
         place: Place,

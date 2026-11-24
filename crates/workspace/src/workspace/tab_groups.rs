@@ -129,7 +129,7 @@ impl Workspace {
     }
 
     /// Brings what follows the tabs in line after they changed.
-    fn tab_groups_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn tab_groups_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.area.marked.clear();
         self.groups_changed(window, cx);
     }
@@ -505,20 +505,14 @@ impl Workspace {
         }
     }
 
-    /// Puts `tabs` back in a tab group made as `kept` says.
-    fn group_again(&mut self, tabs: &[TabKey], kept: Kept) {
-        let Some((group, positions)) = self.positions_of(tabs) else {
-            return;
-        };
-        let Some(group) = self.area.groups.get_mut(group) else {
-            return;
-        };
-        if let Some(id) = group.group_tabs(&positions, None)
-            && let Some(tab_group) = group.tab_groups.get_mut(id)
-        {
-            tab_group.restore(kept);
-            group.settle_active();
-        }
+    /// Puts `tabs` back in a tab group made as `kept` says; returns it.
+    pub(super) fn group_again(&mut self, tabs: &[TabKey], kept: Kept) -> Option<TabGroupId> {
+        let (group, positions) = self.positions_of(tabs)?;
+        let group = self.area.groups.get_mut(group)?;
+        let id = group.group_tabs(&positions, None)?;
+        group.tab_groups.get_mut(id)?.restore(kept);
+        group.settle_active();
+        Some(id)
     }
 
     /// Opens `files` in `group` (or the focused one when that is gone) and
@@ -579,11 +573,12 @@ impl Workspace {
         self.area
             .history
             .record(Change::Closed { group, files, kept });
+        let batch = self.area.closed.begin();
         if keys.contains(&TabKey::Settings) {
-            self.close_settings(window, cx);
+            self.close_settings_in(batch, window, cx);
         }
         if keys.contains(&TabKey::Commits) {
-            self.close_commit_graph(window, cx);
+            self.close_commit_graph_in(batch, window, cx);
         }
         let editors: Vec<_> = keys
             .iter()
@@ -592,7 +587,7 @@ impl Workspace {
         if editors.is_empty() {
             self.tab_groups_changed(window, cx);
         } else {
-            self.close_many(editors, window, cx);
+            self.close_many_in(batch, editors, window, cx);
         }
     }
 
