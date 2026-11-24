@@ -75,6 +75,7 @@ icon_assets!(
         GitBranch,
         GitBranchPlus,
         GitCompare,
+        GitMergeConflict,
         Globe,
         Group,
         Hammer,

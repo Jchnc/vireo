@@ -4,6 +4,7 @@
 //! Every git call runs on a background thread; the panel shows the result
 //! and asks the workspace to refresh the tree colors and gutters after.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,7 @@ use crate::branch_summary::{self, BranchSummary};
 use crate::file_icons;
 use crate::{local_history, settings};
 
+mod merge;
 mod stashes;
 
 pub(crate) use stashes::StashRequest;
@@ -87,6 +89,8 @@ enum Row {
 pub(crate) struct ScmPanel {
     root: Option<PathBuf>,
     changes: Changes,
+    /// The conflicts left in each conflicted file, as saved.
+    markers: HashMap<PathBuf, usize>,
     message: Entity<TextareaState>,
     amend: bool,
     busy: bool,
@@ -136,6 +140,7 @@ impl ScmPanel {
         Self {
             root: None,
             changes: Changes::default(),
+            markers: HashMap::new(),
             message,
             amend: false,
             busy: false,
@@ -156,6 +161,7 @@ impl ScmPanel {
     pub(crate) fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
         self.root = root;
         self.changes = Changes::default();
+        self.markers.clear();
         self.stashes.set(Vec::new());
         self.error = None;
         self.rebuild_rows();
@@ -180,19 +186,23 @@ impl ScmPanel {
             let read = cx
                 .background_spawn(async move {
                     let repo = open(&root)?;
+                    let changes = repo.changes()?;
+                    let markers = merge::count_all(&changes.conflicted);
                     // A repository that cannot list stashes still has changes to show.
-                    Ok::<_, GitError>((repo.changes()?, repo.stashes().unwrap_or_default()))
+                    Ok::<_, GitError>((changes, repo.stashes().unwrap_or_default(), markers))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match read {
-                    Ok((changes, stashes)) => {
+                    Ok((changes, stashes, markers)) => {
                         this.changes = changes;
+                        this.markers = markers;
                         this.stashes.set(stashes);
                         this.read_error = None;
                     }
                     Err(err) => {
                         this.changes = Changes::default();
+                        this.markers.clear();
                         this.stashes.set(Vec::new());
                         this.read_error = Some(err.to_string());
                     }
@@ -393,7 +403,7 @@ impl ScmPanel {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let title = match section {
-            Section::Conflicts => "Merge Conflicts",
+            Section::Conflicts => "Merge Changes",
             Section::Staged => "Staged Changes",
             Section::Unstaged => "Changes",
         };
@@ -421,11 +431,7 @@ impl ScmPanel {
                     ),
                 ]
             }
-            Section::Conflicts => vec![
-                row_button("stage-conflicts", IconName::Plus, "Mark Resolved").on_click(
-                    cx.listener(move |this, _, window, cx| this.stage(paths.clone(), window, cx)),
-                ),
-            ],
+            Section::Conflicts => self.merge_header_actions(cx),
         };
         ListRow::new(("scm-header", index))
             .w_full()
@@ -437,7 +443,12 @@ impl ScmPanel {
     }
 
     /// The buttons shown on a file row while hovered.
-    fn file_actions(section: Section, change: &Change, cx: &mut Context<Self>) -> Vec<IconButton> {
+    fn file_actions(
+        &self,
+        section: Section,
+        change: &Change,
+        cx: &mut Context<Self>,
+    ) -> Vec<IconButton> {
         let path = change.path.clone();
         let deleted = change.kind == FileChange::Deleted;
         let file_path = path.clone();
@@ -473,11 +484,7 @@ impl ScmPanel {
                     )),
                 ]
             }
-            Section::Conflicts => vec![
-                row_button("resolve", IconName::Plus, "Mark Resolved").on_click(cx.listener(
-                    move |this, _, window, cx| this.stage(vec![path.clone()], window, cx),
-                )),
-            ],
+            Section::Conflicts => self.merge_file_actions(change, cx),
         };
         actions.splice(0..0, open_file);
         actions
@@ -504,31 +511,41 @@ impl ScmPanel {
             .unwrap_or_default();
         let deleted = change.kind == FileChange::Deleted;
         let open_path = change.path.clone();
-        ListRow::new(("scm-file", index))
+        let row = ListRow::new(("scm-file", index))
             .w_full()
-            .indent(FILE_INDENT)
-            .file_icon(file_icons::of_name(&name, IconName::FileText, cx))
-            .label(
-                div()
-                    .when(deleted, vireo_ui::gpui::Styled::line_through)
-                    .child(name),
-            )
-            .detail(dir)
-            .trailing(
-                div()
-                    .w(px(12.0))
-                    .text_size(px(11.0))
-                    .text_color(color)
-                    .child(letter),
-            )
-            .actions(Self::file_actions(section, change, cx))
-            .clickable(!deleted)
-            .when(!deleted, |row| {
-                row.on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(open_event(section, open_path.clone()));
-                }))
-            })
-            .into_any_element()
+            .indent(FILE_INDENT);
+        // A conflicted file has its own icon, so it stands out from the changes below it.
+        let row = if section == Section::Conflicts {
+            row.icon(IconName::GitMergeConflict)
+                .icon_color(theme.warning)
+        } else {
+            row.file_icon(file_icons::of_name(&name, IconName::FileText, cx))
+        };
+        let trailing = if section == Section::Conflicts {
+            self.merge_trailing(change, cx)
+        } else {
+            div()
+                .w(px(12.0))
+                .text_size(px(11.0))
+                .text_color(color)
+                .child(letter)
+                .into_any_element()
+        };
+        row.label(
+            div()
+                .when(deleted, vireo_ui::gpui::Styled::line_through)
+                .child(name),
+        )
+        .detail(dir)
+        .trailing(trailing)
+        .actions(self.file_actions(section, change, cx))
+        .clickable(!deleted)
+        .when(!deleted, |row| {
+            row.on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(open_event(section, open_path.clone()));
+            }))
+        })
+        .into_any_element()
     }
 }
 
