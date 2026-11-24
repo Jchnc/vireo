@@ -228,6 +228,8 @@ pub struct EditorView {
     /// file on each edit would cost more than the accuracy is worth.
     pub(crate) max_line_width: f32,
     pub(crate) reveal_pending: bool,
+    /// The line shown by [`EditorView::peek_line`], which is tinted.
+    pub(crate) peeked: Option<usize>,
     pub(crate) marked: Option<Range<usize>>,
     pub(crate) cursor_visible: bool,
     pub(crate) hover_bar: Option<Axis>,
@@ -304,6 +306,7 @@ impl EditorView {
             reported_scroll: 0.0,
             max_line_width: 0.0,
             reveal_pending: false,
+            peeked: None,
             marked: None,
             cursor_visible: true,
             hover_bar: None,

@@ -227,6 +227,12 @@ pub(crate) fn reveal(scroll: f32, viewport: f32, start: f32, end: f32, margin: f
     }
 }
 
+/// Scroll offset that puts the middle of `[start, end]` in the middle of
+/// the viewport; the caller clamps it to what can scroll.
+pub(crate) fn centred(viewport: f32, start: f32, end: f32) -> f32 {
+    (start + end - viewport) / 2.0
+}
+
 /// Position and length of a scrollbar thumb along its track.
 pub(crate) fn thumb(scroll: f32, max_scroll: f32, viewport: f32, track: f32) -> Option<(f32, f32)> {
     if max_scroll <= 0.0 || track <= 0.0 {
@@ -279,6 +285,17 @@ pub(crate) fn drag_scroll_speed(distance: f32, line_height: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_is_centred_in_the_viewport() {
+        // A 20px line at 400 in a viewport 200 high: its middle, 410, lands
+        // at 100 from the top.
+        assert!((centred(200.0, 400.0, 420.0) - 310.0).abs() < f32::EPSILON);
+        // A wrapped line centres as a whole.
+        assert!((centred(200.0, 400.0, 460.0) - 330.0).abs() < f32::EPSILON);
+        // Near the top the offset goes negative, which the caller clamps.
+        assert!(centred(200.0, 0.0, 20.0) < 0.0);
+    }
 
     #[test]
     fn expands_tabs_to_next_stop() {
