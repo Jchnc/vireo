@@ -65,7 +65,13 @@ impl ScmPanel {
 }
 
 /// A centered column: a round icon in the color of the state, its name and a few words on it.
-fn state_card(icon: IconName, tone: Hsla, title: &str, body: &str, theme: &Theme) -> Div {
+pub(crate) fn state_card(
+    icon: IconName,
+    tone: Hsla,
+    title: &str,
+    body: &str,
+    theme: &Theme,
+) -> Div {
     v_flex()
         .w_full()
         .flex_none()

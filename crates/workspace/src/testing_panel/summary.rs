@@ -1,0 +1,190 @@
+//! The card at the top of the panel: how the last run went, and the buttons
+//! that run tests, stop the run, list them again and watch files.
+
+use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, SearchField};
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::spinner::Spinner;
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Styled as _, div, px, relative,
+};
+use vireo_ui::tip::Tipped;
+
+use super::{RunRequest, TestEvent, TestPanel};
+use crate::tasks::status::duration_text;
+use crate::testing::model::Counts;
+
+impl TestPanel {
+    pub(super) fn render_summary(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let counts = self.suite.counts();
+        v_flex()
+            .mx_2()
+            .mt_2()
+            .p_1p5()
+            .gap_1p5()
+            .rounded(theme.radius + px(2.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary.opacity(0.5))
+            .child(self.render_tally(&counts, &theme))
+            .child(progress(&counts, &theme))
+            .child(self.render_toolbar(&counts, cx))
+            .into_any_element()
+    }
+
+    /// What the last run found, as icons and counts, and how long it took.
+    fn render_tally(&self, counts: &Counts, theme: &Theme) -> impl IntoElement + use<> {
+        // Icons and numbers keep the line short; the tip says the word.
+        let tally = |at: usize, icon: IconName, count: usize, color: Hsla, word: &str| {
+            (count > 0).then(|| {
+                Tipped::new(
+                    ("tests-tally", at),
+                    format!("{count} {word}"),
+                    h_flex()
+                        .id(("tests-tally", at))
+                        .gap_1()
+                        .items_center()
+                        .child(Icon::new(icon).with_size(px(13.0)).text_color(color))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(count.to_string()),
+                        ),
+                )
+            })
+        };
+        let none_yet = counts.done() == 0 && counts.running == 0;
+        let took = match (self.is_running(), self.took) {
+            (true, _) => Some(format!(
+                "{} of {}",
+                counts.done(),
+                counts.done() + counts.running
+            )),
+            (false, Some(took)) => Some(duration_text(took)),
+            (false, None) => None,
+        };
+        h_flex()
+            .min_h(px(20.0))
+            .px_0p5()
+            .gap_x_2p5()
+            .flex_wrap()
+            .items_center()
+            .text_size(px(12.0))
+            .when(self.is_running(), |el| {
+                el.child(Spinner::new().with_size(px(13.0)).color(theme.primary))
+            })
+            .children(tally(
+                0,
+                IconName::CircleCheck,
+                counts.passed,
+                theme.success,
+                "passed",
+            ))
+            .children(tally(
+                1,
+                IconName::CircleX,
+                counts.failed,
+                theme.danger,
+                "failed",
+            ))
+            .children(tally(
+                2,
+                IconName::CircleSlash,
+                counts.skipped,
+                theme.muted_foreground,
+                "skipped",
+            ))
+            .when(none_yet, |el| {
+                el.child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(match counts.total {
+                            0 => "No tests".to_owned(),
+                            1 => "1 test, not run yet".to_owned(),
+                            total => format!("{total} tests, not run yet"),
+                        }),
+                )
+            })
+            .children(took.map(|took| {
+                div()
+                    .ml_auto()
+                    .text_color(theme.muted_foreground)
+                    .child(took)
+            }))
+    }
+
+    fn render_toolbar(&self, counts: &Counts, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let idle = !self.is_running();
+        let has_tests = !self.suite.is_empty();
+        let run_or_stop = if idle {
+            Button::new("tests-run-all", "Run All")
+                .kind(ButtonKind::Primary)
+                .icon(IconName::Play)
+                .disabled(!has_tests)
+                .tooltip("Run Every Test")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvent::Run(RunRequest::All))))
+        } else {
+            Button::new("tests-stop", "Stop")
+                .kind(ButtonKind::Danger)
+                .icon(IconName::Square)
+                .tooltip("Stop the Run")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvent::Stop)))
+        };
+        let failed = Button::new("tests-run-failed", "Run Failed")
+            .kind(ButtonKind::Secondary)
+            .icon(IconName::ListRestart)
+            .disabled(!idle || counts.failed == 0)
+            .tooltip("Run the Tests That Failed")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvent::Run(RunRequest::Failed))));
+        h_flex()
+            .gap_1()
+            .items_center()
+            .child(run_or_stop.size(FieldSize::Small))
+            .child(failed.size(FieldSize::Small))
+            .child(div().flex_1())
+            .child(
+                IconButton::new("tests-watch", IconName::Eye)
+                    .size(FieldSize::Small)
+                    .tooltip("Run a File's Tests When It Is Saved")
+                    .toggled(self.watching)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_watching(cx))),
+            )
+    }
+
+    /// The filter field, with the button that keeps only failed tests.
+    pub(super) fn render_filter(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        h_flex().mx_2().mt_2().child(
+            SearchField::new("tests-filter", &self.filter)
+                .size(FieldSize::Small)
+                .toggle(
+                    IconButton::new("tests-only-failed", IconName::ListFilter)
+                        .tooltip("Show Only Failed Tests")
+                        .toggled(self.only_failed)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_only_failed(cx))),
+                ),
+        )
+    }
+}
+
+/// A bar split in the shares of passed, failed, skipped and running tests.
+fn progress(counts: &Counts, theme: &Theme) -> impl IntoElement + use<> {
+    let total = counts.total.max(1);
+    #[expect(clippy::cast_precision_loss, reason = "a share of a bar")]
+    let share = |count: usize| relative(count as f32 / total as f32);
+    let segment =
+        |count: usize, color: Hsla| (count > 0).then(|| div().h_full().w(share(count)).bg(color));
+    h_flex()
+        .h(px(4.0))
+        .w_full()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(theme.border.opacity(0.6))
+        .children(segment(counts.passed, theme.success))
+        .children(segment(counts.failed, theme.danger))
+        .children(segment(counts.skipped, theme.muted_foreground.opacity(0.5)))
+        .children(segment(counts.running, theme.primary.opacity(0.6)))
+}

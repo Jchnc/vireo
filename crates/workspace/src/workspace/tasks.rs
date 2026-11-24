@@ -3,6 +3,7 @@
 //! editors.
 
 mod run_items;
+mod test_runs;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -75,6 +76,8 @@ struct Run {
     origin: Option<Origin>,
     /// How the tests of a Rust run went, by their full names.
     tests: HashMap<String, bool>,
+    /// The Test Explorer's reading of the output, when it started the run.
+    test: Option<test_runs::TestRun>,
 }
 
 /// The program or test a run button started a task for.
@@ -109,7 +112,7 @@ pub(crate) enum Phase {
     Done(Outcome, Duration),
 }
 
-fn notify(window: &mut Window, cx: &mut Context<Workspace>, message: &str) {
+pub(super) fn notify(window: &mut Window, cx: &mut Context<Workspace>, message: &str) {
     window.push_notification(Toast::info(message.to_owned()), cx);
 }
 
@@ -243,13 +246,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(key) = self.tasks.last.clone() else {
-            return;
-        };
+        if let Some(key) = self.tasks.last.clone() {
+            self.show_task_terminal(&key, window, cx);
+        }
+    }
+
+    /// Shows the terminal of the task `key`.
+    pub(super) fn show_task_terminal(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((terminal, _)) = &self.terminal else {
             return;
         };
-        if terminal.update(cx, |panel, cx| panel.show_task(&key, window, cx)) {
+        if terminal.update(cx, |panel, cx| panel.show_task(key, window, cx)) {
             self.bottom = Some(Tab::Terminal);
             cx.notify();
         }
@@ -259,7 +271,7 @@ impl Workspace {
 
     /// The folder tasks run in, or a word to the user about why there is
     /// none.
-    fn task_root(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<PathBuf> {
+    pub(super) fn task_root(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<PathBuf> {
         match &self.project {
             Some(project) if !vireo_remote::is_remote_path(&project.root) => {
                 Some(project.root.clone())
@@ -475,6 +487,31 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.begin_task(task, origin, None, window, cx);
+    }
+
+    /// Starts `task`, which runs tests with the tool called `runner`, whose
+    /// output the Test Explorer reads.
+    pub(super) fn start_test_task(
+        &mut self,
+        task: Task,
+        runner: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_task(task, None, Some(runner), window, cx);
+    }
+
+    /// Starts `task` as for `start_task_for`; `runner` is the id of the test
+    /// tool whose output the Test Explorer reads, when it started the task.
+    fn begin_task(
+        &mut self,
+        task: Task,
+        origin: Option<Origin>,
+        runner: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.task_root(window, cx) else {
             return;
         };
@@ -494,6 +531,7 @@ impl Workspace {
                 state: RunState::Running { stopping: false },
                 origin,
                 tests: HashMap::new(),
+                test: runner.and_then(test_runs::TestRun::new),
             },
         );
         let clear = settings(cx).tasks.clear_terminal;
@@ -506,8 +544,14 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The task of the run `key`, while it runs.
+    pub(super) fn running_task(&self, key: &str) -> Option<Task> {
+        let run = self.tasks.runs.get(key)?;
+        matches!(run.state, RunState::Running { .. }).then(|| run.task.clone())
+    }
+
     /// Asks the process of `task` to end.
-    fn stop_task(&mut self, task: &Task, cx: &mut Context<Self>) {
+    pub(super) fn stop_task(&mut self, task: &Task, cx: &mut Context<Self>) {
         let key = task.key();
         if let Some(run) = self.tasks.runs.get_mut(&key)
             && let RunState::Running { stopping } = &mut run.state
@@ -521,13 +565,14 @@ impl Workspace {
 
     /// The task `key` was asked to run again from its terminal.
     pub(super) fn rerun_task(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((task, origin)) = self
-            .tasks
-            .runs
-            .get(key)
-            .map(|run| (run.task.clone(), run.origin.clone()))
-        {
-            self.start_task_for(task, origin, window, cx);
+        if let Some((task, origin, runner)) = self.tasks.runs.get(key).map(|run| {
+            (
+                run.task.clone(),
+                run.origin.clone(),
+                run.test.as_ref().map(test_runs::TestRun::runner),
+            )
+        }) {
+            self.begin_task(task, origin, runner, window, cx);
         }
     }
 
@@ -547,7 +592,11 @@ impl Workspace {
             run.matcher = ProblemMatcher::new(run.task.matcher);
             run.tests.clear();
             self.tasks.store.clear(key);
+            if let Some(test) = &mut run.test {
+                test.restart();
+            }
         }
+        let events = run.test.as_mut().map(|test| test.feed(lines));
         let mut tested = false;
         if run.origin.is_some() {
             for (name, passed) in lines.iter().filter_map(|line| results::libtest(line)) {
@@ -564,34 +613,46 @@ impl Workspace {
         if tested {
             self.sync_run_states(cx);
         }
+        if let Some(events) = events {
+            self.test_output(&events, cx);
+        }
     }
 
     /// The task `key` ended: what its output still held back is reported and
     /// the status bar tells how it went.
-    pub(super) fn task_exited(&mut self, key: &str, code: Option<i32>, cx: &mut Context<Self>) {
+    pub(super) fn task_exited(
+        &mut self,
+        key: &str,
+        code: Option<i32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(run) = self.tasks.runs.get_mut(key) else {
             return;
         };
         let stopping = matches!(run.state, RunState::Running { stopping: true });
         let rest = run.matcher.finish();
-        run.state = RunState::Done {
-            outcome: Outcome::of_exit(code, stopping),
-            took: run.started.elapsed(),
-        };
+        let outcome = Outcome::of_exit(code, stopping);
+        let took = run.started.elapsed();
+        run.state = RunState::Done { outcome, took };
+        let events = run.test.as_mut().map(test_runs::TestRun::finish);
         self.tasks.store.add(key, &run.cwd, rest);
         self.sync_task_problems(cx);
         self.sync_run_states(cx);
+        if let Some(events) = events {
+            self.test_run_exited(&events, outcome, window, cx);
+        }
         cx.notify();
     }
 
     /// The tab of the task `key` was closed, which ended it.
-    pub(super) fn task_closed(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(super) fn task_closed(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(run) = self.tasks.runs.get_mut(key)
             && let RunState::Running { stopping } = &mut run.state
         {
             *stopping = true;
         }
-        self.task_exited(key, None, cx);
+        self.task_exited(key, None, window, cx);
     }
 
     /// The terminal is gone, and the tasks in it with it.
@@ -611,6 +672,7 @@ impl Workspace {
                 };
             }
         }
+        self.tests_lost_terminal(cx);
         self.sync_run_states(cx);
         cx.notify();
     }

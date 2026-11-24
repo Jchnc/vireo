@@ -53,6 +53,7 @@ mod tab_drag;
 mod tab_groups;
 mod tab_list;
 mod tasks;
+mod testing;
 mod views;
 mod visits;
 
@@ -175,6 +176,8 @@ pub struct Workspace {
     bottom: Option<crate::bottom_tabs::Tab>,
     problems: (Entity<crate::problems_panel::ProblemsPanel>, Subscription),
     scm: (Entity<crate::scm_panel::ScmPanel>, Subscription),
+    /// The Test Explorer.
+    testing: testing::Testing,
     panel: panel::Panel,
     preview: Option<Entity<MarkdownPreview>>,
     /// The panel that explains a diagnostic, beside the focused group's editor.
@@ -229,6 +232,7 @@ impl Workspace {
 
         let problems = Self::new_problems_panel(window, cx);
         let scm = Self::new_scm_panel(window, cx);
+        let testing = Self::new_testing(window, cx);
         let focus_handle = cx.focus_handle();
         let menu_bar = Self::new_menu_bar(focus_handle.clone(), window, cx);
         let mut this = Self {
@@ -261,6 +265,7 @@ impl Workspace {
             bottom: None,
             problems,
             scm,
+            testing,
             panel: panel::Panel::default(),
             preview: None,
             explain: None,
@@ -516,6 +521,7 @@ impl Workspace {
             Self::keybindings_saved(&path, window, cx);
             self.snippets_saved(&path, window, cx);
             self.task_files_saved(&path);
+            self.tests_file_saved(&path, window, cx);
             self.apply_view_settings(window, cx);
             self.apply_saved_inlay_setting(&path, window, cx);
         }
@@ -1560,8 +1566,11 @@ impl Render for Workspace {
         let root = Self::workbench_actions(
             Self::group_actions(
                 Self::layout_actions(
-                    Self::task_actions(
-                        Self::stash_actions(Self::git_actions(v_flex(), cx), cx),
+                    Self::testing_actions(
+                        Self::task_actions(
+                            Self::stash_actions(Self::git_actions(v_flex(), cx), cx),
+                            cx,
+                        ),
                         cx,
                     ),
                     cx,

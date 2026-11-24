@@ -14,13 +14,14 @@ use vireo_ui::{Edge, Press, ResizeHandle};
 use super::Workspace;
 use crate::actions::{
     CollapseAllFolders, OpenFolder, RefreshExplorer, RevealActiveFile, ShowExplorer, ShowReplace,
-    ShowSearch, ShowSourceControl, ToggleSidebar,
+    ShowSearch, ShowSourceControl, ShowTesting, ToggleSidebar,
 };
 use crate::keybindings::with_shortcut;
 use crate::project_panel::{self, ProjectPanel};
 use crate::scm_panel::{ScmEvent, ScmPanel};
 use crate::search_panel::SearchPanel;
 use crate::tab_bar;
+use crate::testing_panel;
 use crate::view_state::{SIDEBAR_WIDTH, SIDEBAR_WIDTH_DEFAULT};
 use vireo_ui::gpui::assets::IconName as Lucide;
 
@@ -32,6 +33,7 @@ pub(super) enum SidebarView {
     Explorer,
     Search,
     SourceControl,
+    Testing,
 }
 
 pub(super) struct Sidebar {
@@ -148,6 +150,11 @@ impl Workspace {
         self.show_view(SidebarView::SourceControl, window, cx);
     }
 
+    /// Shows the Test Explorer, which lists the tests when it first shows.
+    pub(super) fn show_testing_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_view(SidebarView::Testing, window, cx);
+    }
+
     fn show_view(&mut self, view: SidebarView, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.visible = true;
         self.sidebar.view = view;
@@ -168,6 +175,10 @@ impl Workspace {
                 let handle = self.scm.0.focus_handle(cx);
                 window.focus(&handle, cx);
                 self.scm.0.update(cx, ScmPanel::refresh);
+            }
+            SidebarView::Testing => {
+                let handle = self.testing.panel.focus_handle(cx);
+                window.focus(&handle, cx);
             }
         }
     }
@@ -221,10 +232,9 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let view = self.sidebar.view;
-        let title: SharedString = match (view, &self.project) {
+    /// What the header names: the folder over its tree, or the view.
+    fn sidebar_title(&self) -> SharedString {
+        match (self.sidebar.view, &self.project) {
             (SidebarView::Explorer, Some(project)) => project
                 .root
                 .file_name()
@@ -237,13 +247,23 @@ impl Workspace {
             (SidebarView::Explorer, None) => "EXPLORER".into(),
             (SidebarView::Search, _) => "SEARCH".into(),
             (SidebarView::SourceControl, _) => "SOURCE CONTROL".into(),
-        };
+            (SidebarView::Testing, _) => "TESTING".into(),
+        }
+    }
+
+    pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let view = self.sidebar.view;
+        let title = self.sidebar_title();
 
         // The explorer's tools lie over the title while the pointer is on
         // the header, so they cost no room when it is not.
         let tools = match (view, &self.project) {
             (SidebarView::Explorer, Some(project)) => {
-                Some(project_panel::tools(&project.panel, cx))
+                Some(project_panel::tools(&project.panel, cx).into_any_element())
+            }
+            (SidebarView::Testing, Some(_)) => {
+                Some(testing_panel::tools(&self.testing.panel).into_any_element())
             }
             _ => None,
         };
@@ -295,9 +315,12 @@ impl Workspace {
 
         let body: AnyElement = match (view, &self.project) {
             (SidebarView::Explorer, Some(project)) => project.panel.clone().into_any_element(),
-            (SidebarView::Explorer, None) => no_folder(&theme, cx).into_any_element(),
+            (SidebarView::Explorer | SidebarView::Testing, None) => {
+                no_folder(&theme, cx).into_any_element()
+            }
             (SidebarView::Search, _) => self.render_search(),
             (SidebarView::SourceControl, _) => self.scm.0.clone().into_any_element(),
+            (SidebarView::Testing, Some(_)) => self.render_testing(cx),
         };
 
         div()
@@ -408,6 +431,17 @@ fn switchers(view: SidebarView, cx: &mut Context<Workspace>) -> impl IntoElement
                 target: SidebarView::SourceControl,
                 tip: "Source Control",
                 action: || Box::new(ShowSourceControl),
+            },
+            view,
+            cx,
+        ))
+        .child(switcher(
+            Switch {
+                id: "show-testing",
+                icon: Lucide::FlaskConical,
+                target: SidebarView::Testing,
+                tip: "Testing",
+                action: || Box::new(ShowTesting),
             },
             view,
             cx,

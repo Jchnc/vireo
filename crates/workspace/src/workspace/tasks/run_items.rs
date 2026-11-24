@@ -145,7 +145,7 @@ impl Workspace {
     }
 
     /// Tells every open editor how the runs of its file went.
-    pub(super) fn sync_run_states(&self, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn sync_run_states(&self, cx: &mut Context<Self>) {
         let editors: Vec<_> = self.hosts().cloned().collect();
         for editor in &editors {
             self.apply_run_states(editor, cx);
@@ -161,7 +161,10 @@ impl Workspace {
         let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
             return;
         };
-        let states = self.run_states(&path);
+        let mut states = self.run_states(&path);
+        // What the Test Explorer knows is as recent as the runs it started.
+        states.extend(self.testing.panel.read(cx).run_states(&path));
         editor.update(cx, |view, cx| view.set_run_states(states, cx));
+        self.apply_test_diagnostics(editor, cx);
     }
 }

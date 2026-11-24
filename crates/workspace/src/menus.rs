@@ -18,11 +18,12 @@ use crate::actions::{
     ConnectToHost, Exit, ExplainError, FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile,
     GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile, NewTerminal, NextTab, Open,
     OpenExtensionsFolder, OpenFolder, OpenSettings, OpenSettingsJson, PreviousTab,
-    ReloadExtensions, RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAll, SaveAs,
-    SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowReplace, ShowSearch,
-    ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs,
-    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
-    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleWordWrap,
+    ReloadExtensions, RestartTask, RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask,
+    Save, SaveAll, SaveAs, SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowReplace,
+    ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, TerminateTask, ToggleAutoSave,
+    ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
+    ToggleTerminal, ToggleWordWrap,
 };
 use crate::group_actions::{JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
@@ -56,6 +57,7 @@ pub(crate) enum Mark {
     Explorer,
     Search,
     SourceControl,
+    Testing,
     Terminal,
     Problems,
 }
@@ -254,6 +256,11 @@ const VIEW: &[Node] = &[
             .when(When::Folder),
     ),
     Node::Item(command!("Source Control", ShowSourceControl).marked(Mark::SourceControl)),
+    Node::Item(
+        command!("Testing", ShowTesting)
+            .marked(Mark::Testing)
+            .when(When::Folder),
+    ),
     Node::Item(command!("Problems", ToggleProblems).marked(Mark::Problems)),
     Node::Item(command!("Terminal", ToggleTerminal).marked(Mark::Terminal)),
     Node::Separator,
@@ -299,6 +306,8 @@ const RUN: &[Node] = &[
     Node::Item(command!("Run Task…", RunTask).when(When::Folder)),
     Node::Item(command!("Run Build Task", RunBuildTask).when(When::Folder)),
     Node::Item(command!("Run Test Task", RunTestTask).when(When::Folder)),
+    Node::Item(command!("Run All Tests", RunAllTests).when(When::Folder)),
+    Node::Item(command!("Run Failed Tests", RunFailedTests).when(When::Folder)),
     Node::Separator,
     Node::Item(command!("Restart Running Task", RestartTask).when(When::Task)),
     Node::Item(command!("Terminate Task", TerminateTask).when(When::Task)),
@@ -373,7 +382,9 @@ impl Facts {
             Mark::StickyScroll => editor.sticky_scroll,
             Mark::Breadcrumbs => editor.breadcrumbs,
             Mark::InlayHints => editor.inlay_hints.is_on(),
-            Mark::Explorer | Mark::Search | Mark::SourceControl => self.sidebar == Some(mark),
+            Mark::Explorer | Mark::Search | Mark::SourceControl | Mark::Testing => {
+                self.sidebar == Some(mark)
+            }
             Mark::Terminal | Mark::Problems => self.panel == Some(mark),
         }
     }

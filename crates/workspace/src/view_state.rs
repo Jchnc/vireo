@@ -362,6 +362,7 @@ pub(crate) enum SidebarPane {
     Explorer,
     Search,
     SourceControl,
+    Testing,
 }
 
 /// The view the bottom panel shows.

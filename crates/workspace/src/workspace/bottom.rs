@@ -137,9 +137,9 @@ impl Workspace {
                     restarted,
                 } => this.task_output(key, lines, *restarted, cx),
                 TerminalPanelEvent::TaskExited { key, code } => {
-                    this.task_exited(key, *code, cx);
+                    this.task_exited(key, *code, window, cx);
                 }
-                TerminalPanelEvent::TaskClosed { key } => this.task_closed(key, cx),
+                TerminalPanelEvent::TaskClosed { key } => this.task_closed(key, window, cx),
                 TerminalPanelEvent::TaskRerun { key } => this.rerun_task(key, window, cx),
             },
         );
