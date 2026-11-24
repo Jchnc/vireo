@@ -1,0 +1,231 @@
+//! What a workspace does among other windows: opening folders in this
+//! window or another, the window commands, and keeping up with settings
+//! changed elsewhere.
+
+use std::path::{Path, PathBuf};
+
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::{Context, PathPromptOptions, Window};
+
+use super::welcome::display_path;
+use super::{Workspace, file_name};
+use crate::actions::{CloseWindow, NewWindow, OpenFolder, OpenFolderInNewWindow, SwitchWindow};
+use crate::quick_input::{QuickInputOptions, QuickItem};
+use crate::settings;
+use crate::windows::{self, Placement};
+
+/// Characters of a folder's path shown beside its window in the list.
+const DETAIL_WIDTH: usize = 56;
+/// What a window with nothing open is called when listed.
+const EMPTY_WINDOW: &str = "Empty Window";
+
+impl Workspace {
+    /// Whether the window has nothing open, so that a folder can take
+    /// its place without anything being lost.
+    pub(super) fn is_blank(&self) -> bool {
+        self.project.is_none()
+            && self.items.is_empty()
+            && self.settings.is_none()
+            && self.commit_graph.is_none()
+    }
+
+    /// What the window is called in the list of windows: its folder,
+    /// else the file in front.
+    pub(super) fn window_label(&self, cx: &Context<Self>) -> String {
+        self.folder_name()
+            .or_else(|| {
+                self.active_editor()
+                    .map(|editor| file_name(editor.read(cx).path()).to_string())
+            })
+            .unwrap_or_else(|| EMPTY_WINDOW.to_owned())
+    }
+
+    #[expect(clippy::unused_self, reason = "action handlers take the view")]
+    pub(super) fn open_folder(
+        &mut self,
+        _: &OpenFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        Self::choose_folder(false, window, cx);
+    }
+
+    #[expect(clippy::unused_self, reason = "action handlers take the view")]
+    pub(super) fn open_folder_in_new_window(
+        &mut self,
+        _: &OpenFolderInNewWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        Self::choose_folder(true, window, cx);
+    }
+
+    /// Asks which folder to open and opens it, in a new window when
+    /// `new_window` says so, else where the settings say.
+    fn choose_folder(new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(root) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.place_folder(&root, new_window.then_some(true), window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a folder the user chose where the settings say: in this
+    /// window, or a new one. A folder another window has is shown there.
+    pub(super) fn open_chosen_folder(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.place_folder(root, None, window, cx);
+    }
+
+    /// Opens `root` in a new window when `new_window` is `Some(true)`, in
+    /// this one when `Some(false)`, and where the settings say otherwise.
+    fn place_folder(
+        &mut self,
+        root: &Path,
+        new_window: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let in_new = new_window.unwrap_or_else(|| {
+            settings::settings(cx)
+                .window
+                .open_folders_in_new_window
+                .in_new_window(self.is_blank())
+        });
+        if let Placement::Here(root) = windows::place_folder(root, self.window, in_new, cx) {
+            self.open_folder_here(root, window, cx);
+        }
+    }
+
+    /// Opens `root` as the folder of this window, replacing the one it has.
+    pub(crate) fn open_folder_here(
+        &mut self,
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_project(root, window, cx);
+        self.focus_active(window, cx);
+    }
+
+    /// Opens a file another launch of the application asked for.
+    pub(crate) fn open_requested_file(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_path(path, window, cx);
+    }
+
+    /// Opens the folders among files dropped on the window, the first as
+    /// the settings say and the others in windows of their own, and
+    /// returns the files.
+    pub(crate) fn open_dropped_folders(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<PathBuf> {
+        let (folders, files): (Vec<_>, Vec<_>) =
+            paths.iter().cloned().partition(|path| path.is_dir());
+        for (index, folder) in folders.into_iter().enumerate() {
+            self.place_folder(&folder, (index > 0).then_some(true), window, cx);
+        }
+        files
+    }
+
+    #[expect(clippy::unused_self, reason = "action handlers take the view")]
+    pub(super) fn new_window(&mut self, _: &NewWindow, _: &mut Window, cx: &mut Context<Self>) {
+        windows::open_blank(cx);
+    }
+
+    /// Closes this window, asking about unsaved files first. Closing the
+    /// last one ends the application.
+    pub(super) fn close_window(
+        &mut self,
+        _: &CloseWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.should_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    /// Lists the windows by their folders, the one used last first, and
+    /// brings the chosen one forward.
+    pub(super) fn switch_window(
+        &mut self,
+        _: &SwitchWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = windows::listing(cx);
+        let home = vireo_platform::home_dir();
+        let current = window.window_handle().window_id();
+        let items = open
+            .iter()
+            .map(|(target, label, folder)| QuickItem {
+                icon: Some(IconName::AppWindow),
+                label: label.clone().into(),
+                detail: if target.window.window_id() == current {
+                    "This window".into()
+                } else {
+                    folder
+                        .as_ref()
+                        .map(|folder| display_path(folder, home.as_deref(), DETAIL_WIDTH))
+                        .unwrap_or_default()
+                        .into()
+                },
+                ..QuickItem::default()
+            })
+            .collect();
+        let options = QuickInputOptions {
+            placeholder: "Select a window to switch to".into(),
+            items,
+            empty_text: Some("No matching windows".into()),
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            let Some((target, _, _)) = item.and_then(|index| open.get(index)) else {
+                return;
+            };
+            if target.window.window_id() == window.window_handle().window_id() {
+                this.focus_active(window, cx);
+            } else {
+                target.activate(cx);
+            }
+        });
+    }
+
+    /// Applies what another window changed in the settings, which every
+    /// window shares: the one that changed them has applied them already.
+    pub(super) fn settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            return;
+        }
+        self.apply_view_settings(window, cx);
+        self.apply_terminal_settings(cx);
+        self.apply_inlay_hints(window, cx);
+        window.refresh();
+        cx.notify();
+    }
+}

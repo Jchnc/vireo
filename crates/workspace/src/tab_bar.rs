@@ -565,7 +565,8 @@ fn strip_end(
             this.open_files_in(vec![file.path.clone()], group, window, cx);
         }))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-            this.open_files_in(paths.paths().to_vec(), group, window, cx);
+            let files = this.open_dropped_folders(paths.paths(), window, cx);
+            this.open_files_in(files, group, window, cx);
         }))
 }
 

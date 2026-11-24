@@ -8,11 +8,11 @@ use futures::channel::mpsc;
 use vireo_fs::Fs;
 use vireo_project::{ChangeKind, FileIndex, IgnoreCache, PathChange, ProjectWatcher};
 use vireo_ui::gpui::{
-    AppContext as _, Context, Entity, Focusable as _, PathPromptOptions, Subscription, Task, Window,
+    AppContext as _, Context, Entity, Focusable as _, Subscription, Task, Window,
 };
 
 use super::{Workspace, is_markdown};
-use crate::actions::{CloseFolder, OpenFolder, ShowSearch};
+use crate::actions::{CloseFolder, ShowSearch};
 use crate::local_history::Reason;
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
 use crate::settings::layers;
@@ -55,31 +55,6 @@ pub(super) struct Project {
 }
 
 impl Workspace {
-    #[expect(clippy::unused_self, reason = "action handlers take the view")]
-    pub(super) fn open_folder(
-        &mut self,
-        _: &OpenFolder,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(root) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update_in(cx, |this, window, cx| this.set_project(root, window, cx));
-        })
-        .detach();
-    }
-
     /// Closes the open folder and every tab, which asks about the files that are not saved, and
     /// shows the welcome page. Nothing is closed when the answer to a question is Cancel.
     pub(super) fn close_folder(
@@ -459,7 +434,7 @@ impl Workspace {
 /// `canonicalize` on Windows returns `\\?\C:\...` paths, which are valid but
 /// read badly in the interface and do not compare equal to paths from
 /// dialogs; this turns them back into ordinary paths.
-pub(super) fn strip_verbatim(path: PathBuf) -> PathBuf {
+pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
     let Some(text) = path.to_str() else {
         return path;
     };

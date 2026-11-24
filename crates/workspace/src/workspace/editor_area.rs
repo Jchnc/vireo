@@ -334,7 +334,8 @@ fn render_body(
             this.drop_files_on_group(vec![file.path.clone()], id, window, cx);
         }))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-            this.drop_files_on_group(paths.paths().to_vec(), id, window, cx);
+            let files = this.open_dropped_folders(paths.paths(), window, cx);
+            this.drop_files_on_group(files, id, window, cx);
         }))
         .into_any_element()
 }

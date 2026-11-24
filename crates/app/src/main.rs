@@ -1,17 +1,22 @@
 mod themes;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Result, bail};
+use futures::StreamExt as _;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use tracing::{Level, debug, error, info};
+use vireo_platform::instance::{self, Endpoint, Request, Role, Server};
 use vireo_theme::Appearance;
-use vireo_ui::gpui::{App, WindowAppearance};
+use vireo_ui::gpui::{App, QuitMode, WindowAppearance};
 
 use crate::themes::Themes;
 
 const STARTUP_TIME_FLAG: &str = "--startup-time";
+/// Starts a Vireo of its own even when one is already running.
+const NEW_INSTANCE_FLAG: &str = "--new-instance";
 
 fn main() -> Result<()> {
     let started = Instant::now();
@@ -28,8 +33,21 @@ fn main() -> Result<()> {
 
     let Args {
         print_startup_only,
+        new_instance,
         path,
     } = parse_args(args.into_iter())?;
+
+    // Measuring the start and asking for another instance both leave a
+    // running Vireo alone.
+    let (_instance, requests) = if print_startup_only || new_instance {
+        (None, None)
+    } else {
+        match claim_instance(path.as_deref()) {
+            Launch::Delegated => return Ok(()),
+            Launch::Instance(server, requests) => (Some(server), Some(requests)),
+            Launch::Alone => (None, None),
+        }
+    };
 
     let phase = Phases(started);
     let themes = phase.time("themes loaded", || {
@@ -37,6 +55,8 @@ fn main() -> Result<()> {
     });
 
     vireo_ui::application().run(move |cx| {
+        // Closing the last window ends the application on every platform.
+        cx.set_quit_mode(QuitMode::LastWindowClosed);
         phase.time("interface initialised", || vireo_ui::init(cx));
         phase.time("workspace initialised", || vireo_workspace::init(cx));
         let themes = phase.time("theme applied", || {
@@ -44,7 +64,7 @@ fn main() -> Result<()> {
         });
 
         let window = match phase.time("window opened", || {
-            vireo_workspace::open_main_window(path, cx)
+            vireo_workspace::open_startup_windows(path, cx)
         }) {
             Ok(window) => window,
             Err(err) => {
@@ -53,6 +73,10 @@ fn main() -> Result<()> {
                 return;
             }
         };
+
+        if let Some(requests) = requests {
+            serve_launches(requests, cx);
+        }
 
         let _ = window.update(cx, move |_, window, _| {
             window.on_next_frame(move |_, cx| {
@@ -93,19 +117,61 @@ impl Phases {
     }
 }
 
+/// How this launch stands to a Vireo that may be running already.
+enum Launch {
+    /// The running Vireo took over what this launch was asked to open.
+    Delegated,
+    /// This is the Vireo; later launches arrive on the receiver.
+    Instance(Server, UnboundedReceiver<Request>),
+    /// Nothing can be shared, so this Vireo runs on its own.
+    Alone,
+}
+
+/// Hands `path` to the running Vireo of this profile, or becomes it.
+fn claim_instance(path: Option<&Path>) -> Launch {
+    let Some(profile) = vireo_platform::config_dir() else {
+        return Launch::Alone;
+    };
+    // The running Vireo has another working folder.
+    let paths = path.map(|path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+    let request = Request::open(paths);
+    let (sender, receiver) = unbounded();
+    let role = instance::claim(&Endpoint::for_profile(&profile), &request, move |request| {
+        let _ = sender.unbounded_send(request);
+    });
+    match role {
+        Role::Delegated => Launch::Delegated,
+        Role::Primary(server) => Launch::Instance(server, receiver),
+    }
+}
+
+/// Opens what the launches that come after this one ask for.
+fn serve_launches(mut requests: UnboundedReceiver<Request>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Some(request) = requests.next().await {
+            cx.update(|cx| vireo_workspace::open_requested(request.open, cx));
+        }
+    })
+    .detach();
+}
+
 struct Args {
     print_startup_only: bool,
+    new_instance: bool,
     path: Option<PathBuf>,
 }
 
 fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args> {
     let mut parsed = Args {
         print_startup_only: false,
+        new_instance: false,
         path: None,
     };
     for arg in args {
         if arg == STARTUP_TIME_FLAG {
             parsed.print_startup_only = true;
+        } else if arg == NEW_INSTANCE_FLAG {
+            parsed.new_instance = true;
         } else if arg.to_string_lossy().starts_with("--") {
             bail!("unknown option: {}", arg.to_string_lossy());
         } else if parsed.path.is_some() {

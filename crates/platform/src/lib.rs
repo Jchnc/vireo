@@ -2,6 +2,8 @@
 
 #![warn(missing_docs)]
 
+pub mod instance;
+
 use std::path::PathBuf;
 
 /// Variable naming another configuration directory, for separate profiles

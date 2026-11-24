@@ -1,0 +1,632 @@
+//! The windows of the application: which are open, what each has open,
+//! which was used last, and the ways to open, find and close them.
+//!
+//! Every window has a workspace of its own. What the application shares
+//! (the settings, themes, key bindings and the list of recent folders)
+//! lives in globals, so this list is the only place that knows about more
+//! than one window. Each workspace reports what it has open here, and the
+//! sessions written for the next start are made from that.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use anyhow::Result;
+use vireo_ui::gpui::base::Root;
+use vireo_ui::gpui::component::TitleBar;
+use vireo_ui::gpui::{
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Global, Pixels, Point, WeakEntity,
+    Window, WindowBounds, WindowHandle, WindowId, WindowOptions, px, size,
+};
+use vireo_ui::{ActiveVireoTheme as _, window_background};
+
+use crate::session::{Session, Sessions};
+use crate::settings;
+use crate::workspace::{Start, Workspace};
+
+/// How far each window opens from the one before it.
+const CASCADE_STEP: f32 = 32.0;
+/// How many windows cascade before they start again at the centre.
+const CASCADE_LENGTH: usize = 6;
+
+/// A window of the list and what it last reported.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Entry<H> {
+    pub handle: H,
+    pub session: Session,
+    /// What the window is called when listed, such as the folder's name.
+    pub label: String,
+    /// Whether the window has nothing open, so a folder can take its place.
+    pub blank: bool,
+}
+
+/// The windows in the order they were opened, and the order they were used.
+#[derive(Debug, Clone)]
+pub(crate) struct Roster<H> {
+    entries: Vec<Entry<H>>,
+    /// The windows, the one used last first.
+    recent: Vec<H>,
+}
+
+impl<H> Default for Roster<H> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            recent: Vec::new(),
+        }
+    }
+}
+
+impl<H: Clone + PartialEq> Roster<H> {
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Adds a window with nothing open yet; it counts as the one used last.
+    pub(crate) fn add(&mut self, handle: H) {
+        if self.entries.iter().any(|entry| entry.handle == handle) {
+            return;
+        }
+        self.recent.insert(0, handle.clone());
+        self.entries.push(Entry {
+            handle,
+            session: Session::default(),
+            label: String::new(),
+            blank: true,
+        });
+    }
+
+    /// Takes a window off the list; whether it was on it.
+    pub(crate) fn remove(&mut self, handle: &H) -> bool {
+        self.recent.retain(|other| other != handle);
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.handle != *handle);
+        self.entries.len() != before
+    }
+
+    /// Records what `handle` has open now.
+    pub(crate) fn report(&mut self, handle: &H, session: Session, label: String, blank: bool) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.handle == *handle)
+        {
+            entry.session = session;
+            entry.label = label;
+            entry.blank = blank;
+        }
+    }
+
+    /// Notes that `handle` was used just now.
+    pub(crate) fn activated(&mut self, handle: &H) {
+        if self.recent.first() == Some(handle) || !self.recent.contains(handle) {
+            return;
+        }
+        self.recent.retain(|other| other != handle);
+        self.recent.insert(0, handle.clone());
+    }
+
+    /// The window used last.
+    pub(crate) fn last_used(&self) -> Option<&H> {
+        self.recent.first()
+    }
+
+    /// The window that has `folder` open.
+    pub(crate) fn showing(&self, folder: &Path) -> Option<&H> {
+        self.entries
+            .iter()
+            .find(|entry| entry.session.folder.as_deref() == Some(folder))
+            .map(|entry| &entry.handle)
+    }
+
+    /// The window whose folder holds `file`; the innermost folder when
+    /// windows have folders inside one another.
+    pub(crate) fn holding(&self, file: &Path) -> Option<&H> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                let folder = entry.session.folder.as_deref()?;
+                file.starts_with(folder)
+                    .then_some((folder.components().count(), &entry.handle))
+            })
+            .max_by_key(|(depth, _)| *depth)
+            .map(|(_, handle)| handle)
+    }
+
+    /// The window with nothing open that was used last, which a folder can
+    /// take over.
+    pub(crate) fn blank(&self) -> Option<&H> {
+        self.recent.iter().find(|handle| {
+            self.entries
+                .iter()
+                .any(|entry| entry.blank && entry.handle == **handle)
+        })
+    }
+
+    /// The windows, the one used last first, for choosing among them.
+    pub(crate) fn by_use(&self) -> impl Iterator<Item = &Entry<H>> {
+        self.recent
+            .iter()
+            .filter_map(|handle| self.entries.iter().find(|entry| entry.handle == *handle))
+    }
+
+    /// The handles in the order the windows were opened.
+    pub(crate) fn handles(&self) -> Vec<H> {
+        self.entries
+            .iter()
+            .map(|entry| entry.handle.clone())
+            .collect()
+    }
+
+    /// What the windows have open, for the next start.
+    pub(crate) fn sessions(&self) -> Sessions {
+        Sessions {
+            windows: self
+                .entries
+                .iter()
+                .map(|entry| entry.session.clone())
+                .collect(),
+        }
+    }
+}
+
+/// A window and the workspace in it.
+#[derive(Clone)]
+pub(crate) struct Target {
+    pub window: AnyWindowHandle,
+    pub workspace: WeakEntity<Workspace>,
+}
+
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        self.window.window_id() == other.window.window_id()
+    }
+}
+
+impl Target {
+    /// Runs `then` on the workspace in its window; `None` when the window
+    /// is gone, or is the one being updated now.
+    pub(crate) fn update<R>(
+        &self,
+        cx: &mut App,
+        then: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+    ) -> Option<R> {
+        self.window
+            .update(cx, |_, window, cx| {
+                self.workspace
+                    .update(cx, |workspace, cx| then(workspace, window, cx))
+                    .ok()
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Brings the window to the front.
+    pub(crate) fn activate(&self, cx: &mut App) {
+        let _ = self
+            .window
+            .update(cx, |_, window, _| window.activate_window());
+    }
+
+    /// Whether the window is the one with the id.
+    fn is(&self, id: WindowId) -> bool {
+        self.window.window_id() == id
+    }
+}
+
+impl Roster<Target> {
+    /// The target of the window with `id`.
+    fn of_window(&self, id: WindowId) -> Option<Target> {
+        self.entries
+            .iter()
+            .find(|entry| entry.handle.is(id))
+            .map(|entry| entry.handle.clone())
+    }
+}
+
+/// The list of windows, shared by all of them.
+#[derive(Clone, Default)]
+struct Windows(Rc<RefCell<Roster<Target>>>);
+
+impl Global for Windows {}
+
+/// Starts the list; call once at startup.
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(Windows::default());
+    // A window that goes away without being closed from the window itself.
+    cx.on_window_closed(|cx, id| {
+        roster(cx, |roster| {
+            if let Some(gone) = roster.of_window(id) {
+                roster.remove(&gone);
+            }
+        });
+    })
+    .detach();
+}
+
+fn roster<R>(cx: &App, then: impl FnOnce(&mut Roster<Target>) -> R) -> R {
+    let windows = cx.global::<Windows>().clone();
+    let mut roster = windows.0.borrow_mut();
+    then(&mut roster)
+}
+
+/// Adds the window of `workspace` to the list.
+pub(crate) fn register(window: AnyWindowHandle, workspace: WeakEntity<Workspace>, cx: &App) {
+    roster(cx, |roster| roster.add(Target { window, workspace }));
+}
+
+/// Notes that the window was used just now.
+pub(crate) fn activated(window: AnyWindowHandle, cx: &App) {
+    roster(cx, |roster| {
+        if let Some(target) = roster.of_window(window.window_id()) {
+            roster.activated(&target);
+        }
+    });
+}
+
+/// Records what a window has open and writes the sessions of all of them.
+pub(crate) fn report(
+    window: AnyWindowHandle,
+    session: Session,
+    label: String,
+    blank: bool,
+    cx: &App,
+) {
+    let sessions = roster(cx, |roster| {
+        let found = roster.of_window(window.window_id())?;
+        roster.report(&found, session, label, blank);
+        Some(roster.sessions())
+    });
+    if let Some(sessions) = sessions {
+        sessions.save();
+    }
+}
+
+/// Takes a window that is being closed off the list, so the next start
+/// does not bring it back. The last window stays: closing it ends the
+/// application, which reopens it.
+pub(crate) fn closing(window: AnyWindowHandle, cx: &App) {
+    let sessions = roster(cx, |roster| {
+        if roster.len() < 2 {
+            return None;
+        }
+        let found = roster.of_window(window.window_id())?;
+        roster.remove(&found);
+        Some(roster.sessions())
+    });
+    if let Some(sessions) = sessions {
+        sessions.save();
+    }
+}
+
+/// The window used last, and the workspace in it.
+pub(crate) fn last_used(cx: &App) -> Option<Target> {
+    roster(cx, |roster| roster.last_used().cloned())
+}
+
+/// How many windows are open.
+pub(crate) fn count(cx: &App) -> usize {
+    roster(cx, |roster| roster.len())
+}
+
+/// The windows open, the one used last first: id, label and folder.
+pub(crate) fn listing(cx: &App) -> Vec<(Target, String, Option<PathBuf>)> {
+    roster(cx, |roster| {
+        roster
+            .by_use()
+            .map(|entry| {
+                (
+                    entry.handle.clone(),
+                    entry.label.clone(),
+                    entry.session.folder.clone(),
+                )
+            })
+            .collect()
+    })
+}
+
+/// The windows in the order they were opened.
+pub(crate) fn all(cx: &App) -> Vec<Target> {
+    roster(cx, |roster| roster.handles())
+}
+
+/// The bounds a window opens with: centered, and a step further for each
+/// window already open so that they do not hide one another.
+fn next_bounds(cx: &App) -> Bounds<Pixels> {
+    let open = count(cx);
+    let mut bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
+    let steps = u8::try_from(open % CASCADE_LENGTH).unwrap_or_default();
+    let step = px(CASCADE_STEP * f32::from(steps));
+    bounds.origin = Point::new(bounds.origin.x + step, bounds.origin.y + step);
+    bounds
+}
+
+/// Opens a window.
+pub(crate) fn open_window(start: Start, cx: &mut App) -> Result<WindowHandle<Root>> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(next_bounds(cx))),
+        window_min_size: Some(size(px(480.0), px(320.0))),
+        window_background: window_background(cx.vireo_theme()),
+        app_id: Some("vireo".to_owned()),
+        ..TitleBar::window_options()
+    };
+    let window = cx.open_window(options, move |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(start, window, cx));
+        cx.new(|cx| Root::new(workspace, window, cx))
+    })?;
+    Ok(window)
+}
+
+/// Opens the windows of a start of the application: the one asked for, or
+/// the ones the last run left open, or an empty one when there are none.
+/// Returns the first, for timing the start.
+pub fn open_startup_windows(path: Option<PathBuf>, cx: &mut App) -> Result<WindowHandle<Root>> {
+    if let Some(path) = path {
+        return open_window(Start::Path(path), cx);
+    }
+    let sessions = if settings::settings(cx).window.restore_session {
+        Sessions::load().windows
+    } else {
+        Vec::new()
+    };
+    let mut windows = sessions
+        .into_iter()
+        .map(|session| open_window(Start::Restored(Box::new(session)), cx));
+    let Some(first) = windows.next() else {
+        return open_window(Start::Blank, cx);
+    };
+    for other in windows {
+        if let Err(err) = other {
+            tracing::warn!("a window of the last session did not open: {err:#}");
+        }
+    }
+    first
+}
+
+/// Opens an empty window.
+pub(crate) fn open_blank(cx: &mut App) {
+    if let Err(err) = open_window(Start::Blank, cx) {
+        tracing::error!("cannot open a window: {err:#}");
+    }
+}
+
+/// Does what a launch of Vireo asked of the running instance: opens each
+/// folder in a window of its own (a window with nothing open is used
+/// first), or brings forward the window that has it, opens a file in the
+/// window whose folder holds it or else the window used last, and with
+/// nothing to open brings that window forward.
+pub fn open_requested(paths: Vec<PathBuf>, cx: &mut App) {
+    if paths.is_empty() {
+        match last_used(cx) {
+            Some(target) => target.activate(cx),
+            None => open_blank(cx),
+        }
+        return;
+    }
+    for path in paths {
+        if path.is_dir() {
+            open_folder_anywhere(path, cx);
+        } else if let Some(target) = roster(cx, |roster| {
+            roster
+                .holding(&normalized(path.clone()))
+                .or_else(|| roster.last_used())
+                .cloned()
+        }) {
+            let opening = path.clone();
+            target.update(cx, |workspace, window, cx| {
+                workspace.open_requested_file(opening, window, cx);
+            });
+            target.activate(cx);
+        } else if let Err(err) = open_window(Start::Path(path), cx) {
+            tracing::error!("cannot open a window: {err:#}");
+        }
+    }
+}
+
+/// Where the folder `root` is, in any window: shows that window, or opens
+/// it in a window with nothing open, or in a new one.
+fn open_folder_anywhere(root: PathBuf, cx: &mut App) {
+    let root = normalized(root);
+    if let Some(target) = roster(cx, |roster| roster.showing(&root).cloned()) {
+        target.activate(cx);
+        return;
+    }
+    if let Some(target) = roster(cx, |roster| roster.blank().cloned()) {
+        let taken = target.update(cx, |workspace, window, cx| {
+            workspace.open_folder_here(root.clone(), window, cx);
+        });
+        if taken.is_some() {
+            target.activate(cx);
+            return;
+        }
+    }
+    if let Err(err) = open_window(Start::Path(root), cx) {
+        tracing::error!("cannot open a window: {err:#}");
+    }
+}
+
+/// Places the folder `root` that the window `here` chose: shows the window
+/// that already has it, else opens a new window for it when `in_new_window`
+/// says so, and otherwise leaves it to `here`.
+pub(crate) fn place_folder(
+    root: &Path,
+    here: AnyWindowHandle,
+    in_new_window: bool,
+    cx: &mut App,
+) -> Placement {
+    let root = normalized(root.to_path_buf());
+    if let Some(target) = roster(cx, |roster| roster.showing(&root).cloned()) {
+        if target.is(here.window_id()) {
+            return Placement::Here(root);
+        }
+        target.activate(cx);
+        return Placement::Shown;
+    }
+    if !in_new_window {
+        return Placement::Here(root);
+    }
+    if let Err(err) = open_window(Start::Path(root), cx) {
+        tracing::error!("cannot open a window: {err:#}");
+    }
+    Placement::Shown
+}
+
+/// What became of a folder a window chose.
+pub(crate) enum Placement {
+    /// The window takes it.
+    Here(PathBuf),
+    /// Another window has it, or a new one was opened.
+    Shown,
+}
+
+/// The path as the windows know folders by: absolute, with links
+/// resolved and without the verbatim prefix of Windows.
+pub(crate) fn normalized(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path)
+        .map(crate::workspace::strip_verbatim)
+        .unwrap_or(path)
+}
+
+/// Asks every window to close, in the order they were opened, and quits
+/// the application once each has agreed. A window with unsaved files asks
+/// first, and answering Cancel stops the quit there. The windows stay on
+/// the list so the next start brings them back.
+pub(crate) fn quit(cx: &mut App) {
+    quit_from(all(cx), cx);
+}
+
+fn quit_from(mut remaining: Vec<Target>, cx: &mut App) {
+    if remaining.is_empty() {
+        crate::persist::flush();
+        cx.quit();
+        return;
+    }
+    let next = remaining.remove(0);
+    let after = remaining.clone();
+    let asked = next.update(cx, move |workspace, window, cx| {
+        workspace.confirm_quit(window, cx, Box::new(move |cx| quit_from(after, cx)));
+    });
+    if asked.is_none() {
+        // The window is gone already; the others still have a say.
+        quit_from(remaining, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(folder: &str) -> Session {
+        Session::new(Some(PathBuf::from(folder)), None)
+    }
+
+    fn roster_of(windows: &[u32]) -> Roster<u32> {
+        let mut roster = Roster::default();
+        for window in windows {
+            roster.add(*window);
+        }
+        roster
+    }
+
+    fn report(roster: &mut Roster<u32>, window: u32, folder: &str) {
+        roster.report(&window, session(folder), folder.to_owned(), false);
+    }
+
+    #[test]
+    fn a_window_is_listed_once_and_starts_out_blank() {
+        let mut roster = roster_of(&[1, 2]);
+        roster.add(2);
+        assert_eq!(roster.len(), 2);
+        assert_eq!(roster.handles(), [1, 2]);
+        assert_eq!(roster.blank(), Some(&2));
+    }
+
+    #[test]
+    fn the_window_used_last_comes_first() {
+        let mut roster = roster_of(&[1, 2, 3]);
+        assert_eq!(roster.last_used(), Some(&3));
+        roster.activated(&1);
+        assert_eq!(roster.last_used(), Some(&1));
+        let order: Vec<u32> = roster.by_use().map(|entry| entry.handle).collect();
+        assert_eq!(order, [1, 3, 2]);
+        // A window that is not listed changes nothing.
+        roster.activated(&9);
+        assert_eq!(roster.last_used(), Some(&1));
+        // Opening order does not follow use.
+        assert_eq!(roster.handles(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn removing_a_window_takes_it_out_of_both_orders() {
+        let mut roster = roster_of(&[1, 2, 3]);
+        assert!(roster.remove(&3));
+        assert!(!roster.remove(&3));
+        assert_eq!(roster.last_used(), Some(&2));
+        assert_eq!(roster.handles(), [1, 2]);
+    }
+
+    #[test]
+    fn the_window_with_a_folder_is_found_by_it() {
+        let mut roster = roster_of(&[1, 2]);
+        report(&mut roster, 1, "/work/api");
+        report(&mut roster, 2, "/work/web");
+        assert_eq!(roster.showing(Path::new("/work/web")), Some(&2));
+        assert_eq!(roster.showing(Path::new("/work/api")), Some(&1));
+        assert_eq!(roster.showing(Path::new("/work")), None);
+    }
+
+    #[test]
+    fn a_file_belongs_to_the_window_with_the_innermost_folder_around_it() {
+        let mut roster = roster_of(&[1, 2, 3]);
+        report(&mut roster, 1, "/work");
+        report(&mut roster, 2, "/work/api");
+        roster.report(&3, Session::default(), String::new(), true);
+        assert_eq!(roster.holding(Path::new("/work/api/src/a.rs")), Some(&2));
+        assert_eq!(roster.holding(Path::new("/work/web/b.rs")), Some(&1));
+        assert_eq!(roster.holding(Path::new("/elsewhere/c.rs")), None);
+        // A folder with a similar name does not hold it.
+        assert_eq!(roster.holding(Path::new("/work/apiary/d.rs")), Some(&1));
+    }
+
+    #[test]
+    fn a_blank_window_is_one_that_has_nothing_open() {
+        let mut roster = roster_of(&[1, 2, 3]);
+        report(&mut roster, 1, "/work/api");
+        roster.report(&2, Session::default(), String::new(), true);
+        // Window 3 was opened last and is blank too: it was used last.
+        assert_eq!(roster.blank(), Some(&3));
+        report(&mut roster, 3, "/work/web");
+        assert_eq!(roster.blank(), Some(&2));
+        report(&mut roster, 2, "/play");
+        assert_eq!(roster.blank(), None);
+    }
+
+    #[test]
+    fn the_sessions_follow_the_order_the_windows_were_opened() {
+        let mut roster = roster_of(&[1, 2]);
+        report(&mut roster, 1, "/work/api");
+        report(&mut roster, 2, "/work/web");
+        roster.activated(&1);
+        let folders: Vec<_> = roster
+            .sessions()
+            .windows
+            .into_iter()
+            .map(|session| session.folder)
+            .collect();
+        assert_eq!(
+            folders,
+            [
+                Some(PathBuf::from("/work/api")),
+                Some(PathBuf::from("/work/web"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_report_of_a_window_that_is_not_listed_is_ignored() {
+        let mut roster = roster_of(&[1]);
+        report(&mut roster, 7, "/work/api");
+        assert_eq!(roster.showing(Path::new("/work/api")), None);
+        assert_eq!(roster.len(), 1);
+    }
+}

@@ -728,8 +728,17 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Startup",
         title: "Restore Session",
-        description: "Reopen the last folder and files when started without arguments.",
+        description: "Reopen the windows of the last session, each with its folder and files, when started without arguments.",
         kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "window.open_folders_in_new_window",
+        section: Section::Window,
+        scope: Scope::User,
+        group: "Startup",
+        title: "Open Folders in New Window",
+        description: "Where a folder you open goes. Default reuses a window that has nothing open and otherwise opens a new one; On always opens a new window; Off replaces the folder of the window you are in.",
+        kind: Kind::Enum(&[("default", "Default"), ("on", "On"), ("off", "Off")]),
     },
     SettingSpec {
         key: "window.zoom",

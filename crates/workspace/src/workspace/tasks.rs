@@ -472,7 +472,7 @@ impl Workspace {
         let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
             return Vec::new();
         };
-        self.remembered_tasks(&root).to_vec()
+        self.remembered_tasks(&root)
     }
 
     /// Notes that the task `key` was run in the open folder.

@@ -9,6 +9,8 @@ mod recent_row;
 mod text;
 mod tips;
 
+pub(super) use self::text::display_path;
+
 use std::path::PathBuf;
 
 use vireo_ui::ActiveVireoTheme as _;
@@ -393,7 +395,7 @@ impl Workspace {
                     },
                     folder,
                     &recent_row::Words {
-                        path: text::display_path(&folder.path, home.as_deref(), path_budget(width)),
+                        path: display_path(&folder.path, home.as_deref(), path_budget(width)),
                         when: folder.opened.map(|at| text::relative_time(now, at)),
                     },
                     cx,
@@ -512,7 +514,7 @@ impl Workspace {
                 let Some(folder) = current.map(|at| folders[at].clone()) else {
                     return;
                 };
-                self.set_project(folder, window, cx);
+                self.open_chosen_folder(&folder, window, cx);
                 return;
             }
             "p" => {

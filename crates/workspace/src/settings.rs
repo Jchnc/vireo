@@ -262,7 +262,8 @@ pub enum AutoSave {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WindowSettings {
-    /// Reopen the last folder and files when started without arguments.
+    /// Reopen the windows of the last session, each with its folder and
+    /// files, when started without arguments.
     pub restore_session: bool,
     /// How large the whole window is drawn, as a multiple of its usual size.
     pub zoom: f32,
@@ -270,6 +271,36 @@ pub struct WindowSettings {
     /// `compact` folds them into one button, and `hidden` shows them only
     /// while Alt is pressed.
     pub menu_bar: MenuBarStyle,
+    /// Where a folder chosen in a window opens: `default` reuses a window
+    /// that has nothing open and otherwise opens a new one, `on` always
+    /// opens a new window, and `off` always replaces the folder of this one.
+    pub open_folders_in_new_window: OpenFolders,
+}
+
+/// Where a folder chosen in a window opens, see
+/// [`WindowSettings::open_folders_in_new_window`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenFolders {
+    /// In the window if it has nothing open, else in a new window.
+    #[default]
+    Default,
+    /// In a new window.
+    On,
+    /// In the window, replacing the folder it has.
+    Off,
+}
+
+impl OpenFolders {
+    /// Whether a folder opens in a new window, given whether the window
+    /// that chose it has nothing open.
+    pub fn in_new_window(self, window_is_empty: bool) -> bool {
+        match self {
+            Self::Default => !window_is_empty,
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
 }
 
 /// How the menus of the window are shown in its title bar.
@@ -629,6 +660,7 @@ impl Default for WindowSettings {
             restore_session: true,
             zoom: 1.0,
             menu_bar: MenuBarStyle::default(),
+            open_folders_in_new_window: OpenFolders::default(),
         }
     }
 }
@@ -752,6 +784,22 @@ mod tests {
         assert!(settings.editor.breadcrumbs);
         let hidden = Settings::parse(r#"{ "editor": { "breadcrumbs": false } }"#).expect("valid");
         assert!(!hidden.editor.breadcrumbs);
+    }
+
+    #[test]
+    fn a_folder_opens_in_a_new_window_as_the_setting_says() {
+        // By default a window with nothing open is reused and others are not.
+        assert!(!OpenFolders::Default.in_new_window(true));
+        assert!(OpenFolders::Default.in_new_window(false));
+        assert!(OpenFolders::On.in_new_window(true) && OpenFolders::On.in_new_window(false));
+        assert!(!OpenFolders::Off.in_new_window(true) && !OpenFolders::Off.in_new_window(false));
+        assert_eq!(
+            Settings::default().window.open_folders_in_new_window,
+            OpenFolders::Default
+        );
+        let on = Settings::parse(r#"{ "window": { "open_folders_in_new_window": "on" } }"#)
+            .expect("valid");
+        assert_eq!(on.window.open_folders_in_new_window, OpenFolders::On);
     }
 
     #[test]

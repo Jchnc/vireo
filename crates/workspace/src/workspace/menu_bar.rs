@@ -93,7 +93,7 @@ impl Workspace {
                         open: Rc::new(move |window, cx| {
                             let folder = folder.clone();
                             workspace
-                                .update(cx, |this, cx| this.set_project(folder, window, cx))
+                                .update(cx, |this, cx| this.open_chosen_folder(&folder, window, cx))
                                 .ok();
                         }),
                     }
@@ -166,11 +166,12 @@ impl Workspace {
         self.apply_view_settings(window, cx);
     }
 
-    /// Closes the window, asking about unsaved changes first.
-    pub(super) fn exit(&mut self, _: &Exit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.should_close(window, cx) {
-            window.remove_window();
-        }
+    /// Quits the application: every window closes, each asking about its
+    /// unsaved changes first.
+    #[expect(clippy::unused_self, reason = "action handlers take the view")]
+    pub(super) fn exit(&mut self, _: &Exit, _: &mut Window, cx: &mut Context<Self>) {
+        // After this window's update, which the first question needs.
+        App::defer(cx, crate::windows::quit);
     }
 
     #[expect(clippy::unused_self, reason = "action handlers take the view")]
