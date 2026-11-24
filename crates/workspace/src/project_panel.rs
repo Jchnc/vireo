@@ -437,11 +437,27 @@ impl ProjectPanel {
         cx.notify();
     }
 
+    /// The folders shown open, which a remote watcher that polls has to look
+    /// at.
+    pub(crate) fn expanded_dirs(&self) -> Vec<PathBuf> {
+        self.expanded.iter().cloned().collect()
+    }
+
     /// Re-lists the loaded directories that the changes touched.
     pub(crate) fn apply_changes(&mut self, changes: &[PathChange], cx: &mut Context<Self>) {
         let mut dirs = HashSet::new();
         let mut listed = Vec::new();
         for change in changes {
+            if let Some((_, rules)) = &self.remote
+                && let Some(parent) = change.path.parent()
+                && matches!(
+                    change.path.file_name().and_then(|name| name.to_str()),
+                    Some(".gitignore" | ".ignore")
+                )
+            {
+                // Listings of a remote folder keep what its ignore files said.
+                rules.invalidate(parent);
+            }
             if let Some(parent) = change.path.parent()
                 && self.children.contains_key(parent)
             {
@@ -455,19 +471,26 @@ impl ProjectPanel {
             self.load(dir, cx);
         }
         if !listed.is_empty() {
-            Self::forget_missing(listed, cx);
+            Self::forget_missing(self.fs(), listed, cx);
         }
     }
 
     /// Drops what is cached of the folders among `paths` that no longer
     /// exist, and of everything inside them. Looks at the disk in the
     /// background, since a burst of changes can name thousands of paths.
-    fn forget_missing(paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn forget_missing(fs: Arc<dyn Fs>, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let missing = cx.background_spawn(async move {
-            paths
-                .into_iter()
-                .filter(|path| !path.exists())
-                .collect::<Vec<_>>()
+            let mut missing = Vec::new();
+            for path in paths {
+                // Only a definite answer counts: a flaky connection must not
+                // make the folder tree forget what it knows.
+                if let Err(error) = fs.metadata(&path).await
+                    && error.kind() == io::ErrorKind::NotFound
+                {
+                    missing.push(path);
+                }
+            }
+            missing
         });
         cx.spawn(async move |this, cx| {
             let missing = missing.await;
@@ -752,7 +775,7 @@ impl ProjectPanel {
             cache.clear();
         }
         let dirs: Vec<PathBuf> = self.children.keys().cloned().collect();
-        Self::forget_missing(dirs.clone(), cx);
+        Self::forget_missing(self.fs(), dirs.clone(), cx);
         for dir in dirs {
             self.load(dir, cx);
         }

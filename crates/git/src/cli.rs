@@ -9,7 +9,7 @@ use crate::error::GitError;
 
 /// Variables that would redirect git to another repository. Hooks and shells export them, and a
 /// child that inherited them would stage into the wrong index.
-const REDIRECTING_VARS: &[&str] = &[
+pub const REDIRECTING_VARS: &[&str] = &[
     "GIT_DIR",
     "GIT_INDEX_FILE",
     "GIT_WORK_TREE",

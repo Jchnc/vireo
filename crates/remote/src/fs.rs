@@ -13,16 +13,22 @@ use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, StatusCode};
 use tokio::io::AsyncWriteExt;
-use vireo_fs::{DirEntry, FileKind, Fs, Metadata};
+use vireo_fs::{DirEntry, FileKind, Fs, Metadata, PathChange};
 
 use crate::error::RemoteError;
 use crate::paths;
 use crate::runtime;
+use crate::search::RemoteSearch;
 use crate::session::Session;
+use crate::watch::{PollPace, RemoteWatcher, WatchConfig, WatchTargets};
 
 /// Permission bits kept when replacing a file; the file type bits are not
 /// ours to set.
 const MODE_MASK: u32 = 0o7777;
+
+/// Part of the name of the temporary file a save goes through, which
+/// watchers must not report.
+pub(crate) const TEMPORARY_MARKER: &str = ".vireo-tmp-";
 
 /// Mode for files that did not exist before; the server's umask trims it.
 const NEW_FILE_MODE: u32 = 0o644;
@@ -69,6 +75,43 @@ impl RemoteFs {
     /// The virtual local path of a remote POSIX path.
     pub fn to_local(&self, remote: &str) -> PathBuf {
         paths::to_local(&self.root, remote)
+    }
+
+    /// Project search in the folder `root` of this host, run there; `None`
+    /// when `root` is not on this host.
+    pub fn text_search(&self, root: &Path) -> Option<RemoteSearch> {
+        let remote = self.to_remote(root)?;
+        Some(RemoteSearch::new(
+            Arc::new(self.session.clone()),
+            self.root.clone(),
+            remote,
+        ))
+    }
+
+    /// Starts watching the folder `root` of this host for changes made by
+    /// other programs. `targets` tells the fallback that polls which files
+    /// and folders matter.
+    ///
+    /// # Errors
+    /// `root` is not on this host, or the watcher's thread could not start.
+    pub fn watch(
+        &self,
+        root: &Path,
+        targets: WatchTargets,
+        on_changes: impl Fn(Vec<PathChange>) + Send + 'static,
+    ) -> io::Result<RemoteWatcher> {
+        let remote = self.remote(root)?;
+        RemoteWatcher::start(
+            WatchConfig {
+                runner: Arc::new(self.session.clone()),
+                fs: Arc::new(self.clone()),
+                fs_root: self.root.clone(),
+                root: remote,
+                targets,
+                pace: PollPace::default(),
+            },
+            on_changes,
+        )
     }
 
     fn remote(&self, path: &Path) -> io::Result<String> {
@@ -368,7 +411,10 @@ async fn write_atomic(sftp: &SftpSession, remote: &str, contents: &[u8]) -> OpRe
     };
 
     let (directory, name) = split_remote(&target);
-    let temporary = join_remote(directory, &format!(".{name}.vireo-tmp-{}", unique_suffix()));
+    let temporary = join_remote(
+        directory,
+        &format!(".{name}{TEMPORARY_MARKER}{}", unique_suffix()),
+    );
     let attributes = FileAttributes {
         permissions: Some(existing_mode.unwrap_or(NEW_FILE_MODE)),
         ..FileAttributes::empty()

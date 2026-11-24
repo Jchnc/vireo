@@ -1,7 +1,11 @@
 //! Replacing the matches of the project search: open files change in their
 //! editors, the others on disk.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use vireo_editor_view::EditorView;
+use vireo_fs::Fs;
 use vireo_search::{LineMatch, ReplaceError, Replacement};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{Context, Entity, Window};
@@ -9,6 +13,28 @@ use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::search_panel::{ReplaceReport, ReplaceRequest, ReplaceScope, describe};
+
+/// How many files of a remote folder are rewritten at once.
+const REMOTE_REPLACE_PARALLELISM: usize = 8;
+
+/// Rewrites files of remote folders through their file systems, a few at a
+/// time so that they share the connection fairly.
+async fn replace_remote(
+    replacement: &Replacement,
+    files: Vec<(Arc<dyn Fs>, PathBuf, Vec<LineMatch>)>,
+) -> Vec<(PathBuf, Result<usize, ReplaceError>)> {
+    let mut outcomes = Vec::with_capacity(files.len());
+    for batch in files.chunks(REMOTE_REPLACE_PARALLELISM) {
+        let done = futures::future::join_all(
+            batch
+                .iter()
+                .map(|(fs, path, lines)| replacement.replace_file_on(fs.as_ref(), path, lines)),
+        )
+        .await;
+        outcomes.extend(batch.iter().map(|(_, path, _)| path.clone()).zip(done));
+    }
+    outcomes
+}
 
 /// Replaces in the text of an open editor as one undo step, leaving the
 /// file unsaved.
@@ -50,7 +76,8 @@ impl Workspace {
                     let outcome = replace_in_editor(&replacement, &editor, &file.lines, window, cx);
                     report.push(file.path, outcome);
                 }
-                None => on_disk.push(file),
+                // Files of a remote folder are rewritten through its host.
+                None => on_disk.push((self.remote_fs(&file.path), file)),
             }
         }
 
@@ -58,13 +85,21 @@ impl Workspace {
             let rewritten = cx
                 .background_executor()
                 .spawn(async move {
-                    on_disk
+                    let (remote, local): (Vec<_>, Vec<_>) =
+                        on_disk.into_iter().partition(|(fs, _)| fs.is_some());
+                    let mut rewritten: Vec<_> = local
                         .into_iter()
-                        .map(|file| {
+                        .map(|(_, file)| {
                             let outcome = replacement.replace_file(&file.path, &file.lines);
                             (file.path, outcome)
                         })
-                        .collect::<Vec<_>>()
+                        .collect();
+                    let remote = remote
+                        .into_iter()
+                        .filter_map(|(fs, file)| Some((fs?, file.path, file.lines)))
+                        .collect();
+                    rewritten.extend(replace_remote(&replacement, remote).await);
+                    rewritten
                 })
                 .await;
             report.extend(rewritten);

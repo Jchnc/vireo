@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
 use std::io;
-use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -8,31 +6,12 @@ use std::time::{Duration, Instant};
 
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use vireo_fs::{ChangeBatch, ChangeKind, PathChange};
 
 /// Quiet time after the last event before a batch is delivered.
 const QUIET_PERIOD: Duration = Duration::from_millis(75);
 /// Longest a batch is held back while events keep arriving.
 const MAX_DELAY: Duration = Duration::from_millis(500);
-
-/// What happened to a path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChangeKind {
-    /// The path appeared, including the destination of a rename.
-    Created,
-    /// The path's contents or metadata changed.
-    Modified,
-    /// The path disappeared, including the source of a rename.
-    Removed,
-}
-
-/// A net change to one absolute path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathChange {
-    /// Absolute path, built from the watched root.
-    pub path: PathBuf,
-    /// What happened to it.
-    pub kind: ChangeKind,
-}
 
 /// Failure to start watching a project.
 #[derive(Debug, thiserror::Error)]
@@ -147,7 +126,7 @@ fn flush(
 /// Folds raw events into one net change per path.
 #[derive(Default)]
 struct Coalescer {
-    changes: BTreeMap<PathBuf, ChangeKind>,
+    batch: ChangeBatch,
 }
 
 impl Coalescer {
@@ -160,45 +139,21 @@ impl Coalescer {
     }
 
     fn record(&mut self, path: PathBuf, kind: ChangeKind) {
-        match merge(self.changes.get(&path).copied(), kind) {
-            Some(merged) => {
-                self.changes.insert(path, merged);
-            }
-            None => {
-                self.changes.remove(&path);
-            }
-        }
+        self.batch.record(path, kind);
     }
 
     fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+        self.batch.is_empty()
     }
 
     fn drain(&mut self) -> Vec<PathChange> {
-        mem::take(&mut self.changes)
+        self.batch
+            .take()
             .into_iter()
             // Writing a file also touches its directory; consumers only care
             // about the file.
-            .filter(|(path, kind)| !(*kind == ChangeKind::Modified && path.is_dir()))
-            .map(|(path, kind)| PathChange { path, kind })
+            .filter(|change| !(change.kind == ChangeKind::Modified && change.path.is_dir()))
             .collect()
-    }
-}
-
-/// Combines the change already recorded for a path with a newer one.
-///
-/// `None` means the two cancel out: the path came and went within the batch.
-fn merge(previous: Option<ChangeKind>, next: ChangeKind) -> Option<ChangeKind> {
-    use ChangeKind::{Created, Modified, Removed};
-
-    match (previous, next) {
-        (None, next) => Some(next),
-        (Some(Created), Removed) => None,
-        (Some(Created), Created | Modified) => Some(Created),
-        // Editors that save through a temporary file remove and recreate the
-        // target; to a reader of the file that is an in-place change.
-        (Some(Removed | Modified), Created | Modified) => Some(Modified),
-        (Some(Removed | Modified), Removed) => Some(Removed),
     }
 }
 
@@ -378,18 +333,6 @@ mod tests {
         ));
 
         assert_eq!(changes.len(), 0);
-    }
-
-    #[test]
-    fn merge_collapses_event_sequences() {
-        use ChangeKind::{Created, Modified, Removed};
-
-        assert_eq!(merge(None, Modified), Some(Modified));
-        assert_eq!(merge(Some(Created), Modified), Some(Created));
-        assert_eq!(merge(Some(Created), Removed), None);
-        assert_eq!(merge(Some(Removed), Created), Some(Modified));
-        assert_eq!(merge(Some(Modified), Removed), Some(Removed));
-        assert_eq!(merge(Some(Modified), Modified), Some(Modified));
     }
 
     #[test]

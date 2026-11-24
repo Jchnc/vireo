@@ -648,6 +648,22 @@ impl EditorView {
         self.run(false, window, cx, |editor| editor.reload(&path))
     }
 
+    /// Like [`reload`](Self::reload) for a file that was read elsewhere,
+    /// such as over the network; `bytes` is its new content.
+    pub fn reload_from_bytes(
+        &mut self,
+        bytes: &[u8],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, LoadError> {
+        let Some(path) = self.path.clone() else {
+            return Ok(false);
+        };
+        self.run(false, window, cx, |editor| {
+            editor.reload_from_bytes(bytes, &path)
+        })
+    }
+
     /// Selects `range` (byte offsets, clamped to the text) and scrolls it
     /// into view.
     pub fn select_range(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) {

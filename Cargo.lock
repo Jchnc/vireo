@@ -9039,6 +9039,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -9914,6 +9915,8 @@ dependencies = [
  "tokio",
  "tracing",
  "vireo-fs",
+ "vireo-git",
+ "vireo-search",
 ]
 
 [[package]]
@@ -9932,6 +9935,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "vireo-editor-core",
+ "vireo-fs",
 ]
 
 [[package]]

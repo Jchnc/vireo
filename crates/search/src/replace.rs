@@ -12,8 +12,9 @@ use std::path::Path;
 
 use ropey::Rope;
 use vireo_editor_core::{
-    Edit, FindError, FindQuery, LoadError, Replacer, SaveError, decode, encode, save,
+    Edit, FindError, FindQuery, LoadError, LoadedText, Replacer, SaveError, decode, encode, save,
 };
+use vireo_fs::Fs;
 
 use crate::text::{LineMatch, MAX_LINE_BYTES, SearchQuery};
 
@@ -132,18 +133,78 @@ impl Replacement {
     /// line endings are mixed is refused, since writing it would unify them.
     pub fn replace_file(&self, path: &Path, lines: &[LineMatch]) -> Result<usize, ReplaceError> {
         let bytes = fs::read(path).map_err(ReplaceError::Read)?;
-        let loaded = decode(&bytes, path)?;
+        let Some(rewrite) = self.rewrite(&bytes, path, lines)? else {
+            return Ok(0);
+        };
+        save(
+            path,
+            &rewrite.rope,
+            rewrite.loaded.line_ending,
+            rewrite.loaded.bom,
+        )?;
+        Ok(rewrite.count)
+    }
+
+    /// Like [`replace_file`](Self::replace_file) for a file of any [`Fs`],
+    /// such as one on another machine. The file system replaces the content
+    /// as it does for every save.
+    ///
+    /// # Errors
+    /// The same as [`replace_file`](Self::replace_file).
+    pub async fn replace_file_on(
+        &self,
+        fs: &dyn Fs,
+        path: &Path,
+        lines: &[LineMatch],
+    ) -> Result<usize, ReplaceError> {
+        let metadata = fs.metadata(path).await.map_err(ReplaceError::Read)?;
+        if metadata.readonly {
+            return Err(ReplaceError::ReadOnly);
+        }
+        let bytes = fs.read(path).await.map_err(ReplaceError::Read)?;
+        let Some(rewrite) = self.rewrite(&bytes, path, lines)? else {
+            return Ok(0);
+        };
+        let content = encode(
+            &rewrite.rope,
+            rewrite.loaded.line_ending,
+            rewrite.loaded.bom,
+        );
+        fs.write(path, content).await.map_err(ReplaceError::Write)?;
+        Ok(rewrite.count)
+    }
+
+    /// The file's text after the replacements, or `None` when there is
+    /// nothing to replace.
+    fn rewrite(
+        &self,
+        bytes: &[u8],
+        path: &Path,
+        lines: &[LineMatch],
+    ) -> Result<Option<Rewrite>, ReplaceError> {
+        let loaded = decode(bytes, path)?;
         if encode(&loaded.rope, loaded.line_ending, loaded.bom) != bytes {
             return Err(ReplaceError::MixedLineEndings);
         }
         let edits = self.plan(&loaded.rope, lines)?;
         if edits.is_empty() {
-            return Ok(0);
+            return Ok(None);
         }
-        let replaced = apply(&loaded.rope, &edits);
-        save(path, &replaced, loaded.line_ending, loaded.bom)?;
-        Ok(edits.len())
+        Ok(Some(Rewrite {
+            rope: apply(&loaded.rope, &edits),
+            count: edits.len(),
+            loaded,
+        }))
     }
+}
+
+/// A file's new text with how it is to be written.
+struct Rewrite {
+    rope: Rope,
+    count: usize,
+    /// The file as read, which says which line endings and byte order mark
+    /// to keep.
+    loaded: LoadedText,
 }
 
 /// Whether `line` is what the search delivered for `hit`. A long line was

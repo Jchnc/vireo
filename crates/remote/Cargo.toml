@@ -16,9 +16,11 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 vireo-fs.workspace = true
+vireo-search.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+vireo-git.workspace = true
 
 [lints]
 workspace = true

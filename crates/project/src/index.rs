@@ -12,7 +12,7 @@ use vireo_fs::Fs;
 
 use crate::fs_listing::{IgnoreCache, scan_files};
 use crate::walk;
-use crate::watcher::{ChangeKind, PathChange};
+use vireo_fs::{ChangeKind, PathChange};
 
 /// Flat, sorted list of the files the finder can open.
 ///

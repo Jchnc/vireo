@@ -8,8 +8,11 @@ use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -29,6 +32,7 @@ use crate::agent::AgentConfig;
 use crate::config::HostConfig;
 use crate::credentials::CredentialStore;
 use crate::error::RemoteError;
+use crate::exec::{CommandRunner, ExecEvent, ExecStream};
 use crate::prompts::{PasswordAnswer, Prompts};
 use crate::runtime;
 use crate::session::{ConnectOptions, Session};
@@ -52,6 +56,10 @@ pub(crate) struct ServerOptions {
     pub no_posix_rename: bool,
     /// Host keys the server holds; one fresh Ed25519 key when empty.
     pub host_keys: Vec<PrivateKey>,
+    /// Run `sh -c ...` commands for real, with the server's remote `/` being
+    /// the sandbox directory. Needs a POSIX shell on the machine the tests
+    /// run on.
+    pub run_shell: bool,
 }
 
 pub(crate) struct ServerState {
@@ -61,6 +69,8 @@ pub(crate) struct ServerState {
     pub password_attempts: AtomicUsize,
     pub rename_refusals: AtomicUsize,
     pub sftp_opened: AtomicUsize,
+    /// Destinations the server was asked to forward to, as `host:port`.
+    pub forwarded: Mutex<Vec<String>>,
     sftp_channels: Mutex<Vec<(server::Handle, ChannelId)>>,
 }
 
@@ -118,6 +128,7 @@ impl TestServer {
             password_attempts: AtomicUsize::new(0),
             rename_refusals: AtomicUsize::new(0),
             sftp_opened: AtomicUsize::new(0),
+            forwarded: Mutex::new(Vec::new()),
             sftp_channels: Mutex::new(Vec::new()),
         });
 
@@ -159,7 +170,7 @@ impl TestServer {
             port: self.port,
             user: USER.to_owned(),
             identity_files,
-            proxy_jump: None,
+            proxy: None,
         }
     }
 
@@ -192,6 +203,15 @@ fn local_path(sandbox: &Path, remote: &str) -> PathBuf {
             .filter(|part| !part.is_empty() && *part != "."),
     );
     path
+}
+
+/// A command with the absolute directories it enters (`cd /x`, as the
+/// search and watch scripts do) moved into the sandbox.
+fn in_sandbox(command: &str, sandbox: &Path) -> String {
+    let root = sandbox.to_string_lossy().replace('\\', "/");
+    command
+        .replace("cd /", &format!("cd {root}/"))
+        .replace("cd '/", &format!("cd '{root}/"))
 }
 
 /// Resolves `.` and `..` and anchors relative paths at the home directory.
@@ -287,6 +307,38 @@ impl server::Handler for SshHandler {
         Ok(())
     }
 
+    /// Forwards the channel to the TCP address it names, like an OpenSSH
+    /// server with `AllowTcpForwarding` on.
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.state
+            .forwarded
+            .lock()
+            .unwrap()
+            .push(format!("{host_to_connect}:{port_to_connect}"));
+        let Ok(port) = u16::try_from(port_to_connect) else {
+            return Ok(());
+        };
+        let Ok(target) = tokio::net::TcpStream::connect((host_to_connect, port)).await else {
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut target = target;
+            let mut channel = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut channel, &mut target).await;
+        });
+        Ok(())
+    }
+
     async fn subsystem_request(
         &mut self,
         channel_id: ChannelId,
@@ -315,7 +367,8 @@ impl server::Handler for SshHandler {
         Ok(())
     }
 
-    /// Understands `echo <text>`, `fail` and `flood`; nothing else runs.
+    /// Understands `echo <text>`, `fail`, `flood` and `trickle`; nothing else
+    /// runs.
     async fn exec_request(
         &mut self,
         channel: ChannelId,
@@ -330,6 +383,36 @@ impl server::Handler for SshHandler {
         } else if command == "fail" {
             session.extended_data(channel, 1, b"boom\n".to_vec())?;
             7
+        } else if command.starts_with("sh -c ") && self.state.options.run_shell {
+            let command = in_sandbox(&command, &self.state.sandbox);
+            let output =
+                tokio::task::spawn_blocking(move || shell(&command).stdin(Stdio::null()).output())
+                    .await;
+            let Ok(Ok(output)) = output else {
+                session.extended_data(channel, 1, b"cannot run sh\n".to_vec())?;
+                session.exit_status_request(channel, 127)?;
+                session.eof(channel)?;
+                session.close(channel)?;
+                return Ok(());
+            };
+            session.data(channel, output.stdout)?;
+            session.extended_data(channel, 1, output.stderr)?;
+            u32::try_from(output.status.code().unwrap_or(-1)).unwrap_or(255)
+        } else if command == "trickle" {
+            // Output that arrives over time, which a search or a watcher
+            // reads while the command still runs. The session only sends
+            // what a handler queued once it returns, so a task sends it.
+            let handle = session.handle();
+            tokio::spawn(async move {
+                for part in ["one\n", "two\n", "three\n"] {
+                    let _ = handle.data(channel, part.as_bytes().to_vec()).await;
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                let _ = handle.exit_status_request(channel, 0).await;
+                let _ = handle.eof(channel).await;
+                let _ = handle.close(channel).await;
+            });
+            return Ok(());
         } else if command == "flood" {
             for _ in 0..8 {
                 session.data(channel, vec![b'x'; 16 * 1024])?;
@@ -762,6 +845,8 @@ pub(crate) struct KeyLogin {
     pub directory: TempDir,
     pub host: HostConfig,
     pub options: ConnectOptions,
+    /// The public half of the key `host` logs in with.
+    pub client_key: PublicKey,
 }
 
 impl KeyLogin {
@@ -783,6 +868,7 @@ impl KeyLogin {
             directory,
             host,
             options,
+            client_key: key.public_key().clone(),
         }
     }
 
@@ -793,5 +879,85 @@ impl KeyLogin {
             self.options.clone(),
         )
         .unwrap()
+    }
+}
+
+/// Runs commands with this machine's `sh`. It stands in for a host in
+/// tests, which exercise real `grep` and `git` output without a network.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LocalShell;
+
+impl LocalShell {
+    /// Whether a POSIX shell can be started here.
+    pub(crate) fn available() -> bool {
+        shell("exit 0")
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
+/// `sh -c command` without the repository variables a git hook sets, which
+/// would otherwise make every `git` the command runs act on the repository
+/// being committed to instead of the folder the test made.
+pub(crate) fn shell(command: &str) -> std::process::Command {
+    let mut shell = std::process::Command::new("sh");
+    shell.args(["-c", command]);
+    without_repository_variables(&mut shell);
+    shell
+}
+
+/// Makes `command` ignore the variables that would point `git` at another
+/// repository.
+pub(crate) fn without_repository_variables(command: &mut std::process::Command) {
+    for variable in vireo_git::REDIRECTING_VARS {
+        command.env_remove(variable);
+    }
+}
+
+impl CommandRunner for LocalShell {
+    fn stream(&self, command: &str) -> ExecStream {
+        let (sender, receiver) = mpsc::channel();
+        let command = command.to_owned();
+        thread::spawn(move || run_locally(&command, &sender));
+        ExecStream::from_channel(receiver)
+    }
+}
+
+fn run_locally(command: &str, sender: &Sender<ExecEvent>) {
+    let spawned = shell(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = sender.send(ExecEvent::Stderr(error.to_string().into_bytes()));
+            let _ = sender.send(ExecEvent::Exit(None));
+            return;
+        }
+    };
+    let errors = child.stderr.take().map(|mut stderr| {
+        let sender = sender.clone();
+        thread::spawn(move || pump(&mut stderr, &sender, ExecEvent::Stderr))
+    });
+    if let Some(mut stdout) = child.stdout.take() {
+        pump(&mut stdout, sender, ExecEvent::Stdout);
+    }
+    if let Some(errors) = errors {
+        let _ = errors.join();
+    }
+    let status = child.wait().ok().and_then(|status| status.code());
+    let _ = sender.send(ExecEvent::Exit(
+        status.and_then(|code| u32::try_from(code).ok()),
+    ));
+}
+
+fn pump(from: &mut impl Read, to: &Sender<ExecEvent>, wrap: fn(Vec<u8>) -> ExecEvent) {
+    let mut buffer = vec![0; 16 * 1024];
+    while let Ok(read) = from.read(&mut buffer) {
+        if read == 0 || to.send(wrap(buffer[..read].to_vec())).is_err() {
+            break;
+        }
     }
 }
