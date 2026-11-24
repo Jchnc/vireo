@@ -5,6 +5,8 @@
 //! list renders blank, which the test below catches.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use gpui_kit::assets::{Assets as ComponentAssets, icon_assets};
 use gpui_kit::{AssetSource, Result, SharedString};
@@ -78,12 +80,23 @@ icon_assets!(
         Focus,
         FoldVertical,
         Folder,
+        FolderArchive,
+        FolderBookmark,
+        FolderCheck,
+        FolderClock,
         FolderClosed,
+        FolderCode,
+        FolderCog,
         FolderGit,
+        FolderGit2,
+        FolderInput,
+        FolderLock,
+        FolderOutput,
         FolderOpen,
         FolderPlus,
         FolderSearch,
         FolderTree,
+        FolderUp,
         GitBranch,
         GitBranchPlus,
         GitCommitHorizontal,
@@ -164,12 +177,36 @@ icon_assets!(
     ]
 );
 
-/// The component library's icons plus the ones Vireo adds.
+/// The SVG files of the icon themes, by the path they are served at.
+static THEME_SVGS: RwLock<BTreeMap<Arc<str>, Arc<[u8]>>> = RwLock::new(BTreeMap::new());
+
+/// Serves the SVG files of an icon theme. A path names the content of its
+/// file, so registering one again changes nothing.
+pub(crate) fn register_theme_svgs<'a>(svgs: impl Iterator<Item = (&'a Arc<str>, &'a Arc<[u8]>)>) {
+    let mut served = THEME_SVGS.write().unwrap_or_else(PoisonError::into_inner);
+    for (path, content) in svgs {
+        served
+            .entry(Arc::clone(path))
+            .or_insert_with(|| Arc::clone(content));
+    }
+}
+
+/// The content of the SVG file of an icon theme served at `path`.
+fn theme_svg(path: &str) -> Option<Cow<'static, [u8]>> {
+    let served = THEME_SVGS.read().unwrap_or_else(PoisonError::into_inner);
+    served.get(path).map(|content| Cow::Owned(content.to_vec()))
+}
+
+/// The component library's icons plus the ones Vireo adds, and the SVG files
+/// of the icon themes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path.starts_with(vireo_theme::ICON_ASSET_DIR) {
+            return Ok(theme_svg(path));
+        }
         match AppIcons.load(path)? {
             Some(data) => Ok(Some(data)),
             None => ComponentAssets.load(path),

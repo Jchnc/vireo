@@ -1,0 +1,201 @@
+{
+  "$defs": {
+    "Entry": {
+      "anyOf": [
+        {
+          "description": "The name of an icon, drawn in the color the icon has.",
+          "type": "string"
+        },
+        {
+          "description": "An icon in a color of its own.",
+          "properties": {
+            "color": {
+              "description": "A palette slot or `#rrggbb`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "icon": {
+              "description": "The name of an icon.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "icon"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What an entry of a table says: an icon, alone or with a color."
+    },
+    "GlobEntry": {
+      "additionalProperties": false,
+      "description": "An entry of the list of patterns.",
+      "properties": {
+        "color": {
+          "default": null,
+          "description": "A palette slot or `#rrggbb`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "icon": {
+          "description": "The name of an icon.",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "The pattern a file name must fit.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern",
+        "icon"
+      ],
+      "type": "object"
+    },
+    "IconDef": {
+      "additionalProperties": false,
+      "description": "A named icon: a Lucide glyph or an SVG file, and the color to draw it in.",
+      "properties": {
+        "color": {
+          "default": null,
+          "description": "The color of the icon wherever an entry does not set one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lucide": {
+          "default": null,
+          "description": "The name of a Lucide icon, such as `file-code`. Only the icons Vireo\ncarries can be drawn.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "svg": {
+          "default": null,
+          "description": "The path of an SVG file relative to the theme file. Drawn in a single\ncolor, so the shapes of the file only need to say where to paint.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "An icon theme as written in a file.",
+  "properties": {
+    "$schema": {
+      "default": null,
+      "description": "The schema the file is written to, which editors validate it against.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "extends": {
+      "default": null,
+      "description": "Name of a theme to start from; what this file sets replaces it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "file": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Entry"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The icon of a file nothing else matches."
+    },
+    "file_extensions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Entry"
+      },
+      "description": "Icons by extension without the dot, ignoring case. `d.ts` takes\n`types.d.ts` before `ts` takes it.",
+      "type": "object"
+    },
+    "file_globs": {
+      "description": "Icons by name pattern, tried in order: `*.test.ts`, `.env.*`,\n`license{,.*,-*}`.",
+      "items": {
+        "$ref": "#/$defs/GlobEntry"
+      },
+      "type": "array"
+    },
+    "file_names": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Entry"
+      },
+      "description": "Icons by whole file name, ignoring case: `cargo.toml`.",
+      "type": "object"
+    },
+    "folder": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Entry"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The icon of a closed folder nothing else matches."
+    },
+    "folder_names": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Entry"
+      },
+      "description": "Icons of folders by name, ignoring case: `src`, `.github`.",
+      "type": "object"
+    },
+    "folder_names_open": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Entry"
+      },
+      "description": "Icons of those folders while they are open; a folder with none keeps\nits closed icon.",
+      "type": "object"
+    },
+    "folder_open": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Entry"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The icon of an open folder nothing else matches."
+    },
+    "icons": {
+      "additionalProperties": {
+        "$ref": "#/$defs/IconDef"
+      },
+      "description": "Icons to refer to by name from the entries below.",
+      "type": "object"
+    },
+    "languages": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Entry"
+      },
+      "description": "Icons by language name, ignoring case: `rust`, `typescript`. They\nreach files whose language Vireo knows by other means, such as an\nextension's file associations.",
+      "type": "object"
+    },
+    "name": {
+      "default": "",
+      "description": "Name shown in the picker and used in `workbench.icon_theme`.",
+      "type": "string"
+    }
+  },
+  "title": "IconThemeFile",
+  "type": "object"
+}

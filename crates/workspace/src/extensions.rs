@@ -80,6 +80,17 @@ pub fn load_extensions(cx: &mut App) {
         }
     }
 
+    // After the associations, which the icons of languages follow: asking
+    // again for every icon is how a changed association shows.
+    let icon_themes: Vec<PathBuf> = list.iter().flat_map(Extension::icon_theme_paths).collect();
+    vireo_ui::update_icon_themes(cx, |registry| {
+        for path in &icon_themes {
+            for err in registry.load_file(path) {
+                tracing::warn!("{err}");
+            }
+        }
+    });
+
     let (sender, mut requests) = mpsc::unbounded();
     let host = Arc::new(Host::new(move |request| {
         let _ = sender.unbounded_send(request);

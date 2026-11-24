@@ -109,11 +109,26 @@ pub(crate) enum Target {
     },
 }
 
+/// The icon of a hit.
+#[derive(Clone)]
+pub(crate) enum HitIcon {
+    /// The icon of the file the label names, which follows the icon theme.
+    OfFile,
+    /// An icon of its own.
+    Plain(FileIcon),
+}
+
+impl<T: Into<FileIcon>> From<T> for HitIcon {
+    fn from(icon: T) -> Self {
+        Self::Plain(icon.into())
+    }
+}
+
 /// One choice in the list.
 #[derive(Clone)]
 pub(crate) struct Hit {
     pub target: Target,
-    pub icon: FileIcon,
+    pub icon: HitIcon,
     pub label: SharedString,
     /// Byte ranges of the label that matched what was typed.
     pub label_ranges: Vec<Range<usize>>,
@@ -131,7 +146,7 @@ impl Hit {
     /// A hit with only a label and a detail.
     pub(crate) fn new(
         target: Target,
-        icon: impl Into<FileIcon>,
+        icon: impl Into<HitIcon>,
         label: impl Into<SharedString>,
         detail: impl Into<SharedString>,
     ) -> Self {
@@ -150,9 +165,12 @@ impl Hit {
     /// The icon to draw: a file's own, or the generic one when file icons
     /// are off.
     pub(crate) fn icon_on(&self, cx: &App) -> FileIcon {
-        match self.target {
-            Target::File { .. } => file_icons::shown(self.icon, IconName::File, cx),
-            _ => self.icon,
+        match (&self.icon, &self.target) {
+            (HitIcon::OfFile, _) => file_icons::of_name(&self.label, IconName::File, cx),
+            (HitIcon::Plain(icon), Target::File { .. }) => {
+                file_icons::shown(icon.clone(), IconName::File, cx)
+            }
+            (HitIcon::Plain(icon), _) => icon.clone(),
         }
     }
 }

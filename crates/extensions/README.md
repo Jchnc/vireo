@@ -16,6 +16,9 @@ activation = ["onStartup", "onCommand:acme.word-count.count", "onLanguage:Rust",
 [[themes]]                     # path to a Vireo theme, relative, must exist, .toml
 path = "themes/dusk.toml"
 
+[[icon_themes]]                # path to an icon theme for files and folders, relative, must exist, .json
+path = "icons/dusk.json"
+
 [[languages]]                  # file associations for languages Vireo already highlights
 name = "Rust"
 extensions = ["rsx"]           # without the dot

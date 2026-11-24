@@ -1,6 +1,7 @@
 use schemars::schema_for;
 use serde_json::{Value, json};
 
+use crate::icon_theme::IconThemeFile;
 use crate::theme::Theme;
 
 /// JSON Schema of the theme file format, as pretty-printed JSON.
@@ -8,6 +9,17 @@ use crate::theme::Theme;
 /// Every key is optional so that partial themes using `extends` validate.
 pub fn json_schema() -> String {
     format!("{:#}", schema_value())
+}
+
+/// JSON Schema of the icon theme file format, as pretty-printed JSON.
+///
+/// # Panics
+///
+/// Never: a schema of plain data always serializes.
+pub fn icon_theme_json_schema() -> String {
+    let schema =
+        serde_json::to_value(schema_for!(IconThemeFile)).expect("a schema is always serializable");
+    format!("{schema:#}")
 }
 
 fn schema_value() -> Value {
@@ -45,6 +57,28 @@ mod tests {
             std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
         )
         .join("theme.schema.json")
+    }
+
+    #[test]
+    fn committed_icon_theme_schema_is_up_to_date() {
+        let path = schema_path().with_file_name("icon-theme.schema.json");
+        let expected = format!(
+            "{}
+",
+            icon_theme_json_schema()
+        );
+        if std::env::var_os("VIREO_UPDATE_SCHEMA").is_some() {
+            fs::write(path, &expected).expect("schema file is writable");
+            return;
+        }
+        let actual: Value =
+            serde_json::from_str(&fs::read_to_string(path).expect("icon-theme.schema.json exists"))
+                .expect("icon-theme.schema.json is valid JSON");
+        let expected: Value = serde_json::from_str(&expected).expect("generated schema is JSON");
+        assert!(
+            actual == expected,
+            "crates/theme/icon-theme.schema.json is stale; regenerate it with              `VIREO_UPDATE_SCHEMA=1 cargo test -p vireo-theme committed_icon_theme_schema_is_up_to_date`"
+        );
     }
 
     #[test]

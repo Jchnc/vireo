@@ -26,7 +26,11 @@ pub mod toast;
 pub mod zoom;
 
 pub use assets::Assets;
-pub use file_icon::{FileIcon, INTENSITY as FILE_ICON_INTENSITY, Tone as FileIconTone};
+pub use file_icon::{
+    FileIcon, FileLanguage, INTENSITY as FILE_ICON_INTENSITY, active_icon_theme_name,
+    icon_theme_names, icon_theme_samples, install_icon_themes, select_icon_theme,
+    set_file_language, update_icon_themes,
+};
 pub use gpui_kit as gpui;
 pub use keys::{KeySize, Shortcut};
 pub use resize_handle::{Edge, Press, ResizeHandle, follow_pointer};

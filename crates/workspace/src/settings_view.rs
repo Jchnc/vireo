@@ -37,7 +37,8 @@ use vireo_ui::gpui::{
 use vireo_ui::tip::{Tip, Tipped};
 
 use crate::actions::{
-    OpenFolderSettingsJson, OpenKeybindingsFile, OpenSettingsJson, SelectTheme, ShowKeybindings,
+    OpenFolderSettingsJson, OpenKeybindingsFile, OpenSettingsJson, SelectIconTheme, SelectTheme,
+    ShowKeybindings,
 };
 use crate::settings::catalogue::{
     CATALOGUE, Kind, Scope, Section, SettingSpec, groups, matches_query,
@@ -159,6 +160,14 @@ const LINKS: &[Link] = &[
         button: "Select Theme…",
         action: || Box::new(SelectTheme),
         current: Some(vireo_ui::active_theme_name),
+    },
+    Link {
+        page: Page::Appearance,
+        title: "File Icon Theme",
+        description: "The icons of files and folders in the tree, the tabs and the lists; each is previewed as you choose.",
+        button: "Select Icon Theme…",
+        action: || Box::new(SelectIconTheme),
+        current: Some(vireo_ui::active_icon_theme_name),
     },
     Link {
         page: Page::Keyboard,

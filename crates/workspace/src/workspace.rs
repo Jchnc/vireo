@@ -1535,6 +1535,7 @@ impl Workspace {
             .on_action(cx.listener(Self::close_tabs_to_right))
             .on_action(cx.listener(Self::close_all_tabs))
             .on_action(cx.listener(Self::select_theme))
+            .on_action(cx.listener(Self::select_icon_theme))
             .on_action(cx.listener(Self::open_extensions_folder))
             .on_action(cx.listener(Self::reload_extensions))
             .on_action(cx.listener(Self::open_settings))

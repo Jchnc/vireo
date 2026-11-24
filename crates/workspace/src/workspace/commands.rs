@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use serde_json::json;
 use vireo_editor_core::LineEnding;
 use vireo_editor_view::actions as editor;
 use vireo_editor_view::{EditorView, languages};
@@ -24,14 +25,16 @@ use crate::actions::{
     OpenFolderSettingsJson, OpenKeybindingsFile, OpenSettings, OpenSettingsJson, PreviousProblem,
     PreviousTab, RefreshExplorer, RefreshTests, ReloadExtensions, ResetZoom,
     RestartLanguageServers, RestartTask, RevealActiveFile, RunAllTests, RunBuildTask,
-    RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectIndentation, SelectLanguage,
-    SelectLineEnding, SelectTheme, ShowAbout, ShowCommitGraph, ShowExplorer, ShowKeybindings,
-    ShowLocalHistory, ShowOnboarding, ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput,
-    ShowTesting, StopTests, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs,
-    ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
-    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
-    ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
+    RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectIconTheme,
+    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowAbout, ShowCommitGraph,
+    ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowOnboarding, ShowReplace, ShowSearch,
+    ShowSourceControl, ShowTaskOutput, ShowTesting, StopTests, SwitchWindow, TerminateTask,
+    ToggleAutoSave, ToggleBreadcrumbs, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel,
+    ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar,
+    ToggleStickyScroll, ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn,
+    ZoomOut,
 };
+use crate::file_icons;
 use crate::go_to::{CommandEntry, CommandId};
 use crate::group::Batch;
 use crate::group_actions::{
@@ -203,6 +206,7 @@ fn workbench_commands() -> Vec<Command> {
         command!("View: Focus Previous Part", FocusPreviousPart),
         command!("Terminal: New Terminal", NewTerminal),
         command!("Preferences: Color Theme…", SelectTheme),
+        command!("Preferences: File Icon Theme…", SelectIconTheme),
         command!("Preferences: Settings", OpenSettings),
         command!("Preferences: Open Settings (JSON)", OpenSettingsJson),
         command!(
@@ -646,6 +650,74 @@ impl Workspace {
                 highlighted: Some(Box::new(move |_, index, window, cx| {
                     if let Some(name) = preview_names.get(index) {
                         vireo_ui::select_theme(name, cx);
+                        window.refresh();
+                    }
+                })),
+                ..QuickInputHooks::default()
+            },
+        );
+    }
+
+    /// Lists the installed icon themes, previewing each as it is
+    /// highlighted; Escape goes back to the theme from before. Themes added
+    /// or edited in the user's folder since startup are read first.
+    pub(super) fn select_icon_theme(
+        &mut self,
+        _: &SelectIconTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        file_icons::reload_user_themes(cx);
+        let names = vireo_ui::icon_theme_names(cx);
+        let original = vireo_ui::active_icon_theme_name(cx);
+        let items = names
+            .iter()
+            .map(|name| QuickItem {
+                label: name.clone().into(),
+                // What a source file looks like in the theme.
+                file_icon: vireo_ui::icon_theme_samples(name, cx).into_iter().nth(1),
+                ..QuickItem::default()
+            })
+            .collect();
+        let highlighted = original
+            .as_ref()
+            .and_then(|current| names.iter().position(|name| name == current));
+        let options = QuickInputOptions {
+            placeholder: "Select a file icon theme".into(),
+            items,
+            highlighted,
+            empty_text: Some("No matching icon themes".into()),
+            ..QuickInputOptions::default()
+        };
+        let chosen_names = names.clone();
+        self.show_quick_input_full(
+            options,
+            window,
+            cx,
+            move |this, _, item, _, window, cx| {
+                let Some(name) = item.and_then(|index| chosen_names.get(index)) else {
+                    return;
+                };
+                this.apply_setting(
+                    "workbench.icon_theme",
+                    json!(name),
+                    |settings| settings.workbench.icon_theme.clone_from(name),
+                    window,
+                    cx,
+                );
+                file_icons::choose_theme(name, cx);
+                this.focus_active(window, cx);
+                cx.notify();
+            },
+            QuickInputHooks {
+                dismissed: Some(Box::new(move |_, _, cx| {
+                    if let Some(name) = &original {
+                        file_icons::choose_theme(name, cx);
+                    }
+                })),
+                highlighted: Some(Box::new(move |_, index, window, cx| {
+                    if let Some(name) = names.get(index) {
+                        file_icons::choose_theme(name, cx);
                         window.refresh();
                     }
                 })),

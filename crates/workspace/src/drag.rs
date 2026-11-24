@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use vireo_ui::FileIcon;
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _};
+use vireo_ui::gpui::component::{ActiveTheme as _, Sizable as _};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
@@ -97,9 +97,8 @@ impl Render for DragChip {
 /// and show how many there are.
 pub(crate) struct TabChip {
     label: SharedString,
-    icon: FileIcon,
-    /// What the chip shows when file icons are off.
-    generic: IconName,
+    /// The icon of what is not a file; a file's is found from its name.
+    icon: Option<FileIcon>,
     width: Option<Pixels>,
     /// How many tabs the drag carries.
     count: usize,
@@ -107,15 +106,14 @@ pub(crate) struct TabChip {
 
 impl TabChip {
     pub(crate) fn new(tab: &DraggedTab) -> Self {
-        let (icon, generic) = match tab.key {
-            TabKey::Editor(_) => (FileIcon::of_name(&tab.label), IconName::File),
-            TabKey::Settings => (FileIcon::plain(IconName::Settings), IconName::Settings),
-            TabKey::Commits => (FileIcon::plain(IconName::GitGraph), IconName::GitGraph),
+        let icon = match tab.key {
+            TabKey::Editor(_) => None,
+            TabKey::Settings => Some(FileIcon::plain(IconName::Settings)),
+            TabKey::Commits => Some(FileIcon::plain(IconName::GitGraph)),
         };
         Self {
             label: tab.label.clone(),
             icon,
-            generic,
             width: tab.width,
             count: tab.keys.len(),
         }
@@ -125,7 +123,10 @@ impl TabChip {
 impl Render for TabChip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let icon = file_icons::shown(self.icon, self.generic, cx);
+        let icon = self
+            .icon
+            .clone()
+            .unwrap_or_else(|| file_icons::of_name(&self.label, IconName::File, cx));
         let icon_color = icon.color(cx).unwrap_or(theme.muted_foreground);
         let style = settings::tab_style(cx);
         let metrics = style.metrics();
@@ -166,11 +167,7 @@ impl Render for TabChip {
             .text_color(theme.tab_active_foreground)
             .text_size(zoomed(12.5))
             .shadow_lg()
-            .child(
-                Icon::new(icon.glyph())
-                    .with_size(px(14.0))
-                    .text_color(icon_color),
-            )
+            .child(icon.glyph().with_size(px(14.0)).text_color(icon_color))
             .child(
                 div()
                     .min_w_0()

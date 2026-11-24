@@ -21,11 +21,11 @@ use crate::actions::{
     OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson, OpenSettings,
     OpenSettingsJson, PreviousProblem, PreviousTab, ReloadExtensions, ResetZoom, RestartTask,
     RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs,
-    SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch,
-    ShowSourceControl, ShowTaskOutput, ShowTesting, SwitchWindow, TerminateTask, ToggleAutoSave,
-    ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
-    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
-    ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
+    SelectIconTheme, SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowOnboarding,
+    ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, SwitchWindow,
+    TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel,
+    ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar,
+    ToggleStickyScroll, ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
@@ -205,6 +205,7 @@ const PREFERENCES: &[Node] = &[
     Node::Separator,
     Node::Item(command!("Keyboard Shortcuts", ShowKeybindings)),
     Node::Item(command!("Color Theme…", SelectTheme)),
+    Node::Item(command!("File Icon Theme…", SelectIconTheme)),
     Node::Item(command!("Configure User Snippets", ConfigureSnippets)),
 ];
 

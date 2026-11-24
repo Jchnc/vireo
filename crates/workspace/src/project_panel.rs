@@ -32,7 +32,6 @@ use futures::executor::block_on;
 use vireo_fs::{FileKind, Fs};
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list_dir_with};
 // The derive inside `actions!` expands to `gpui::...` paths.
-use vireo_ui::FileIcon;
 use vireo_ui::confirm::{Choice, Kind, Prompt, alert, confirm};
 use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui;
@@ -1705,7 +1704,7 @@ impl ProjectPanel {
             (true, false) => Disclosure::Collapsed,
         };
         let icon = if row.is_dir {
-            FileIcon::folder(row.expanded)
+            file_icons::folder(&row.name, row.expanded, cx)
         } else {
             file_icons::of_name(&row.name, Lucide::File, cx)
         };

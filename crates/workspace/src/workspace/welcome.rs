@@ -316,7 +316,7 @@ impl Workspace {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(tile(IconName::LoaderCircle, true, cx))
+                    .child(tile(Icon::new(IconName::LoaderCircle), true, cx))
                     .child(
                         v_flex()
                             .flex_1()
@@ -567,11 +567,7 @@ fn heading(text: &'static str, cx: &Context<Workspace>) -> Div {
 
 /// A rounded square that carries an icon, tinted with the accent; `strong`
 /// fills it.
-pub(super) fn tile(
-    icon: IconName,
-    strong: bool,
-    cx: &Context<Workspace>,
-) -> impl IntoElement + use<> {
+pub(super) fn tile(icon: Icon, strong: bool, cx: &Context<Workspace>) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let (fill, ink): (Hsla, Hsla) = if strong {
         (theme.primary, theme.primary_foreground)
@@ -587,7 +583,7 @@ pub(super) fn tile(
         .rounded(theme.radius_lg)
         .bg(fill)
         .text_color(ink)
-        .child(Icon::new(icon).with_size(px(18.0)))
+        .child(icon.with_size(px(18.0)))
 }
 
 /// A card with an icon, a title, a line about it and the keys that do the same.
@@ -622,7 +618,7 @@ fn action_card(
         .tab_index(0)
         .hover(move |style| style.bg(over).border_color(primary.opacity(0.55)))
         .focus_visible(move |style| style.border_color(primary))
-        .child(tile(icon, strong, cx))
+        .child(tile(Icon::new(icon), strong, cx))
         .child(
             v_flex()
                 .flex_1()

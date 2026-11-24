@@ -42,6 +42,15 @@ impl Extension {
             .collect()
     }
 
+    /// Absolute-or-relative paths of the contributed icon theme files, in manifest order.
+    pub fn icon_theme_paths(&self) -> Vec<PathBuf> {
+        self.manifest
+            .icon_themes
+            .iter()
+            .map(|theme| self.dir.join(&theme.path))
+            .collect()
+    }
+
     /// Path of the entry script, if the extension has one.
     pub fn main_path(&self) -> Option<PathBuf> {
         self.manifest.main.as_ref().map(|main| self.dir.join(main))
@@ -56,7 +65,13 @@ impl Extension {
             .manifest
             .themes
             .iter()
-            .map(|theme| ("theme", &theme.path));
+            .map(|theme| ("theme", &theme.path))
+            .chain(
+                self.manifest
+                    .icon_themes
+                    .iter()
+                    .map(|theme| ("icon theme", &theme.path)),
+            );
         let main = self.manifest.main.iter().map(|main| ("main script", main));
         for (what, relative) in main.chain(themes) {
             let fail = |message: String| ExtensionError::Manifest {

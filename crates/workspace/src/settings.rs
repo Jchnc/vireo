@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use vireo_editor_view::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Whitespace};
+use vireo_theme::IconThemeRegistry;
 use vireo_ui::gpui::{App, Global};
 
 pub(crate) mod catalogue;
@@ -466,6 +467,9 @@ pub struct WorkbenchSettings {
     /// Draw files with an icon and a color for their language, rather than
     /// with one generic icon.
     pub file_icons: bool,
+    /// The name of the icon theme that picks the icons of files and
+    /// folders; the default is used when none has this name.
+    pub icon_theme: String,
 }
 
 impl Default for WorkbenchSettings {
@@ -474,6 +478,7 @@ impl Default for WorkbenchSettings {
             tab_style: TabStyle::default(),
             tab_position: TabPosition::default(),
             file_icons: true,
+            icon_theme: IconThemeRegistry::DEFAULT.to_owned(),
         }
     }
 }
@@ -704,6 +709,7 @@ impl Settings {
             ui_size: None,
         };
         vireo_ui::set_font_overrides(overrides, cx);
+        crate::file_icons::choose_theme(&self.workbench.icon_theme, cx);
         cx.set_global(self.clone());
     }
 }
@@ -1069,6 +1075,14 @@ mod tests {
             Settings::parse(r#"{ "workbench": { "tab_position": "side" } }"#).expect("valid");
         assert_eq!(side.workbench.tab_position, TabPosition::Side);
         assert!(Settings::parse(r#"{ "workbench": { "tab_position": "left" } }"#).is_err());
+    }
+
+    #[test]
+    fn the_icon_theme_is_vireo_unless_another_is_named() {
+        assert_eq!(Settings::default().workbench.icon_theme, "Vireo");
+        let named = Settings::parse(r#"{ "workbench": { "icon_theme": "Mine" } }"#).expect("valid");
+        assert_eq!(named.workbench.icon_theme, "Mine");
+        assert!(Settings::parse(r#"{ "workbench": { "icon_theme": 3 } }"#).is_err());
     }
 
     #[test]

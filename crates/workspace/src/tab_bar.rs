@@ -650,7 +650,8 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
     } = tab;
     let name = file_name(path.as_deref());
     let icon = tab_icon(
-        path.as_deref().map_or(FileIcon::GENERIC, FileIcon::of_path),
+        path.as_deref()
+            .map_or_else(FileIcon::generic, |path| FileIcon::of_path(path, cx)),
         Lucide::File,
         styling,
         cx,

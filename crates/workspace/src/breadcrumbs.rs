@@ -56,7 +56,7 @@ enum Target {
 
 /// A small icon in front of a segment.
 struct Glyph {
-    icon: Lucide,
+    icon: Icon,
     color: Option<Hsla>,
 }
 
@@ -65,8 +65,8 @@ impl Glyph {
     fn of_file(name: &str, cx: &App) -> Self {
         let icon = file_icons::of_name(name, Lucide::File, cx);
         Self {
-            icon: icon.glyph(),
             color: icon.color(cx),
+            icon: icon.glyph(),
         }
     }
 }
@@ -152,7 +152,10 @@ fn segments(workspace: &Workspace, editor: &Entity<EditorView>, cx: &App) -> Vec
                     .map(|color| vireo_ui::color(color).into());
                 Segment {
                     label: entry.name.into(),
-                    glyph: Some(Glyph { icon, color }),
+                    glyph: Some(Glyph {
+                        icon: Icon::new(icon),
+                        color,
+                    }),
                     target: Target::Symbol(entry.index),
                 }
             }),
@@ -367,7 +370,8 @@ fn render_segment(
         })
         .when_some(glyph, |el, glyph| {
             el.child(
-                Icon::new(glyph.icon)
+                glyph
+                    .icon
                     .with_size(px(12.0))
                     .text_color(glyph.color.unwrap_or(muted)),
             )
