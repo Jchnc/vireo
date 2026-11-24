@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use vireo_search::TextMatcher;
 use vireo_ui::FileIcon;
 use vireo_ui::form::{CheckField, FieldSize, IconButton, SearchField, TextField};
 use vireo_ui::gpui;
@@ -211,130 +212,39 @@ impl Focusable for QuickInput {
     }
 }
 
-fn is_boundary(previous: Option<char>, current: char) -> bool {
-    match previous {
-        None => true,
-        Some(previous) => {
-            !previous.is_alphanumeric() || (previous.is_lowercase() && current.is_uppercase())
-        }
-    }
-}
-
-/// Fuzzy match of `query` against `text`: every query character must
-/// appear in order, case-insensitively. Matches at word starts and runs of
-/// consecutive characters score higher. Returns the score and the matched
-/// byte ranges, merged.
-fn fuzzy_match(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
-    let query: Vec<char> = query
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect();
-    if query.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut score = 0_i64;
-    let mut ranges: Vec<Range<usize>> = Vec::new();
-    let mut next = 0;
-    let mut last_match: Option<usize> = None;
-    for &wanted in &query {
-        // Prefer the next occurrence at a word start, so "fs" in
-        // "File: Save" lands on both capitals rather than on "File".
-        let candidates =
-            (next..chars.len()).filter(|&i| chars[i].1.to_lowercase().eq(std::iter::once(wanted)));
-        let mut first = None;
-        let mut at_boundary = None;
-        for i in candidates {
-            first.get_or_insert(i);
-            let previous = i.checked_sub(1).map(|p| chars[p].1);
-            if last_match == Some(i.wrapping_sub(1)) {
-                at_boundary = Some(i);
-                break;
-            }
-            if is_boundary(previous, chars[i].1) {
-                at_boundary = Some(i);
-                break;
-            }
-        }
-        let i = at_boundary.or(first)?;
-        let previous = i.checked_sub(1).map(|p| chars[p].1);
-        if last_match.is_some_and(|last| last + 1 == i) {
-            score += 8;
-        } else if is_boundary(previous, chars[i].1) {
-            score += 10;
-        } else {
-            score += 1;
-        }
-        if let Some(last) = last_match {
-            score -= i64::try_from(i - last - 1).unwrap_or(i64::MAX).min(10);
-        }
-        let (start, c) = chars[i];
-        let end = start + c.len_utf8();
-        match ranges.last_mut() {
-            Some(range) if range.end == start => range.end = end,
-            _ => ranges.push(start..end),
-        }
-        last_match = Some(i);
-        next = i + 1;
-    }
-    Some((score, ranges))
-}
-
-/// [`fuzzy_match`] of the whole query, or failing that of each of its
-/// words on its own, in any order, so "restart server" also finds
-/// "Server: Restart". Out-of-order matches score lower.
-pub(crate) fn match_text(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
-    if let Some(found) = fuzzy_match(query, text) {
-        return Some(found);
-    }
-    let words: Vec<&str> = query.split_whitespace().collect();
-    if words.len() < 2 {
-        return None;
-    }
-    let mut score = -10;
-    let mut ranges: Vec<Range<usize>> = Vec::new();
-    for word in words {
-        let (word_score, word_ranges) = fuzzy_match(word, text)?;
-        score += word_score;
-        ranges.extend(word_ranges);
-    }
-    ranges.sort_by_key(|range| range.start);
-    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        match merged.last_mut() {
-            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-            _ => merged.push(range),
-        }
-    }
-    Some((score, merged))
-}
+/// Taken off the score of a choice found by its detail, its shortcut or one
+/// of its cells instead of its label.
+const DETAIL_PENALTY: i64 = 20;
+const KEYS_PENALTY: i64 = 30;
+const CELL_PENALTY: i64 = 25;
 
 /// Choices matching `query`, best first; ties keep the given order.
 fn filter(items: &[QuickItem], query: &str) -> Vec<(usize, Vec<Range<usize>>)> {
     if query.trim().is_empty() {
         return (0..items.len()).map(|index| (index, Vec::new())).collect();
     }
-    let mut matches: Vec<(i64, usize, Vec<Range<usize>>)> = items
+    let mut matcher = TextMatcher::new(query);
+    let mut found: Vec<(i64, usize, Vec<Range<usize>>)> = items
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
-            if let Some((score, ranges)) = match_text(query, &item.label) {
-                Some((score, index, ranges))
+            if let Some((score, ranges)) = matcher.score_with_ranges(&item.label) {
+                Some((i64::from(score), index, ranges))
             } else {
                 // The detail, the shortcut or a cell can still find a
                 // choice, without highlights.
-                let detail = match_text(query, &item.detail).map(|(score, _)| score - 20);
+                let mut score_of = |text: &str, penalty: i64| {
+                    matcher.score(text).map(|score| i64::from(score) - penalty)
+                };
+                let detail = score_of(&item.detail, DETAIL_PENALTY);
                 let keys = item
                     .keys
                     .as_ref()
-                    .and_then(|keys| match_text(query, keys))
-                    .map(|(score, _)| score - 30);
+                    .and_then(|keys| score_of(keys, KEYS_PENALTY));
                 let cells = item
                     .columns
                     .iter()
-                    .filter_map(|column| match_text(query, &column.text))
-                    .map(|(score, _)| score - 25)
+                    .filter_map(|column| score_of(&column.text, CELL_PENALTY))
                     .max();
                 detail
                     .max(keys)
@@ -343,8 +253,8 @@ fn filter(items: &[QuickItem], query: &str) -> Vec<(usize, Vec<Range<usize>>)> {
             }
         })
         .collect();
-    matches.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    matches
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    found
         .into_iter()
         .map(|(_, index, ranges)| (index, ranges))
         .collect()
@@ -802,16 +712,25 @@ mod tests {
     }
 
     #[test]
-    fn word_starts_win() {
-        let (_, ranges) = fuzzy_match("fs", "File: Save").expect("matches");
-        assert_eq!(ranges, [0..1, 6..7]);
-        let (_, ranges) = fuzzy_match("save", "File: Save As").expect("matches");
-        assert_eq!(ranges, vec![6..10]);
-        assert!(fuzzy_match("xyz", "File: Save").is_none());
-        let (_, ranges) =
-            match_text("restart lang", "Language Servers: Restart").expect("words match");
-        assert_eq!(ranges, vec![0..4, 18..25]);
-        assert!(match_text("restart xyz", "Language Servers: Restart").is_none());
+    fn matched_letters_are_highlighted() {
+        let spans = |query: &str, text: &str| {
+            TextMatcher::new(query)
+                .score_with_ranges(text)
+                .map(|(_, ranges)| {
+                    ranges
+                        .into_iter()
+                        .map(|range| (range.start, range.end))
+                        .collect::<Vec<_>>()
+                })
+        };
+        assert_eq!(spans("fs", "File: Save"), Some(vec![(0, 1), (6, 7)]));
+        assert_eq!(spans("save", "File: Save As"), Some(vec![(6, 10)]));
+        assert_eq!(spans("xyz", "File: Save"), None);
+        assert_eq!(
+            spans("restart lang", "Language Servers: Restart"),
+            Some(vec![(0, 4), (18, 25)])
+        );
+        assert_eq!(spans("restart xyz", "Language Servers: Restart"), None);
     }
 
     #[test]
@@ -871,8 +790,11 @@ mod tests {
 
     #[test]
     fn unicode_ranges_stay_on_char_boundaries() {
-        let (_, ranges) = fuzzy_match("ñu", "Año: ñu").expect("matches");
         let text = "Año: ñu";
+        let (_, ranges) = TextMatcher::new("ñu")
+            .score_with_ranges(text)
+            .expect("matches");
+        assert_eq!(ranges.len(), 1);
         for range in ranges {
             assert!(text.is_char_boundary(range.start) && text.is_char_boundary(range.end));
         }

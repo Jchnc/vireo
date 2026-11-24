@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use vireo_search::{Boost, PathSearch};
+use vireo_search::{Boost, PathSearch, byte_ranges};
 use vireo_ui::FileIcon;
 use vireo_ui::gpui::assets::IconName;
 
@@ -47,28 +47,6 @@ pub(crate) fn split<'a>(path: &'a str, positions: &[u32]) -> Parts<'a> {
         dir_ranges: byte_ranges(dir, in_dir.map(|position| position as usize)),
         name_ranges: byte_ranges(name, in_name),
     }
-}
-
-// Converts sorted character indices into merged byte ranges, so highlights
-// stay valid on multi-byte text. Indices past the end are ignored.
-pub(crate) fn byte_ranges(
-    text: &str,
-    positions: impl IntoIterator<Item = usize>,
-) -> Vec<Range<usize>> {
-    let mut ranges: Vec<Range<usize>> = Vec::new();
-    let mut chars = text.char_indices().enumerate().peekable();
-    for position in positions {
-        while chars.next_if(|&(index, _)| index < position).is_some() {}
-        let Some((_, (start, ch))) = chars.next_if(|&(index, _)| index == position) else {
-            continue;
-        };
-        let end = start + ch.len_utf8();
-        match ranges.last_mut() {
-            Some(last) if last.end == start => last.end = end,
-            _ => ranges.push(start..end),
-        }
-    }
-    ranges
 }
 
 // Joined component by component: a plain `join` of the `/`-separated path
@@ -235,13 +213,6 @@ mod tests {
     }
 
     #[test]
-    fn character_indices_become_byte_offsets() {
-        // 日 and 本 take three bytes each, ñ two.
-        assert_eq!(byte_ranges("日本ñx", [1, 2]), vec![3..8]);
-        assert_eq!(byte_ranges("日本ñx", [0, 3]), vec![0..3, 8..9]);
-    }
-
-    #[test]
     fn unicode_paths_split_on_character_positions() {
         // Characters: 日 本 語 / ñ a n d ú . r s
         let parts = split("日本語/ñandú.rs", &[4, 5, 6, 7, 8]);
@@ -252,7 +223,6 @@ mod tests {
 
     #[test]
     fn out_of_range_positions_are_ignored() {
-        assert_eq!(byte_ranges("ab", [1, 7]), vec![1..2]);
         assert_eq!(split("ab", &[9]).name_ranges, none());
     }
 

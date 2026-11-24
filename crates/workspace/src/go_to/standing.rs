@@ -9,16 +9,16 @@ use vireo_search::Boost;
 use super::frecency::Ranked;
 
 /// Boost per point of frecency: a file visited once just now.
-const VISIT_UNIT: f64 = 40.0;
+const VISIT_UNIT: f64 = 12.0;
 
 /// The most frecency adds to a score.
-const VISIT_CAP: u32 = 160;
+const VISIT_CAP: u32 = 48;
 
 /// Added for a file that is open in a tab.
-const OPEN: u32 = 50;
+const OPEN: u32 = 10;
 
 /// Added for a file that is shown in some editor group.
-const VISIBLE: u32 = 80;
+const VISIBLE: u32 = 20;
 
 /// A file that is open, by path relative to the folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn frecency_becomes_a_capped_boost_by_index() {
         let visits = [visit("src/c.rs", 1.0), visit("a.rs", 9.0)];
-        assert_eq!(boosts(&paths(), &visits, &[]), [(0, VISIT_CAP), (2, 40)]);
+        assert_eq!(boosts(&paths(), &visits, &[]), [(0, VISIT_CAP), (2, 12)]);
     }
 
     #[test]
@@ -105,7 +105,7 @@ mod tests {
         let open = [open("b.rs", false), open("src/d.rs", true)];
         assert_eq!(
             boosts(&paths(), &visits, &open),
-            [(1, 40 + OPEN), (3, VISIBLE)]
+            [(1, 12 + OPEN), (3, VISIBLE)]
         );
     }
 
@@ -123,6 +123,6 @@ mod tests {
         let mut place = visit("b.rs", 1.0);
         place.line = Some(12);
         let visits = [visit("b.rs", 1.0), place];
-        assert_eq!(boosts(&paths(), &visits, &[]), [(1, 80)]);
+        assert_eq!(boosts(&paths(), &visits, &[]), [(1, 24)]);
     }
 }
