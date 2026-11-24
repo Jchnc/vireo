@@ -595,12 +595,15 @@ impl Workspace {
                 // Opened twice while the first read was in flight.
                 if let Some(editor) = this.open_editor(&path, cx) {
                     this.activate_editor(&editor, window, cx);
-                    return;
+                } else {
+                    match loaded.map(Editor::new) {
+                        Ok(editor) => this.add_item(editor, Some(path.clone()), true, window, cx),
+                        Err(message) => {
+                            alert(window, cx, "The file could not be opened.", &message);
+                        }
+                    }
                 }
-                match loaded.map(Editor::new) {
-                    Ok(editor) => this.add_item(editor, Some(path), true, window, cx),
-                    Err(message) => alert(window, cx, "The file could not be opened.", &message),
-                }
+                this.file_arrived(&path, window, cx);
             });
         })
         .detach();
@@ -615,22 +618,25 @@ impl Workspace {
                 // Opened twice while the first read was in flight.
                 if let Some(editor) = this.open_editor(&path, cx) {
                     this.activate_editor(&editor, window, cx);
-                    return;
-                }
-                let editor = match bytes {
-                    Ok(bytes) => Editor::from_bytes(&bytes, &path).map_err(|err| err.to_string()),
-                    // A new file in a remote folder starts empty, like locally.
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        Ok(Editor::new(Buffer::default()))
+                } else {
+                    let editor = match bytes {
+                        Ok(bytes) => {
+                            Editor::from_bytes(&bytes, &path).map_err(|err| err.to_string())
+                        }
+                        // A new file in a remote folder starts empty, like locally.
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            Ok(Editor::new(Buffer::default()))
+                        }
+                        Err(err) => Err(err.to_string()),
+                    };
+                    match editor {
+                        Ok(editor) => this.add_item(editor, Some(path.clone()), true, window, cx),
+                        Err(message) => {
+                            alert(window, cx, "The file could not be opened.", &message);
+                        }
                     }
-                    Err(err) => Err(err.to_string()),
-                };
-                match editor {
-                    Ok(editor) => this.add_item(editor, Some(path), true, window, cx),
-                    Err(message) => {
-                        alert(window, cx, "The file could not be opened.", &message);
-                    }
                 }
+                this.file_arrived(&path, window, cx);
             });
         })
         .detach();

@@ -95,6 +95,7 @@ impl Workspace {
 
     /// Lets go of the open folder, and of what watches, indexes and searches it.
     fn drop_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_nav_folder(None, cx);
         self.project = None;
         self.search_panel.update(cx, |panel, cx| {
             panel.set_root(None, SearchIndex::default().handle(), cx);
@@ -209,6 +210,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.change_nav_folder(Some(&root), cx);
         let ignore = IgnoreCache::new();
         let remote_fs = match &source {
             ProjectSource::Local => None,

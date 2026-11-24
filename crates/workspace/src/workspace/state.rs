@@ -14,6 +14,7 @@ use super::{Workspace, is_markdown};
 use crate::bottom_tabs::Tab;
 use crate::go_to::frecency::{Ranked, Spot};
 use crate::group::SavedGroup;
+use crate::nav_history::NavHistory;
 use crate::view_state::{BottomPane, FileState, Layout, OpenTab, SidebarPane, State};
 
 /// Pause after the first change before the state is written.
@@ -33,7 +34,7 @@ pub(super) struct Remembered {
 }
 
 impl Workspace {
-    fn remembered_state(&mut self) -> &mut State {
+    pub(super) fn remembered_state(&mut self) -> &mut State {
         self.remembered.state.get_or_insert_with(State::load)
     }
 
@@ -64,6 +65,12 @@ impl Workspace {
         self.remembered_state().tasks.record(folder, key);
         self.remembered.unsaved = true;
         self.remember_soon(cx);
+    }
+
+    /// Keeps the history `history` of `folder`, to be written soon.
+    pub(super) fn remember_nav(&mut self, folder: &Path, history: &NavHistory) {
+        let changed = self.remembered_state().navs.record(folder, history);
+        self.remembered.unsaved |= changed;
     }
 
     /// Notes a visit to `spot` of `folder` at `now`, to be written soon.
@@ -149,6 +156,7 @@ impl Workspace {
         for editor in &editors {
             self.remember_file(editor, cx);
         }
+        self.store_nav();
         let layout = self.layout(cx);
         let state = self.remembered_state();
         if state.layout.as_ref() != Some(&layout) {
