@@ -338,6 +338,14 @@ fn build(view: &Entity<EditorView>, cx: &App) -> Menu {
     };
     let weak = view.downgrade();
     Menu::new()
+        // Cut and Copy take the line of the cursor when nothing is selected, so they stay on.
+        .quick_actions([
+            MenuItem::action("Cut", Cut).icon(Lucide::Scissors),
+            MenuItem::action("Copy", Copy).icon(Lucide::Copy),
+            MenuItem::action("Paste", Paste)
+                .icon(Lucide::ClipboardPaste)
+                .disabled(!enabled.paste),
+        ])
         .when(enabled.conflict, |menu| conflict_items(menu).separator())
         .item(
             MenuItem::action("Go to Definition", GoToDefinition)
@@ -363,14 +371,6 @@ fn build(view: &Entity<EditorView>, cx: &App) -> Menu {
             MenuItem::action("Format Document", FormatDocument)
                 .icon(Lucide::WandSparkles)
                 .disabled(!enabled.server),
-        )
-        .separator()
-        .item(MenuItem::action("Cut", Cut).icon(Lucide::Scissors))
-        .item(MenuItem::action("Copy", Copy).icon(Lucide::Copy))
-        .item(
-            MenuItem::action("Paste", Paste)
-                .icon(Lucide::ClipboardPaste)
-                .disabled(!enabled.paste),
         )
         .separator()
         .item(git_menu(&weak, enabled))

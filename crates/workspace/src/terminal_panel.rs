@@ -979,7 +979,13 @@ impl Render for TerminalPanel {
                         let selected = panel
                             .read_with(cx, |this, _| this.has_selection())
                             .unwrap_or(false);
-                        Self::build_menu(&panel, selected)
+                        let text = cx
+                            .read_from_clipboard()
+                            .is_some_and(|item| item.text().is_some());
+                        let alive = panel
+                            .read_with(cx, |this, _| !this.exited())
+                            .unwrap_or(false);
+                        Self::build_menu(&panel, selected, text && alive)
                     }),
             )
             .when(self.exited(), |el| {
