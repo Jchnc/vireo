@@ -26,6 +26,9 @@ mod repository;
 #[cfg(test)]
 mod sandbox;
 mod side_by_side;
+mod stash;
+#[cfg(test)]
+mod stash_tests;
 mod status;
 mod sync;
 #[cfg(test)]
@@ -43,5 +46,6 @@ pub use error::GitError;
 pub use history::FileCommit;
 pub use repository::Repository;
 pub use side_by_side::{DiffRow, RowKind, aligned_rows, changed_span};
+pub use stash::{Stash, StashKind, StashOutcome};
 pub use status::{FileStatus, Status};
 pub use sync::SyncStatus;

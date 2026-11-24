@@ -79,7 +79,25 @@ pub(crate) fn run<S: AsRef<OsStr>>(
     stdin: Option<&[u8]>,
     read_only: bool,
 ) -> Result<Output, GitError> {
-    let mut cmd = command(workdir, read_only);
+    spawn(command(workdir, read_only), args, stdin)
+}
+
+/// Like [`run`] for commands that pass pathspecs of their own to other git commands, such as
+/// `git stash`, which asks for `:/`: literal pathspecs would make those fail.
+pub(crate) fn run_internal<S: AsRef<OsStr>>(
+    workdir: &Path,
+    args: &[S],
+) -> Result<Output, GitError> {
+    let mut cmd = command(workdir, false);
+    cmd.env_remove("GIT_LITERAL_PATHSPECS");
+    spawn(cmd, args, None)
+}
+
+fn spawn<S: AsRef<OsStr>>(
+    mut cmd: Command,
+    args: &[S],
+    stdin: Option<&[u8]>,
+) -> Result<Output, GitError> {
     cmd.args(args)
         .stdin(if stdin.is_some() {
             Stdio::piped()

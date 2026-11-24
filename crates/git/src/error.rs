@@ -26,6 +26,12 @@ pub enum GitError {
     /// `user.name` or `user.email` is not configured. Carries git's own explanation.
     #[error("{0}")]
     IdentityMissing(String),
+    /// A stash was requested while there are no changes to put in it.
+    #[error("there are no local changes to stash")]
+    NothingToStash,
+    /// A stash that is not in the list any more: it was dropped or applied elsewhere.
+    #[error("that stash no longer exists")]
+    StashGone,
     /// A branch name git does not accept.
     #[error("'{0}' is not a valid branch name")]
     InvalidBranchName(String),
