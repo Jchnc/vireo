@@ -1,10 +1,17 @@
-//! The welcome page, shown while nothing is open: what to start with, the
-//! folders opened lately and a tip.
+//! The welcome page, shown while nothing is open: the folders opened lately,
+//! the commands to start with and, along the foot, a tip.
+//!
+//! It is Vireo's own: the name set large with the bird perched over it, a
+//! faint wash of the accent behind, and the recent folders as the main part
+//! of the page, beside a quiet list of commands (see [`brand`]). A narrow page
+//! stacks the same parts.
 //!
 //! Everything it draws is read from memory. The recent folders, with the
 //! branch each is on, are read in the background (see [`super::recent`]),
 //! and the time is the only clock it asks.
 
+mod brand;
+mod commands;
 mod recent_row;
 mod text;
 mod tips;
@@ -14,35 +21,30 @@ pub(super) use self::text::display_path;
 use std::path::PathBuf;
 
 use vireo_ui::ActiveVireoTheme as _;
-use vireo_ui::Shortcut;
-use vireo_ui::form::{FieldSize, IconButton};
+use vireo_ui::form::IconButton;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action, AnyElement, Context, Div, ElementId, FocusHandle, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, linear_color_stop, linear_gradient,
-    px, relative,
+    AnyElement, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled,
+    Window, div, px,
 };
-use vireo_ui::list::LinkRow;
-
-use super::Workspace;
-use super::recent::{Folder, now};
-use crate::actions::{
-    CloneRepository, CommandPalette, ConnectToHost, GoToFile, NewFile, Open, OpenFolder,
-};
-use crate::keybindings::shortcut;
 use vireo_ui::zoom::zoomed;
 
-/// Widest the page grows, so a wide window keeps readable lines.
-const PAGE_WIDTH: f32 = 700.0;
-/// From this width the actions sit two to a row.
-const TWO_COLUMNS: f32 = 600.0;
+use self::commands::Style;
+use super::Workspace;
+use super::recent::{Folder, now};
+
+/// Widest the page grows with two columns, and with one.
+const WIDE_PAGE: f32 = 920.0;
+const STACKED_PAGE: f32 = 560.0;
+/// From this width the commands sit beside the recent folders.
+const TWO_COLUMNS: f32 = 720.0;
 /// Below this width the page gives up some of its margins.
 const COMPACT: f32 = 440.0;
-/// Side of the tile that carries an icon.
-const TILE: f32 = 36.0;
+/// Width of the column of the name and the commands.
+const SIDE_COLUMN: f32 = 260.0;
 /// How many folders the page lists.
 const RECENT_SHOWN: usize = 8;
 
@@ -67,57 +69,6 @@ impl Welcome {
 
     pub(super) fn focus_handle(&self) -> &FocusHandle {
         &self.focus
-    }
-}
-
-/// An action offered as a card.
-struct Card {
-    id: &'static str,
-    icon: IconName,
-    title: &'static str,
-    hint: &'static str,
-    action: Box<dyn Action>,
-}
-
-fn cards() -> [Card; 4] {
-    [
-        Card {
-            id: "open-folder",
-            icon: IconName::FolderOpen,
-            title: "Open Folder",
-            hint: "Open a project from disk",
-            action: Box::new(OpenFolder),
-        },
-        Card {
-            id: "clone",
-            icon: IconName::CloudDownload,
-            title: "Clone Repository",
-            hint: "Download from a Git address",
-            action: Box::new(CloneRepository),
-        },
-        Card {
-            id: "new-file",
-            icon: IconName::FilePlus,
-            title: "New File",
-            hint: "Start in an empty tab",
-            action: Box::new(NewFile),
-        },
-        Card {
-            id: "connect",
-            icon: IconName::Server,
-            title: "Connect to Host",
-            hint: "Open a folder over SSH",
-            action: Box::new(ConnectToHost),
-        },
-    ]
-}
-
-/// What to show for the version: development builds carry no number.
-fn version_label(version: &str) -> String {
-    if version == "0.0.0" {
-        "Development build".to_owned()
-    } else {
-        format!("v{version}")
     }
 }
 
@@ -151,6 +102,7 @@ impl Workspace {
         // The thresholds are for the page at its usual size: zoomed, it has less room.
         let width = width / vireo_ui::zoom::factor();
         let compact = width < COMPACT;
+        let wide = width >= TWO_COLUMNS;
         let tip_list = tips::all(cx);
         let recent: Vec<Folder> = self
             .recent
@@ -160,230 +112,72 @@ impl Workspace {
             .cloned()
             .collect();
         let selected = self.welcome.selected.filter(|index| *index < recent.len());
-        let content = v_flex()
+        let brand = brand::render(!wide, cx);
+        let recents = Self::render_recent(&recent, selected, width, wide, cx);
+        let content = if wide {
+            let side = v_flex()
+                .flex_none()
+                .w(zoomed(SIDE_COLUMN))
+                .gap_8()
+                .child(brand)
+                .child(self.render_commands(Style::List, cx));
+            h_flex()
+                .items_start()
+                .gap(zoomed(72.0))
+                .child(side)
+                .child(div().flex_1().min_w_0().pt(zoomed(6.0)).child(recents))
+                .into_any_element()
+        } else {
+            v_flex()
+                .gap_8()
+                .child(brand)
+                .child(self.render_commands(Style::Row, cx))
+                .child(recents)
+                .into_any_element()
+        };
+        let page = v_flex()
             .w_full()
-            .max_w(zoomed(PAGE_WIDTH))
-            .gap_6()
-            .child(Self::render_hero(cx))
-            .child(self.render_cards(width, cx))
-            .child(Self::render_quick_links(cx))
-            .when(!recent.is_empty(), |el| {
-                el.child(Self::render_recent(&recent, selected, width, cx))
-            })
+            .max_w(zoomed(if wide { WIDE_PAGE } else { STACKED_PAGE }))
+            .gap_8()
+            .child(content)
             .when(!tip_list.is_empty(), |el| {
                 el.child(self.render_tip(&tip_list, cx))
             });
         div()
-            .id("welcome")
+            .relative()
             .size_full()
+            .overflow_hidden()
             .bg(vireo_ui::color(cx.vireo_theme().colors.editor_background))
-            .overflow_y_scroll()
-            .track_focus(&self.welcome.focus)
-            .key_context("Welcome")
-            .on_key_down(cx.listener(Self::welcome_key_down))
-            .child(
-                v_flex()
-                    .min_h_full()
-                    .items_center()
-                    .justify_center()
-                    .py_8()
-                    .px(px(if compact { 16.0 } else { 32.0 }))
-                    .child(content),
-            )
-    }
-
-    /// The mark, the name, the version and what Vireo is.
-    fn render_hero(cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (primary, on_primary) = (theme.primary, theme.primary_foreground);
-        let mark = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(zoomed(56.0))
-            .rounded(px(16.0))
-            .border_1()
-            .border_color(on_primary.opacity(0.18))
-            .bg(linear_gradient(
-                145.0,
-                linear_color_stop(primary.opacity(1.0), 0.0),
-                linear_color_stop(primary.opacity(0.72), 1.0),
-            ))
-            .text_color(on_primary)
-            .child(Icon::new(IconName::Bird).with_size(zoomed(30.0)));
-        let version = div()
-            .px_2()
-            .py(px(1.0))
-            .rounded_full()
-            .border_1()
-            .border_color(theme.border)
-            .text_size(zoomed(11.0))
-            .text_color(theme.muted_foreground)
-            .child(version_label(env!("CARGO_PKG_VERSION")));
-        h_flex().items_center().gap_4().child(mark).child(
-            v_flex()
-                .gap(px(3.0))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_3()
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .text_size(zoomed(30.0))
-                                .line_height(zoomed(34.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Vireo"),
-                        )
-                        .child(version),
-                )
-                .child(
-                    div()
-                        .text_size(zoomed(13.5))
-                        .text_color(theme.muted_foreground)
-                        .child("A fast, native code editor."),
-                ),
-        )
-    }
-
-    /// The four ways to start, in rows of one or two.
-    fn render_cards(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let columns = if width >= TWO_COLUMNS { 2 } else { 1 };
-        let cards: Vec<AnyElement> = cards()
-            .into_iter()
-            .enumerate()
-            .map(|(index, card)| {
-                let cloning = card.id == "clone" && self.cloning();
-                let keys = shortcut(&*card.action, cx).filter(|_| width >= COMPACT);
-                if cloning {
-                    self.render_clone_card(&card, cx)
-                } else {
-                    let (primary, id) = (index == 0, card.id);
-                    let action = card.action;
-                    action_card(id, card.icon, card.title, card.hint, keys, primary, cx)
-                        .on_click(move |_, window, cx| {
-                            window.dispatch_action(action.boxed_clone(), cx);
-                        })
-                        .into_any_element()
-                }
-            })
-            .collect();
-        let mut rows = Vec::new();
-        let mut cards = cards.into_iter();
-        while let Some(first) = cards.next() {
-            let mut row = h_flex().gap_3().child(first);
-            if columns == 2 {
-                row = row.child(
-                    cards
-                        .next()
-                        .unwrap_or_else(|| div().flex_1().into_any_element()),
-                );
-            }
-            rows.push(row);
-        }
-        v_flex()
-            .gap_3()
-            .child(heading("Get started", cx))
-            .children(rows)
-    }
-
-    /// The clone card while a clone runs: what git is doing and a way to stop it.
-    fn render_clone_card(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (primary, muted) = (theme.primary, theme.muted_foreground);
-        let (name, status, percent) = self.clone_status().unwrap_or_default();
-        let bar = div()
-            .h(zoomed(3.0))
-            .w_full()
-            .rounded_full()
-            .bg(theme.foreground.opacity(0.08))
+            .child(brand::backdrop(cx))
             .child(
                 div()
-                    .h_full()
-                    .rounded_full()
-                    .bg(primary)
-                    .w(relative(f32::from(percent.unwrap_or(4)) / 100.0)),
-            );
-        div()
-            .id(card.id)
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(primary.opacity(0.5))
-            .bg(primary.opacity(0.06))
-            .p_3()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(tile(Icon::new(IconName::LoaderCircle), true, cx))
+                    .id("welcome")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_focus(&self.welcome.focus)
+                    .key_context("Welcome")
+                    .on_key_down(cx.listener(Self::welcome_key_down))
                     .child(
                         v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(zoomed(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(format!("Cloning {name}")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(zoomed(11.5))
-                                    .text_color(muted)
-                                    .truncate()
-                                    .child(status),
-                            ),
-                    )
-                    .child(
-                        IconButton::new("clone-cancel", IconName::X)
-                            .tooltip("Stop cloning")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cancel_clone(cx);
-                            })),
+                            .min_h_full()
+                            .items_center()
+                            .justify_center()
+                            .py(zoomed(32.0))
+                            .px(px(if compact { 20.0 } else { 40.0 }))
+                            .child(page),
                     ),
             )
-            // Along the foot of the card, so it is as tall as the others.
-            .child(div().absolute().left(px(12.0)).right(px(12.0)).bottom(px(6.0)).child(bar))
-            .into_any_element()
     }
 
-    /// Actions that need no card, with their keys.
-    fn render_quick_links(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let links: [(&'static str, Box<dyn Action>); 3] = [
-            ("Open File…", Box::new(Open)),
-            ("Go to File…", Box::new(GoToFile)),
-            ("Show All Commands", Box::new(CommandPalette)),
-        ];
-        let row = links
-            .into_iter()
-            .enumerate()
-            .map(|(index, (label, action))| {
-                let keys = shortcut(&*action, cx).unwrap_or_default();
-                LinkRow::new(("quick-link", index), label)
-                    .keys(keys)
-                    .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-            });
-        // Each link is as wide as its words and keys, so they sit side by side.
-        h_flex()
-            .flex_wrap()
-            .gap_x_2()
-            .mx(px(-FieldSize::Medium.inset()))
-            .children(row)
-    }
-
-    /// The folders opened lately, as rows the keyboard can walk.
+    /// The folders opened lately, as rows the keyboard can walk; `wide` sets
+    /// the title in line with the name beside it.
     fn render_recent(
         recent: &[Folder],
         selected: Option<usize>,
         width: f32,
+        wide: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let home = vireo_platform::home_dir();
         let now = now();
         let rows: Vec<AnyElement> = recent
@@ -398,57 +192,54 @@ impl Workspace {
                     },
                     folder,
                     &recent_row::Words {
-                        path: display_path(&folder.path, home.as_deref(), path_budget(width)),
+                        path: display_path(&folder.path, home.as_deref(), path_budget(width, wide)),
                         when: folder.opened.map(|at| text::relative_time(now, at)),
                     },
                     cx,
                 )
             })
             .collect();
-        v_flex()
-            .gap_1()
-            .child(heading("Recent", cx))
-            .child(v_flex().mx(px(-8.0)).children(rows))
+        let body = if rows.is_empty() {
+            div()
+                .text_size(zoomed(13.0))
+                .text_color(cx.theme().muted_foreground)
+                .child("The folders you open will be listed here.")
+                .into_any_element()
+        } else {
+            v_flex().mx(px(-12.0)).children(rows).into_any_element()
+        };
+        v_flex().gap_3().child(heading("Recent", cx)).child(body)
     }
 
-    /// The tip that shows now, with buttons to leaf through them.
+    /// The tip that shows now, as a quiet line with buttons to leaf through
+    /// them that appear under the pointer.
     fn render_tip(&self, tips: &[tips::Tip], cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, primary) = (theme.muted_foreground, theme.primary);
+        let (muted, foreground) = (theme.muted_foreground, theme.foreground);
         let at = self.welcome.tip % tips.len();
         let tip = &tips[at];
         let count = tips.len();
+        let group = SharedString::from("welcome-tip");
         h_flex()
+            .group(group.clone())
             .items_center()
             .gap_3()
-            .px_3()
-            .py_2p5()
-            .rounded(theme.radius_lg)
-            .bg(theme.foreground.opacity(0.035))
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(primary)
-                    .child(Icon::new(IconName::Lightbulb).with_size(zoomed(16.0))),
-            )
             .child(
                 h_flex()
-                    .flex_1()
                     .min_w_0()
                     .flex_wrap()
                     .items_center()
                     .gap_x_1p5()
-                    .gap_y_1()
                     .text_size(zoomed(12.5))
                     .text_color(muted)
+                    .child(Icon::new(IconName::Lightbulb).with_size(zoomed(14.0)))
+                    .child(tip.before)
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child("Tip"),
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(foreground.opacity(0.85))
+                            .child(tip.keys.clone()),
                     )
-                    .child(tip.before)
-                    .child(Shortcut::new(&tip.keys).small())
                     .child(tip.after),
             )
             .child(
@@ -456,13 +247,8 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .gap_0p5()
-                    .child(
-                        div()
-                            .px_1()
-                            .text_size(zoomed(11.0))
-                            .text_color(muted)
-                            .child(format!("{} / {count}", at + 1)),
-                    )
+                    .invisible()
+                    .group_hover(group, Styled::visible)
                     .child(
                         IconButton::new("tip-previous", IconName::ChevronLeft)
                             .row()
@@ -549,100 +335,29 @@ impl Workspace {
     }
 }
 
-/// How many characters of a path fit beside a row's other parts in a page `width` wide.
+/// How many characters of a path fit beside a row's other parts in a page
+/// `width` wide, where `wide` means the folders have the right-hand column.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "the value is clamped to a small positive range first"
 )]
-fn path_budget(width: f32) -> usize {
-    ((width - 220.0) / 6.8).clamp(18.0, 64.0) as usize
+fn path_budget(width: f32, wide: bool) -> usize {
+    let room = if wide {
+        (width.min(WIDE_PAGE) - 80.0 - SIDE_COLUMN - 72.0 - 190.0).max(0.0)
+    } else {
+        width - 220.0
+    };
+    (room / 6.8).clamp(18.0, 64.0) as usize
 }
 
 /// The title of a section of the page.
-fn heading(text: &'static str, cx: &Context<Workspace>) -> Div {
+fn heading(text: &'static str, cx: &Context<Workspace>) -> impl IntoElement + use<> {
     div()
-        .text_size(zoomed(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(zoomed(12.0))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(cx.theme().muted_foreground)
-        .child(text.to_uppercase())
-}
-
-/// A rounded square that carries an icon, tinted with the accent; `strong`
-/// fills it.
-pub(super) fn tile(icon: Icon, strong: bool, cx: &Context<Workspace>) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let (fill, ink): (Hsla, Hsla) = if strong {
-        (theme.primary, theme.primary_foreground)
-    } else {
-        (theme.primary.opacity(0.13), theme.primary)
-    };
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(zoomed(TILE))
-        .rounded(theme.radius_lg)
-        .bg(fill)
-        .text_color(ink)
-        .child(icon.with_size(zoomed(18.0)))
-}
-
-/// A card with an icon, a title, a line about it and the keys that do the same.
-fn action_card(
-    id: &'static str,
-    icon: IconName,
-    title: &'static str,
-    hint: &'static str,
-    keys: Option<String>,
-    strong: bool,
-    cx: &Context<Workspace>,
-) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (primary, muted) = (theme.primary, theme.muted_foreground);
-    let (rest, over) = (
-        theme.foreground.opacity(0.035),
-        theme.foreground.opacity(0.07),
-    );
-    div()
-        .id(ElementId::from(id))
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap_3()
-        .p_3()
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(theme.border)
-        .bg(rest)
-        .cursor_pointer()
-        .tab_index(0)
-        .hover(move |style| style.bg(over).border_color(primary.opacity(0.55)))
-        .focus_visible(move |style| style.border_color(primary))
-        .child(tile(Icon::new(icon), strong, cx))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(zoomed(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(zoomed(11.5))
-                        .text_color(muted)
-                        .truncate()
-                        .child(hint),
-                ),
-        )
-        .children(keys.map(|keys| div().flex_none().child(Shortcut::new(&keys).small())))
+        .child(text)
 }
 
 #[cfg(test)]
@@ -650,16 +365,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_development_build_has_no_version_number() {
-        assert_eq!(version_label("0.0.0"), "Development build");
-        assert_eq!(version_label("0.28.0"), "v0.28.0");
-    }
-
-    #[test]
-    fn every_card_has_its_own_id() {
-        let mut ids: Vec<&str> = cards().iter().map(|card| card.id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), cards().len());
+    fn the_path_of_a_folder_gets_what_the_row_leaves() {
+        // Two columns leave the folders less than the page has.
+        assert!(path_budget(900.0, true) < path_budget(900.0, false));
+        assert_eq!(path_budget(100.0, false), 18);
+        assert_eq!(path_budget(4000.0, false), 64);
     }
 }
