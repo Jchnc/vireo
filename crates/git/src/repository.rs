@@ -1,19 +1,32 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gix::discover::upwards;
 
-use crate::cli::run_checked;
+use crate::cli::{Runner, Target, run_checked};
 use crate::error::GitError;
+use crate::remote;
 
 /// How many commits [`Repository::ahead_behind`] counts on each side before giving up.
 const AHEAD_BEHIND_LIMIT: usize = 10_000;
 
+/// Where the repository is read: from its files on this machine, or through git on another.
+#[derive(Clone)]
+enum Backend {
+    Local(Box<gix::Repository>),
+    Remote(Arc<dyn Runner>),
+}
+
 /// An open Git repository with a working tree.
 ///
 /// Not `Sync`: open one per thread, which is cheap.
+///
+/// A repository on another machine, in a folder [`register`](crate::register)ed for it, is read
+/// by running git there. Only the way of reading differs: everything answers the same, from the
+/// paths it takes and gives, which are the ones this machine knows, to what it does.
 #[derive(Clone)]
 pub struct Repository {
-    inner: gix::Repository,
+    backend: Backend,
     workdir: PathBuf,
 }
 
@@ -33,6 +46,9 @@ impl Repository {
     /// # Errors
     /// Fails when a repository is found but cannot be opened.
     pub fn discover(path: &Path) -> Result<Option<Self>, GitError> {
+        if let Some(runner) = remote::runner_for(path) {
+            return Self::discover_on(runner, path);
+        }
         // The folder's own repository is wanted whatever this process
         // inherited: `GIT_DIR` or `GIT_INDEX_FILE` from a hook or a shell
         // would otherwise point the status at another repository's index.
@@ -61,7 +77,33 @@ impl Repository {
         let Some(workdir) = inner.workdir().map(simplify) else {
             return Ok(None);
         };
-        Ok(Some(Self { inner, workdir }))
+        Ok(Some(Self {
+            backend: Backend::Local(Box::new(inner)),
+            workdir,
+        }))
+    }
+
+    /// Opens the repository containing the folder `path` of another machine, which `runner`
+    /// runs git on.
+    fn discover_on(runner: Arc<dyn Runner>, path: &Path) -> Result<Option<Self>, GitError> {
+        let target = Target {
+            workdir: path,
+            runner: &*runner,
+        };
+        // Git says how far up the top is, which keeps the folder in the paths this machine
+        // knows: its own idea of where it is, with links resolved, would not be.
+        let out = crate::cli::run(target, &["rev-parse", "--show-cdup"], None, true)?;
+        if !out.success {
+            return Ok(None);
+        }
+        let mut workdir = path.to_path_buf();
+        for _ in out.stdout_text().split('/').filter(|part| *part == "..") {
+            workdir.pop();
+        }
+        Ok(Some(Self {
+            backend: Backend::Remote(runner),
+            workdir,
+        }))
     }
 
     /// Creates a repository in the folder `path`, which is left as it is if it holds one already,
@@ -71,12 +113,35 @@ impl Repository {
     /// # Errors
     /// Fails when git cannot run or the folder cannot be written to.
     pub fn init(path: &Path) -> Result<Self, GitError> {
-        run_checked(path, &["init", "--quiet"], None, false)?;
+        let runner = remote::runner_for(path);
+        let target = match &runner {
+            Some(runner) => Target {
+                workdir: path,
+                runner: &**runner,
+            },
+            None => Target::local(path),
+        };
+        run_checked(target, &["init", "--quiet"], None, false)?;
         Self::discover(path)?.ok_or_else(|| GitError::OutsideRepository(path.to_path_buf()))
     }
 
-    pub(crate) fn inner(&self) -> &gix::Repository {
-        &self.inner
+    /// The repository as gix reads it, when it is on this machine.
+    pub(crate) fn local(&self) -> Option<&gix::Repository> {
+        match &self.backend {
+            Backend::Local(inner) => Some(inner.as_ref()),
+            Backend::Remote(_) => None,
+        }
+    }
+
+    /// What runs git for this repository, and where.
+    pub(crate) fn target(&self) -> Target<'_> {
+        match &self.backend {
+            Backend::Local(_) => Target::local(&self.workdir),
+            Backend::Remote(runner) => Target {
+                workdir: &self.workdir,
+                runner: &**runner,
+            },
+        }
     }
 
     /// Root of the working tree.
@@ -85,11 +150,20 @@ impl Repository {
         &self.workdir
     }
 
+    /// Whether git runs on another machine than this.
+    #[must_use]
+    pub fn is_remote(&self) -> bool {
+        matches!(self.backend, Backend::Remote(_))
+    }
+
     /// Short name of the current branch, or the abbreviated commit id when `HEAD` is detached.
     /// `None` when `HEAD` cannot be read.
     #[must_use]
     pub fn branch(&self) -> Option<String> {
-        let head = self.inner.head().ok()?;
+        let Some(inner) = self.local() else {
+            return self.remote_branch();
+        };
+        let head = inner.head().ok()?;
         match head.referent_name() {
             Some(name) => Some(name.shorten().to_string()),
             None => head.id().map(|id| id.shorten_or_id().to_string()),
@@ -99,7 +173,10 @@ impl Repository {
     /// `true` when `HEAD` points at a commit instead of a branch.
     #[must_use]
     pub fn is_detached(&self) -> bool {
-        self.inner.head().is_ok_and(|head| head.is_detached())
+        match self.local() {
+            Some(inner) => inner.head().is_ok_and(|head| head.is_detached()),
+            None => self.remote_is_detached(),
+        }
     }
 
     /// Commits `(ahead, behind)` of the current branch relative to its upstream.
@@ -108,11 +185,13 @@ impl Repository {
     /// Counts stop at a large limit so diverged histories stay cheap.
     #[must_use]
     pub fn ahead_behind(&self) -> Option<(usize, usize)> {
-        let head = self.inner.head().ok()?;
+        let Some(inner) = self.local() else {
+            return self.remote_ahead_behind();
+        };
+        let head = inner.head().ok()?;
         let local = head.id()?.detach();
         let tracking = self.tracking_ref()?;
-        let upstream = self
-            .inner
+        let upstream = inner
             .find_reference(tracking.as_ref())
             .ok()?
             .peel_to_id()
@@ -129,8 +208,9 @@ impl Repository {
 
     /// The remote-tracking reference the current branch follows, whether or not it exists yet.
     pub(crate) fn tracking_ref(&self) -> Option<gix::refs::FullName> {
-        let head = self.inner.head().ok()?;
-        self.inner
+        let inner = self.local()?;
+        let head = inner.head().ok()?;
+        inner
             .branch_remote_tracking_ref_name(head.referent_name()?, gix::remote::Direction::Fetch)?
             .ok()
     }
@@ -138,7 +218,7 @@ impl Repository {
     /// Number of commits reachable from `tip` but not from `hidden`.
     fn count_only_in(&self, tip: gix::ObjectId, hidden: gix::ObjectId) -> Option<usize> {
         let walk = self
-            .inner
+            .local()?
             .rev_walk([tip])
             .with_hidden([hidden])
             .all()
@@ -158,7 +238,10 @@ impl Repository {
         let Some(rela) = self.relative(path) else {
             return Ok(None);
         };
-        let mut head = self.inner.head().map_err(|e| GitError::backend(&e))?;
+        let Some(inner) = self.local() else {
+            return self.remote_head_text(&rela);
+        };
+        let mut head = inner.head().map_err(|e| GitError::backend(&e))?;
         if head.is_unborn() {
             return Ok(None);
         }

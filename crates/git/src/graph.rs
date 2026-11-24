@@ -122,7 +122,7 @@ impl Repository {
     /// Fails when git cannot run or cannot read the references.
     pub fn history_signature(&self) -> Result<u64, GitError> {
         let out = run_checked(
-            self.workdir(),
+            self.target(),
             &[
                 "for-each-ref",
                 "--format=%(objectname) %(refname)",
@@ -143,7 +143,7 @@ impl Repository {
     /// detached.
     pub(crate) fn graph_refs(&self) -> Result<Refs, GitError> {
         let out = run_checked(
-            self.workdir(),
+            self.target(),
             &[
                 "for-each-ref",
                 REF_FORMAT,

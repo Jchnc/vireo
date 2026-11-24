@@ -40,7 +40,10 @@ impl Repository {
     /// Names of the configured remotes.
     #[must_use]
     pub fn remotes(&self) -> Vec<String> {
-        self.inner()
+        let Some(inner) = self.local() else {
+            return self.remote_remotes();
+        };
+        inner
             .remote_names()
             .iter()
             .map(ToString::to_string)
@@ -50,6 +53,9 @@ impl Repository {
     /// The branch the current one tracks, as `origin/main`, whether or not it was fetched yet.
     #[must_use]
     pub fn upstream(&self) -> Option<String> {
+        if self.is_remote() {
+            return self.remote_upstream();
+        }
         self.tracking_ref().map(|name| name.shorten().to_string())
     }
 
@@ -168,7 +174,7 @@ impl Repository {
     /// Runs a command that reaches the network, telling credential failures and merge conflicts
     /// from other failures.
     fn network(&self, args: &[&str]) -> Result<(), GitError> {
-        let out = run(self.workdir(), args, None, false)?;
+        let out = run(self.target(), args, None, false)?;
         if out.success {
             Ok(())
         } else {

@@ -57,7 +57,7 @@ impl Repository {
     /// Fails when the commit does not exist or git cannot run.
     pub fn commit_info(&self, id: &str) -> Result<CommitInfo, GitError> {
         let shown = run_checked(
-            self.workdir(),
+            self.target(),
             &[
                 "show",
                 "--no-patch",
@@ -85,7 +85,7 @@ impl Repository {
             None => args.push("--root"),
         }
         args.push(&commit);
-        let out = run_checked(self.workdir(), &args, None, true)?;
+        let out = run_checked(self.target(), &args, None, true)?;
         info.files = parse_name_status(self.workdir(), &out.stdout);
         info.files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(info)
@@ -99,7 +99,7 @@ impl Repository {
     /// Fails when the commit does not exist or git cannot run.
     pub fn changes_since(&self, id: &str) -> Result<Vec<Change>, GitError> {
         let out = run_checked(
-            self.workdir(),
+            self.target(),
             &[
                 "diff",
                 "--name-status",

@@ -45,7 +45,7 @@ impl Repository {
             };
             let diff = hunk_patch(&rela, &base, current, &hunk, eol);
             run_checked(
-                self.workdir(),
+                self.target(),
                 &["apply", "--cached", "--whitespace=nowarn", "-"],
                 Some(diff.as_bytes()),
                 false,
@@ -62,7 +62,7 @@ impl Repository {
             return Ok(text);
         }
         let listed = run_checked(
-            self.workdir(),
+            self.target(),
             &["ls-files", "--cached", "-z", "--", rela],
             None,
             true,
@@ -73,7 +73,7 @@ impl Repository {
             )));
         }
         run_checked(
-            self.workdir(),
+            self.target(),
             &["add", "--intent-to-add", "--", rela],
             None,
             false,

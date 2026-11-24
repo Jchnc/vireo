@@ -82,7 +82,7 @@ impl Repository {
             args.extend(["--contents", "-"]);
         }
         args.extend(["--", &rela]);
-        let out = run_checked(self.workdir(), &args, contents, true)?;
+        let out = run_checked(self.target(), &args, contents, true)?;
         let mut blame = parse_porcelain(&out.stdout);
         if let Some(email) = self.user_email() {
             for commit in &mut blame.commits {
@@ -99,7 +99,7 @@ impl Repository {
     /// Fails when the commit does not exist or git cannot run.
     pub fn commit_details(&self, id: &str) -> Result<CommitDetails, GitError> {
         let out = run_checked(
-            self.workdir(),
+            self.target(),
             &[
                 "show",
                 "--no-patch",
@@ -122,11 +122,17 @@ impl Repository {
     /// The commit `HEAD` points at, `None` before the first commit.
     #[must_use]
     pub fn head_id(&self) -> Option<String> {
-        Some(self.inner().head_id().ok()?.to_string())
+        let Some(inner) = self.local() else {
+            return self.remote_head_id();
+        };
+        Some(inner.head_id().ok()?.to_string())
     }
 
     fn user_email(&self) -> Option<String> {
-        let config = self.inner().config_snapshot();
+        let Some(inner) = self.local() else {
+            return self.remote_user_email();
+        };
+        let config = inner.config_snapshot();
         Some(config.string("user.email")?.to_string())
     }
 }
