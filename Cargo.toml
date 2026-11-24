@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# Third-party crates kept here with fixes of ours; see each one's README.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.0.0"
@@ -112,3 +114,8 @@ strip = "symbols"
 inherits = "release"
 debug = "line-tables-only"
 strip = "none"
+
+# The properties grammar keeps the state of its scanner per parser instead
+# of in one static that parsers on several threads overwrite.
+[patch.crates-io]
+tree-sitter-properties = { path = "vendor/tree-sitter-properties" }
