@@ -4,7 +4,7 @@ Vireo is a fast, light desktop IDE written in Rust on top of GPUI. It targets Wi
 
 ## Status
 
-Early development, Phase 10: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal, git status and extensions. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search and replace across local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Sixteen languages are highlighted with tree-sitter, installed language servers provide errors, completion, hover and go to definition, and extensions add themes, file associations, language servers and Luau commands.
+Early development, Phase 10: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal, git status and extensions. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search and replace across local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Twenty-five languages and kinds of file are highlighted with tree-sitter, project files such as `.env`, `.gitignore`, `Dockerfile` and `Makefile` among them, installed language servers provide errors, completion, hover and go to definition, and extensions add themes, file associations, language servers and Luau commands.
 
 ## Requirements
 

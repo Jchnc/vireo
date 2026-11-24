@@ -450,6 +450,8 @@ all: main.o
     );
     assert_has(&found, "CC", Highlight::Constant);
     assert_has(&found, ":=", Highlight::Operator);
+    assert_has(&found, "all", Highlight::Function);
+    assert_has(&found, ".PHONY", Highlight::Constant);
     assert_has(&found, "# c", Highlight::Comment);
 }
 

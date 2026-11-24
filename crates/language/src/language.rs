@@ -688,7 +688,10 @@ pub(crate) static DEFS: &[Def] = &[
         line_comment: HASH_LINE,
         block_comment: None,
         grammar: make,
-        highlights: &[tree_sitter_make::HIGHLIGHTS_QUERY],
+        highlights: &[
+            tree_sitter_make::HIGHLIGHTS_QUERY,
+            include_str!("../queries/make.scm"),
+        ],
         injections: None,
         hidden: false,
     },
