@@ -227,6 +227,7 @@ impl Workspace {
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
         self.save_session(cx);
+        self.track_visit(cx);
         cx.notify();
     }
 

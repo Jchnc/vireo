@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use vireo_search::PathMatcher;
+use vireo_search::{Boost, PathMatch, PathSearch};
 use vireo_ui::form::FieldSize;
 use vireo_ui::gpui;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
@@ -82,14 +82,17 @@ struct Entry {
 pub(crate) struct FileFinder {
     root: PathBuf,
     paths: Arc<[Arc<str>]>,
-    matcher: Arc<Mutex<PathMatcher>>,
+    search: Arc<Mutex<PathSearch>>,
+    boosts: Arc<[Boost]>,
+    // Indices of the files visited most, best first, listed before a query.
+    recent: Vec<usize>,
     input: Entity<InputState>,
     entries: Vec<Entry>,
     selected: usize,
     scroll: UniformListScrollHandle,
     // Replacing the task cancels the previous search, so only the latest
     // query ever delivers results.
-    search: Task<()>,
+    ranking: Task<()>,
     // Set once an event is out; a confirmed finder loses focus right after
     // and must not also report a dismissal.
     finished: bool,
@@ -106,10 +109,14 @@ impl Focusable for FileFinder {
 
 impl FileFinder {
     /// Creates a finder over `paths`, relative to `root`, `/`-separated and
-    /// sorted. The query input is not focused yet.
+    /// sorted. `boosts` raise the files that were visited or are open, and
+    /// `recent` lists the indices of the files visited most, which an empty
+    /// query shows first. The query input is not focused yet.
     pub(crate) fn new(
         root: PathBuf,
         paths: Arc<[Arc<str>]>,
+        boosts: Arc<[Boost]>,
+        recent: Vec<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -125,12 +132,14 @@ impl FileFinder {
         let mut this = Self {
             root,
             paths,
-            matcher: Arc::new(Mutex::new(PathMatcher::new())),
+            search: Arc::new(Mutex::new(PathSearch::new())),
+            boosts,
+            recent,
             input,
             entries: Vec::new(),
             selected: 0,
             scroll: UniformListScrollHandle::new(),
-            search: Task::ready(()),
+            ranking: Task::ready(()),
             finished: false,
             _subscriptions: [changed, blurred],
         };
@@ -141,22 +150,24 @@ impl FileFinder {
     fn query_changed(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().to_string();
         let paths = Arc::clone(&self.paths);
-        let matcher = Arc::clone(&self.matcher);
+        let search = Arc::clone(&self.search);
+        let boosts = Arc::clone(&self.boosts);
 
-        // An empty query only lists the first paths; ranking them in the
-        // foreground avoids an empty frame when the finder opens.
+        // An empty query only lists the files used lately and then the
+        // first ones; doing it in the foreground avoids an empty frame when
+        // the finder opens.
         if query.trim().is_empty() {
-            let ranked = rank(&matcher, &query, &paths);
-            self.search = Task::ready(());
-            self.set_matches(&ranked, cx);
+            let listed = listing(&self.recent, paths.len());
+            self.ranking = Task::ready(());
+            self.set_matches(&listed, cx);
             return;
         }
 
-        self.search = cx.spawn(async move |this, cx| {
+        self.ranking = cx.spawn(async move |this, cx| {
             let ranked = {
                 let paths = Arc::clone(&paths);
                 cx.background_executor()
-                    .spawn(async move { rank(&matcher, &query, &paths) })
+                    .spawn(async move { rank(&search, &query, &paths, &boosts) })
                     .await
             };
             this.update(cx, |this, cx| this.set_matches(&ranked, cx))
@@ -164,7 +175,7 @@ impl FileFinder {
         });
     }
 
-    fn set_matches(&mut self, matches: &[vireo_search::PathMatch], cx: &mut Context<Self>) {
+    fn set_matches(&mut self, matches: &[PathMatch], cx: &mut Context<Self>) {
         self.entries = matches
             .iter()
             .map(|found| entry(found.index, &self.paths[found.index], &found.positions))
@@ -340,16 +351,37 @@ impl Render for FileFinder {
 }
 
 fn rank(
-    matcher: &Mutex<PathMatcher>,
+    search: &Mutex<PathSearch>,
     query: &str,
     paths: &[Arc<str>],
-) -> Vec<vireo_search::PathMatch> {
-    // A poisoned lock only means a ranking panicked midway; the matcher's
-    // scratch buffers are rebuilt on every call, so it stays usable.
-    matcher
+    boosts: &[Boost],
+) -> Vec<PathMatch> {
+    // A poisoned lock only means a ranking panicked midway; the search
+    // starts from every path again when its last query is not a prefix of
+    // the next, and a half-updated one never is, so it stays usable.
+    search
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .rank(query, paths, RESULT_LIMIT)
+        .search(query, paths, boosts, RESULT_LIMIT)
+}
+
+/// What an empty query lists: the files used lately, best first, then the
+/// others in order, up to the limit.
+fn listing(recent: &[usize], count: usize) -> Vec<PathMatch> {
+    let mut seen = std::collections::HashSet::new();
+    recent
+        .iter()
+        .copied()
+        .filter(|&index| index < count)
+        .chain(0..count)
+        .filter(|&index| seen.insert(index))
+        .take(RESULT_LIMIT)
+        .map(|index| PathMatch {
+            index,
+            score: 0,
+            positions: Vec::new(),
+        })
+        .collect()
 }
 
 fn entry(index: usize, path: &str, positions: &[u32]) -> Entry {
@@ -489,6 +521,14 @@ mod tests {
     fn out_of_range_positions_are_ignored() {
         assert_eq!(byte_ranges("ab", [1, 7]), vec![1..2]);
         assert_eq!(split("ab", &[9]).name_ranges, none());
+    }
+
+    #[test]
+    fn an_empty_query_lists_recent_files_first_then_the_rest_once() {
+        let order: Vec<usize> = listing(&[3, 1, 9], 5).iter().map(|m| m.index).collect();
+        assert_eq!(order, [3, 1, 0, 2, 4]);
+        assert_eq!(listing(&[], RESULT_LIMIT + 50).len(), RESULT_LIMIT);
+        assert_eq!(listing(&[2], 0).len(), 0);
     }
 
     #[test]

@@ -34,6 +34,7 @@ mod sync;
 mod tab_drag;
 mod tab_groups;
 mod tasks;
+mod visits;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -75,6 +76,7 @@ use crate::actions::{
     OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview,
 };
 use crate::file_finder::{FileFinder, FileFinderEvent};
+use crate::go_to::standing;
 use crate::keybindings::shortcut;
 use crate::markdown_preview::MarkdownPreview;
 use crate::quick_input::QuickInput;
@@ -129,6 +131,8 @@ pub struct Workspace {
     crumbs: crumbs::Crumbs,
     /// How files were left, kept for the next time they open.
     remembered: Remembered,
+    /// The editor whose file was last noted as visited.
+    visited: Option<vireo_ui::gpui::WeakEntity<EditorView>>,
     /// Status bar texts set by extensions, by extension and key.
     extension_status: std::collections::BTreeMap<(String, String), String>,
     terminal: Option<(Entity<TerminalPanel>, Subscription)>,
@@ -211,6 +215,7 @@ impl Workspace {
             recent: recent::Recent::default(),
             crumbs: crumbs::Crumbs::new(window, cx),
             remembered: Remembered::default(),
+            visited: None,
             extension_status: std::collections::BTreeMap::new(),
             terminal: None,
             bottom: None,
@@ -384,6 +389,7 @@ impl Workspace {
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
         self.save_session(cx);
+        self.track_visit(cx);
         cx.notify();
     }
 
@@ -523,6 +529,7 @@ impl Workspace {
         // Taken before the preview goes, which the state says was open.
         self.remember_file(editor, cx);
         self.remember_soon(cx);
+        self.leave_visit(editor, cx);
         self.lsp_close(editor);
         self.outlines.forget(editor.entity_id());
         self.forget_git(editor);
@@ -542,6 +549,7 @@ impl Workspace {
         self.sync_preview(window, cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
+        self.track_visit(cx);
         cx.notify();
     }
 
@@ -817,7 +825,11 @@ impl Workspace {
             .as_ref()
             .map_or_else(|| Arc::from([]), |index| index.paths().into());
         let root = project.root.clone();
-        let finder = cx.new(|cx| FileFinder::new(root, paths, window, cx));
+        let visits = self.ranked_visits();
+        let open = self.open_files(cx);
+        let boosts = standing::boosts(&paths, &visits, &open).into();
+        let recent = standing::recent_files(&paths, &visits);
+        let finder = cx.new(|cx| FileFinder::new(root, paths, boosts, recent, window, cx));
         let events = cx.subscribe_in(&finder, window, |this, _, event, window, cx| {
             this.finder = None;
             match event {

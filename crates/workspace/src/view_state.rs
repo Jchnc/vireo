@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use vireo_editor_core::{Buffer, Point, Selections};
 
+use crate::go_to::frecency::Frecency;
 use crate::persist;
 
 const STATE_FILE: &str = "state.json";
@@ -186,7 +187,7 @@ struct Entry {
 }
 
 /// Whether two paths name the same file, as the file system sees it.
-fn same_path(a: &str, b: &str) -> bool {
+pub(crate) fn same_path(a: &str, b: &str) -> bool {
     if cfg!(windows) {
         a.eq_ignore_ascii_case(b)
     } else {
@@ -433,6 +434,8 @@ pub(crate) struct State {
     pub layout: Option<Layout>,
     /// The order the tasks of each folder were run in.
     pub tasks: RecentTasks,
+    /// How often and how lately files were visited, for ranking them.
+    pub frecency: Frecency,
 }
 
 #[derive(Deserialize)]
@@ -448,6 +451,8 @@ struct Document {
     layout: Option<Layout>,
     #[serde(default)]
     tasks: RecentTasks,
+    #[serde(default)]
+    frecency: Frecency,
 }
 
 #[derive(Serialize)]
@@ -457,6 +462,8 @@ struct DocumentRef<'a> {
     layout: Option<&'a Layout>,
     #[serde(skip_serializing_if = "RecentTasks::is_empty")]
     tasks: &'a RecentTasks,
+    #[serde(skip_serializing_if = "Frecency::is_empty")]
+    frecency: &'a Frecency,
     files: &'a Files,
 }
 
@@ -498,10 +505,12 @@ impl State {
         let mut document: Document = serde_json::from_str(text).map_err(|err| err.to_string())?;
         document.files.entries.truncate(MAX_FILES);
         document.tasks.truncate();
+        document.frecency.truncate();
         Ok(Self {
             files: document.files,
             layout: document.layout.map(Layout::sanitized),
             tasks: document.tasks,
+            frecency: document.frecency,
         })
     }
 
@@ -510,6 +519,7 @@ impl State {
             version: VERSION,
             layout: self.layout.as_ref(),
             tasks: &self.tasks,
+            frecency: &self.frecency,
             files: &self.files,
         })
     }
@@ -599,6 +609,29 @@ mod tests {
         let none = State::default().to_json().expect("serializes");
         assert!(!none.contains("tasks"), "{none}");
         assert_eq!(State::parse(r#"{"version":1}"#), Ok(State::default()));
+    }
+
+    #[test]
+    fn visits_are_saved_and_older_files_still_load() {
+        use crate::go_to::frecency::Spot;
+
+        let mut remembered = State::default();
+        let spot = Spot {
+            path: "src/lib.rs",
+            line: None,
+            label: "",
+        };
+        remembered
+            .frecency
+            .visit(Path::new("/work/a"), spot, 1_800_000_000);
+        let json = remembered.to_json().expect("serializes");
+        assert!(
+            json.contains(r#""frecency":[{"folder":"/work/a""#),
+            "{json}"
+        );
+        assert_eq!(State::parse(&json), Ok(remembered));
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("frecency"), "{none}");
     }
 
     #[test]
