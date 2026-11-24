@@ -71,6 +71,7 @@ impl TabStyle {
     /// The shape its tabs have.
     pub(crate) fn shape(self) -> TabShape {
         match self {
+            Self::Compact => TabShape::Compact,
             Self::Pills => TabShape::Pill,
             Self::Classic => TabShape::Bar,
         }
@@ -79,16 +80,33 @@ impl TabStyle {
     /// The sizes of a strip in this style.
     pub(crate) fn metrics(self) -> Metrics {
         match self {
+            Self::Compact => Metrics {
+                bar: 30.0,
+                tab: 30.0,
+                tab_radius: vireo_ui::list::COMPACT_RADIUS,
+                gap: 0.0,
+                lead: 0.0,
+                mark: Mark::Underline,
+                label: 20.0,
+                label_radius: 5.0,
+                label_pad: 7.0,
+                inset: 0.0,
+                fade: 16.0,
+                glow: 6.0,
+                drop_inset: 4.0,
+                ruled: false,
+                focus_line: false,
+            },
             Self::Classic => Metrics {
-                bar: 34.0,
-                tab: 34.0,
+                bar: 30.0,
+                tab: 30.0,
                 tab_radius: 6.0,
                 gap: 0.0,
                 lead: 0.0,
                 mark: Mark::Underline,
-                label: 22.0,
-                label_radius: 6.0,
-                label_pad: 8.0,
+                label: 20.0,
+                label_radius: 5.0,
+                label_pad: 7.0,
                 inset: 0.0,
                 fade: 0.0,
                 glow: 6.0,
@@ -97,19 +115,19 @@ impl TabStyle {
                 focus_line: true,
             },
             Self::Pills => Metrics {
-                bar: 40.0,
-                tab: 28.0,
+                bar: 32.0,
+                tab: 24.0,
                 tab_radius: vireo_ui::list::PILL_RADIUS,
-                gap: 4.0,
+                gap: 3.0,
                 lead: 6.0,
                 mark: Mark::Capsule,
-                label: 24.0,
-                label_radius: 5.0,
-                label_pad: 10.0,
+                label: 20.0,
+                label_radius: 4.0,
+                label_pad: 8.0,
                 inset: 2.0,
-                fade: 24.0,
+                fade: 20.0,
                 glow: 0.0,
-                drop_inset: 6.0,
+                drop_inset: 4.0,
                 ruled: true,
                 focus_line: false,
             },
@@ -194,8 +212,8 @@ mod tests {
     #[test]
     fn pills_are_taller_than_their_tabs_by_the_padding_above_and_below() {
         let m = TabStyle::Pills.metrics();
-        assert!((m.bar - m.tab - 12.0).abs() < f32::EPSILON);
-        assert!((26.0..=28.0).contains(&m.tab));
+        assert!((m.bar - m.tab - 8.0).abs() < f32::EPSILON);
+        assert!((22.0..=26.0).contains(&m.tab));
         assert!(
             m.tab_radius < m.tab / 2.0,
             "rounded rectangles, not capsules"
@@ -213,8 +231,23 @@ mod tests {
     }
 
     #[test]
+    fn compact_tabs_fill_a_low_bar_and_the_line_below_is_theirs() {
+        let m = TabStyle::Compact.metrics();
+        assert!((m.bar - m.tab).abs() < f32::EPSILON);
+        assert!(m.bar <= TabStyle::Classic.metrics().bar);
+        assert!(m.gap.abs() < f32::EPSILON);
+        assert!(
+            !m.ruled,
+            "each tab draws the line, so the selected one can open"
+        );
+        assert!(!m.focus_line, "the selected tab marks the focus itself");
+        assert!(m.fade > 0.0);
+        assert_eq!(TabStyle::Compact.shape(), TabShape::Compact);
+    }
+
+    #[test]
     fn a_capsule_fits_in_the_bar_and_a_label_in_the_capsule() {
-        for style in [TabStyle::Pills, TabStyle::Classic] {
+        for style in [TabStyle::Compact, TabStyle::Pills, TabStyle::Classic] {
             let m = style.metrics();
             if m.mark == Mark::Capsule {
                 assert!(m.capsule() < m.bar, "{style:?}");

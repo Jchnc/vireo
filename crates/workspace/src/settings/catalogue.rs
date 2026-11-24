@@ -631,8 +631,12 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Tabs",
         title: "Tab Style",
-        description: "Pills are rounded tabs on a calm strip; classic keeps flat tabs with separators.",
-        kind: Kind::Enum(&[("pills", "Pills"), ("classic", "Classic")]),
+        description: "Compact is a low strip of flat tabs where the selected one merges with the editor; pills are rounded tabs on a calm strip; classic has flat tabs with separators.",
+        kind: Kind::Enum(&[
+            ("compact", "Compact"),
+            ("pills", "Pills"),
+            ("classic", "Classic"),
+        ]),
     },
     SettingSpec {
         key: "workbench.tab_position",

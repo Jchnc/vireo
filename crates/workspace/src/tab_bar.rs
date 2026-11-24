@@ -36,7 +36,7 @@ use self::menu::TabMenu;
 use self::seat::{Seat, frame_element};
 pub(crate) use self::side::render as render_list;
 pub(crate) use self::strip::TabStrip;
-use self::style::{Capsule, Mark};
+use self::style::{BORDER, Capsule, Mark};
 pub(crate) use self::style::{Metrics, stack_depth};
 use crate::actions::OpenChanges;
 use crate::drag::{DraggedFile, DraggedTab, DraggedTabGroup, TabChip};
@@ -434,6 +434,9 @@ fn strip_row(
         cx,
     );
     let fade = metrics.fade;
+    // The tabs draw the line below the strip themselves, which the fades
+    // leave clear.
+    let foot = if metrics.ruled { 0.0 } else { BORDER };
     div()
         .relative()
         .flex_1()
@@ -441,10 +444,10 @@ fn strip_row(
         .h_full()
         .child(row)
         .when(fade > 0.0 && before, |el| {
-            el.child(edge_fade(Axis::Horizontal, true, fade, look.track))
+            el.child(edge_fade(Axis::Horizontal, true, fade, foot, look.track))
         })
         .when(fade > 0.0 && after, |el| {
-            el.child(edge_fade(Axis::Horizontal, false, fade, look.track))
+            el.child(edge_fade(Axis::Horizontal, false, fade, foot, look.track))
         })
 }
 
@@ -496,8 +499,9 @@ fn fade_angle(axis: Axis, start: bool) -> f32 {
 
 /// A gradient from the strip's color to nothing over an edge of the strip,
 /// where tabs run out of view: its left or right edge along a row, its top
-/// or bottom one down a list.
-fn edge_fade(axis: Axis, start: bool, size: f32, track: Hsla) -> impl IntoElement {
+/// or bottom one down a list. A row's fade stops `foot` pixels short of its
+/// foot, which is where the line under the tabs runs.
+fn edge_fade(axis: Axis, start: bool, size: f32, foot: f32, track: Hsla) -> impl IntoElement {
     let fade = div().absolute().bg(linear_gradient(
         fade_angle(axis, start),
         linear_color_stop(track, 0.0),
@@ -506,7 +510,7 @@ fn edge_fade(axis: Axis, start: bool, size: f32, track: Hsla) -> impl IntoElemen
     match axis {
         Axis::Horizontal => fade
             .top_0()
-            .bottom_0()
+            .bottom(px(foot))
             .w(zoomed(size))
             .when(start, Styled::left_0)
             .when(!start, Styled::right_0),

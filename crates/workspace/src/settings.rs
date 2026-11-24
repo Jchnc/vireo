@@ -460,7 +460,7 @@ impl SearchSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkbenchSettings {
-    /// `pills` or `classic`.
+    /// `compact`, `pills` or `classic`.
     pub tab_style: TabStyle,
     /// `top` or `side`.
     pub tab_position: TabPosition,
@@ -487,8 +487,11 @@ impl Default for WorkbenchSettings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabStyle {
-    /// Rounded pills on a calm strip; tab groups are tinted capsules.
+    /// Low flat tabs: the selected one merges with the editor below, the
+    /// rest are muted text; tab groups are underlined.
     #[default]
+    Compact,
+    /// Rounded pills on a calm strip; tab groups are tinted capsules.
     Pills,
     /// Flat tabs side by side with separators; tab groups are underlined.
     Classic,
@@ -1057,7 +1060,9 @@ mod tests {
 
     #[test]
     fn tabs_are_pills_unless_set_to_classic() {
-        assert_eq!(Settings::default().workbench.tab_style, TabStyle::Pills);
+        assert_eq!(Settings::default().workbench.tab_style, TabStyle::Compact);
+        let pills = Settings::parse(r#"{ "workbench": { "tab_style": "pills" } }"#).expect("valid");
+        assert_eq!(pills.workbench.tab_style, TabStyle::Pills);
         let classic =
             Settings::parse(r#"{ "workbench": { "tab_style": "classic" } }"#).expect("valid");
         assert_eq!(classic.workbench.tab_style, TabStyle::Classic);
