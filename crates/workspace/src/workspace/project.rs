@@ -7,6 +7,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use vireo_fs::Fs;
 use vireo_project::{ChangeKind, FileIndex, IgnoreCache, PathChange, ProjectWatcher};
+use vireo_ui::confirm::{Prompt, confirm};
 use vireo_ui::gpui::{
     AppContext as _, Context, Entity, Focusable as _, PathPromptOptions, Subscription, Task, Window,
 };
@@ -17,6 +18,7 @@ use crate::local_history::Reason;
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
 
 use super::search_index::SearchIndex;
+use super::tasks::running_tasks_message;
 
 // Files indexed for quick open in a remote folder; listing one over the
 // network is slow, so very large trees are cut short.
@@ -90,12 +92,32 @@ impl Workspace {
         if self.project.is_none() {
             return;
         }
-        self.close_all_then(Box::new(Self::drop_project), window, cx);
+        let running = self.running_task_labels();
+        if running.is_empty() {
+            self.close_all_then(Box::new(Self::drop_project), window, cx);
+            return;
+        }
+        let answer = confirm(
+            window,
+            cx,
+            Prompt::new("Close the folder and stop its tasks?")
+                .message(running_tasks_message(&running))
+                .primary("Close Folder"),
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.accepted() {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.close_all_then(Box::new(Self::drop_project), window, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// Lets go of the open folder, and of what watches, indexes and searches it.
     fn drop_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.change_nav_folder(None, cx);
+        self.close_task_terminals(window, cx);
         self.project = None;
         self.search_panel.update(cx, |panel, cx| {
             panel.set_root(None, SearchIndex::default().handle(), cx);

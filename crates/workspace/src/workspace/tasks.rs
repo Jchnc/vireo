@@ -19,7 +19,7 @@ use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{AppContext as _, Context, Div, Entity, InteractiveElement as _, Window};
 use vireo_ui::toast::Toast;
 
-use super::Workspace;
+use super::{TerminalPanel, Workspace};
 use crate::actions::{
     ConfigureTasks, RestartTask, RunBuildTask, RunTask, RunTestTask, ShowTaskOutput, TerminateTask,
 };
@@ -38,6 +38,19 @@ use crate::tasks::runnable::results;
 use crate::tasks::status::Outcome;
 use crate::tasks::store::{Reported, Store};
 use crate::tasks::{Group, Task};
+
+/// What the question before closing a folder says of the tasks `running` in it.
+pub(super) fn running_tasks_message(running: &[String]) -> String {
+    let (verb, pronoun) = if running.len() == 1 {
+        ("is", "it")
+    } else {
+        ("are", "them")
+    };
+    format!(
+        "{} {verb} still running in this folder. Closing the folder stops {pronoun}.",
+        super::reopen::listing(running)
+    )
+}
 
 /// What tasks reported is kept in the editors under this name, apart from
 /// what language servers report.
@@ -652,6 +665,41 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What the running tasks are called, the one started first first.
+    pub(super) fn running_task_labels(&self) -> Vec<String> {
+        let mut running: Vec<&Run> = self
+            .tasks
+            .runs
+            .values()
+            .filter(|run| matches!(run.state, RunState::Running { .. }))
+            .collect();
+        running.sort_by_key(|run| run.started);
+        running.into_iter().map(|run| run.task.label()).collect()
+    }
+
+    /// Closes the terminal sessions of the tasks run in the folder that is closing, and forgets
+    /// how those runs went: they were about the folder. Tasks still running end with them.
+    pub(super) fn close_task_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let running: Vec<String> = self
+            .tasks
+            .runs
+            .iter()
+            .filter(|(_, run)| matches!(run.state, RunState::Running { .. }))
+            .map(|(key, _)| key.clone())
+            .collect();
+        // What waits for a run, such as the Test Explorer, is told that it ended.
+        for key in running {
+            self.task_closed(&key, window, cx);
+        }
+        if let Some((terminal, _)) = &self.terminal {
+            terminal.update(cx, TerminalPanel::close_task_sessions);
+        }
+        self.tasks.runs.clear();
+        self.tasks.last = None;
+        self.sync_run_states(cx);
+        cx.notify();
+    }
+
     /// The task of the run `key`, while it runs.
     pub(super) fn running_task(&self, key: &str) -> Option<Task> {
         let run = self.tasks.runs.get(key)?;
@@ -910,6 +958,23 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_question_before_closing_a_folder_names_what_stops() {
+        let names =
+            |count: usize| -> Vec<String> { (1..=count).map(|n| format!("task {n}")).collect() };
+        assert_eq!(
+            running_tasks_message(&names(1)),
+            "task 1 is still running in this folder. Closing the folder stops it."
+        );
+        assert_eq!(
+            running_tasks_message(&names(2)),
+            "task 1, task 2 are still running in this folder. Closing the folder stops them."
+        );
+        assert!(
+            running_tasks_message(&names(5)).starts_with("task 1, task 2, task 3 and 2 more are")
+        );
+    }
 
     fn finding(severity: matcher::Severity, end_column: Option<u32>) -> Finding {
         Finding {
