@@ -330,6 +330,70 @@ mod tests {
         assert_eq!(lines(&ranges, 9000.0, 5).lines, [0]);
     }
 
+    /// The headers pinned at `scroll` rows down in `text` of `language`, with
+    /// the scopes the syntax tree gives.
+    fn pinned_in(language: &str, text: &str, scroll: f32) -> Vec<usize> {
+        let language = vireo_language::LanguageRegistry::new()
+            .by_name(language)
+            .expect("bundled");
+        let rope = ropey::Rope::from_str(text);
+        let syntax = vireo_language::Syntax::parse(
+            language,
+            &rope,
+            None,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .expect("parse");
+        lines(&syntax.fold_ranges(&rope), scroll, 5).lines
+    }
+
+    #[test]
+    fn a_lockfile_pins_its_entries_and_not_its_first_lines() {
+        let mut text = "\
+---
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+
+snapshots:
+
+"
+        .to_owned();
+        for n in 0..20 {
+            text.push_str(
+                &"  pkgN@1.0.0:\n    optionalDependencies:\n      a: 1\n      b: 2\n\n"
+                    .replace('N', &n.to_string()),
+            );
+        }
+        // `snapshots:` is on line 6; entry 7 starts on line 8 + 5 * 7 = 43,
+        // its `optionalDependencies:` on 44 and its last line is 46.
+        for scroll in [44.0, 44.5] {
+            assert_eq!(pinned_in("YAML", &text, scroll), [6, 43, 44], "{scroll}");
+        }
+        // Once the key is the top row only its entry encloses the rest.
+        assert_eq!(pinned_in("YAML", &text, 45.0), [6, 43]);
+        // In the first entry of `settings`, only that mapping's key pins.
+        assert_eq!(pinned_in("YAML", &text, 4.0), [3]);
+    }
+
+    #[test]
+    fn rust_pins_the_function_and_the_blocks_inside_it() {
+        let text = "\
+impl S {
+    fn f(&self) {
+        if ok {
+            a();
+            b();
+            c();
+        }
+    }
+}
+";
+        assert_eq!(pinned_in("Rust", text, 4.0), [0, 1, 2]);
+        assert_eq!(pinned_in("Rust", text, 0.0), Vec::<usize>::new());
+    }
+
     /// Rows where lines 3..=6 are folded into line 2, so line 7 is on
     /// row 3.
     struct Folded;

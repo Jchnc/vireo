@@ -305,14 +305,23 @@ impl Element for EditorElement {
                 }
             },
         );
-        for (bounds, color) in &frame.annotations.markers.bars {
-            window.paint_quad(fill(*bounds, *color).corner_radii(px(1.0)));
-        }
-        for (origin, number) in &frame.numbers {
-            paint_line(number, *origin, line_height, window, cx);
-        }
-        frame.folds.paint_chevrons(window, cx);
-        frame.run.paint(window, cx);
+        // The row that is scrolled half out at the top has its gutter drawn
+        // too; the mask keeps it off what lies above the editor.
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: frame.bounds,
+            }),
+            |window| {
+                for (bounds, color) in &frame.annotations.markers.bars {
+                    window.paint_quad(fill(*bounds, *color).corner_radii(px(1.0)));
+                }
+                for (origin, number) in &frame.numbers {
+                    paint_line(number, *origin, line_height, window, cx);
+                }
+                frame.folds.paint_chevrons(window, cx);
+                frame.run.paint(window, cx);
+            },
+        );
         for tip in &mut frame.run_tips {
             tip.paint(window, cx);
         }
