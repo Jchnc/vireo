@@ -107,6 +107,10 @@ pub struct Appearance {
     pub sticky_scroll: bool,
     /// How many of those headers show at most.
     pub sticky_max_lines: usize,
+    /// Whether an overview of the file sits along the right edge.
+    pub minimap: bool,
+    /// Pixels for each character in the minimap, from 1 to 3.
+    pub minimap_scale: usize,
     /// Which diagnostics are written after the end of their line.
     pub inline_diagnostics: InlineDiagnostics,
     /// Whether the line of a written diagnostic is tinted in its color.
@@ -127,6 +131,8 @@ impl Default for Appearance {
             folding: true,
             sticky_scroll: true,
             sticky_max_lines: 5,
+            minimap: false,
+            minimap_scale: 1,
             inline_diagnostics: InlineDiagnostics::Warnings,
             diagnostic_line_highlight: true,
             run_buttons: true,

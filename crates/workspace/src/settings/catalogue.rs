@@ -274,6 +274,26 @@ pub const CATALOGUE: &[SettingSpec] = &[
         },
     },
     SettingSpec {
+        key: "editor.minimap",
+        section: Section::Editor,
+        group: "Display",
+        title: "Minimap",
+        description: "Show an overview of the whole file along the right edge; click or drag it to scroll.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "editor.minimap_scale",
+        section: Section::Editor,
+        group: "Display",
+        title: "Minimap Scale",
+        description: "How large the minimap is drawn, in pixels for each character.",
+        kind: Kind::Number {
+            min: 1.0,
+            max: 3.0,
+            step: 1.0,
+        },
+    },
+    SettingSpec {
         key: "editor.breadcrumbs",
         section: Section::Editor,
         group: "Display",
