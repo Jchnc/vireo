@@ -1,0 +1,101 @@
+//! Reading what is typed into the go-to picker.
+
+/// A line and column to land on, both 0-based; columns count characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Jump {
+    pub line: usize,
+    pub column: usize,
+}
+
+/// `12` or `12:5` (1-based, `,` works too) as a jump. Line and column zero
+/// are read as the first, so that typing `0` on the way to `05` is no error.
+pub(crate) fn parse_jump(text: &str) -> Option<Jump> {
+    let mut parts = text.trim().splitn(2, [':', ',']);
+    let line = parts.next()?.trim().parse::<usize>().ok()?;
+    let column = match parts.next() {
+        Some(column) => column.trim().parse::<usize>().ok()?,
+        None => 1,
+    };
+    Some(Jump {
+        line: line.saturating_sub(1),
+        column: column.saturating_sub(1),
+    })
+}
+
+/// A file query split from a trailing `:line` or `:line:column`, as in
+/// `main.rs:42`. A colon that is not followed by digits, such as the one of
+/// a drive letter, stays in the text.
+pub(crate) fn split_jump(query: &str) -> (&str, Option<Jump>) {
+    let query = query.trim_end();
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let Some((head, last)) = query.rsplit_once(':') else {
+        return (query, None);
+    };
+    if last.is_empty() {
+        return (head, None);
+    }
+    if !is_number(last) {
+        return (query, None);
+    }
+    // `file:line:column`: the number before is the line.
+    if let Some((file, line)) = head.rsplit_once(':')
+        && is_number(line)
+        && let Some(jump) = parse_jump(&format!("{line}:{last}"))
+    {
+        return (file, Some(jump));
+    }
+    match parse_jump(last) {
+        Some(jump) => (head, Some(jump)),
+        None => (query, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[expect(clippy::unnecessary_wraps, reason = "reads as the expected result")]
+    fn at(line: usize, column: usize) -> Option<Jump> {
+        Some(Jump { line, column })
+    }
+
+    #[test]
+    fn line_numbers_parse_one_based() {
+        assert_eq!(parse_jump("12"), at(11, 0));
+        assert_eq!(parse_jump(" 3:7 "), at(2, 6));
+        assert_eq!(parse_jump("3,1"), at(2, 0));
+        assert_eq!(parse_jump("0"), at(0, 0));
+        assert_eq!(parse_jump("x"), None);
+        assert_eq!(parse_jump(""), None);
+        assert_eq!(parse_jump("4:x"), None);
+    }
+
+    #[test]
+    fn a_file_query_splits_from_its_line() {
+        assert_eq!(split_jump("main.rs:42"), ("main.rs", at(41, 0)));
+        assert_eq!(split_jump("src/main.rs:42:7"), ("src/main.rs", at(41, 6)));
+        assert_eq!(split_jump("main rs :3"), ("main rs ", at(2, 0)));
+    }
+
+    #[test]
+    fn a_query_without_digits_after_the_colon_is_left_whole() {
+        assert_eq!(split_jump("main.rs"), ("main.rs", None));
+        assert_eq!(split_jump("main.rs:"), ("main.rs", None));
+        assert_eq!(split_jump("main.rs:x"), ("main.rs:x", None));
+        assert_eq!(split_jump("C:\\src\\main.rs"), ("C:\\src\\main.rs", None));
+        assert_eq!(split_jump("a:b:3"), ("a:b", at(2, 0)));
+    }
+
+    #[test]
+    fn a_drive_letter_is_not_a_line() {
+        assert_eq!(split_jump("c:"), ("c", None));
+        assert_eq!(split_jump("c:12"), ("c", at(11, 0)));
+    }
+
+    #[test]
+    fn trailing_blanks_are_ignored() {
+        assert_eq!(split_jump("main.rs:42  "), ("main.rs", at(41, 0)));
+        assert_eq!(split_jump(""), ("", None));
+        assert_eq!(split_jump(":5"), ("", at(4, 0)));
+    }
+}

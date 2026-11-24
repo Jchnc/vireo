@@ -3,6 +3,7 @@
 
 pub(crate) mod frecency;
 mod kinds;
+pub(crate) mod query;
 pub(crate) mod standing;
 
 pub(crate) use kinds::{describe, kind_label};

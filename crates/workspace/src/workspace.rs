@@ -17,6 +17,7 @@ mod history;
 mod hunks;
 mod inlays;
 mod lsp;
+mod navigate;
 mod operations;
 mod outline;
 mod panel;
@@ -833,7 +834,9 @@ impl Workspace {
         let events = cx.subscribe_in(&finder, window, |this, _, event, window, cx| {
             this.finder = None;
             match event {
-                FileFinderEvent::Confirmed(path) => this.open_path(path.clone(), window, cx),
+                FileFinderEvent::Confirmed(path, jump) => {
+                    this.open_jump(path, *jump, window, cx);
+                }
                 FileFinderEvent::Dismissed => this.focus_active(window, cx),
             }
             cx.notify();

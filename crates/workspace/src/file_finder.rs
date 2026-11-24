@@ -18,6 +18,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::ListRow;
 
+use crate::go_to::query::{Jump, split_jump};
 use crate::quick_input::palette_field;
 
 const KEY_CONTEXT: &str = "FileFinder";
@@ -63,8 +64,9 @@ pub(crate) fn init(cx: &mut App) {
 
 /// What the finder asks of the workspace.
 pub(crate) enum FileFinderEvent {
-    /// The user chose a file; the path is absolute.
-    Confirmed(PathBuf),
+    /// The user chose a file; the path is absolute. A query such as
+    /// `main.rs:42` also names where to land.
+    Confirmed(PathBuf, Option<Jump>),
     /// The finder lost focus or was cancelled.
     Dismissed,
 }
@@ -89,6 +91,8 @@ pub(crate) struct FileFinder {
     input: Entity<InputState>,
     entries: Vec<Entry>,
     selected: usize,
+    // Where the query says to land, as in `main.rs:42`.
+    jump: Option<Jump>,
     scroll: UniformListScrollHandle,
     // Replacing the task cancels the previous search, so only the latest
     // query ever delivers results.
@@ -120,7 +124,9 @@ impl FileFinder {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search files by name"));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search files, name:line goes to a line")
+        });
         let changed = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.query_changed(cx);
@@ -138,6 +144,7 @@ impl FileFinder {
             input,
             entries: Vec::new(),
             selected: 0,
+            jump: None,
             scroll: UniformListScrollHandle::new(),
             ranking: Task::ready(()),
             finished: false,
@@ -148,7 +155,10 @@ impl FileFinder {
     }
 
     fn query_changed(&mut self, cx: &mut Context<Self>) {
-        let query = self.input.read(cx).value().to_string();
+        let typed = self.input.read(cx).value().to_string();
+        let (query, jump) = split_jump(&typed);
+        let query = query.to_owned();
+        self.jump = jump;
         let paths = Arc::clone(&self.paths);
         let search = Arc::clone(&self.search);
         let boosts = Arc::clone(&self.boosts);
@@ -209,7 +219,7 @@ impl FileFinder {
         }
         self.finished = true;
         let path = absolute(&self.root, &self.paths[entry.index]);
-        cx.emit(FileFinderEvent::Confirmed(path));
+        cx.emit(FileFinderEvent::Confirmed(path, self.jump));
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {

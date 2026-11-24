@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use vireo_editor_core::{LineEnding, Point};
+use vireo_editor_core::LineEnding;
 use vireo_editor_view::actions as editor;
 use vireo_editor_view::{EditorView, languages};
 use vireo_ui::gpui::{Action, App, Context, Entity, Window};
@@ -23,6 +23,7 @@ use crate::actions::{
     ToggleInlayHints, ToggleMaximizedPanel, TogglePreview, ToggleProblems, ToggleSidebar,
     ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
+use crate::go_to::query::parse_jump;
 use crate::group_actions::{
     AddTabToNewGroup, CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup,
     FocusPreviousGroup, JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup,
@@ -309,21 +310,10 @@ impl Workspace {
             ..QuickInputOptions::default()
         };
         self.show_quick_input(options, window, cx, move |this, text, _, _, window, cx| {
-            let Some((row, column)) = parse_line(&text) else {
+            let Some(jump) = parse_jump(&text) else {
                 return;
             };
-            editor.update(cx, |view, cx| {
-                let buffer = view.editor().buffer();
-                let row = row.min(buffer.line_count().saturating_sub(1));
-                let line = buffer.line(row).to_string();
-                // Columns count characters, as shown in the status bar.
-                let column = line
-                    .char_indices()
-                    .nth(column)
-                    .map_or(line.trim_end_matches('\n').len(), |(byte, _)| byte);
-                let offset = buffer.point_to_offset(Point { row, column });
-                view.select_range(offset..offset, window, cx);
-            });
+            Self::jump_in(&editor, jump, window, cx);
             this.focus_active(window, cx);
         });
     }
@@ -672,30 +662,9 @@ fn shortcut_items(cx: &App) -> (Vec<QuickItem>, Vec<&'static str>) {
     (items, ids)
 }
 
-/// `"12"` or `"12:5"` (1-based) as a 0-based row and character column.
-fn parse_line(text: &str) -> Option<(usize, usize)> {
-    let mut parts = text.trim().splitn(2, [':', ',']);
-    let row = parts.next()?.trim().parse::<usize>().ok()?.checked_sub(1)?;
-    let column = match parts.next() {
-        Some(column) => column.trim().parse::<usize>().ok()?.saturating_sub(1),
-        None => 0,
-    };
-    Some((row, column))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn line_numbers_parse_one_based() {
-        assert_eq!(parse_line("12"), Some((11, 0)));
-        assert_eq!(parse_line(" 3:7 "), Some((2, 6)));
-        assert_eq!(parse_line("3,1"), Some((2, 0)));
-        assert_eq!(parse_line("0"), None);
-        assert_eq!(parse_line("x"), None);
-        assert_eq!(parse_line(""), None);
-    }
 
     #[test]
     fn every_command_has_a_distinct_label() {
