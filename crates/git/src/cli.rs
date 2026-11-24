@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use crate::error::GitError;
 
@@ -106,13 +106,7 @@ fn spawn<S: AsRef<OsStr>>(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|err| {
-        if err.kind() == ErrorKind::NotFound {
-            GitError::GitNotFound
-        } else {
-            GitError::Io(err.to_string())
-        }
-    })?;
+    let mut child = cmd.spawn().map_err(|err| spawn_error(&err))?;
     if let (Some(data), Some(mut pipe)) = (stdin, child.stdin.take()) {
         // A write error means git already gave up; its stderr explains why.
         let _ = pipe.write_all(data);
@@ -126,6 +120,29 @@ fn spawn<S: AsRef<OsStr>>(
         success: out.status.success(),
         code: out.status.code(),
     })
+}
+
+fn spawn_error(err: &std::io::Error) -> GitError {
+    if err.kind() == ErrorKind::NotFound {
+        GitError::GitNotFound
+    } else {
+        GitError::Io(err.to_string())
+    }
+}
+
+/// Starts a read-only git whose output is read as it is written, for a result too long to wait
+/// for. The caller reads the output and the errors, and kills the process when it is done early.
+pub(crate) fn spawn_streaming<S: AsRef<OsStr>>(
+    workdir: &Path,
+    args: &[S],
+) -> Result<Child, GitError> {
+    command(workdir, true)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| spawn_error(&err))
 }
 
 /// Like [`run`], turning a failing exit status into [`GitError::Command`].

@@ -15,6 +15,10 @@ mod cli;
 mod cli_tests;
 mod diff;
 mod error;
+mod graph;
+#[cfg(test)]
+mod graph_tests;
+mod graph_walk;
 mod history;
 #[cfg(test)]
 mod history_tests;
@@ -46,6 +50,8 @@ pub use branch::{Branch, BranchKind};
 pub use changes::{Change, Changes, FileChange};
 pub use diff::{ChangeKind, Hunk, LineChange, hunks, line_changes};
 pub use error::GitError;
+pub use graph::{GraphCommit, GraphPage, GraphQuery, GraphRef, GraphScope, RefKind};
+pub use graph_walk::GraphWalk;
 pub use history::FileCommit;
 pub use lanes::{Edge, GraphRow, LaneLayout, PALETTE};
 pub use repository::Repository;
