@@ -21,6 +21,9 @@ mod history_tests;
 mod hunks;
 #[cfg(test)]
 mod hunks_tests;
+mod lanes;
+#[cfg(test)]
+mod lanes_tests;
 mod ops;
 mod repository;
 #[cfg(test)]
@@ -44,6 +47,7 @@ pub use changes::{Change, Changes, FileChange};
 pub use diff::{ChangeKind, Hunk, LineChange, hunks, line_changes};
 pub use error::GitError;
 pub use history::FileCommit;
+pub use lanes::{Edge, GraphRow, LaneLayout, PALETTE};
 pub use repository::Repository;
 pub use side_by_side::{DiffRow, RowKind, aligned_rows, changed_span};
 pub use stash::{Stash, StashKind, StashOutcome};
