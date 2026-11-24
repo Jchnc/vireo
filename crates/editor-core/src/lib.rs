@@ -8,6 +8,7 @@
 
 mod buffer;
 mod column;
+pub mod conflicts;
 mod editor;
 mod history;
 mod io;
