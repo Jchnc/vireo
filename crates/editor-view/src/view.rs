@@ -598,12 +598,9 @@ impl EditorView {
         let Some(path) = self.path.clone() else {
             return Ok(false);
         };
-        let changed = self.run(false, window, cx, |editor| editor.reload(&path))?;
-        if changed {
-            // The file may now hold conflicts a merge just wrote.
-            self.conflicts.forget();
-        }
-        Ok(changed)
+        // The file may now hold conflicts a merge just wrote; every view of the document looks
+        // again, as the reload leaves no edits to follow.
+        self.run(false, window, cx, |editor| editor.reload(&path))
     }
 
     /// Selects `range` (byte offsets, clamped to the text) and scrolls it

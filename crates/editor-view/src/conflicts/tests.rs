@@ -166,3 +166,57 @@ fn links_are_written_in_order_with_their_own_words() {
         ]
     );
 }
+
+#[test]
+fn a_view_that_saw_no_conflicts_finds_those_a_reload_wrote() {
+    // Another view of the document reloaded the text, which the merge had just changed.
+    let mut buffer = Buffer::new("head\nmiddle\ntail\n");
+    let mut state = ConflictState::default();
+    state.sync(&buffer);
+    assert_eq!(state.blocks, []);
+    assert!(buffer.replace_with(Buffer::new(TEXT)));
+    state.sync(&buffer);
+    assert_eq!(state.blocks.len(), 2);
+    // The reload took them away again.
+    assert!(buffer.replace_with(Buffer::new("head\n")));
+    state.sync(&buffer);
+    assert_eq!(state.blocks, []);
+}
+
+#[test]
+fn a_text_without_conflicts_is_not_read_again_for_ordinary_edits() {
+    let mut buffer = Buffer::new("head\nmiddle\ntail\n");
+    let mut state = ConflictState::default();
+    state.sync(&buffer);
+    // Typing a whole marker is not noticed until the text is replaced, which is the cost of not
+    // reading every edit of every file.
+    let at = buffer.len();
+    buffer
+        .edit([Edit {
+            range: at..at,
+            text: "<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> topic\n".to_owned(),
+        }])
+        .expect("edit");
+    state.sync(&buffer);
+    assert_eq!(state.blocks, []);
+}
+
+#[test]
+fn conflicts_follow_the_edits_made_while_there_are_some() {
+    let mut buffer = Buffer::new(TEXT);
+    let mut state = ConflictState::default();
+    state.sync(&buffer);
+    assert_eq!(state.blocks.len(), 2);
+    // Settling the first conflict by hand moves the second one up.
+    let range = buffer.point_to_offset(Point { row: 1, column: 0 })
+        ..buffer.point_to_offset(Point { row: 6, column: 0 });
+    buffer
+        .edit([Edit {
+            range,
+            text: "ours\n".to_owned(),
+        }])
+        .expect("edit");
+    state.sync(&buffer);
+    assert_eq!(state.blocks.len(), 1);
+    assert_eq!(state.blocks[0].start, 4);
+}
