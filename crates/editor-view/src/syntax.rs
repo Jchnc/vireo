@@ -157,8 +157,11 @@ impl EditorView {
         self.forget_syntax(language.clone());
         self.parse_in_background(None, cx);
         self.schedule_fold_ranges(cx);
+        // The view that leads parses, which may be another one than this.
         self.tell_peers(cx, move |peer, cx| {
             peer.forget_syntax(language.clone());
+            peer.parse_in_background(None, cx);
+            peer.schedule_fold_ranges(cx);
             cx.notify();
         });
         cx.notify();
