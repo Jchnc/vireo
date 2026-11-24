@@ -12,10 +12,10 @@ use vireo_ui::gpui::{
 use vireo_ui::menu::{Menu, MenuItem};
 
 use crate::actions::{
-    CodeActions, Copy, Cut, FindReferences, Fold, FoldAll, FoldAllBlockComments,
-    FoldAllExceptCursor, FoldLevel1, FoldLevel2, FoldLevel3, FoldLevel4, FoldLevel5, FoldLevel6,
-    FoldLevel7, FormatDocument, GoToDefinition, Paste, RenameSymbol, RevertHunk, ShowHunk,
-    StageHunk, Unfold, UnfoldAll,
+    AcceptBoth, AcceptCurrent, AcceptIncoming, CodeActions, CompareConflict, Copy, Cut,
+    FindReferences, Fold, FoldAll, FoldAllBlockComments, FoldAllExceptCursor, FoldLevel1,
+    FoldLevel2, FoldLevel3, FoldLevel4, FoldLevel5, FoldLevel6, FoldLevel7, FormatDocument,
+    GoToDefinition, Paste, RenameSymbol, RevertHunk, ShowHunk, StageHunk, Unfold, UnfoldAll,
 };
 use crate::changes::hunk_at;
 use crate::folding::FoldOptions;
@@ -49,6 +49,8 @@ pub(crate) struct Facts {
     pub hunk_here: bool,
     /// The document has changes.
     pub any_hunk: bool,
+    /// The cursor is inside a merge conflict.
+    pub conflict_here: bool,
     pub selection: bool,
     /// The document has a file.
     pub path: bool,
@@ -70,6 +72,7 @@ pub(crate) struct Enabled {
     pub stage: bool,
     pub revert: bool,
     pub show: bool,
+    pub conflict: bool,
     pub history: bool,
     pub fold: bool,
     pub unfold: bool,
@@ -89,6 +92,7 @@ impl Enabled {
             stage: facts.git && facts.hunk_here,
             revert: facts.git && facts.hunk_here,
             show: facts.git && facts.any_hunk,
+            conflict: facts.conflict_here,
             history: facts.git && facts.path,
             fold: facts.folds.fold,
             unfold: facts.folds.unfold,
@@ -180,6 +184,7 @@ impl EditorView {
             self.apply(window, cx, |editor| editor.set_cursor(offset, false));
         }
         self.sync_folds();
+        self.sync_conflicts();
         true
     }
 
@@ -201,6 +206,7 @@ impl EditorView {
         window.focus(&focus, cx);
         self.dismiss_popups(cx);
         self.sync_folds();
+        self.sync_conflicts();
     }
 
     /// What is true at the cursor.
@@ -215,6 +221,7 @@ impl EditorView {
             git: context.git,
             hunk_here: hunks.is_some_and(|hunks| hunk_at(hunks, row).is_some()),
             any_hunk: hunks.is_some_and(|hunks| !hunks.is_empty()),
+            conflict_here: self.conflict_at_cursor(),
             selection: self.editor.selections().iter().any(|s| !s.is_empty()),
             path: self.path().is_some(),
             clipboard,
@@ -331,6 +338,7 @@ fn build(view: &Entity<EditorView>, cx: &App) -> Menu {
     };
     let weak = view.downgrade();
     Menu::new()
+        .when(enabled.conflict, |menu| conflict_items(menu).separator())
         .item(
             MenuItem::action("Go to Definition", GoToDefinition)
                 .icon(Lucide::LocateFixed)
@@ -368,6 +376,14 @@ fn build(view: &Entity<EditorView>, cx: &App) -> Menu {
         .item(git_menu(&weak, enabled))
         .when(enabled.any_fold(), |menu| menu.item(fold_menu(enabled)))
         .item(copy_as_menu(copies, enabled))
+}
+
+/// Settling the merge conflict under the cursor.
+fn conflict_items(menu: Menu) -> Menu {
+    menu.item(MenuItem::action("Accept Current Change", AcceptCurrent).icon(Lucide::ArrowUp))
+        .item(MenuItem::action("Accept Incoming Change", AcceptIncoming).icon(Lucide::ArrowDown))
+        .item(MenuItem::action("Accept Both Changes", AcceptBoth).icon(Lucide::Rows2))
+        .item(MenuItem::action("Compare the Sides", CompareConflict).icon(Lucide::GitCompare))
 }
 
 /// Staging, reverting and looking at the changes of the file.
@@ -505,6 +521,16 @@ mod tests {
             ..Facts::default()
         });
         assert!(with.server);
+    }
+
+    #[test]
+    fn the_conflict_commands_are_offered_inside_a_conflict_only() {
+        assert!(!Enabled::of(&Facts::default()).conflict);
+        let inside = Enabled::of(&Facts {
+            conflict_here: true,
+            ..Facts::default()
+        });
+        assert!(inside.conflict);
     }
 
     #[test]

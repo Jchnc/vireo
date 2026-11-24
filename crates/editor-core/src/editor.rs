@@ -150,12 +150,14 @@ impl Editor {
     }
 
     /// Whether `other` edits the same text.
-    pub fn shares_text_with(&self, other: &Self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn shares_text_with(&self, other: &Self) -> bool {
         self.shared.same(&other.shared)
     }
 
     /// How many editors, this one included, are over the text.
-    pub fn sharers(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn sharers(&self) -> usize {
         self.shared.handles()
     }
 
@@ -1914,6 +1916,17 @@ mod tests {
             range: 3..99,
             text: String::new(),
         }]));
+    }
+
+    #[test]
+    fn edits_at_one_place_are_made_in_the_order_given() {
+        let mut e = editor("a b");
+        let insert = |text: &str| Edit {
+            range: 1..1,
+            text: text.to_owned(),
+        };
+        assert!(e.apply_edits(vec![insert("x"), insert("y")]));
+        assert_eq!(e.buffer().rope().to_string(), "axy b");
     }
 
     #[test]

@@ -10,12 +10,13 @@
 use vireo_editor_core::conflicts::{self, Conflict, Resolution};
 use vireo_editor_core::{Buffer, Point, TextChange};
 use vireo_ui::gpui::{
-    Bounds, Context, Div, InteractiveElement as _, Pixels, Point as ScreenPoint, Stateful, Window,
+    Bounds, Context, Div, InteractiveElement as _, KeyContext, Pixels, Point as ScreenPoint,
+    Stateful, Window,
 };
 
 use crate::actions::{
     AcceptAllCurrent, AcceptAllIncoming, AcceptBoth, AcceptCurrent, AcceptIncoming,
-    CompareConflict, NextConflict, PreviousConflict,
+    CONFLICTS_CONTEXT, CompareConflict, KEY_CONTEXT, NextConflict, PreviousConflict,
 };
 use crate::view::{EditorEvent, EditorView};
 
@@ -107,6 +108,17 @@ impl EditorView {
     pub fn conflict_count(&mut self) -> usize {
         self.sync_conflicts();
         self.conflicts.blocks.len()
+    }
+
+    /// The key context of the view: the editor's, with the one that switches on the conflict keys
+    /// while the text has conflicts.
+    pub(crate) fn key_context(&mut self) -> KeyContext {
+        editor_context(self.conflict_count() > 0)
+    }
+
+    /// Whether the cursor is on a line of a conflict, markers included.
+    pub(crate) fn conflict_at_cursor(&self) -> bool {
+        conflict_at(&self.conflicts.blocks, self.cursor_line()).is_some()
     }
 
     /// Moves the cursor to the `<<<<<<<` of the next or previous conflict, wrapping around the
@@ -240,6 +252,16 @@ impl EditorView {
             cx.notify();
         }
     }
+}
+
+/// The key context of an editor, which the keys of merge conflicts join when `conflicts`.
+fn editor_context(conflicts: bool) -> KeyContext {
+    let mut context = KeyContext::default();
+    context.add(KEY_CONTEXT);
+    if conflicts {
+        context.add(CONFLICTS_CONTEXT);
+    }
+    context
 }
 
 /// Registers the commands that move between conflicts and settle them.

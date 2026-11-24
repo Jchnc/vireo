@@ -87,6 +87,7 @@ icon_assets!(
         Keyboard,
         Layers,
         Lightbulb,
+        ListFilter,
         ListX,
         LocateFixed,
         Lock,

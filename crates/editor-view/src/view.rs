@@ -22,12 +22,12 @@ use crate::actions::{
     AddCursorAbove, AddCursorBelow, Backspace, CodeActions, CollapseSelections, ColumnSelectDown,
     ColumnSelectLeft, ColumnSelectRight, ColumnSelectUp, Copy, Cut, Delete, DeleteLines,
     DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReferences, FindReplace,
-    FormatDocument, GoToDefinition, Home, JumpToBracket, KEY_CONTEXT, MoveDown, MoveLeft,
-    MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
-    MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, PastePlain, Redo, RenameSymbol,
-    SelectAll, SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
-    SelectPageUp, SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft,
-    SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
+    FormatDocument, GoToDefinition, Home, JumpToBracket, MoveDown, MoveLeft, MoveLinesDown,
+    MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft, MoveWordRight, Newline,
+    Outdent, PageDown, PageUp, Paste, PastePlain, Redo, RenameSymbol, SelectAll, SelectDown,
+    SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown, SelectPageUp,
+    SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft, SelectWordRight,
+    ShowCompletions, Tab, ToggleComment, Undo,
 };
 use crate::appearance::Appearance;
 use crate::blame::{BlameCommit, InlineBlame, blame_keys};
@@ -1466,9 +1466,10 @@ impl Render for EditorView {
         let peek = self.render_peek(cx);
         let blame_card = self.render_blame_card(window, cx);
         let menu_view = cx.weak_entity();
+        let key_context = self.key_context();
         let root = hover_pointer(feature_keys(div().id("editor"), cx), cx)
             .size_full()
-            .key_context(KEY_CONTEXT)
+            .key_context(key_context)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
                 this.complete_or_toggle_docs(cx);

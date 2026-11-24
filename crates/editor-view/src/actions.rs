@@ -27,6 +27,11 @@ macro_rules! chord {
 }
 
 pub(crate) const KEY_CONTEXT: &str = "Editor";
+/// Added to the editor's key context while its text has merge conflicts, so the keys that move
+/// between them and settle them stay free for other uses the rest of the time.
+pub(crate) const CONFLICTS_CONTEXT: &str = "conflicts";
+/// Where the conflict keys apply: `KEY_CONTEXT` with `CONFLICTS_CONTEXT` added.
+const CONFLICT_KEYS_CONTEXT: &str = "Editor && conflicts";
 
 vireo_ui::gpui::actions!(
     editor,
@@ -135,6 +140,7 @@ vireo_ui::gpui::actions!(
 /// interface layer is initialized.
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys(bindings());
+    cx.bind_keys(conflict_bindings());
     let find = Some(crate::find::FIND_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("escape", CloseFind, find),
@@ -288,6 +294,22 @@ fn change_bindings(context: Option<&str>) -> Vec<KeyBinding> {
     ]
 }
 
+// Moving between merge conflicts and settling them. They apply only while the text has
+// conflicts. Accepting one side is `ctrl-k` then `ctrl-alt-` the first letter of its name, and
+// shift makes it every conflict.
+fn conflict_bindings() -> Vec<KeyBinding> {
+    let context = Some(CONFLICT_KEYS_CONTEXT);
+    vec![
+        KeyBinding::new("f7", NextConflict, context),
+        KeyBinding::new("shift-f7", PreviousConflict, context),
+        KeyBinding::new(chord!("alt-c"), AcceptCurrent, context),
+        KeyBinding::new(chord!("alt-i"), AcceptIncoming, context),
+        KeyBinding::new(chord!("alt-b"), AcceptBoth, context),
+        KeyBinding::new(chord!("shift-alt-c"), AcceptAllCurrent, context),
+        KeyBinding::new(chord!("shift-alt-i"), AcceptAllIncoming, context),
+    ]
+}
+
 // Kept separate because the keystroke strings must be 'static literals.
 fn word_bindings(context: Option<&str>) -> Vec<KeyBinding> {
     if cfg!(target_os = "macos") {
@@ -334,5 +356,28 @@ mod tests {
     #[test]
     fn default_bindings_parse() {
         assert!(bindings().len() > 40);
+    }
+
+    #[test]
+    fn conflict_keys_apply_where_the_view_says_it_has_conflicts() {
+        assert_eq!(
+            CONFLICT_KEYS_CONTEXT,
+            format!("{KEY_CONTEXT} && {CONFLICTS_CONTEXT}")
+        );
+    }
+
+    // A chord that two actions share in the one editor would leave the second unreachable.
+    #[test]
+    fn conflict_keys_do_not_repeat_other_editor_keys() {
+        let others = bindings();
+        for binding in conflict_bindings() {
+            assert!(
+                others
+                    .iter()
+                    .all(|other| other.keystrokes() != binding.keystrokes()),
+                "{:?} is bound twice",
+                binding.keystrokes()
+            );
+        }
     }
 }

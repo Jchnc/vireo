@@ -18,6 +18,6 @@ pub use fuzzy::{Boost, PathMatch, PathMatcher, PathSearch, Ranked, narrows};
 pub use index::{IndexHandle, IndexLimits, IndexStats, IndexStatus, TrigramIndex};
 pub use replace::{ReplaceError, Replacement};
 pub use text::{
-    FileMatches, LineMatch, SearchError, SearchOptions, SearchQuery, SearchSummary, search,
-    search_indexed,
+    FileMatches, LineMatch, SearchError, SearchOptions, SearchQuery, SearchSummary, check_glob,
+    parse_globs, search, search_indexed,
 };

@@ -26,6 +26,9 @@ pub(super) struct Insertion {
 /// the item's text start with `base`, the indentation of the line it goes
 /// into, and tabs are `unit`. An extra edit that overlaps `replaced` cannot
 /// be made together with it and is left out.
+///
+/// Edits at the same place are made in the order of `edits`, which puts the
+/// item's own first.
 pub(super) fn plan(item: &Completion, replaced: Range<usize>, base: &str, unit: &str) -> Insertion {
     let (text, stops) = indent_insertion(&item.insert_text, &item.stops, base, unit);
     let mut edits = vec![Edit {
@@ -41,7 +44,10 @@ pub(super) fn plan(item: &Completion, replaced: Range<usize>, base: &str, unit: 
         if overlaps || inside {
             continue;
         }
-        if range.end <= replaced.start {
+        // An empty insert at an empty `replaced` ties with it, and the tie
+        // keeps the order given, so that text follows the item's.
+        let after_item = range.is_empty() && replaced.is_empty() && range.start == replaced.start;
+        if range.end <= replaced.start && !after_item {
             shift += extra.text.len().cast_signed() - range.len().cast_signed();
         }
         edits.push(extra.clone());
@@ -196,6 +202,24 @@ mod tests {
         );
         // The word moved by the length of the import.
         assert_eq!(insertion.at, 40 + 31);
+    }
+
+    #[test]
+    fn an_insert_at_an_empty_replace_range_lands_after_the_item() {
+        // Edits sort by start and then end, and a tie keeps the order they
+        // were given in, so the item's own edit comes first and the extra
+        // text follows it: nothing pushes the item along.
+        let item = item("x", vec![edit(20..20, "y")]);
+        let insertion = plan(&item, 20..20, "", "");
+        assert_eq!(insertion.edits, [edit(20..20, "x"), edit(20..20, "y")]);
+        assert_eq!(insertion.at, 20);
+    }
+
+    #[test]
+    fn an_insert_at_the_start_of_a_word_comes_before_the_item() {
+        // Its range sorts ahead of the longer one of the word.
+        let item = item("x", vec![edit(20..20, "y")]);
+        assert_eq!(plan(&item, 20..22, "", "").at, 21);
     }
 
     #[test]
