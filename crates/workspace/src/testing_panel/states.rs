@@ -7,11 +7,12 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::spinner::Spinner;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::{
-    AnyElement, Context, Div, FontWeight, IntoElement, ParentElement as _, Styled as _, div, px,
+    AnyElement, Context, Div, FontWeight, IntoElement, ParentElement as _, Styled as _, div,
 };
 
 use super::{Load, TestEvent, TestPanel};
 use crate::scm_panel::state_card;
+use vireo_ui::zoom::zoomed;
 
 impl TestPanel {
     /// The card that stands for the list while there is none to show.
@@ -30,7 +31,7 @@ impl TestPanel {
                 .child(
                     div()
                         .mt_2()
-                        .child(Spinner::new().with_size(px(16.0)).color(theme.muted_foreground)),
+                        .child(Spinner::new().with_size(zoomed(16.0)).color(theme.muted_foreground)),
                 )
                 .into_any_element(),
             ),
@@ -109,7 +110,7 @@ impl TestPanel {
                 .items_center()
                 .child(
                     Icon::new(IconName::TriangleAlert)
-                        .with_size(px(13.0))
+                        .with_size(zoomed(13.0))
                         .text_color(theme.warning),
                 )
                 .child(format!("{tool} could not list its tests"))
@@ -125,7 +126,7 @@ impl TestPanel {
                 .border_1()
                 .border_color(theme.warning.opacity(0.35))
                 .bg(theme.warning.opacity(0.08))
-                .text_size(px(12.0))
+                .text_size(zoomed(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .children(lines)
                 .into_any_element(),
@@ -139,7 +140,7 @@ fn reason_box(reason: &str, cx: &mut Context<TestPanel>) -> impl IntoElement + u
     div()
         .mt_2()
         .w_full()
-        .max_h(px(160.0))
+        .max_h(zoomed(160.0))
         .overflow_hidden()
         .p_2()
         .rounded(theme.radius)
@@ -147,7 +148,7 @@ fn reason_box(reason: &str, cx: &mut Context<TestPanel>) -> impl IntoElement + u
         .border_color(theme.border)
         .bg(theme.secondary.opacity(0.5))
         .font_family(theme.mono_font_family.clone())
-        .text_size(px(11.5))
+        .text_size(zoomed(11.5))
         .text_color(theme.muted_foreground)
         .child(reason.to_owned())
 }

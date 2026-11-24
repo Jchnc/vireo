@@ -16,6 +16,7 @@ use vireo_ui::gpui::{
 use super::tile;
 use crate::workspace::Workspace;
 use crate::workspace::recent::Folder;
+use vireo_ui::zoom::zoomed;
 
 /// Height of a row.
 const HEIGHT: f32 = 52.0;
@@ -56,7 +57,7 @@ pub(super) fn render(
         .flex()
         .items_center()
         .gap_3()
-        .h(px(HEIGHT))
+        .h(zoomed(HEIGHT))
         .px_2()
         .rounded(radius)
         .cursor_pointer()
@@ -83,16 +84,16 @@ fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoE
     let branch = folder.branch.clone().map(|branch| {
         h_flex()
             .flex_none()
-            .max_w(px(160.0))
+            .max_w(zoomed(160.0))
             .items_center()
             .gap_1()
             .px(px(6.0))
             .py(px(1.0))
             .rounded_full()
             .bg(theme.foreground.opacity(0.06))
-            .text_size(px(11.0))
+            .text_size(zoomed(11.0))
             .text_color(muted)
-            .child(Icon::new(IconName::GitBranch).with_size(px(11.0)))
+            .child(Icon::new(IconName::GitBranch).with_size(zoomed(11.0)))
             .child(div().truncate().child(branch))
     });
     v_flex()
@@ -107,7 +108,7 @@ fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoE
                 .child(
                     div()
                         .min_w_0()
-                        .text_size(px(13.0))
+                        .text_size(zoomed(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .truncate()
                         .child(name),
@@ -116,7 +117,7 @@ fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoE
         )
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(zoomed(11.5))
                 .text_color(muted)
                 .truncate()
                 .child(words.path.clone()),
@@ -154,12 +155,12 @@ fn end(
         .when(pinned, |el| {
             el.child(
                 Icon::new(IconName::Pin)
-                    .with_size(px(12.0))
+                    .with_size(zoomed(12.0))
                     .text_color(primary),
             )
         })
         .when_some(words.when.clone(), |el, when| {
-            el.child(div().text_size(px(11.5)).text_color(muted).child(when))
+            el.child(div().text_size(zoomed(11.5)).text_color(muted).child(when))
         });
     let pin = IconButton::new(
         ("recent-pin", place.index),
@@ -193,7 +194,7 @@ fn end(
         .relative()
         .flex_none()
         .h_full()
-        .w(px(if place.compact { 72.0 } else { 104.0 }))
+        .w(zoomed(if place.compact { 72.0 } else { 104.0 }))
         .child(at_rest)
         .child(buttons)
 }

@@ -114,7 +114,7 @@ impl Workspace {
             .rounded(px(5.0))
             .bg(theme.primary)
             .text_color(theme.primary_foreground)
-            .child(Icon::new(IconName::Bird).with_size(px(LOGO_SIZE - 6.0)))
+            .child(Icon::new(IconName::Bird).with_size(zoomed(LOGO_SIZE - 6.0)))
     }
 
     pub(super) fn save_all(&mut self, _: &SaveAll, window: &mut Window, cx: &mut Context<Self>) {

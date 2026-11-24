@@ -440,7 +440,7 @@ impl Body {
                         div()
                             .truncate()
                             .text_size(zoomed(12.5))
-                            .line_height(px(20.0))
+                            .line_height(zoomed(20.0))
                             .text_color(theme.foreground)
                             .child(item.clone())
                     })),
@@ -459,7 +459,7 @@ impl Body {
             .child(
                 div()
                     .text_size(zoomed(15.0))
-                    .line_height(px(22.0))
+                    .line_height(zoomed(22.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
                     .child(self.request.title.clone()),
@@ -468,7 +468,7 @@ impl Body {
                 el.child(
                     div()
                         .text_size(zoomed(13.0))
-                        .line_height(px(19.0))
+                        .line_height(zoomed(19.0))
                         .text_color(theme.muted_foreground)
                         .child(message),
                 )

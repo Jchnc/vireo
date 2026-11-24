@@ -28,6 +28,7 @@ use super::Workspace;
 use crate::actions::ShowOnboarding;
 use crate::persist;
 use crate::settings::{self, AutoSave, Settings, TabPosition};
+use vireo_ui::zoom::zoomed;
 
 /// Width of the card.
 const WIDTH: f32 = 600.0;
@@ -306,11 +307,11 @@ impl Onboarding {
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .size(px(30.0))
+                        .size(zoomed(30.0))
                         .rounded(theme.radius)
                         .bg(primary.opacity(0.12))
                         .text_color(primary)
-                        .child(Icon::new(toggle.icon).with_size(px(15.0))),
+                        .child(Icon::new(toggle.icon).with_size(zoomed(15.0))),
                 )
                 .child(
                     v_flex()
@@ -318,13 +319,13 @@ impl Onboarding {
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(zoomed(13.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(toggle.title),
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(zoomed(11.5))
                                 .text_color(muted)
                                 .child(toggle.hint),
                         ),
@@ -371,11 +372,11 @@ impl Onboarding {
                     .child(
                         div()
                             .text_color(if chosen { primary } else { muted })
-                            .child(Icon::new(*icon).with_size(px(16.0))),
+                            .child(Icon::new(*icon).with_size(zoomed(16.0))),
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(zoomed(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .child(*label),
                     )
@@ -386,7 +387,7 @@ impl Onboarding {
                 .pt_3()
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(zoomed(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .child("Where the tabs go"),
                 )
@@ -403,8 +404,8 @@ impl Onboarding {
         let (muted, primary) = (theme.muted_foreground, theme.primary);
         let dots = h_flex().gap_1p5().children(Step::ALL.iter().map(|other| {
             div()
-                .h(px(6.0))
-                .w(px(if *other == step { 18.0 } else { 6.0 }))
+                .h(zoomed(6.0))
+                .w(zoomed(if *other == step { 18.0 } else { 6.0 }))
                 .rounded_full()
                 .bg(if *other == step {
                     primary
@@ -424,21 +425,21 @@ impl Onboarding {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(zoomed(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(primary)
                             .child(format!("STEP {} OF {}", step.index() + 1, Step::ALL.len())),
                     )
                     .child(
                         div()
-                            .text_size(px(21.0))
-                            .line_height(px(26.0))
+                            .text_size(zoomed(21.0))
+                            .line_height(zoomed(26.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(step.title()),
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(zoomed(12.5))
                             .text_color(muted)
                             .child(step.subtitle()),
                     ),
@@ -504,8 +505,9 @@ impl Render for Onboarding {
             Step::Preferences => Self::render_preferences(cx).into_any_element(),
         };
         // A short window scrolls the choices rather than cutting the card off.
-        let room =
-            (window.viewport_size().height.as_f32() - CHROME_HEIGHT).clamp(120.0, BODY_HEIGHT);
+        let room = (window.viewport_size().height.as_f32() / vireo_ui::zoom::factor()
+            - CHROME_HEIGHT)
+            .clamp(120.0, BODY_HEIGHT);
         v_flex()
             .w_full()
             .child(self.render_header(cx))
@@ -514,7 +516,7 @@ impl Render for Onboarding {
                     .id("onboarding-body")
                     .track_scroll(&self.scroll)
                     .overflow_y_scroll()
-                    .max_h(px(room))
+                    .max_h(zoomed(room))
                     .mx(px(INSET))
                     .mb(px(INSET))
                     .child(body),
@@ -566,7 +568,7 @@ impl Workspace {
             let (surface, radius) = (theme.popover, theme.radius_lg);
             let (next, content) = (shown.clone(), shown.clone());
             dialog
-                .w(px(WIDTH))
+                .w(zoomed(WIDTH))
                 .p_0()
                 .bg(surface)
                 .rounded(radius)

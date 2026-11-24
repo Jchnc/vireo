@@ -15,6 +15,7 @@ use vireo_ui::tip::Tipped;
 use super::{RunRequest, TestEvent, TestPanel};
 use crate::tasks::status::duration_text;
 use crate::testing::model::Counts;
+use vireo_ui::zoom::zoomed;
 
 impl TestPanel {
     pub(super) fn render_summary(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -47,7 +48,7 @@ impl TestPanel {
                         .id(("tests-tally", at))
                         .gap_1()
                         .items_center()
-                        .child(Icon::new(icon).with_size(px(13.0)).text_color(color))
+                        .child(Icon::new(icon).with_size(zoomed(13.0)).text_color(color))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -68,14 +69,14 @@ impl TestPanel {
             (false, None) => None,
         };
         h_flex()
-            .min_h(px(20.0))
+            .min_h(zoomed(20.0))
             .px_0p5()
             .gap_x_2p5()
             .flex_wrap()
             .items_center()
-            .text_size(px(12.0))
+            .text_size(zoomed(12.0))
             .when(self.is_running(), |el| {
-                el.child(Spinner::new().with_size(px(13.0)).color(theme.primary))
+                el.child(Spinner::new().with_size(zoomed(13.0)).color(theme.primary))
             })
             .children(tally(
                 0,
@@ -178,7 +179,7 @@ fn progress(counts: &Counts, theme: &Theme) -> impl IntoElement + use<> {
     let segment =
         |count: usize, color: Hsla| (count > 0).then(|| div().h_full().w(share(count)).bg(color));
     h_flex()
-        .h(px(4.0))
+        .h(zoomed(4.0))
         .w_full()
         .rounded_full()
         .overflow_hidden()

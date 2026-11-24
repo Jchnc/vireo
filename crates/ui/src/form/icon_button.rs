@@ -11,6 +11,7 @@ use gpui_kit::{
 use super::size::FieldSize;
 use crate::focus::FocusRing as _;
 use crate::tip::{self, Tip};
+use crate::zoom::zoomed;
 
 /// How much a disabled button fades.
 const DISABLED_OPACITY: f32 = 0.4;
@@ -251,7 +252,7 @@ impl RenderOnce for IconButton {
             self.toggled,
             self.disabled,
         );
-        let side = px(self.fit.side());
+        let side = zoomed(self.fit.side());
         // Buttons inside a field or a row are rounded one step less than
         // what holds them.
         let radius = match self.fit {
@@ -282,7 +283,7 @@ impl RenderOnce for IconButton {
             .when(self.focusable && !disabled, |el| {
                 el.tab_index(0).focus_ring(ring)
             })
-            .child(Icon::new(self.icon).with_size(px(self.fit.icon())));
+            .child(Icon::new(self.icon).with_size(zoomed(self.fit.icon())));
         let button = match tip {
             Some(tip) => tip::attach(button, &self.id, tip, window, cx),
             None => button,

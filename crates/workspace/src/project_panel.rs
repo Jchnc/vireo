@@ -1792,7 +1792,7 @@ fn git_color(state: vireo_git::FileStatus, theme: &Theme) -> Hsla {
 /// The mark on the file picked to be compared with another.
 fn compare_marker(color: Hsla) -> impl IntoElement {
     Icon::new(Lucide::GitCompare)
-        .with_size(px(13.0))
+        .with_size(zoomed(13.0))
         .text_color(color)
 }
 

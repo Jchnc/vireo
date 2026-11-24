@@ -139,7 +139,7 @@ impl Toast {
         let theme = cx.theme();
         let message = div()
             .text_size(zoomed(12.5))
-            .line_height(px(18.0))
+            .line_height(zoomed(18.0))
             .text_color(theme.muted_foreground)
             .child(self.message.clone());
         match &self.title {
@@ -149,7 +149,7 @@ impl Toast {
                 .child(
                     div()
                         .text_size(zoomed(13.0))
-                        .line_height(px(LINE))
+                        .line_height(zoomed(LINE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
                         .child(title.clone()),
@@ -159,7 +159,7 @@ impl Toast {
             None => div()
                 .min_w_0()
                 .text_size(zoomed(13.0))
-                .line_height(px(LINE))
+                .line_height(zoomed(LINE))
                 .text_color(theme.foreground)
                 .child(self.message.clone())
                 .into_any_element(),

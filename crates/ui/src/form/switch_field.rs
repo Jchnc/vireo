@@ -102,7 +102,7 @@ impl RenderOnce for SwitchField {
             FieldSize::Medium => Size::Small,
             FieldSize::Large => Size::Medium,
         };
-        let text = px(self.size.text());
+        let text = zoomed(self.size.text());
         let mut switch = Switch::new(self.id)
             .with_size(track)
             .checked(self.checked)
@@ -223,7 +223,7 @@ impl RenderOnce for CheckField {
             .when(checked, |el| {
                 el.bg(primary).child(
                     Icon::new(IconName::Check)
-                        .with_size(px(side - 3.0))
+                        .with_size(zoomed(side - 3.0))
                         .text_color(theme.primary_foreground),
                 )
             })

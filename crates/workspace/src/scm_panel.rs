@@ -701,7 +701,7 @@ pub(crate) fn icon_tile(icon: IconName, color: Hsla) -> impl IntoElement {
         .justify_center()
         .rounded(px(6.0))
         .bg(color.opacity(0.14))
-        .child(Icon::new(icon).with_size(px(14.0)).text_color(color))
+        .child(Icon::new(icon).with_size(zoomed(14.0)).text_color(color))
 }
 
 /// The letter that tells what happened to a file, on a tile tinted with its color.

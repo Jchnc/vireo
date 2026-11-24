@@ -37,7 +37,7 @@ pub(super) fn page_header(title: &'static str, summary: &'static str, theme: &Th
         .child(
             div()
                 .text_size(zoomed(20.0))
-                .line_height(px(26.0))
+                .line_height(zoomed(26.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
                 .child(title),
@@ -215,7 +215,7 @@ impl SettingRow {
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
-                    .line_height(px(18.0))
+                    .line_height(zoomed(18.0))
                     .text_color(theme.foreground)
                     .child(self.title),
             )
@@ -232,7 +232,7 @@ impl SettingRow {
             });
         let description = div()
             .text_size(zoomed(12.0))
-            .line_height(px(17.0))
+            .line_height(zoomed(17.0))
             .text_color(theme.muted_foreground)
             .child(self.description);
         let control = v_flex()
@@ -256,7 +256,7 @@ impl SettingRow {
                     div()
                         .w(zoomed(CONTROL_WIDTH))
                         .text_size(zoomed(12.0))
-                        .line_height(px(16.0))
+                        .line_height(zoomed(16.0))
                         .text_color(theme.danger)
                         .child(error),
                 )

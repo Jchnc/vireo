@@ -1362,7 +1362,7 @@ impl Workspace {
     fn render_main(&mut self, width: Pixels, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
         let editor_area = width.as_f32()
             - if self.sidebar.visible {
-                self.sidebar.width.as_f32()
+                vireo_ui::zoom::scale(self.sidebar.width.as_f32())
             } else {
                 0.0
             };

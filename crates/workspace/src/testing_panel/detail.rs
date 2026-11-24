@@ -10,6 +10,7 @@ use vireo_ui::gpui::{
 
 use super::{TestEvent, TestPanel};
 use crate::testing::model::{Failure, Status};
+use vireo_ui::zoom::zoomed;
 
 /// The tallest the message grows before it scrolls.
 const MESSAGE_HEIGHT: f32 = 150.0;
@@ -37,7 +38,7 @@ impl TestPanel {
             .items_center()
             .child(
                 Icon::new(IconName::CircleX)
-                    .with_size(px(14.0))
+                    .with_size(zoomed(14.0))
                     .flex_none()
                     .text_color(theme.danger),
             )
@@ -51,10 +52,10 @@ impl TestPanel {
             );
         let message = div()
             .id("test-failure")
-            .max_h(px(MESSAGE_HEIGHT))
+            .max_h(zoomed(MESSAGE_HEIGHT))
             .overflow_y_scroll()
             .font_family(theme.mono_font_family.clone())
-            .text_size(px(11.5))
+            .text_size(zoomed(11.5))
             .text_color(theme.foreground)
             .child(failure.message.clone());
         let mut buttons = h_flex().gap_1().items_center();
