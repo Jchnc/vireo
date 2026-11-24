@@ -26,6 +26,7 @@ use vireo_ui::tip;
 use crate::actions::{CheckoutBranch, GitPublish, GitPush, GitSync};
 use crate::branch_summary::{self, BranchSummary};
 use crate::file_icons;
+use crate::{local_history, settings};
 
 /// How far a file's row is set in under the header of its section.
 const FILE_INDENT: f32 = 12.0;
@@ -271,7 +272,19 @@ impl ScmPanel {
         cx.spawn_in(window, async move |this, cx| {
             if matches!(answer.await, Ok(0)) {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    this.run(move |repo| repo.discard(&paths), |_, _, _| {}, window, cx);
+                    let limits = local_history::limits(&settings::local_history_settings(cx));
+                    this.run(
+                        move |repo| {
+                            // What is discarded is on no branch, so it is kept first.
+                            if let Some(limits) = limits {
+                                local_history::keep_changed(repo, &paths, limits);
+                            }
+                            repo.discard(&paths)
+                        },
+                        |_, _, _| {},
+                        window,
+                        cx,
+                    );
                 });
             }
         })

@@ -138,6 +138,12 @@ impl Editor {
         self.buffer.encode()
     }
 
+    /// [`Editor::encode`] as a job to run later or elsewhere; see
+    /// [`Buffer::encoder`].
+    pub fn encoder(&self) -> impl FnOnce() -> Vec<u8> + Send + 'static + use<> {
+        self.buffer.encoder()
+    }
+
     /// Marks the current text as saved, after the caller wrote
     /// [`Editor::encode`] somewhere itself.
     pub fn mark_saved(&mut self) {

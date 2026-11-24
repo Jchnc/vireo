@@ -13,6 +13,7 @@ use vireo_ui::gpui::{
 
 use super::{Workspace, is_markdown};
 use crate::actions::OpenFolder;
+use crate::local_history::Reason;
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
 
 // Files indexed for quick open in a remote folder; listing one over the
@@ -374,9 +375,18 @@ impl Workspace {
             if editor.read(cx).editor().is_dirty() {
                 continue;
             }
-            let result = editor.update(cx, |view, cx| view.reload(window, cx));
-            if let Err(err) = result {
-                tracing::debug!(path = %change.path.display(), "reload failed: {err}");
+            // The text about to be replaced is kept, if the reload changes it.
+            let taken = self.take_text(&editor, cx);
+            match editor.update(cx, |view, cx| view.reload(window, cx)) {
+                Ok(true) => {
+                    if let Some(taken) = taken {
+                        taken.keep(Reason::Reloaded);
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::debug!(path = %change.path.display(), "reload failed: {err}");
+                }
             }
         }
         cx.notify();

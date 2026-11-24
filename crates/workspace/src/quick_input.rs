@@ -4,8 +4,9 @@
 
 use std::ops::Range;
 
-use vireo_ui::form::{CheckField, FieldSize, SearchField, TextField};
+use vireo_ui::form::{CheckField, FieldSize, IconButton, SearchField, TextField};
 use vireo_ui::gpui;
+use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -25,6 +26,8 @@ const INPUT_HEIGHT: f32 = 40.0;
 const ROW_HEIGHT: f32 = FieldSize::Medium.height();
 const LIST_INSET: f32 = 4.0;
 const VISIBLE_ROWS: usize = 12;
+/// Ids reserved for the buttons of one row.
+const ACTION_IDS: usize = 8;
 
 actions!(quick_input, [SelectNext, SelectPrevious, Confirm, Cancel]);
 
@@ -42,6 +45,8 @@ pub(crate) fn init(cx: &mut App) {
 /// One choice in the list under the input.
 #[derive(Clone, Default)]
 pub(crate) struct QuickItem {
+    /// Drawn before the label, muted, when the rows of a list tell kinds apart.
+    pub icon: Option<IconName>,
     /// Main text, matched against what is typed. A `Category: ` prefix is
     /// drawn muted.
     pub label: SharedString,
@@ -55,6 +60,26 @@ pub(crate) struct QuickItem {
     pub columns: Vec<QuickColumn>,
     /// Shown on hover, for a label that may be cut off.
     pub tooltip: Option<SharedString>,
+    /// Buttons over the end of the row while the pointer is on it, each
+    /// reported as [`QuickInputEvent::Action`] with its place in this list.
+    pub actions: Vec<QuickAction>,
+}
+
+/// A button of a row, see [`QuickItem::actions`].
+#[derive(Clone)]
+pub(crate) struct QuickAction {
+    pub icon: IconName,
+    /// What the button does, shown when the pointer rests on it.
+    pub tooltip: SharedString,
+}
+
+impl QuickAction {
+    pub(crate) fn new(icon: IconName, tooltip: impl Into<SharedString>) -> Self {
+        Self {
+            icon,
+            tooltip: tooltip.into(),
+        }
+    }
 }
 
 /// One cell of the end of a row, see [`QuickItem::columns`].
@@ -67,6 +92,18 @@ pub(crate) struct QuickColumn {
     pub mono: bool,
     /// Aligned to the end of the cell, as a date is.
     pub end: bool,
+    pub tone: Tone,
+}
+
+/// The color of a cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Tone {
+    #[default]
+    Muted,
+    /// Lines added, as the comparison view colors them.
+    Added,
+    /// Lines removed.
+    Removed,
 }
 
 impl QuickColumn {
@@ -77,7 +114,20 @@ impl QuickColumn {
             width,
             mono: false,
             end: false,
+            tone: Tone::Muted,
         }
+    }
+
+    /// Draws the text in the color of added lines.
+    pub(crate) fn added(mut self) -> Self {
+        self.tone = Tone::Added;
+        self
+    }
+
+    /// Draws the text in the color of removed lines.
+    pub(crate) fn removed(mut self) -> Self {
+        self.tone = Tone::Removed;
+        self
     }
 
     /// Draws the text in the monospace font.
@@ -126,6 +176,9 @@ pub(crate) enum QuickInputEvent {
     },
     /// Escape, or focus moved elsewhere.
     Dismissed,
+    /// A button of a row was clicked: the panel closes, and a picker that
+    /// stays open shows itself again.
+    Action { item: usize, action: usize },
     /// The highlighted choice changed, for pickers that preview it.
     Highlighted(usize),
 }
@@ -266,15 +319,24 @@ fn filter(items: &[QuickItem], query: &str) -> Vec<(usize, Vec<Range<usize>>)> {
             if let Some((score, ranges)) = match_text(query, &item.label) {
                 Some((score, index, ranges))
             } else {
-                // The detail or the shortcut can still find a choice,
-                // without highlights.
+                // The detail, the shortcut or a cell can still find a
+                // choice, without highlights.
                 let detail = match_text(query, &item.detail).map(|(score, _)| score - 20);
                 let keys = item
                     .keys
                     .as_ref()
                     .and_then(|keys| match_text(query, keys))
                     .map(|(score, _)| score - 30);
-                detail.max(keys).map(|score| (score, index, Vec::new()))
+                let cells = item
+                    .columns
+                    .iter()
+                    .filter_map(|column| match_text(query, &column.text))
+                    .map(|(score, _)| score - 25)
+                    .max();
+                detail
+                    .max(keys)
+                    .max(cells)
+                    .map(|score| (score, index, Vec::new()))
             }
         })
         .collect();
@@ -382,6 +444,13 @@ impl QuickInput {
         });
     }
 
+    fn run_action(&mut self, item: usize, action: usize, cx: &mut Context<Self>) {
+        if !self.finished {
+            self.finished = true;
+            cx.emit(QuickInputEvent::Action { item, action });
+        }
+    }
+
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         if !self.finished {
             self.finished = true;
@@ -441,16 +510,24 @@ impl QuickInput {
                     }
                 };
                 let QuickItem {
+                    icon,
                     detail,
                     keys,
                     columns,
                     tooltip,
+                    actions,
                     ..
                 } = item;
+                // Free text has no index of its own to report.
+                let item_index = match self.rows.get(index)? {
+                    Row::Item(item, _) => Some(*item),
+                    Row::Free(_) => None,
+                };
                 let row = ListRow::new(("quick-row", index))
                     .size(FieldSize::Medium)
                     .w_full()
                     .selected(index == self.selected)
+                    .when_some(icon, ListRow::icon)
                     .label(label_text(&label, &ranges, cx))
                     .when(!detail.is_empty(), |row| row.detail(detail).keep_detail())
                     .when_some(keys, |row, keys| {
@@ -459,6 +536,7 @@ impl QuickInput {
                     .when(!columns.is_empty(), |row| {
                         row.trailing(render_columns(&columns, cx))
                     })
+                    .actions(row_buttons(index, item_index, actions, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.confirm_row(Some(index), cx);
                     }));
@@ -474,6 +552,32 @@ impl QuickInput {
     }
 }
 
+/// The buttons of a row, which close the panel and say which was clicked.
+fn row_buttons(
+    row: usize,
+    item: Option<usize>,
+    actions: Vec<QuickAction>,
+    cx: &mut Context<QuickInput>,
+) -> Vec<IconButton> {
+    let Some(item) = item else {
+        return Vec::new();
+    };
+    actions
+        .into_iter()
+        .enumerate()
+        .map(|(action, QuickAction { icon, tooltip })| {
+            IconButton::new(("quick-action", row * ACTION_IDS + action), icon)
+                .row()
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // The row under the button must not take the click as its own.
+                    cx.stop_propagation();
+                    this.run_action(item, action, cx);
+                }))
+        })
+        .collect()
+}
+
 /// The cells at the end of a row, each as wide as it asks.
 fn render_columns(columns: &[QuickColumn], cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
@@ -485,7 +589,11 @@ fn render_columns(columns: &[QuickColumn], cx: &App) -> impl IntoElement + use<>
             .text_ellipsis()
             .whitespace_nowrap()
             .text_size(px(11.5))
-            .text_color(theme.muted_foreground)
+            .text_color(match column.tone {
+                Tone::Muted => theme.muted_foreground,
+                Tone::Added => theme.success,
+                Tone::Removed => theme.danger,
+            })
             .when(column.mono, |cell| {
                 cell.font_family(theme.mono_font_family.clone())
             })
@@ -733,6 +841,27 @@ mod tests {
         assert_eq!(filter(&items, "ctrl+shift+d"), [(1, Vec::new())]);
         assert_eq!(filter(&items, "ctrl shift d"), [(1, Vec::new())]);
         assert_eq!(filter(&items, "undo")[0].0, 0);
+    }
+
+    #[test]
+    fn the_cells_of_a_row_find_it() {
+        let mut saved = item("3 min ago", "");
+        saved.columns = vec![QuickColumn::new("Saved", 60.0)];
+        let mut reloaded = item("1 hr ago", "");
+        reloaded.columns = vec![QuickColumn::new("Reloaded", 60.0)];
+        let items = [saved, reloaded];
+        assert_eq!(filter(&items, "reload"), [(1, Vec::new())]);
+        // The label still ranks first and shows its highlights.
+        assert_eq!(filter(&items, "min")[0].0, 0);
+        let ranges = &filter(&items, "min")[0].1;
+        assert_eq!((ranges.len(), ranges[0].clone()), (1, 2..5));
+    }
+
+    #[test]
+    fn cells_take_the_tone_they_ask_for() {
+        assert_eq!(QuickColumn::new("a", 1.0).tone, Tone::Muted);
+        assert_eq!(QuickColumn::new("+3", 1.0).added().tone, Tone::Added);
+        assert_eq!(QuickColumn::new("-1", 1.0).removed().tone, Tone::Removed);
     }
 
     #[test]

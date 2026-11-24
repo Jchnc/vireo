@@ -163,6 +163,12 @@ Click a bar in the editor gutter (a red mark is a removal) to open a peek under 
 
 Once the cursor has rested on a line for half a second, who last changed it shows after the line in muted text: the author ("You" for yours), how long ago and the commit's subject, or "You, now • Uncommitted changes" for lines not committed. Rest the pointer on that text to open a card with the whole message, the date, the short hash with a button that copies the full one, and Open Changes, which shows what that commit changed in the file, as File History does. The card stays while the pointer travels from the text into it, like the hover popup; its text can be selected and copied, and a click in it keeps it open until Escape, typing, scrolling or a click elsewhere. Blame is read in the background for the file as it is in the editor, so unsaved lines count as uncommitted, and read again when the file is saved or `HEAD` moves; edits made in between move it along. Files over 1 MB and files git does not know are not blamed. `git.inline_blame` turns it off.
 
+## Local history
+
+A safety net that works without git. Before a save replaces a file on disk, before a change made by another program replaces the text of an open file, before Discard in Source Control throws changes away, and before a restore replaces the text, Vireo keeps a copy of what is about to go, under `history` in the configuration directory, one folder per file. A copy equal to the last one kept is skipped. Copies are stored in the background, so typing and saving never wait for them. Files over 1 MB are not copied, each file keeps its latest 50 copies, and copies older than 30 days are removed; `local_history` in the settings changes all of that, or turns the history off. Files on remote hosts are not copied.
+
+File: Show Local History, or Show Local History in the right-click menu of a tab, lists the copies of the active file, the latest first: how long ago, why it was kept (saved, reloaded, reverted or restored), how many lines the text in the editor has that the copy lacks (`+`) and the other way round (`−`), and its size. Typing narrows the list, also by reason. Choosing a copy, or its Compare button, opens it in the side-by-side view against the text in the editor, which follows your edits; the button in the view's header restores it. The other buttons of a row, shown while the pointer is on it, restore that copy and delete it. Restoring replaces the text of the editor as one edit, so Undo brings the text back, and keeps that text as a copy first.
+
 ## Tasks
 
 Tasks run a build, a test or a script with one key and keep its output in the terminal panel, where the errors it prints become problems. Tasks: Run Task… in the command palette lists the tasks of the open folder with their command lines, the ones run lately first, in this run or an earlier one of the same folder, and the rest grouped by where they were found. Ctrl+Shift+B (Tasks: Run Build Task) runs the default build task and Tasks: Run Test Task the default test task; when the folder has none, or more than one, they ask which. Tasks only run in local folders.
@@ -280,6 +286,12 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
   "workbench": {
     "tab_style": "pills",
     "file_icons": true
+  },
+  "local_history": {
+    "enabled": true,
+    "max_entries": 50,
+    "max_file_size_kb": 1024,
+    "max_age_days": 30
   }
 }
 ```
@@ -291,6 +303,8 @@ In `terminal`, a `font_size` of 0 uses the editor's. An empty `shell` starts Pow
 In `tasks`, `auto_detect` set to `false` lists only the tasks of `.vireo/tasks.json` and `clear_terminal` set to `true` empties a task's terminal before it runs again.
 
 In `git`, `autofetch` set to `false` stops Vireo from fetching the open folder's remote every three minutes, and `inline_blame` set to `false` hides the blame after the cursor's line.
+
+In `local_history`, `enabled` set to `false` stops copies from being kept, `max_entries` is how many are kept of each file, `max_file_size_kb` the size above which a file is not copied and `max_age_days` how long a copy is kept.
 
 ## Extensions
 

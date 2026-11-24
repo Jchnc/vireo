@@ -19,8 +19,8 @@ use crate::actions::{
     NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile,
     OpenSettings, OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers,
     RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAs, SelectIndentation,
-    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowReplace,
-    ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleBreadcrumbs,
+    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowLocalHistory,
+    ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleBreadcrumbs,
     ToggleInlayHints, ToggleMaximizedPanel, TogglePreview, ToggleProblems, ToggleSidebar,
     ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
@@ -79,6 +79,7 @@ fn code_commands() -> Vec<Command> {
         command!("File: Open Folder…", OpenFolder),
         command!("File: Save", Save),
         command!("File: Save As…", SaveAs),
+        command!("File: Show Local History", ShowLocalHistory),
         command!("Go to File…", GoToFile),
         command!("Go to Line…", GoToLine),
         command!("Go to Symbol in Editor…", GoToSymbolInFile),
@@ -516,6 +517,7 @@ impl Workspace {
                         window.refresh();
                     }
                 })),
+                ..QuickInputHooks::default()
             },
         );
     }
