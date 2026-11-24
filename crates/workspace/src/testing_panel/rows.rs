@@ -6,13 +6,13 @@ use std::time::Duration;
 use vireo_ui::form::IconButton;
 use vireo_ui::gpui::StatefulInteractiveElement as _;
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::spinner::Spinner;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::{
     AnyElement, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Styled as _, div, px,
     uniform_list,
 };
 use vireo_ui::list::{Disclosure, ListRow};
+use vireo_ui::loading::Spinner;
 
 use super::{RunRequest, TestEvent, TestPanel};
 use crate::file_icons;
@@ -112,7 +112,7 @@ impl TestPanel {
             row.disclosure(Disclosure::Leaf).field(
                 div()
                     .flex_none()
-                    .child(Spinner::new().with_size(zoomed(14.0)).color(color)),
+                    .child(Spinner::new().size(14.0).color(color)),
             )
         } else {
             row.disclosure(Disclosure::Leaf)
@@ -201,7 +201,7 @@ fn group_tally(counts: &Counts, theme: &Theme) -> impl IntoElement + use<> {
     };
     let line = h_flex().gap_1p5().items_center();
     if counts.running > 0 {
-        return line.child(Spinner::new().with_size(zoomed(12.0)).color(theme.primary));
+        return line.child(Spinner::new().size(12.0).color(theme.primary));
     }
     if counts.failed > 0 {
         return line

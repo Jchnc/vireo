@@ -4,11 +4,11 @@
 
 use vireo_ui::form::{Button, ButtonKind};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::spinner::Spinner;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement, ParentElement as _, Styled as _, div,
 };
+use vireo_ui::loading::Spinner;
 
 use super::{Load, TestEvent, TestPanel};
 use crate::scm_panel::state_card;
@@ -31,7 +31,7 @@ impl TestPanel {
                 .child(
                     div()
                         .mt_2()
-                        .child(Spinner::new().with_size(zoomed(16.0)).color(theme.muted_foreground)),
+                        .child(Spinner::new().size(16.0).color(theme.muted_foreground)),
                 )
                 .into_any_element(),
             ),

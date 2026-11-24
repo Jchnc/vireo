@@ -15,6 +15,7 @@ use vireo_ui::gpui::{
     px, relative, uniform_list,
 };
 use vireo_ui::list::{CountBadge, ListRow, TabItem, TabShape};
+use vireo_ui::loading::{Loading, Skeleton, SkeletonRows};
 use vireo_ui::tip::{Tip, Tipped};
 
 use super::resize::MAX_SHARE;
@@ -39,7 +40,7 @@ impl CommitGraph {
         let (border, background) = (theme.border, theme.background);
         let body = match &self.details {
             Details::None => div().into_any_element(),
-            Details::Loading => note("Reading the commit…", false, cx),
+            Details::Loading => reading(),
             Details::Failed(error) => note(error, true, cx),
             Details::Ready(ready) => self.render_ready(ready, cx),
         };
@@ -420,6 +421,23 @@ fn fact(label: &'static str, content: impl IntoElement, muted: Hsla) -> AnyEleme
                 .child(label),
         )
         .child(div().flex_1().min_w_0().child(content))
+        .into_any_element()
+}
+
+/// A commit being read: the lines of who and when, and the rows of its files.
+fn reading() -> AnyElement {
+    v_flex()
+        .size_full()
+        .gap_3()
+        .p_3()
+        .child(Loading::new("Reading the commit"))
+        .child(
+            v_flex()
+                .gap_2()
+                .child(Skeleton::new().w(relative(0.7)))
+                .child(Skeleton::new().w(relative(0.45))),
+        )
+        .child(SkeletonRows::new(4).row_height(22.0))
         .into_any_element()
 }
 

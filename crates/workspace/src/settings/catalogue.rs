@@ -673,6 +673,15 @@ pub const CATALOGUE: &[SettingSpec] = &[
         },
     },
     SettingSpec {
+        key: "workbench.reduce_motion",
+        section: Section::Workbench,
+        scope: Scope::User,
+        group: "Motion",
+        title: "Reduce Motion",
+        description: "Hold still instead of animating: switches jump to their new state, and loading indicators stop moving.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "local_history.enabled",
         section: Section::LocalHistory,
         scope: Scope::Folder,

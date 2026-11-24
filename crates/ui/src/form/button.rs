@@ -9,8 +9,13 @@ use gpui_kit::{
 };
 
 use super::frame::DISABLED_OPACITY;
+
+/// How much a button fades while its action runs, which is less than when it cannot be used,
+/// as the spinner in it has to be seen.
+const BUSY_OPACITY: f32 = 0.85;
 use super::size::FieldSize;
 use crate::focus::FocusRing as _;
+use crate::loading::Spinner;
 use crate::tip::{self, Tip};
 use crate::zoom::zoomed;
 
@@ -182,8 +187,8 @@ impl Button {
         self
     }
 
-    /// Shows that the action is running: the button fades and ignores
-    /// clicks, so it cannot be started twice.
+    /// Shows that the action is running: a spinner takes the place of the icon and
+    /// the button ignores clicks, so it cannot be started twice.
     #[must_use]
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
@@ -268,7 +273,8 @@ impl RenderOnce for Button {
             .text_size(zoomed(self.size.text()))
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
-            .when(inert, |el| el.opacity(DISABLED_OPACITY))
+            .when(self.disabled, |el| el.opacity(DISABLED_OPACITY))
+            .when(self.busy, |el| el.opacity(BUSY_OPACITY))
             .when_some(self.focus.filter(|_| !inert), |el, handle| {
                 el.track_focus(&handle)
             })
@@ -285,10 +291,14 @@ impl RenderOnce for Button {
                     .when(filled, |el| el.focus_halo(paint.focus_ring, surface))
                     .when(!filled, |el| el.focus_ring(paint.focus_ring))
             })
-            .children(
-                self.icon
-                    .map(|icon| icon.with_size(zoomed(self.size.icon() - 1.0))),
-            )
+            // A spinner takes the place of the icon, or the front of the label when there is none.
+            .when(self.busy, |el| el.child(Spinner::new().size(self.size.icon() - 1.0).color(paint.text)))
+            .when(!self.busy, |el| {
+                el.children(
+                    self.icon
+                        .map(|icon| icon.with_size(zoomed(self.size.icon() - 1.0))),
+                )
+            })
             .child(self.label);
         let button = match self.tooltip {
             Some(tip) => tip::attach(button, &self.id, tip, window, cx),

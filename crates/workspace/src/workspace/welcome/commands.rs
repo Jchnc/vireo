@@ -12,6 +12,7 @@ use vireo_ui::gpui::{
     Action, AnyElement, Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled, div, px, relative,
 };
+use vireo_ui::loading::Spinner;
 use vireo_ui::zoom::zoomed;
 
 use crate::actions::{
@@ -182,7 +183,7 @@ impl Workspace {
                 div()
                     .flex_none()
                     .text_color(primary)
-                    .child(Icon::new(IconName::LoaderCircle).with_size(zoomed(16.0))),
+                    .child(Spinner::new().size(16.0).color(primary)),
             )
             .child(
                 v_flex()

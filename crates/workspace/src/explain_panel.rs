@@ -14,14 +14,15 @@ use vireo_explain::{Cache, Env, Explanation, Origin, Process, Subject};
 use vireo_markdown::Document;
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::spinner::Spinner;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     App, AppContext as _, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
     Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
     Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    relative,
 };
+use vireo_ui::loading::{Loading, Skeleton};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::actions::{CloseExplain, ExplainError, KEY_CONTEXT as WORKSPACE_CONTEXT};
@@ -224,6 +225,22 @@ impl ExplainPanel {
     }
 }
 
+/// What stands in for the explanation while the tools read it: a note, and the lines of text
+/// that are coming.
+fn reading() -> impl IntoElement {
+    const LINES: [f32; 5] = [0.92, 0.78, 0.86, 0.6, 0.35];
+    v_flex()
+        .gap_3()
+        .child(Loading::new("Reading the explanation").text_size(zoomed(13.0)))
+        .child(
+            v_flex().gap_2().children(
+                LINES
+                    .iter()
+                    .map(|share| Skeleton::new().w(relative(*share))),
+            ),
+        )
+}
+
 /// Where what the tools printed is kept between runs.
 fn cache_dir() -> Option<PathBuf> {
     vireo_platform::config_dir().map(|dir| dir.join("cache").join("explain"))
@@ -245,17 +262,7 @@ impl Render for ExplainPanel {
         );
         let body =
             match &self.state {
-                State::Reading => h_flex()
-                    .gap_2()
-                    .items_center()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        Spinner::new()
-                            .with_size(px(14.0))
-                            .color(theme.muted_foreground),
-                    )
-                    .child("Reading the explanation…")
-                    .into_any_element(),
+                State::Reading => reading().into_any_element(),
                 State::Ready {
                     explanation,
                     document,

@@ -35,9 +35,10 @@ use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    UniformListScrollHandle, Window, actions, div, px, uniform_list,
+    UniformListScrollHandle, Window, actions, div, px, relative, uniform_list,
 };
 use vireo_ui::list::{TabItem, TabShape};
+use vireo_ui::loading::{Lead, SkeletonRows, Spinner};
 use vireo_ui::{Edge, ResizeHandle};
 
 use self::lanes::{Lanes, SharedLanes};
@@ -882,9 +883,13 @@ impl CommitGraph {
             )
             .child(div().flex_1())
             .child(
-                div()
+                h_flex()
+                    .gap_1p5()
                     .text_size(px(12.0))
                     .text_color(muted)
+                    .when(self.load == Load::Reading, |el| {
+                        el.child(Spinner::new().size(12.0).color(muted))
+                    })
                     .child(self.progress()),
             )
             .child(
@@ -905,9 +910,24 @@ impl CommitGraph {
             "commits"
         };
         match self.load {
-            Load::Reading if count == 0 => "Reading…".into(),
+            Load::Reading if count == 0 => "Reading".into(),
             _ => format!("{count}{more} {noun}").into(),
         }
+    }
+
+    /// Rows of commits in the shape of the history, while its first page is read.
+    fn render_reading() -> AnyElement {
+        div()
+            .flex_1()
+            .overflow_hidden()
+            .pt_1()
+            // The message column, which is the widest; the others are short.
+            .child(
+                div()
+                    .w(relative(0.68))
+                    .child(SkeletonRows::new(24).lead(Lead::Dot).row_height(28.0)),
+            )
+            .into_any_element()
     }
 
     /// What stands where the list would: why there is none.
@@ -916,7 +936,7 @@ impl CommitGraph {
         let text: SharedString = match &self.load {
             Load::NoRepository => "This folder is not in a git repository.".into(),
             Load::Failed(error) => format!("The history could not be read.\n{error}").into(),
-            Load::Reading if self.commits.is_empty() => "Reading the history…".into(),
+            Load::Reading if self.commits.is_empty() => return Some(Self::render_reading()),
             _ if self.commits.is_empty() && self.query.is_filtered() => {
                 "No commit matches the filter.".into()
             }
