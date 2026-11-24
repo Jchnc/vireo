@@ -21,6 +21,7 @@ vireo-git = { path = "crates/git" }
 vireo-language = { path = "crates/language" }
 vireo-lsp = { path = "crates/lsp" }
 vireo-markdown = { path = "crates/markdown" }
+vireo-palette-tools = { path = "crates/palette-tools" }
 vireo-platform = { path = "crates/platform" }
 vireo-project = { path = "crates/project" }
 vireo-remote = { path = "crates/remote" }
@@ -58,6 +59,10 @@ alacritty_terminal = "0.26.0"
 gix = { version = "0.91.0", default-features = false, features = ["sha1", "status", "blob-diff", "revision", "max-performance", "parallel"] }
 imara-diff = "0.2.0"
 regex = "1.13.2"
+getrandom = "0.4.3"
+sha1 = "0.11.0"
+sha2 = "0.11.1"
+md5 = "0.8.1"
 regex-syntax = "0.8.12"
 comrak = { version = "1.1.0", default-features = false }
 keyring = "4.2.0"

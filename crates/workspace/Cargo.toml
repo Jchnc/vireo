@@ -24,6 +24,7 @@ vireo-git.workspace = true
 vireo-language.workspace = true
 vireo-lsp.workspace = true
 vireo-markdown.workspace = true
+vireo-palette-tools.workspace = true
 vireo-platform.workspace = true
 vireo-project.workspace = true
 vireo-remote.workspace = true
