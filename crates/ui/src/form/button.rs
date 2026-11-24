@@ -287,7 +287,7 @@ impl RenderOnce for Button {
             })
             .children(
                 self.icon
-                    .map(|icon| icon.with_size(px(self.size.icon() - 1.0))),
+                    .map(|icon| icon.with_size(zoomed(self.size.icon() - 1.0))),
             )
             .child(self.label);
         let button = match self.tooltip {

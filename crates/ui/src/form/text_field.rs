@@ -189,7 +189,7 @@ impl RenderOnce for TextField {
                     .items_center()
                     .pl(inset)
                     .text_color(muted)
-                    .child(icon.with_size(px(size.icon())))
+                    .child(icon.with_size(zoomed(size.icon())))
             }))
             .child(
                 div()

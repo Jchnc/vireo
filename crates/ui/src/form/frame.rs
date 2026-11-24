@@ -4,7 +4,7 @@ use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement, RenderOnce, StyleRefinement, Styled, Window, div, px,
+    MouseButton, ParentElement, RenderOnce, StyleRefinement, Styled, Window, div,
 };
 
 use super::size::FieldSize;
@@ -186,7 +186,7 @@ impl RenderOnce for FieldFrame {
             self.invalid,
             self.disabled,
         );
-        let height = px(self.size.height());
+        let height = zoomed(self.size.height());
         let (framed, grows) = (self.chrome == Chrome::Framed, self.growth == Growth::Grows);
         let disabled = self.disabled;
         div()
