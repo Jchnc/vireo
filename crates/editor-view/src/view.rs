@@ -35,7 +35,7 @@ use crate::censor::Censor;
 use crate::changes::{Changes, change_keys};
 use crate::conflicts::{ConflictState, conflict_keys};
 use crate::element::{EditorElement, StickyUi};
-use crate::features::Features;
+use crate::features::{Diagnostic, Features};
 use crate::folding::{FoldUi, fold_keys};
 use crate::folds::Folds;
 use crate::geometry::{
@@ -113,6 +113,11 @@ pub enum EditorEvent {
     LinkClicked {
         /// The link target as written.
         target: String,
+    },
+    /// The user asked what `diagnostic` means. Its range is in the current text.
+    ExplainRequested {
+        /// The diagnostic to explain.
+        diagnostic: Diagnostic,
     },
     /// The user asked to go to the definition of the symbol at `offset`.
     DefinitionRequested {

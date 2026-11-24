@@ -30,6 +30,7 @@ On macOS, Cmd replaces Ctrl.
 | New file / open file / open folder | Ctrl+N / Ctrl+O / Ctrl+K Ctrl+O |
 | Connect to host | Ctrl+K Ctrl+R |
 | Markdown preview | Ctrl+K V or Ctrl+Shift+V |
+| Explain the error at the cursor (Escape closes it) | Ctrl+K Ctrl+E |
 | Command palette | Ctrl+Shift+P or F1 |
 | Terminal / new terminal | Ctrl+` / Ctrl+Shift+` |
 | Find in the terminal | Ctrl+F while the terminal has focus |

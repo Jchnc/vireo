@@ -10,6 +10,7 @@ mod breadcrumbs;
 mod commit_graph;
 mod diff_view;
 mod drag;
+mod explain_panel;
 mod extensions;
 mod file_icons;
 mod go_to;
@@ -68,6 +69,7 @@ pub fn init(cx: &mut App) {
     diff_view::init(cx);
     commit_graph::init(cx);
     markdown_preview::init(cx);
+    explain_panel::init(cx);
     quick_input::init(cx);
     terminal_panel::init(cx);
     // Last, so that every default binding is in place to override.

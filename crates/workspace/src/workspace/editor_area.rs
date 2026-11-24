@@ -23,7 +23,10 @@ use crate::drag::{DraggedFile, DraggedTab};
 use crate::group::{Axis, Group, Node, Side, Split, Zone};
 use crate::keybindings::shortcut;
 use crate::settings::{self, TabPosition};
-use crate::{breadcrumbs, markdown_preview, tab_bar};
+use crate::{breadcrumbs, explain_panel, markdown_preview, tab_bar};
+
+/// The most of a group's width that the panel explaining a diagnostic may take.
+const EXPLAIN_MAX_SHARE: f32 = 0.5;
 
 impl Workspace {
     /// The editor area, `width` pixels wide.
@@ -354,11 +357,14 @@ fn render_editor(
             .preview
             .as_ref()
             .is_some_and(|preview| preview.read(cx).source() == editor);
+    // The panel that explains a diagnostic takes what it needs from the right.
+    let explain_width = (focused && diff.is_none() && workspace.explain.is_some())
+        .then(|| explain_panel::WIDTH.min(width * EXPLAIN_MAX_SHARE));
     let editor_width = if previewing {
         width * (1.0 - workspace.preview_share)
     } else {
         width
-    };
+    } - explain_width.unwrap_or(0.0);
     // What sits at the end of the bar above the file: the way to the
     // Markdown preview, or the pill that shows the values of a `.env` file.
     let trailing = diff.is_none().then(|| {
@@ -407,9 +413,30 @@ fn render_editor(
                         .children(crumbs)
                         .child(div().flex_1().min_h_0().child(editor.clone())),
                 )
-                .children(preview),
+                .children(preview)
+                .children(explain_width.and_then(|width| render_explanation(workspace, width, cx))),
         })
         .into_any_element()
+}
+
+/// The panel that explains a diagnostic, `width` pixels wide.
+fn render_explanation(
+    workspace: &Workspace,
+    width: f32,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    let panel = workspace.explain.as_ref()?.panel.clone();
+    let border = cx.theme().border;
+    Some(
+        div()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .border_l_1()
+            .border_color(border)
+            .child(panel)
+            .into_any_element(),
+    )
 }
 
 /// The Markdown preview with the edge that resizes it.

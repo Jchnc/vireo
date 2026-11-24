@@ -12,6 +12,7 @@ mod documents;
 mod editor_area;
 mod editor_menu;
 mod env_values;
+mod explain;
 mod extension_requests;
 mod focus;
 mod folds;
@@ -167,6 +168,8 @@ pub struct Workspace {
     scm: (Entity<crate::scm_panel::ScmPanel>, Subscription),
     panel: panel::Panel,
     preview: Option<Entity<MarkdownPreview>>,
+    /// The panel that explains a diagnostic, beside the focused group's editor.
+    explain: Option<explain::ExplainState>,
     /// Share of the editor area the preview takes, and whether its edge is
     /// being dragged.
     preview_share: f32,
@@ -255,6 +258,7 @@ impl Workspace {
             scm,
             panel: panel::Panel::default(),
             preview: None,
+            explain: None,
             preview_share: PREVIEW_SHARE_DEFAULT,
             preview_resizing: false,
             diff_share: DIFF_SHARE_DEFAULT,
@@ -341,6 +345,9 @@ impl Workspace {
             }
             EditorEvent::HoverRequested { offset } => {
                 self.lsp_hover(editor, offset, window, cx);
+            }
+            EditorEvent::ExplainRequested { diagnostic } => {
+                self.explain_diagnostic(editor, &diagnostic, window, cx);
             }
             EditorEvent::LinkClicked { target } => {
                 self.open_editor_link(editor, &target, window, cx);
@@ -1439,6 +1446,7 @@ impl Workspace {
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::connect_to_host))
             .on_action(cx.listener(Self::toggle_preview))
+            .on_action(cx.listener(Self::explain_error))
             .on_action(cx.listener(Self::toggle_performance_overlay))
             .on_action(cx.listener(Self::open_changes))
             .on_action(cx.listener(Self::show_local_history))

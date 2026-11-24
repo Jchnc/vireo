@@ -138,6 +138,8 @@ fn problem_of(finding: &Finding, source: &str) -> Problem {
         level: level_of(finding.severity),
         message: finding.message.clone(),
         source: Some(source.to_owned()),
+        code: finding.code.clone(),
+        code_url: None,
         range: Range::new(
             place(finding.column),
             place(finding.end_column.unwrap_or(finding.column)),
