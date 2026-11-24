@@ -17,7 +17,8 @@ use crate::keybindings::{self, keybindings_path};
 use crate::keymap;
 use crate::session::Session;
 use crate::settings::{
-    self, AutoSave, InlayHints, Settings, WordWrap, detect_indentation, settings_path,
+    self, AutoSave, InlayHints, Settings, WordWrap, catalogue, detect_indentation, document,
+    settings_path,
 };
 
 /// Pause after typing before a file saves itself with `after_delay`.
@@ -102,6 +103,32 @@ impl Workspace {
         cx.set_global(settings);
         self.sync_outlines(window, cx);
         cx.notify();
+    }
+
+    /// Keeps the panel beside the completion list as the user left it: in
+    /// every editor, and in the settings file.
+    pub(super) fn completion_docs_toggled(
+        &mut self,
+        visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = settings::settings(cx);
+        settings.editor.completion_docs = visible;
+        cx.set_global(settings);
+        self.apply_view_settings(window, cx);
+        let saved = settings_path().ok_or_else(|| "there is no configuration folder".to_owned());
+        let saved = saved.and_then(|path| {
+            let spec = catalogue::spec("editor.completion_docs")
+                .ok_or_else(|| "the setting is not listed".to_owned())?;
+            document::save_value(&path, spec, serde_json::Value::Bool(visible))
+        });
+        if let Err(err) = saved {
+            window.push_notification(
+                Notification::warning(err).title("The change lasts until Vireo closes"),
+                cx,
+            );
+        }
     }
 
     /// Wraps every open editor and gives it the look the settings say.

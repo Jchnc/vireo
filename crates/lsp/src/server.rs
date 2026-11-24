@@ -505,6 +505,16 @@ impl LanguageServer {
         async move { completion_result(answer.await?) }
     }
 
+    /// Whether the server fills in the documentation, the detail and the edits
+    /// of a completion item when asked (`completionItem/resolve`). False until
+    /// the handshake has finished.
+    pub fn supports_completion_resolve(&self) -> bool {
+        self.capabilities()
+            .and_then(|capabilities| capabilities.completion_provider.as_ref())
+            .and_then(|provider| provider.resolve_provider)
+            .unwrap_or(false)
+    }
+
     /// Fills in the details the server left out of a completion item.
     pub fn resolve_completion(
         &self,
@@ -881,7 +891,9 @@ fn client_capabilities() -> Value {
                     "labelDetailsSupport": true,
                     "insertReplaceSupport": false,
                     "documentationFormat": ["markdown", "plaintext"],
-                    "resolveSupport": {"properties": ["documentation", "detail"]},
+                    "resolveSupport": {
+                        "properties": ["documentation", "detail", "additionalTextEdits"],
+                    },
                 },
             },
             "hover": {

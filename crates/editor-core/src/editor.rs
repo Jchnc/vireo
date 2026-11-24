@@ -1209,17 +1209,28 @@ impl Editor {
     /// around them. Ranges refer to the current text and must not overlap.
     /// Returns false, changing nothing, when they are invalid.
     pub fn apply_edits(&mut self, edits: Vec<Edit>) -> bool {
-        self.apply_checked(edits, false)
+        self.apply_checked(edits, true, false)
     }
 
     /// Like [`Editor::apply_edits`], but the edits join the last undo step instead of making one
     /// of their own, so that one undo reverts them together with what came before, as when
     /// formatting what was just pasted.
     pub fn apply_edits_joined(&mut self, edits: Vec<Edit>) -> bool {
-        self.apply_checked(edits, true)
+        self.apply_checked(edits, false, true)
     }
 
-    fn apply_checked(&mut self, edits: Vec<Edit>, joined: bool) -> bool {
+    /// Like [`Editor::apply_edits`], for edits that belong to what was just
+    /// typed, such as the copies of a snippet's placeholder that follow it:
+    /// they join the undo step of the typing under way instead of being a
+    /// step of their own.
+    pub fn apply_edits_with_typing(&mut self, edits: Vec<Edit>) -> bool {
+        self.apply_checked(edits, false, false)
+    }
+
+    /// Checks `edits` and applies them: as an undo step of their own when
+    /// `isolated`, as part of the last one when `joined`, else with the
+    /// typing under way.
+    fn apply_checked(&mut self, edits: Vec<Edit>, isolated: bool, joined: bool) -> bool {
         if edits.is_empty() {
             return true;
         }
@@ -1245,7 +1256,7 @@ impl Editor {
             .iter()
             .map(|edit| (edit.range.clone(), edit.text.len()))
             .collect();
-        if self.apply_grouped(sorted, !joined, joined).is_some() {
+        if self.apply_grouped(sorted, isolated, joined).is_some() {
             self.selections.transform_ranges(&changes);
         }
         true
@@ -1888,6 +1899,33 @@ mod tests {
         e.undo();
         assert_eq!(e.buffer().rope().to_string(), "let a = 1;\nlet b = a;");
         assert!(!e.apply_edits(vec![Edit {
+            range: 3..99,
+            text: String::new(),
+        }]));
+    }
+
+    #[test]
+    fn edits_with_typing_undo_together_with_it() {
+        let mut e = editor("a| b");
+        e.type_text("x");
+        assert!(e.apply_edits_with_typing(vec![Edit {
+            range: 3..4,
+            text: "x".to_owned(),
+        }]));
+        assert_eq!(render(&e), "ax| x");
+        e.undo();
+        assert_eq!(e.buffer().rope().to_string(), "a b");
+
+        // Edits of their own are a step of their own.
+        let mut e = editor("a| b");
+        e.type_text("x");
+        assert!(e.apply_edits(vec![Edit {
+            range: 3..4,
+            text: "x".to_owned(),
+        }]));
+        e.undo();
+        assert_eq!(e.buffer().rope().to_string(), "ax b");
+        assert!(!e.apply_edits_with_typing(vec![Edit {
             range: 3..99,
             text: String::new(),
         }]));

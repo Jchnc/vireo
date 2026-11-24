@@ -13,16 +13,16 @@ use super::groups::TabKey;
 use super::remote::QuickInputHooks;
 use crate::actions::{
     CheckoutBranch, CloseAllTabs, CloseBottomPanel, CloseOtherTabs, CloseTab, CloseTabsToRight,
-    CommandPalette, ConfigureTasks, ConnectToHost, FocusActiveEditor, FocusBreadcrumbs,
-    FocusNextPart, FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull,
-    GitPush, GitStash, GitStashApply, GitStashBranch, GitStashDrop, GitStashIncludeUntracked,
-    GitStashKeepIndex, GitStashPop, GitStashShowChanges, GitStashStaged, GitSync, GoToFile,
-    GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab, Open,
-    OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings,
-    OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers, RestartTask,
-    RunBuildTask, RunTask, RunTestTask, Save, SaveAs, SelectIndentation, SelectLanguage,
-    SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowReplace,
-    ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleBreadcrumbs,
+    CommandPalette, ConfigureSnippets, ConfigureTasks, ConnectToHost, FocusActiveEditor,
+    FocusBreadcrumbs, FocusNextPart, FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch,
+    GitPublish, GitPull, GitPush, GitStash, GitStashApply, GitStashBranch, GitStashDrop,
+    GitStashIncludeUntracked, GitStashKeepIndex, GitStashPop, GitStashShowChanges, GitStashStaged,
+    GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, InsertSnippet, NewFile,
+    NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile,
+    OpenSettings, OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers,
+    RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAs, SelectIndentation,
+    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowLocalHistory,
+    ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleBreadcrumbs,
     ToggleInlayHints, ToggleMaximizedPanel, TogglePreview, ToggleProblems, ToggleSidebar,
     ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
@@ -67,6 +67,7 @@ fn commands() -> Vec<Command> {
         workbench_commands(),
         merge_commands(),
         task_commands(),
+        snippet_commands(),
         editor_commands(),
     ]
     .into_iter()
@@ -217,6 +218,14 @@ fn task_commands() -> Vec<Command> {
         command!("Tasks: Terminate Task", TerminateTask),
         command!("Tasks: Show Task Terminal", ShowTaskOutput),
         command!("Tasks: Configure Tasks", ConfigureTasks),
+    ]
+}
+
+/// Snippets of the user.
+fn snippet_commands() -> Vec<Command> {
+    vec![
+        command!("Snippets: Configure User Snippets", ConfigureSnippets),
+        command!("Snippets: Insert Snippet", InsertSnippet),
     ]
 }
 

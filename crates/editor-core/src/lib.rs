@@ -19,6 +19,7 @@ mod reindent;
 mod search;
 mod selection;
 mod shared;
+mod snippet;
 
 pub use buffer::{Buffer, Edit, EditError, Point, TextChange};
 pub use column::{BoxCorner, ColumnBox};
@@ -32,3 +33,4 @@ pub use movement::{
 };
 pub use search::{FindError, FindQuery, Finder, Replacer};
 pub use selection::{Motion, Selection, Selections};
+pub use snippet::{Clock, Expansion, Snippet, TabStop, Variables, expand_snippet, is_variable};

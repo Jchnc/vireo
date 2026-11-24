@@ -27,6 +27,7 @@ mod search_panel;
 mod session;
 mod settings;
 mod settings_view;
+mod snippets;
 mod status_bar;
 mod tab_bar;
 mod tasks;

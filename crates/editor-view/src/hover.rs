@@ -12,7 +12,6 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use vireo_language::{Documentation, SYMBOL_LINK};
-use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     Anchor, AnyElement, Bounds, Context, Div, FocusHandle, Focusable as _, InteractiveElement as _,
     IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, ParentElement as _, Pixels,
@@ -21,7 +20,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::{OnLink, popup_scrollbar};
 
-use self::content::Content;
+pub(crate) use self::content::Content;
 pub(crate) use self::render::{Painter, Tone};
 use crate::actions::{
     CollapseSelections, Copy as CopyAction, End, Home, MoveDown, MoveUp, PageDown, PageUp,
@@ -30,7 +29,7 @@ use crate::actions::{
 use crate::features::{Diagnostic, word_at};
 use vireo_ui::popup::{Delay, Pointer, Step, Sticky, types_text};
 
-use crate::popup::copy_selection;
+use crate::popup::{card, copy_selection};
 use crate::view::{EditorEvent, EditorView};
 
 const POPUP_MAX_WIDTH: f32 = 560.0;
@@ -524,7 +523,7 @@ impl EditorView {
     }
 
     /// Opens a link of the popup: the workspace decides what it means.
-    fn open_link(&mut self, target: &str, cx: &mut Context<Self>) {
+    pub(crate) fn open_link(&mut self, target: &str, cx: &mut Context<Self>) {
         self.dismiss_popups(cx);
         cx.emit(EditorEvent::LinkClicked {
             target: target.to_owned(),
@@ -550,7 +549,6 @@ impl EditorView {
         origin: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
         let Some(hover) = self.features.hover.hover.as_ref() else {
             return div().into_any_element();
         };
@@ -595,22 +593,10 @@ impl EditorView {
                 .offset(point(px(-8.0), px(2.0)))
                 .snap_to_window_with_margin(px(8.0))
                 .child(
-                    div()
-                        .id(("hover-popup", serial))
+                    card(("hover-popup", serial), cx)
                         .track_focus(&focus)
-                        .relative()
-                        .occlude()
                         .max_w(px(POPUP_MAX_WIDTH))
                         .max_h(px(POPUP_MAX_HEIGHT))
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .border_1()
-                        .border_color(theme.border)
-                        .rounded(px(8.0))
-                        .shadow_lg()
-                        .cursor_text()
-                        .text_size(px(13.0))
-                        .line_height(px(19.5))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| this.hover_pressed(window, cx)),

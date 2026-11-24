@@ -2,6 +2,7 @@ mod blame;
 mod bottom;
 mod branches;
 mod commands;
+mod completion;
 mod copies;
 mod crumbs;
 mod definition_peek;
@@ -34,6 +35,7 @@ mod saved_groups;
 mod search_replace;
 mod settings_tab;
 mod sidebar;
+mod snippets;
 mod stash;
 mod state;
 mod symbols;
@@ -119,6 +121,8 @@ pub struct Workspace {
     area: EditorArea,
     project: Option<Project>,
     lsp: Lsp,
+    /// The snippets of the user, read from their files.
+    snippets: snippets::SnippetState,
     /// Tasks found, running and finished, and the problems they reported.
     tasks: TaskState,
     /// Symbols of the open files, for the breadcrumbs.
@@ -215,6 +219,7 @@ impl Workspace {
             area: EditorArea::default(),
             project: None,
             lsp: Lsp::default(),
+            snippets: snippets::SnippetState::default(),
             tasks: TaskState::default(),
             outlines: Outlines::default(),
             git: Git::default(),
@@ -251,6 +256,7 @@ impl Workspace {
         };
         Self::report_key_problems(window, cx);
         this.start_autofetch(cx);
+        this.watch_snippets(window, cx);
         Self::load_recent_folders(cx);
         match path {
             Some(path) if path.is_dir() => {
@@ -312,6 +318,12 @@ impl Workspace {
             }
             EditorEvent::CompletionRequested { offset, trigger } => {
                 self.lsp_complete(editor, offset, trigger, window, cx);
+            }
+            EditorEvent::CompletionResolveRequested { key, immediate } => {
+                self.lsp_resolve_completion(editor, key, immediate, window, cx);
+            }
+            EditorEvent::CompletionDocsToggled { visible } => {
+                self.completion_docs_toggled(visible, window, cx);
             }
             EditorEvent::HoverRequested { offset } => {
                 self.lsp_hover(editor, offset, window, cx);
@@ -452,6 +464,7 @@ impl Workspace {
                 self.apply_terminal_settings(cx);
             }
             Self::keybindings_saved(&path, window, cx);
+            self.snippets_saved(&path, window, cx);
             self.task_files_saved(&path);
             self.apply_view_settings(window, cx);
             self.apply_saved_inlay_setting(&path, window, cx);
@@ -1418,6 +1431,8 @@ impl Workspace {
             .on_action(cx.listener(Self::go_to_symbol_in_workspace))
             .on_action(cx.listener(Self::select_language))
             .on_action(cx.listener(Self::select_indentation))
+            .on_action(cx.listener(Self::configure_snippets))
+            .on_action(cx.listener(Self::insert_snippet))
             .on_action(cx.listener(Self::select_line_ending))
             .on_action(cx.listener(Self::close_other_tabs))
             .on_action(cx.listener(Self::close_tabs_to_right))

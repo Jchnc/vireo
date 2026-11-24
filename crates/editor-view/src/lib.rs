@@ -13,7 +13,6 @@ mod appearance;
 mod blame;
 mod box_select;
 mod changes;
-mod completion_tip;
 mod conflicts;
 mod display;
 mod edit_map;
@@ -50,7 +49,8 @@ pub use appearance::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Wh
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use changes::Hunk;
 pub use features::{
-    Completion, CompletionKind, Diagnostic, LineChangeKind, Severity, code_highlights,
+    Completion, CompletionDocs, CompletionKind, Diagnostic, LineChangeKind, ResolvedCompletion,
+    Severity, code_highlights,
 };
 pub use inlays::{InlayHint, InlayKind};
 pub use menu::MenuContext;

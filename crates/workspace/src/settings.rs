@@ -106,6 +106,25 @@ pub struct EditorSettings {
     /// Show a play button in the gutter beside programs and tests, which
     /// runs them as a task.
     pub run_buttons: bool,
+    /// Show the signature and documentation of the selected completion in a
+    /// panel beside the list; Ctrl+Space toggles it while the list is open.
+    pub completion_docs: bool,
+    /// Where snippets are listed among the completions: `first`, `inline`
+    /// (sorted in with the rest) or `last`.
+    pub snippet_suggestions: SnippetSuggestions,
+}
+
+/// Where snippets are listed among the completions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnippetSuggestions {
+    /// Above the other completions.
+    First,
+    /// Sorted in with the other completions.
+    #[default]
+    Inline,
+    /// Below the other completions.
+    Last,
 }
 
 /// How the cursor is drawn.
@@ -451,6 +470,8 @@ impl Default for EditorSettings {
             inline_diagnostics: InlineDiagnosticStyle::Warnings,
             diagnostic_line_highlight: true,
             run_buttons: true,
+            completion_docs: true,
+            snippet_suggestions: SnippetSuggestions::Inline,
         }
     }
 }
@@ -491,6 +512,7 @@ impl EditorSettings {
             },
             diagnostic_line_highlight: self.diagnostic_line_highlight,
             run_buttons: self.run_buttons,
+            completion_docs: self.completion_docs,
         }
     }
 }
@@ -687,7 +709,8 @@ mod tests {
                 "minimap_scale": 9,
                 "inline_diagnostics": "all",
                 "diagnostic_line_highlight": false,
-                "run_buttons": false
+                "run_buttons": false,
+                "completion_docs": false
             } }"#,
         )
         .expect("valid")
@@ -711,6 +734,7 @@ mod tests {
                 inline_diagnostics: InlineDiagnostics::All,
                 diagnostic_line_highlight: false,
                 run_buttons: false,
+                completion_docs: false,
             }
         );
         for bad in [
@@ -721,6 +745,24 @@ mod tests {
         ] {
             assert!(Settings::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn snippets_are_listed_inline_unless_told_otherwise() {
+        assert_eq!(
+            Settings::default().editor.snippet_suggestions,
+            SnippetSuggestions::Inline
+        );
+        for (name, expected) in [
+            ("first", SnippetSuggestions::First),
+            ("inline", SnippetSuggestions::Inline),
+            ("last", SnippetSuggestions::Last),
+        ] {
+            let text = format!(r#"{{ "editor": {{ "snippet_suggestions": "{name}" }} }}"#);
+            let parsed = Settings::parse(&text).expect("valid");
+            assert_eq!(parsed.editor.snippet_suggestions, expected);
+        }
+        assert!(Settings::parse(r#"{ "editor": { "snippet_suggestions": "top" } }"#).is_err());
     }
 
     #[test]
