@@ -237,6 +237,8 @@ impl GoTo {
         let typed = self.text(cx);
         let query = Query::parse(&typed);
         self.moved = false;
+        // An Enter that waited for files is for the text it was pressed on.
+        self.confirm_after = None;
         match query.mode {
             Mode::All => {
                 let (file, jump) = split_jump(query.text);
@@ -426,6 +428,8 @@ impl GoTo {
                     self.input.update(cx, |input, cx| {
                         input.set_value(prefix.to_string(), window, cx);
                     });
+                    // Setting the text makes no change event of its own.
+                    self.query_changed(window, cx);
                     return;
                 }
                 self.finished = true;

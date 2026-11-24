@@ -667,6 +667,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_suggested_commands_exist() {
+        let labels: Vec<_> = commands().iter().map(|command| command.label).collect();
+        for suggested in SUGGESTED_COMMANDS {
+            assert!(labels.contains(&suggested), "{suggested}");
+        }
+    }
+
+    #[test]
     fn every_command_has_a_distinct_label() {
         let commands = commands();
         let mut labels: Vec<_> = commands.iter().map(|command| command.label).collect();
