@@ -2,6 +2,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::color::Color;
+use crate::theme::FileIconColors;
 
 const DARK_SOURCE: &str = include_str!("../../themes/vireo-dark.toml");
 
@@ -55,6 +56,86 @@ fn builtin_text_meets_wcag_aa() {
             assert!(ratio >= 4.5, "{name}: {what} contrast {ratio:.2} < 4.5");
         }
     }
+}
+
+fn palette(colors: &FileIconColors) -> [Color; 9] {
+    [
+        colors.red,
+        colors.orange,
+        colors.yellow,
+        colors.green,
+        colors.teal,
+        colors.cyan,
+        colors.blue,
+        colors.violet,
+        colors.pink,
+    ]
+}
+
+#[test]
+fn builtin_file_icons_are_visible_and_distinct() {
+    let registry = ThemeRegistry::with_builtins();
+    for name in registry.names() {
+        let theme = registry.get(name).expect("listed");
+        let colors = theme.file_icons.expect("built-ins define the palette");
+        let hues = palette(&colors);
+        for hue in hues {
+            // The 3:1 that WCAG asks of graphics, on the sidebar and the editor.
+            for (background, what) in [
+                (theme.colors.sidebar_background, "sidebar"),
+                (theme.colors.editor_background, "editor"),
+            ] {
+                let ratio = contrast(hue, background);
+                assert!(
+                    ratio >= 3.0,
+                    "{name}: {hue:?} on {what} contrast {ratio:.2} < 3"
+                );
+            }
+        }
+        for (at, hue) in hues.iter().enumerate() {
+            assert!(
+                !hues[at + 1..].contains(hue),
+                "{name}: {hue:?} is listed twice"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_theme_without_file_icons_borrows_the_terminal_colors() {
+    let text = DARK_SOURCE
+        .split("[file_icons]")
+        .next()
+        .expect("the palette follows the other tables");
+    let theme = Theme::from_toml(text).expect("a theme from before file icons");
+    assert!(theme.file_icons.is_none());
+    let colors = theme.file_icon_colors();
+    assert_eq!(colors.red, theme.terminal.red);
+    assert_eq!(colors.blue, theme.terminal.blue);
+    assert_eq!(colors.violet, theme.terminal.magenta);
+}
+
+#[test]
+fn extending_a_theme_inherits_and_overrides_its_file_icons() {
+    let dir = TempDir::new().expect("temp dir");
+    write(
+        &dir,
+        "a.toml",
+        "name = \"A\"
+extends = \"Vireo Dark\"
+[file_icons]
+red = \"#ff0000\"
+",
+    );
+    let mut registry = ThemeRegistry::with_builtins();
+    assert!(registry.load_dir(dir.path()).is_empty());
+    let dark = registry
+        .get("Vireo Dark")
+        .expect("built-in")
+        .file_icon_colors();
+    let a = registry.get("A").expect("loaded").file_icon_colors();
+    assert_eq!(a.red, Color::rgb(255, 0, 0));
+    assert_eq!(a.green, dark.green);
 }
 
 #[test]
