@@ -20,6 +20,7 @@ use super::{Completion, CompletionDocs, CompletionKind};
 use crate::hover::{Content, Painter};
 use crate::popup::card;
 use crate::view::EditorView;
+use vireo_ui::zoom::zoomed;
 
 /// Height of the row above the panel's text, with the kind and the copy button.
 const HEADER_HEIGHT: f32 = 30.0;
@@ -184,7 +185,7 @@ impl EditorView {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(px(11.5))
+                    .text_size(zoomed(11.5))
                     .text_color(muted)
                     .child(
                         Icon::new(kind.icon())

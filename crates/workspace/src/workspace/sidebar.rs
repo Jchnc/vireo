@@ -23,6 +23,7 @@ use crate::search_panel::SearchPanel;
 use crate::tab_bar;
 use crate::view_state::{SIDEBAR_WIDTH, SIDEBAR_WIDTH_DEFAULT};
 use vireo_ui::gpui::assets::IconName as Lucide;
+use vireo_ui::zoom::zoomed;
 
 /// The group of the header, whose hover shows the explorer's tools.
 const HEADER: &str = "sidebar-header";
@@ -250,7 +251,7 @@ impl Workspace {
         let has_tools = tools.is_some();
         let header = h_flex()
             .group(HEADER)
-            .h(px(tab_bar::height(cx)))
+            .h(zoomed(tab_bar::height(cx)))
             .flex_none()
             .pl_3()
             .pr_1p5()
@@ -273,7 +274,7 @@ impl Workspace {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_size(px(11.0))
+                            .text_size(zoomed(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted_foreground)
                             .when(has_tools, |el| el.group_hover(HEADER, Styled::invisible))
@@ -359,7 +360,7 @@ fn no_folder(theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement + u
     v_flex()
         .p_3()
         .gap_3()
-        .text_size(px(12.5))
+        .text_size(zoomed(12.5))
         .child(
             div()
                 .text_color(theme.muted_foreground)

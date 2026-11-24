@@ -9,6 +9,7 @@ use std::ops::RangeInclusive;
 
 use gpui_kit::{App, Div, ParentElement as _, Styled as _, Window, div, px};
 
+use crate::zoom::zoomed;
 use crate::{Edge, Press, ResizeHandle};
 
 /// The widths a row is laid out in.
@@ -97,7 +98,7 @@ pub fn divider(
         .top_0()
         .bottom_0()
         .left(px(-gap / 2.0))
-        .w(px(0.0))
+        .w(zoomed(0.0))
         .child(
             ResizeHandle::new(id, Edge::Left)
                 .active(active)

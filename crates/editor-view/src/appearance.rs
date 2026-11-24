@@ -120,6 +120,8 @@ pub struct Appearance {
     /// Whether the completion list has a panel beside it with the signature
     /// and documentation of the selected item.
     pub completion_docs: bool,
+    /// Whether the wheel with Ctrl held zooms the text instead of scrolling it.
+    pub mouse_wheel_zoom: bool,
 }
 
 impl Default for Appearance {
@@ -140,6 +142,7 @@ impl Default for Appearance {
             diagnostic_line_highlight: true,
             run_buttons: true,
             completion_docs: true,
+            mouse_wheel_zoom: true,
         }
     }
 }

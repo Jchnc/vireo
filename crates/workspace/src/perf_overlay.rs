@@ -31,6 +31,7 @@ use crate::workspace::Workspace;
 mod stats;
 
 use stats::Stats;
+use vireo_ui::zoom::zoomed;
 
 /// How often the index and the language servers are asked about.
 const REFRESH: Duration = Duration::from_millis(500);
@@ -215,7 +216,7 @@ impl Render for PerfOverlay {
 
         let panel = v_flex()
             .id("performance-overlay")
-            .w(px(WIDTH))
+            .w(zoomed(WIDTH))
             .gap_1p5()
             .px_3()
             .pt_1p5()
@@ -225,7 +226,7 @@ impl Render for PerfOverlay {
             .border_color(theme.border)
             .bg(theme.popover.opacity(0.94))
             .shadow_lg()
-            .text_size(px(11.5))
+            .text_size(zoomed(11.5))
             .text_color(tones.text)
             .child(Self::header(pulse, &tones, cx))
             .child(frame_section(&stats, &tones, &mono))
@@ -264,7 +265,7 @@ impl PerfOverlay {
     fn header(pulse: Hsla, tones: &Tones, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .id("performance-overlay-header")
-            .h(px(24.0))
+            .h(zoomed(24.0))
             .gap_1p5()
             .items_center()
             .cursor_grab()
@@ -276,7 +277,7 @@ impl PerfOverlay {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(11.0))
+                    .text_size(zoomed(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(tones.muted)
                     .child("PERFORMANCE"),
@@ -356,13 +357,16 @@ impl Tones {
 }
 
 fn divider(color: Hsla) -> AnyElement {
-    div().h(px(1.0)).bg(color.opacity(0.7)).into_any_element()
+    div()
+        .h(zoomed(1.0))
+        .bg(color.opacity(0.7))
+        .into_any_element()
 }
 
 /// One line: what it is, then its figure in the monospace face.
 fn row(label: &'static str, value: impl IntoElement, tones: &Tones) -> AnyElement {
     h_flex()
-        .h(px(18.0))
+        .h(zoomed(18.0))
         .items_center()
         .justify_between()
         .gap_2()
@@ -378,7 +382,7 @@ fn detail(text: String, tones: &Tones, mono: &SharedString) -> AnyElement {
         .justify_end()
         .truncate()
         .font_family(mono.clone())
-        .text_size(px(10.5))
+        .text_size(zoomed(10.5))
         .text_color(tones.muted)
         .child(text)
         .into_any_element()
@@ -387,7 +391,7 @@ fn detail(text: String, tones: &Tones, mono: &SharedString) -> AnyElement {
 fn dot(color: Hsla) -> AnyElement {
     div()
         .flex_none()
-        .size(px(6.0))
+        .size(zoomed(6.0))
         .rounded_full()
         .bg(color)
         .into_any_element()
@@ -412,7 +416,7 @@ fn frame_section(stats: &Stats, tones: &Tones, mono: &SharedString) -> AnyElemen
                 .child(
                     div()
                         .font_family(mono.clone())
-                        .text_size(px(20.0))
+                        .text_size(zoomed(20.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(tones.of_frame(time))
                         .child(format!("{:.1}", millis(time))),
@@ -521,8 +525,8 @@ fn sparkline(stats: &Stats, tones: &Tones) -> AnyElement {
         .collect();
     let width = f32::from(SPARK_FRAMES) * (SPARK_BAR + SPARK_GAP) - SPARK_GAP;
     div()
-        .h(px(SPARK_HEIGHT))
-        .w(px(width))
+        .h(zoomed(SPARK_HEIGHT))
+        .w(zoomed(width))
         .child(
             canvas(
                 |_, _, _| {},

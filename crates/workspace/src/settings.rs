@@ -87,6 +87,8 @@ pub struct EditorSettings {
     pub highlight_active_line: bool,
     /// Draw vertical guides at the indentation levels.
     pub indent_guides: bool,
+    /// Zoom the text of the editor with the mouse wheel while Ctrl is held.
+    pub mouse_wheel_zoom: bool,
     /// Let blocks of code fold away from a chevron beside the line numbers.
     pub folding: bool,
     /// Keep the headers of the blocks around the top line pinned above the
@@ -260,6 +262,8 @@ pub enum AutoSave {
 pub struct WindowSettings {
     /// Reopen the last folder and files when started without arguments.
     pub restore_session: bool,
+    /// How large the whole window is drawn, as a multiple of its usual size.
+    pub zoom: f32,
     /// `visible` shows File, Edit and the other menus in the title bar,
     /// `compact` folds them into one button, and `hidden` shows them only
     /// while Alt is pressed.
@@ -548,6 +552,7 @@ impl Default for EditorSettings {
             render_whitespace: RenderWhitespace::None,
             highlight_active_line: true,
             indent_guides: true,
+            mouse_wheel_zoom: true,
             folding: true,
             sticky_scroll: false,
             sticky_scroll_max_lines: 5,
@@ -586,6 +591,7 @@ impl EditorSettings {
             highlight_active_line: self.highlight_active_line,
             indent_guides: self.indent_guides,
             folding: self.folding,
+            mouse_wheel_zoom: self.mouse_wheel_zoom,
             sticky_scroll: self.sticky_scroll,
             sticky_max_lines: self.sticky_scroll_max_lines.clamp(1, 10),
             minimap: self.minimap,
@@ -619,6 +625,7 @@ impl Default for WindowSettings {
     fn default() -> Self {
         Self {
             restore_session: true,
+            zoom: 1.0,
             menu_bar: MenuBarStyle::default(),
         }
     }
@@ -656,10 +663,13 @@ impl Settings {
         serde_json::to_string_pretty(&Self::default()).unwrap_or_default() + "\n"
     }
 
-    /// Applies what takes effect application-wide: fonts.
+    /// Applies what takes effect application-wide: fonts and the zoom.
     pub fn apply(&self, cx: &mut App) {
         let editor = &self.editor;
+        vireo_ui::zoom::set(self.window.zoom);
         let overrides = vireo_ui::FontOverrides {
+            // Zooming the text with the wheel outlasts a change of the settings.
+            editor_size_offset: vireo_ui::editor_font_offset(cx),
             editor_family: (!editor.font_family.trim().is_empty())
                 .then(|| editor.font_family.trim().to_owned()),
             editor_size: (editor.font_size > 0.0).then_some(editor.font_size),
@@ -813,7 +823,8 @@ mod tests {
                 "inline_diagnostics": "all",
                 "diagnostic_line_highlight": false,
                 "run_buttons": false,
-                "completion_docs": false
+                "completion_docs": false,
+                "mouse_wheel_zoom": false
             } }"#,
         )
         .expect("valid")
@@ -838,6 +849,7 @@ mod tests {
                 diagnostic_line_highlight: false,
                 run_buttons: false,
                 completion_docs: false,
+                mouse_wheel_zoom: false,
             }
         );
         for bad in [

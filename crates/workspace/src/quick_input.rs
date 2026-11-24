@@ -21,6 +21,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::tip::{Tip, Tipped};
+use vireo_ui::zoom::zoomed;
 
 const KEY_CONTEXT: &str = "QuickInput";
 const WIDTH: f32 = 600.0;
@@ -499,11 +500,11 @@ fn render_columns(columns: &[QuickColumn], cx: &App) -> impl IntoElement + use<>
     h_flex().gap_2p5().children(columns.iter().map(|column| {
         div()
             .flex_none()
-            .w(px(column.width))
+            .w(zoomed(column.width))
             .overflow_hidden()
             .text_ellipsis()
             .whitespace_nowrap()
-            .text_size(px(11.5))
+            .text_size(zoomed(11.5))
             .text_color(match column.tone {
                 Tone::Muted => theme.muted_foreground,
                 Tone::Added => theme.success,
@@ -558,11 +559,11 @@ impl QuickInput {
         if self.rows.is_empty() {
             (has_list && !self.text(cx).trim().is_empty()).then(|| {
                 div()
-                    .h(px(ROW_HEIGHT))
+                    .h(zoomed(ROW_HEIGHT))
                     .px(px(10.0 + LIST_INSET))
                     .flex()
                     .items_center()
-                    .text_size(px(12.5))
+                    .text_size(zoomed(12.5))
                     .text_color(theme.muted_foreground)
                     .child(
                         self.options
@@ -587,7 +588,7 @@ impl QuickInput {
                             cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
                         )
                         .track_scroll(&self.scroll)
-                        .h(px(height)),
+                        .h(zoomed(height)),
                     )
                     .into_any_element(),
             )
@@ -629,15 +630,15 @@ pub(crate) fn palette_field(
             .size(FieldSize::Large)
             .bare(true)
             .clearable(false)
-            .text_size(px(13.5))
-            .h(px(height))
+            .text_size(zoomed(13.5))
+            .h(zoomed(height))
             .into_any_element()
     } else {
         TextField::new(id, input)
             .size(FieldSize::Large)
             .bare(true)
-            .text_size(px(13.5))
-            .h(px(height))
+            .text_size(zoomed(13.5))
+            .h(zoomed(height))
             .into_any_element()
     }
 }
@@ -663,21 +664,21 @@ impl Render for QuickInput {
             .on_action(cx.listener(Self::cancel))
             // A modal: clicks and the wheel never reach what it covers.
             .occlude()
-            .w(px(WIDTH))
+            .w(zoomed(WIDTH))
             .overflow_hidden()
             .rounded(px(8.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
-            .text_size(px(13.0))
+            .text_size(zoomed(13.0))
             .shadow_lg()
             .when_some(self.options.title.clone(), |el, title| {
                 el.child(
                     div()
                         .px_3()
                         .pt_2p5()
-                        .text_size(px(12.0))
+                        .text_size(zoomed(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
                         .child(title),
@@ -685,7 +686,7 @@ impl Render for QuickInput {
             })
             .child(
                 div()
-                    .h(px(INPUT_HEIGHT))
+                    .h(zoomed(INPUT_HEIGHT))
                     .w_full()
                     .flex_none()
                     .px_1()

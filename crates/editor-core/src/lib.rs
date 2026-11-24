@@ -23,7 +23,7 @@ mod snippet;
 
 pub use buffer::{Buffer, Edit, EditError, Point, TextChange};
 pub use column::{BoxCorner, ColumnBox};
-pub use editor::{ClipboardText, Editor, EditorSettings};
+pub use editor::{Case, ClipboardText, Editor, EditorSettings, SelectionHistory};
 pub use io::{LoadError, LoadedText, SaveError, decode, encode, load, load_preview, save};
 pub use line_ending::LineEnding;
 pub use movement::{

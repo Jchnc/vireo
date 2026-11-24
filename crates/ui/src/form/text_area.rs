@@ -9,6 +9,7 @@ use gpui_kit::{
 
 use super::frame::FieldFrame;
 use super::size::FieldSize;
+use crate::zoom::zoomed;
 
 /// A multi-line text field in the shared frame.
 ///
@@ -81,7 +82,7 @@ impl RenderOnce for TextArea {
             .with_size(Size::Small)
             .appearance(false)
             .disabled(self.disabled)
-            .text_size(px(self.size.text()));
+            .text_size(zoomed(self.size.text()));
         FieldFrame::new(self.id)
             .size(self.size)
             .invalid(self.invalid)

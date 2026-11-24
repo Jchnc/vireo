@@ -17,6 +17,7 @@ use vireo_ui::gpui::{
 use super::{
     LineHit, SearchPanel, SearchPanelEvent, Status, plural, thousands, to_display, visible_start,
 };
+use vireo_ui::zoom::zoomed;
 
 // Shown for a line break in a replacement, which cannot take a row of its own.
 const LINE_BREAK: &str = "\u{21b5}";
@@ -303,7 +304,7 @@ impl SearchPanel {
             IconName::ChevronRight
         };
         IconButton::new("toggle-replace", chevron)
-            .w(px(18.0))
+            .w(zoomed(18.0))
             .h_auto()
             .tooltip("Toggle Replace")
             .shortcut("Ctrl+Shift+H")

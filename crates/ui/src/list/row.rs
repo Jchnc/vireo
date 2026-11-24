@@ -12,6 +12,7 @@ use super::delegate_element;
 use crate::FileIcon;
 use crate::focus::FocusRing as _;
 use crate::form::{FieldSize, IconButton};
+use crate::zoom::zoomed;
 
 /// Name of the group the actions of a row appear with.
 const GROUP: &str = "vireo-list-row";
@@ -383,7 +384,7 @@ impl RenderOnce for ListRow {
             .relative()
             .flex()
             .items_center()
-            .h(px(size.height()))
+            .h(zoomed(size.height()))
             .pl(px(size.inset() + self.indent))
             .pr(px(size.inset()))
             .gap(px(gap(size)))
@@ -391,7 +392,7 @@ impl RenderOnce for ListRow {
             .border_1()
             .border_color(look.border)
             .bg(look.background)
-            .text_size(px(size.text()))
+            .text_size(zoomed(size.text()))
             .when(!passive, |el| el.hover(move |style| style.bg(hover)))
             .when(self.role == Role::Item, Styled::cursor_pointer)
             .when(self.focusable, |el| el.tab_index(0).focus_ring(ring))
@@ -405,7 +406,7 @@ impl RenderOnce for ListRow {
             .when_some(self.label, |el, label| {
                 el.child(if detail_first {
                     truncated(div().flex_shrink_1())
-                        .min_w(px(LABEL_MIN_WIDTH))
+                        .min_w(zoomed(LABEL_MIN_WIDTH))
                         .child(label)
                 } else if has_detail {
                     div().flex_none().whitespace_nowrap().child(label)
@@ -423,7 +424,7 @@ impl RenderOnce for ListRow {
                     truncated(div().flex_1())
                 };
                 el.child(
-                    cell.text_size(px(size.text() - 1.0))
+                    cell.text_size(zoomed(size.text() - 1.0))
                         .text_color(muted)
                         .when(end, Styled::text_right)
                         .child(detail),

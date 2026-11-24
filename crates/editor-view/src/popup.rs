@@ -6,6 +6,7 @@ use vireo_ui::gpui::{
     App, ClipboardItem, Div, ElementId, InteractiveElement as _, Stateful, Styled as _, Window,
     div, px,
 };
+use vireo_ui::zoom::zoomed;
 
 /// The card the editor's popups are drawn on: the popover background, a
 /// hairline border and a soft shadow, with selectable text in the size the
@@ -23,7 +24,7 @@ pub(crate) fn card(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         .rounded(px(8.0))
         .shadow_lg()
         .cursor_text()
-        .text_size(px(13.0))
+        .text_size(zoomed(13.0))
         .line_height(px(19.5))
 }
 

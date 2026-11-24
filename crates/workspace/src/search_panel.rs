@@ -23,7 +23,7 @@ use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Task, UniformListScrollHandle, Window,
-    actions, div, px, uniform_list,
+    actions, div, uniform_list,
 };
 use vireo_ui::list::{Disclosure, ListRow};
 
@@ -34,6 +34,7 @@ mod replace;
 
 use filters::Filters;
 pub(crate) use replace::{ReplaceReport, ReplaceRequest, ReplaceScope, describe};
+use vireo_ui::zoom::zoomed;
 
 const KEY_CONTEXT: &str = "SearchPanel";
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -527,7 +528,7 @@ impl SearchPanel {
             ));
         let fields = v_flex()
             .flex_1()
-            .min_w(px(0.0))
+            .min_w(zoomed(0.0))
             .gap_1()
             .child(query)
             .when(self.show_replace, |el| {
@@ -545,7 +546,7 @@ impl SearchPanel {
     }
 
     fn render_status(&self, theme: &Theme) -> Option<AnyElement> {
-        let line = div().px_2().pb_1().text_size(px(12.0));
+        let line = div().px_2().pb_1().text_size(zoomed(12.0));
         match &self.status {
             Status::Failed(message) => Some(
                 line.text_color(theme.danger)
@@ -601,7 +602,7 @@ impl SearchPanel {
             .detail(group.directory.clone())
             .trailing(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(zoomed(11.5))
                     .text_color(cx.theme().muted_foreground)
                     .child(group.occurrences().to_string()),
             )
@@ -658,7 +659,7 @@ impl Render for SearchPanel {
             .key_context(KEY_CONTEXT)
             .size_full()
             .text_color(theme.foreground)
-            .text_size(px(TEXT_SIZE));
+            .text_size(zoomed(TEXT_SIZE));
 
         if self.root.is_none() {
             return root
@@ -685,7 +686,7 @@ impl Render for SearchPanel {
             div()
                 .relative()
                 .flex_1()
-                .min_h(px(0.0))
+                .min_h(zoomed(0.0))
                 .child(list)
                 .vertical_scrollbar(&self.scroll)
                 .into_any_element()

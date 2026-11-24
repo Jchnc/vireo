@@ -12,6 +12,7 @@ use super::frame::DISABLED_OPACITY;
 use super::size::FieldSize;
 use crate::focus::FocusRing as _;
 use crate::tip::{self, Tip};
+use crate::zoom::zoomed;
 
 /// What a button means, which decides how it is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -257,14 +258,14 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .gap(px(self.size.gap()))
-            .h(px(self.size.height()))
+            .h(zoomed(self.size.height()))
             .px(px(self.size.inset() + 4.0))
             .rounded(theme.radius)
             .border_1()
             .border_color(paint.border)
             .bg(paint.background)
             .text_color(paint.text)
-            .text_size(px(self.size.text()))
+            .text_size(zoomed(self.size.text()))
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .when(inert, |el| el.opacity(DISABLED_OPACITY))

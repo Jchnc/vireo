@@ -497,14 +497,19 @@ impl EditorView {
         self.features.hover.dismiss();
     }
 
-    /// Shows the popup for the text at the cursor and moves the keyboard
-    /// focus into it once it has something to say.
-    pub(crate) fn show_hover_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the popup for the text at the cursor, and with `focus` moves the keyboard focus
+    /// into it once it has something to say.
+    pub(crate) fn show_hover_at_cursor(
+        &mut self,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let head = self.editor().selections().newest().head;
         let range = self.hover_range_at(head).unwrap_or(head..head);
         let step = self.features.hover.sticky.tracker.show_now(range);
         self.hover_step(step, window, cx);
-        self.features.hover.focus_pending = true;
+        self.features.hover.focus_pending = focus;
     }
 
     /// Hands the keyboard focus to the popup when it was asked for, and back
@@ -714,7 +719,7 @@ pub(crate) fn hover_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> S
         }
     }))
     .on_action(cx.listener(|this, _: &ShowHover, window, cx| {
-        this.show_hover_at_cursor(window, cx);
+        this.show_hover_at_cursor(true, window, cx);
     }))
 }
 

@@ -26,6 +26,7 @@ use vireo_ui::popup_scrollbar;
 
 use crate::popup::copy_selection;
 use crate::view::{EditorEvent, EditorView};
+use vireo_ui::zoom::zoomed;
 
 /// How long the cursor rests before the blame text shows.
 const REST_DELAY: Duration = Duration::from_millis(500);
@@ -442,7 +443,7 @@ impl EditorView {
                             .border_color(theme.border)
                             .rounded(px(8.0))
                             .shadow_lg()
-                            .text_size(px(13.0))
+                            .text_size(zoomed(13.0))
                             // The editor no longer sees the pointer over the card, so nothing
                             // else tells that it left.
                             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
@@ -512,7 +513,7 @@ impl EditorView {
                 FontWeight::SEMIBOLD,
                 false,
             ))
-            .child(div().text_size(px(12.0)).child(painter.label(
+            .child(div().text_size(zoomed(12.0)).child(painter.label(
                 &when,
                 Tone::Muted,
                 FontWeight::NORMAL,
@@ -540,7 +541,7 @@ impl EditorView {
                         .py_0p5()
                         .rounded(px(4.0))
                         .bg(muted.opacity(0.14))
-                        .text_size(px(12.0))
+                        .text_size(zoomed(12.0))
                         .cursor_text()
                         .child(painter.label(
                             commit.short_id(),

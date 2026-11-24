@@ -13,6 +13,7 @@ use vireo_ui::tip::Tipped;
 
 use super::{ScmEvent, ScmPanel, icon_tile};
 use crate::local_history::{ago, now_seconds};
+use vireo_ui::zoom::zoomed;
 
 impl ScmPanel {
     /// No folder is open.
@@ -76,7 +77,7 @@ fn state_card(icon: IconName, tone: Hsla, title: &str, body: &str, theme: &Theme
         .child(
             div()
                 .mb_1()
-                .size(px(44.0))
+                .size(zoomed(44.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -88,16 +89,16 @@ fn state_card(icon: IconName, tone: Hsla, title: &str, body: &str, theme: &Theme
         )
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(zoomed(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
                 .child(title.to_owned()),
         )
         .child(
             div()
-                .max_w(px(240.0))
+                .max_w(zoomed(240.0))
                 .text_center()
-                .text_size(px(12.0))
+                .text_size(zoomed(12.0))
                 .text_color(theme.muted_foreground)
                 .child(body.to_owned()),
         )
@@ -133,14 +134,14 @@ fn last_commit(head: &HeadCommit, theme: &Theme, cx: &mut Context<ScmPanel>) -> 
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(zoomed(12.5))
                             .text_color(theme.foreground)
                             .child(head.subject.clone()),
                     )
                     .child(
                         h_flex()
                             .gap_1()
-                            .text_size(px(11.0))
+                            .text_size(zoomed(11.0))
                             .text_color(muted)
                             .child(
                                 div()

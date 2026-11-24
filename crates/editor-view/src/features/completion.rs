@@ -27,6 +27,7 @@ pub use self::resolve::ResolvedCompletion;
 pub(super) use self::snippet::Snippet;
 use super::word_at;
 use crate::view::{EditorEvent, EditorView};
+use vireo_ui::zoom::zoomed;
 
 const MENU_ROWS: usize = 10;
 const MENU_ROW_HEIGHT: f32 = 24.0;
@@ -483,7 +484,7 @@ impl EditorView {
                         .rounded(px(6.0))
                         .shadow_lg()
                         .font_family(mono)
-                        .text_size(px(13.0))
+                        .text_size(zoomed(13.0))
                         .child(list),
                 ),
         )

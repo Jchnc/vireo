@@ -29,6 +29,7 @@ use super::item::Side;
 use super::trigger::overlay_of;
 use super::view::MenuView;
 use super::{BAR_CONTEXT, BarExit, BarNext, BarOpen, BarPrevious, Menu, MenuItem};
+use crate::zoom::zoomed;
 
 /// Gap between a title and the menu below it.
 const GAP: f32 = 2.0;
@@ -447,7 +448,7 @@ impl MenuBar {
         tones
             .wear(button(("menu-bar-title", index), cx), lit)
             .px(px(PADDING))
-            .text_size(px(TEXT_SIZE))
+            .text_size(zoomed(TEXT_SIZE))
             .child(measure(frame))
             .child(label)
     }
@@ -457,7 +458,7 @@ impl MenuBar {
         let tones = Tones::of(cx);
         tones
             .wear(button("menu-bar-button", cx), lit)
-            .w(px(HEIGHT + 4.0))
+            .w(zoomed(HEIGHT + 4.0))
             .justify_center()
             .child(measure(Rc::clone(&self.button)))
             .child(Icon::new(IconName::Menu).with_size(px(ICON_SIZE)))
@@ -525,7 +526,7 @@ fn button(id: impl Into<ElementId>, cx: &mut Context<MenuBar>) -> Stateful<Div> 
         .flex()
         .flex_none()
         .items_center()
-        .h(px(HEIGHT))
+        .h(zoomed(HEIGHT))
         .rounded(px(RADIUS))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()

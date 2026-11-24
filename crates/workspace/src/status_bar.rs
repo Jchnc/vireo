@@ -17,6 +17,7 @@ use crate::actions::{
 use crate::branch_summary::{self, BranchSummary};
 use crate::tasks::status::{Outcome, duration_text};
 use crate::workspace::{LspSummary, Phase, TaskStatus};
+use vireo_ui::zoom::zoomed;
 
 pub(crate) const HEIGHT: f32 = 24.0;
 
@@ -141,8 +142,13 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
         })
         .when_some(summary.activity.clone(), |el, activity| {
             el.child(
-                StatusItem::new("status-activity")
-                    .child(div().min_w_0().max_w(px(320.0)).truncate().child(activity)),
+                StatusItem::new("status-activity").child(
+                    div()
+                        .min_w_0()
+                        .max_w(zoomed(320.0))
+                        .truncate()
+                        .child(activity),
+                ),
             )
         })
         .into_any_element()
@@ -221,12 +227,12 @@ fn stopped_server(name: &str, reason: &str, cx: &App) -> impl IntoElement {
 fn bar(cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
-        .h(px(HEIGHT))
+        .h(zoomed(HEIGHT))
         .flex_none()
         .px_1()
         .bg(theme.status_bar)
         .border_t_1()
         .border_color(theme.status_bar_border)
-        .text_size(px(12.0))
+        .text_size(zoomed(12.0))
         .text_color(theme.muted_foreground)
 }

@@ -62,6 +62,7 @@ use self::names::{
     rename_selection, target_dir, top_level,
 };
 use self::paste::{Clipboard, Landing, Mode, Resolution, Source};
+use vireo_ui::zoom::zoomed;
 
 const KEY_CONTEXT: &str = "ProjectPanel";
 // While a name is typed the tree's own keys (space, arrows, F2, Delete) must
@@ -1798,7 +1799,7 @@ fn compare_marker(color: Hsla) -> impl IntoElement {
 /// The state letter at the right of a file's row.
 fn git_badge(state: vireo_git::FileStatus, color: Hsla) -> impl IntoElement {
     div()
-        .text_size(px(11.0))
+        .text_size(zoomed(11.0))
         .text_color(color)
         .child(git_letter(state))
 }
@@ -1858,7 +1859,7 @@ impl Render for ProjectPanel {
                 cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
             )
             .size_full()
-            .text_size(px(13.0))
+            .text_size(zoomed(13.0))
             .child(
                 uniform_list(
                     "project-rows",
@@ -1892,12 +1893,12 @@ fn edit_field(edit: &Edit, cx: &App) -> AnyElement {
         .relative()
         .flex_1()
         .min_w_0()
-        .h(px(ROW_HEIGHT - 4.0))
+        .h(zoomed(ROW_HEIGHT - 4.0))
         .child(
             TextField::new("project-edit", &edit.input)
                 .size(FieldSize::Small)
                 .invalid(edit.error.is_some())
-                .text_size(px(13.0))
+                .text_size(zoomed(13.0))
                 .h_full(),
         )
         .when_some(edit.error.clone(), |el, error| {
@@ -1909,15 +1910,15 @@ fn edit_field(edit: &Edit, cx: &App) -> AnyElement {
                         .absolute()
                         .top(px(ROW_HEIGHT - 2.0))
                         .left_0()
-                        .min_w(px(160.0))
-                        .max_w(px(320.0))
+                        .min_w(zoomed(160.0))
+                        .max_w(zoomed(320.0))
                         .px_2()
                         .py_1()
                         .rounded((theme.radius - px(2.0)).max(px(2.0)))
                         .border_1()
                         .border_color(theme.danger)
                         .bg(theme.popover)
-                        .text_size(px(12.0))
+                        .text_size(zoomed(12.0))
                         .text_color(theme.danger)
                         .occlude()
                         .child(error),

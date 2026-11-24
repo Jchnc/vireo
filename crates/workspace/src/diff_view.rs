@@ -39,6 +39,7 @@ use crate::view_state::{DIFF_SHARE, DIFF_SHARE_DEFAULT};
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
+use vireo_ui::zoom::zoomed;
 
 const KEY_CONTEXT: &str = "DiffView";
 /// Unchanged lines kept around each change.
@@ -744,7 +745,7 @@ impl DiffView {
         let current = diff.current;
         h_flex()
             .id(("diff-row", index))
-            .h(px(style.row_height))
+            .h(zoomed(style.row_height))
             .w_full()
             .child(half(snapshot, diff, emphasis.map(|e| &e.0), Side::Base, style).border_r_1())
             .child(half(
@@ -772,12 +773,12 @@ impl DiffView {
         let hover = style.fold.opacity(0.16);
         h_flex()
             .id(("diff-fold", index))
-            .h(px(style.row_height))
+            .h(zoomed(style.row_height))
             .w_full()
             .gap_2()
             .pl(px(style.gutter - 14.0))
             .bg(style.fold)
-            .text_size(px(12.0))
+            .text_size(zoomed(12.0))
             .text_color(style.muted)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
@@ -838,14 +839,14 @@ impl DiffView {
             Hsla::from(color(colors.error)),
         );
         h_flex()
-            .h(px(30.0))
+            .h(zoomed(30.0))
             .flex_none()
             .px_3()
             .gap_2()
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.tab_bar)
-            .text_size(px(12.5))
+            .text_size(zoomed(12.5))
             .children(self.revision.as_ref().map(|commit| {
                 let id = commit.id.clone();
                 trailing_button(
@@ -919,12 +920,12 @@ impl DiffView {
             div()
                 .min_w_0()
                 .pl(px(style.gutter + 18.0))
-                .text_size(px(11.0))
+                .text_size(zoomed(11.0))
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
         h_flex()
-            .h(px(22.0))
+            .h(zoomed(22.0))
             .flex_none()
             .border_b_1()
             .border_color(style.border)
@@ -971,18 +972,18 @@ fn half(
         .child(
             div()
                 .flex_none()
-                .w(px(style.gutter))
+                .w(zoomed(style.gutter))
                 .pr_2()
                 .text_right()
-                .text_size(px(style.size * 0.92))
+                .text_size(zoomed(style.size * 0.92))
                 .text_color(if changed { tint.2 } else { style.line_number })
                 .child(SharedString::from((number + 1).to_string())),
         )
         .child(
             div()
                 .flex_none()
-                .w(px(14.0))
-                .text_size(px(style.size))
+                .w(zoomed(14.0))
+                .text_size(zoomed(style.size))
                 .text_color(tint.2)
                 .when(changed, |el| el.child(sign)),
         )
@@ -993,7 +994,7 @@ fn half(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .font(style.font.clone())
-                .text_size(px(style.size))
+                .text_size(zoomed(style.size))
                 .child(
                     div()
                         .ml(px(-style.scroll_x))
@@ -1181,7 +1182,7 @@ impl Render for DiffView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(zoomed(13.0))
                 .text_color(style.muted)
                 .child("No changes.")
                 .into_any_element()

@@ -18,6 +18,7 @@ use crate::actions::{Exit, SaveAll, ShowAbout, ToggleAutoSave, ToggleMinimap, To
 use crate::bottom_tabs::Tab;
 use crate::menus::{self, Facts, Mark, Recent, When};
 use crate::settings::{self, AutoSave};
+use vireo_ui::zoom::zoomed;
 
 /// Side of the logo in the title bar.
 const LOGO_SIZE: f32 = 18.0;
@@ -108,7 +109,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(LOGO_SIZE))
+            .size(zoomed(LOGO_SIZE))
             .rounded(px(5.0))
             .bg(theme.primary)
             .text_color(theme.primary_foreground)

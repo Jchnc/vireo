@@ -12,7 +12,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, UniformListScrollHandle, Window, div, px, uniform_list,
+    Styled as _, UniformListScrollHandle, Window, div, uniform_list,
 };
 
 use vireo_ui::form::IconButton;
@@ -20,6 +20,7 @@ use vireo_ui::list::{CountBadge, Disclosure, ListRow};
 
 use crate::bottom_tabs;
 use crate::file_icons;
+use vireo_ui::zoom::zoomed;
 
 /// Side of the slot at the end of a row that holds the button that explains it.
 const EXPLAIN_SIDE: f32 = 20.0;
@@ -59,6 +60,20 @@ impl Problem {
             self.range.start.character + 1
         )
     }
+}
+
+/// `files` as the panel lists them: those with problems only, the most serious first and by
+/// path among equals, each with its problems by seriousness and line.
+pub(crate) fn in_order(mut files: Vec<(PathBuf, Vec<Problem>)>) -> Vec<(PathBuf, Vec<Problem>)> {
+    files.retain(|(_, problems)| !problems.is_empty());
+    for (_, problems) in &mut files {
+        problems.sort_by_key(|problem| (problem.level, problem.range.start.line));
+    }
+    files.sort_by(|a, b| {
+        let worst = |problems: &[Problem]| problems.iter().map(|p| p.level).min();
+        worst(&a.1).cmp(&worst(&b.1)).then_with(|| a.0.cmp(&b.0))
+    });
+    files
 }
 
 /// What the panel asks of the workspace.
@@ -125,18 +140,11 @@ impl ProblemsPanel {
     /// Replaces the problems; `display` names each file for the list.
     pub(crate) fn set_problems(
         &mut self,
-        mut files: Vec<(PathBuf, Vec<Problem>)>,
+        files: Vec<(PathBuf, Vec<Problem>)>,
         display: impl Fn(&PathBuf) -> (String, String),
         cx: &mut Context<Self>,
     ) {
-        files.retain(|(_, problems)| !problems.is_empty());
-        for (_, problems) in &mut files {
-            problems.sort_by_key(|problem| (problem.level, problem.range.start.line));
-        }
-        files.sort_by(|a, b| {
-            let worst = |problems: &[Problem]| problems.iter().map(|p| p.level).min();
-            worst(&a.1).cmp(&worst(&b.1)).then_with(|| a.0.cmp(&b.0))
-        });
+        let files = in_order(files);
         self.rows = files
             .iter()
             .enumerate()
@@ -182,7 +190,7 @@ impl ProblemsPanel {
                         let (path, range, encoding) =
                             (path.clone(), problem.range, problem.encoding);
                         // Rows without a code keep the room, so the places line up.
-                        let explain = div().flex_none().w(px(EXPLAIN_SIDE)).when(
+                        let explain = div().flex_none().w(zoomed(EXPLAIN_SIDE)).when(
                             problem.code.is_some(),
                             |slot| {
                                 let (path, problem) = (path.clone(), problem.clone());
@@ -265,7 +273,7 @@ impl Render for ProblemsPanel {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(theme.background)
-            .text_size(px(12.5))
+            .text_size(zoomed(12.5))
             .child(bottom_tabs::header(
                 bottom_tabs::Tab::Problems,
                 total,

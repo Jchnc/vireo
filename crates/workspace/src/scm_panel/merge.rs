@@ -16,6 +16,7 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _};
 use vireo_ui::gpui::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, px};
 
 use super::{ScmEvent, ScmPanel, row_button};
+use vireo_ui::zoom::zoomed;
 
 /// Files longer than this, in bytes, are not read for conflicts, as in the editor.
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
@@ -83,7 +84,7 @@ impl ScmPanel {
                 .text_color(theme.success)
                 .into_any_element(),
             left => div()
-                .text_size(px(11.0))
+                .text_size(zoomed(11.0))
                 .text_color(theme.warning)
                 .child(left.to_string())
                 .into_any_element(),

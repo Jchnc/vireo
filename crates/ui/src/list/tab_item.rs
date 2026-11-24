@@ -13,6 +13,7 @@ use gpui_kit::{
 use super::delegate_element;
 use crate::FileIcon;
 use crate::form::{FieldSize, IconButton};
+use crate::zoom::zoomed;
 
 /// Name of the group the close button appears with.
 const GROUP: &str = "vireo-tab-item";
@@ -454,7 +455,7 @@ impl RenderOnce for TabItem {
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .h(px(UNDERLINE))
+                .h(zoomed(UNDERLINE))
                 .bg(color)
         });
         let muted = theme.muted_foreground;
@@ -471,7 +472,7 @@ impl RenderOnce for TabItem {
             div()
                 .flex_none()
                 .whitespace_nowrap()
-                .text_size(px(11.5))
+                .text_size(zoomed(11.5))
                 .text_color(muted)
                 .child(hint)
         });
@@ -532,8 +533,8 @@ fn row_mark(color: Hsla) -> Div {
         .absolute()
         .left(px(MARK_INSET))
         .top(px((ROW_HEIGHT - MARK_LENGTH) / 2.0))
-        .w(px(MARK_WIDTH))
-        .h(px(MARK_LENGTH))
+        .w(zoomed(MARK_WIDTH))
+        .h(zoomed(MARK_LENGTH))
         .rounded_full()
         .bg(color)
 }
@@ -560,39 +561,39 @@ fn shaped(
             .when(selected, |el| el.pb(px(1.0)))
             .when(!selected, Styled::border_b_1),
         TabShape::Chip => base
-            .h(px(FieldSize::Small.height()))
-            .max_w(px(CHIP_MAX_WIDTH))
+            .h(zoomed(FieldSize::Small.height()))
+            .max_w(zoomed(CHIP_MAX_WIDTH))
             .pl_2()
             .pr_0p5()
             .gap_1()
             .rounded(theme.radius)
-            .text_size(px(12.0)),
+            .text_size(zoomed(12.0)),
         TabShape::Underline => base
             .h_full()
             .px_1()
             .border_b_1()
             .border_color(underline)
-            .text_size(px(11.0))
+            .text_size(zoomed(11.0))
             .font_weight(FontWeight::SEMIBOLD),
         TabShape::Pill => base
-            .h(px(PILL_HEIGHT))
-            .max_w(px(PILL_MAX_WIDTH))
+            .h(zoomed(PILL_HEIGHT))
+            .max_w(zoomed(PILL_MAX_WIDTH))
             .pl(px(11.0))
             .pr(px(5.0))
             .gap(px(6.0))
             .rounded(px(PILL_RADIUS))
             .border_1()
             .border_color(border)
-            .text_size(px(12.5))
+            .text_size(zoomed(12.5))
             .when(selected, Styled::shadow_sm),
         TabShape::Row => base
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(zoomed(ROW_HEIGHT))
             .pl(px(16.0))
             .pr(px(4.0))
             .gap(px(7.0))
             .rounded(px(PILL_RADIUS))
-            .text_size(px(12.5)),
+            .text_size(zoomed(12.5)),
     }
 }
 
@@ -610,7 +611,7 @@ fn close_slot(id: &ElementId, at_rest: bool, dot: Option<Hsla>, close: CloseHand
     div()
         .relative()
         .flex_none()
-        .size(px(SLOT))
+        .size(zoomed(SLOT))
         .child(
             div()
                 .absolute()
@@ -628,7 +629,7 @@ fn close_slot(id: &ElementId, at_rest: bool, dot: Option<Hsla>, close: CloseHand
                     .items_center()
                     .justify_center()
                     .group_hover(GROUP, Styled::invisible)
-                    .child(div().size(px(DOT)).rounded_full().bg(color)),
+                    .child(div().size(zoomed(DOT)).rounded_full().bg(color)),
             )
         })
 }

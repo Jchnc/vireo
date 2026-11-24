@@ -14,17 +14,18 @@ use vireo_ui::gpui::{Action, App, Window};
 use vireo_ui::menu::{Build, Menu, MenuItem, Title};
 
 use crate::actions::{
-    CloseAllTabs, CloseBottomPanel, CloseTab, CommandPalette, CompareActiveFileWith,
+    CloseAllTabs, CloseBottomPanel, CloseFolder, CloseTab, CommandPalette, CompareActiveFileWith,
     ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit, ExplainError, FocusTerminal, GoToFile,
     GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile,
-    NewTerminal, NextTab, Open, OpenExtensionsFolder, OpenFolder, OpenSettings, OpenSettingsJson,
-    PreviousTab, ReloadExtensions, RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAll,
-    SaveAs, SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowReplace, ShowSearch,
-    ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs,
-    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
-    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleWordWrap,
+    NewTerminal, NextProblem, NextTab, Open, OpenExtensionsFolder, OpenFolder, OpenSettings,
+    OpenSettingsJson, PreviousProblem, PreviousTab, ReloadExtensions, ResetZoom, RestartTask,
+    RunBuildTask, RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectTheme, ShowAbout,
+    ShowExplorer, ShowKeybindings, ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput,
+    TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel,
+    ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar,
+    ToggleStickyScroll, ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
-use crate::group_actions::{JoinAllGroups, SplitDown, SplitRight};
+use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
 
 /// What a command needs before it can be chosen.
@@ -180,6 +181,8 @@ const FILE: &[Node] = &[
     Node::Separator,
     Node::Item(command!("Close Editor", CloseTab).when(When::Tab)),
     Node::Item(command!("Close All Editors", CloseAllTabs).when(When::Tab)),
+    Node::Item(command!("Close Editor Group", CloseGroup).when(When::Tab)),
+    Node::Item(command!("Close Folder", CloseFolder).when(When::Folder)),
     Node::Separator,
     Node::Item(command!("Exit", Exit)),
 ];
@@ -209,10 +212,30 @@ const EDIT: &[Node] = &[
     Node::Item(command!("Replace in Files", ShowReplace).when(When::Folder)),
     Node::Separator,
     Node::Item(command!("Toggle Line Comment", editor::ToggleComment).when(When::Editor)),
+    Node::Item(command!("Toggle Block Comment", editor::ToggleBlockComment).when(When::Editor)),
     Node::Item(command!("Format Document", editor::FormatDocument).when(When::Editor)),
+    Node::Separator,
+    Node::Submenu("Lines", LINES),
+    Node::Submenu("Transform", TRANSFORM),
+    Node::Submenu("Folding", FOLDING),
+];
+
+const LINES: &[Node] = &[
+    Node::Item(command!("Join Lines", editor::JoinLines).when(When::Editor)),
     Node::Item(command!("Delete Line", editor::DeleteLines).when(When::Editor)),
     Node::Separator,
-    Node::Submenu("Folding", FOLDING),
+    Node::Item(command!("Sort Lines Ascending", editor::SortLinesAscending).when(When::Editor)),
+    Node::Item(command!("Sort Lines Descending", editor::SortLinesDescending).when(When::Editor)),
+    Node::Separator,
+    Node::Item(
+        command!("Trim Trailing Whitespace", editor::TrimTrailingWhitespace).when(When::Editor),
+    ),
+];
+
+const TRANSFORM: &[Node] = &[
+    Node::Item(command!("To Uppercase", editor::TransformToUppercase).when(When::Editor)),
+    Node::Item(command!("To Lowercase", editor::TransformToLowercase).when(When::Editor)),
+    Node::Item(command!("To Title Case", editor::TransformToTitleCase).when(When::Editor)),
 ];
 
 const FOLDING: &[Node] = &[
@@ -226,6 +249,8 @@ const FOLDING: &[Node] = &[
 
 const SELECTION: &[Node] = &[
     Node::Item(command!("Select All", editor::SelectAll).when(When::Editor)),
+    Node::Item(command!("Expand Selection", editor::ExpandSelection).when(When::Editor)),
+    Node::Item(command!("Shrink Selection", editor::ShrinkSelection).when(When::Editor)),
     Node::Item(command!("Select Next Occurrence", editor::SelectNextOccurrence).when(When::Editor)),
     Node::Separator,
     Node::Item(command!("Add Cursor Above", editor::AddCursorAbove).when(When::Editor)),
@@ -269,6 +294,10 @@ const VIEW: &[Node] = &[
     Node::Item(command!("Sticky Scroll", ToggleStickyScroll).marked(Mark::StickyScroll)),
     Node::Item(command!("Breadcrumbs", ToggleBreadcrumbs).marked(Mark::Breadcrumbs)),
     Node::Item(command!("Inlay Hints", ToggleInlayHints).marked(Mark::InlayHints)),
+    Node::Separator,
+    Node::Item(command!("Zoom In", ZoomIn)),
+    Node::Item(command!("Zoom Out", ZoomOut)),
+    Node::Item(command!("Reset Zoom", ResetZoom)),
 ];
 
 const LAYOUT: &[Node] = &[
@@ -295,6 +324,9 @@ const GO: &[Node] = &[
     Node::Separator,
     Node::Item(command!("Next Change", editor::NextChange).when(When::Editor)),
     Node::Item(command!("Previous Change", editor::PreviousChange).when(When::Editor)),
+    Node::Separator,
+    Node::Item(command!("Next Problem", NextProblem)),
+    Node::Item(command!("Previous Problem", PreviousProblem)),
 ];
 
 const RUN: &[Node] = &[

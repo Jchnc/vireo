@@ -26,6 +26,7 @@ use crate::edit_map::{Run as EditRun, Span};
 use crate::found::Found;
 use crate::inlays::map_offset;
 use crate::view::EditorView;
+use vireo_ui::zoom::zoomed;
 
 pub(crate) const FIND_CONTEXT: &str = "FindBar";
 const WIDTH: f32 = 440.0;
@@ -527,7 +528,7 @@ impl EditorView {
                 .border_color(theme.border)
                 .bg(theme.popover)
                 .shadow_md()
-                .text_size(px(13.0))
+                .text_size(zoomed(13.0))
                 .child(find_row)
                 .children(replace_row)
                 .into_any_element(),
@@ -603,7 +604,7 @@ impl EditorView {
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .text_size(px(12.0))
+                        .text_size(zoomed(12.0))
                         .text_color(if failed {
                             theme.danger
                         } else {

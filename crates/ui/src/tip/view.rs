@@ -16,6 +16,7 @@ use crate::keys::Shortcut;
 use crate::scrollbar::popup_scrollbar;
 use crate::selectable_text::SelectableText;
 use crate::theme::{ActiveVireoTheme as _, color};
+use crate::zoom::zoomed;
 
 /// The widest a tip grows before its text wraps.
 const MAX_WIDTH: f32 = 360.0;
@@ -114,7 +115,7 @@ pub(super) fn popup(
                     .id("tip")
                     .relative()
                     .occlude()
-                    .max_w(px(MAX_WIDTH))
+                    .max_w(zoomed(MAX_WIDTH))
                     .px_2()
                     .py_1()
                     .bg(theme.popover)
@@ -128,14 +129,14 @@ pub(super) fn popup(
                     // bar's does not wrap.
                     .whitespace_normal()
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
+                    .text_size(zoomed(12.0))
                     .line_height(px(17.0))
                     .child(probe)
                     .child(popup_scrollbar("tip-bar", scroll))
                     .child(
                         div()
                             .id("tip-scroll")
-                            .max_h(px(MAX_HEIGHT))
+                            .max_h(zoomed(MAX_HEIGHT))
                             .overflow_y_scroll()
                             .track_scroll(scroll)
                             .child(body),

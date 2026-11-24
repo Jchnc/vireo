@@ -42,6 +42,7 @@ actions!(
         CloseOtherTabs,
         CloseTabsToRight,
         CloseAllTabs,
+        CloseFolder,
         ToggleTerminal,
         SelectTheme,
         OpenExtensionsFolder,
@@ -98,7 +99,12 @@ actions!(
         InsertSnippet,
         TogglePerformanceOverlay,
         ExplainError,
-        CloseExplain
+        CloseExplain,
+        NextProblem,
+        PreviousProblem,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom
     ]
 );
 
@@ -177,6 +183,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-~", NewTerminal, context),
         KeyBinding::new(secondary!("shift-m"), ToggleProblems, context),
         KeyBinding::new(secondary!("shift-b"), RunBuildTask, context),
+        KeyBinding::new("f8", NextProblem, context),
+        KeyBinding::new("shift-f8", PreviousProblem, context),
         KeyBinding::new("f6", FocusNextPart, context),
         KeyBinding::new("shift-f6", FocusPreviousPart, context),
         KeyBinding::new("alt-z", ToggleWordWrap, context),
@@ -224,6 +232,7 @@ pub(crate) fn init(cx: &mut App) {
         cx.bind_keys([KeyBinding::new("ctrl-f4", CloseTab, context)]);
     }
     bind_navigation(cx, context);
+    bind_zoom(cx, context);
 }
 
 /// The keys of the breadcrumbs while they have the focus.
@@ -238,17 +247,31 @@ fn bind_breadcrumbs(cx: &mut App) {
     ]);
 }
 
-/// Back and Forward: Ctrl+- and Ctrl+Shift+-, and Alt+Left and Alt+Right where those are not
-/// moving by words, as they are on macOS.
+/// Back and Forward: Alt+Left and Alt+Right where those are not moving by words, and Ctrl+-
+/// and Ctrl+Shift+- on macOS, where zooming is on Cmd.
 fn bind_navigation(cx: &mut App, context: Option<&str>) {
-    cx.bind_keys([
-        KeyBinding::new("ctrl--", NavigateBack, context),
-        KeyBinding::new("ctrl-shift--", NavigateForward, context),
-    ]);
-    if cfg!(not(target_os = "macos")) {
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            KeyBinding::new("ctrl--", NavigateBack, context),
+            KeyBinding::new("ctrl-shift--", NavigateForward, context),
+        ]);
+    } else {
         cx.bind_keys([
             KeyBinding::new("alt-left", NavigateBack, context),
             KeyBinding::new("alt-right", NavigateForward, context),
         ]);
     }
+}
+
+/// Zoom In, Zoom Out and Reset Zoom. Plus is Shift and the equals key on most layouts, so both
+/// spellings zoom in.
+fn bind_zoom(cx: &mut App, context: Option<&str>) {
+    cx.bind_keys([
+        KeyBinding::new(secondary!("="), ZoomIn, context),
+        KeyBinding::new(secondary!("+"), ZoomIn, context),
+        KeyBinding::new(secondary!("shift-="), ZoomIn, context),
+        KeyBinding::new(secondary!("-"), ZoomOut, context),
+        KeyBinding::new(secondary!("shift--"), ZoomOut, context),
+        KeyBinding::new(secondary!("0"), ResetZoom, context),
+    ]);
 }

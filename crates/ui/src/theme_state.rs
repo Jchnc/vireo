@@ -99,6 +99,39 @@ pub fn set_font_overrides(overrides: crate::theme::FontOverrides, cx: &mut App) 
     }
 }
 
+/// Zooms the whole interface to `factor` and shows the active theme again at that size; returns
+/// the zoom that was set, which is `factor` kept within the limits.
+pub fn set_zoom(factor: f32, cx: &mut App) -> f32 {
+    let factor = crate::zoom::set(factor);
+    if let Some(name) = active_theme_name(cx) {
+        select_theme(&name, cx);
+    }
+    factor
+}
+
+/// The points the text of the editors is larger than the fonts say, or smaller when negative.
+pub fn editor_font_offset(cx: &App) -> f32 {
+    cx.try_global::<crate::theme::FontOverrides>()
+        .map_or(0.0, |overrides| overrides.editor_size_offset)
+}
+
+/// Makes the text of the editors `offset` points larger than the fonts say, within limits, and
+/// shows the active theme again at that size; returns the offset that was set.
+pub fn set_editor_font_offset(offset: f32, cx: &mut App) -> f32 {
+    let offset = if offset.is_finite() {
+        offset.clamp(-12.0, 40.0)
+    } else {
+        0.0
+    };
+    let mut overrides = cx
+        .try_global::<crate::theme::FontOverrides>()
+        .cloned()
+        .unwrap_or_default();
+    overrides.editor_size_offset = offset;
+    set_font_overrides(overrides, cx);
+    offset
+}
+
 /// The theme chosen last time, saved in `config_dir`.
 pub fn saved_theme(config_dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(config_dir.join(SETTINGS_FILE)).ok()?;

@@ -8,6 +8,7 @@ use vireo_theme::{Appearance, Backdrop, Color, Theme};
 /// How far the outline of a control is moved from the theme's border toward
 /// its muted text color.
 const INPUT_BORDER_STRENGTH: f32 = 0.4;
+use crate::zoom;
 
 const SYSTEM_UI_FONT: &str = "system-ui";
 const MONOSPACE_FONT: &str = "monospace";
@@ -46,10 +47,16 @@ impl ActiveVireoTheme for App {
 
 /// Makes `theme` the active theme and restyles every open window.
 pub fn apply_theme(theme: Arc<Theme>, cx: &mut App) {
-    // User settings for fonts apply on top of whichever theme is chosen.
-    let theme = match cx.try_global::<FontOverrides>() {
-        Some(overrides) if !overrides.is_empty() => Arc::new(overrides.apply((*theme).clone())),
-        _ => theme,
+    // User settings for fonts and the zoom apply on top of whichever theme is chosen.
+    let overrides = cx
+        .try_global::<FontOverrides>()
+        .cloned()
+        .unwrap_or_default();
+    let zoom = zoom::factor();
+    let theme = if overrides.is_empty() && (zoom - 1.0).abs() < f32::EPSILON {
+        theme
+    } else {
+        Arc::new(overrides.apply((*theme).clone(), zoom))
     };
     let config = Rc::new(component_config(&theme));
     ComponentTheme::update(cx, |component| component.apply_config(&config));
@@ -75,6 +82,8 @@ pub struct FontOverrides {
     pub editor_line_height: Option<f32>,
     /// Interface font size in logical pixels.
     pub ui_size: Option<f32>,
+    /// Points added to the editor font size, for zooming the text of the editor alone.
+    pub editor_size_offset: f32,
 }
 
 impl Global for FontOverrides {}
@@ -84,7 +93,8 @@ impl FontOverrides {
         *self == Self::default()
     }
 
-    fn apply(&self, mut theme: Theme) -> Theme {
+    /// `theme` with these fonts, at `zoom` times their size.
+    fn apply(&self, mut theme: Theme, zoom: f32) -> Theme {
         if let Some(family) = &self.editor_family {
             theme.fonts.editor_family.clone_from(family);
         }
@@ -97,6 +107,12 @@ impl FontOverrides {
         if let Some(size) = self.ui_size {
             theme.fonts.ui_size = size.clamp(8.0, 32.0);
         }
+        if self.editor_size_offset.abs() > f32::EPSILON {
+            theme.fonts.editor_size =
+                (theme.fonts.editor_size + self.editor_size_offset).clamp(6.0, 72.0);
+        }
+        theme.fonts.editor_size *= zoom;
+        theme.fonts.ui_size *= zoom;
         theme
     }
 }

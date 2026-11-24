@@ -17,6 +17,7 @@ use super::size::FieldSize;
 use crate::focus::FocusRing as _;
 use crate::menu::{DropdownMenuExt as _, Menu};
 use crate::tip::{self, Tip};
+use crate::zoom::zoomed;
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
@@ -170,7 +171,7 @@ impl RenderOnce for SplitButton {
         let arrow = div()
             .id(arrow_id.clone())
             .h_full()
-            .w(px(size.height()))
+            .w(zoomed(size.height()))
             .flex()
             .flex_none()
             .items_center()
@@ -194,15 +195,15 @@ impl RenderOnce for SplitButton {
         div()
             .flex()
             .items_center()
-            .h(px(size.height()))
+            .h(zoomed(size.height()))
             .rounded(radius)
             .bg(fill)
             .text_color(text)
-            .text_size(px(size.text()))
+            .text_size(zoomed(size.text()))
             .font_weight(FontWeight::MEDIUM)
             .when(inert, |el| el.opacity(DISABLED_OPACITY))
             .child(main)
-            .child(div().w(px(1.0)).h(px(14.0)).flex_none().bg(seam))
+            .child(div().w(zoomed(1.0)).h(zoomed(14.0)).flex_none().bg(seam))
             .child(arrow)
             .refine_style(&self.style)
     }

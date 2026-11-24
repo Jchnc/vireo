@@ -151,6 +151,27 @@ pub(crate) fn word_range(rope: &Rope, offset: usize) -> Range<usize> {
     rope.char_to_byte(start)..rope.char_to_byte(end)
 }
 
+/// The word at `offset`, or the one it is just past the end of.
+pub(crate) fn word_at(rope: &Rope, offset: usize) -> Option<Range<usize>> {
+    let is_word = |word: &Range<usize>| {
+        rope.get_char(rope.byte_to_char(word.start))
+            .is_some_and(|c| classify(c) == CharClass::Word)
+    };
+    let word = word_range(rope, offset);
+    if is_word(&word) {
+        return Some(word);
+    }
+    let before = word_range(rope, prev_grapheme(rope, offset));
+    (offset > 0 && is_word(&before)).then_some(before)
+}
+
+/// The word `range` lies in, when it does not cover all of it already.
+pub(crate) fn word_around(rope: &Rope, range: &Range<usize>) -> Option<Range<usize>> {
+    word_at(rope, range.start)
+        .filter(|word| range.end <= word.end && word != range)
+        .filter(|word| word.start <= range.start)
+}
+
 /// Offset of the start of the line containing `offset`.
 pub fn line_start(rope: &Rope, offset: usize) -> usize {
     rope.line_to_byte(rope.byte_to_line(offset))

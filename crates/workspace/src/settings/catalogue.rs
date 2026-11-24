@@ -178,6 +178,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         },
     },
     SettingSpec {
+        key: "editor.mouse_wheel_zoom",
+        section: Section::Editor,
+        group: "Font",
+        title: "Zoom with the Mouse Wheel",
+        description: "Zoom the text of the editor with the mouse wheel while Ctrl is held. Ctrl+0 sets it back.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "editor.tab_size",
         section: Section::Editor,
         group: "Indentation",
@@ -646,6 +654,18 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "window.zoom",
+        section: Section::Window,
+        group: "Appearance",
+        title: "Zoom",
+        description: "How large the whole window is drawn, as a multiple of its usual size. Ctrl+= and Ctrl+- change it and Ctrl+0 sets it back to 1.",
+        kind: Kind::Number {
+            min: 0.5,
+            max: 2.0,
+            step: 0.1,
+        },
+    },
+    SettingSpec {
         key: "window.menu_bar",
         section: Section::Window,
         group: "Title Bar",
@@ -799,7 +819,8 @@ mod tests {
             [
                 "editor.font_family",
                 "editor.font_size",
-                "editor.line_height"
+                "editor.line_height",
+                "editor.mouse_wheel_zoom"
             ]
         );
     }

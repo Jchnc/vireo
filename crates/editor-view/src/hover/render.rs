@@ -18,6 +18,7 @@ use vireo_ui::{ActiveVireoTheme as _, OnLink, SelectableText, color};
 
 use super::content::{Content, message_inline};
 use crate::features::{Diagnostic, Severity, code_highlights};
+use vireo_ui::zoom::zoomed;
 
 /// Size of prose; code is a little smaller.
 const TEXT_SIZE: f32 = 13.0;
@@ -210,7 +211,7 @@ impl Painter {
             strikethrough: None,
         };
         div()
-            .text_size(px(SMALL_SIZE))
+            .text_size(zoomed(SMALL_SIZE))
             .line_height(px(SMALL_SIZE * 1.5))
             .child(self.text_element(text, vec![run], Vec::new(), false))
             .into_any_element()
@@ -311,7 +312,7 @@ impl Painter {
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.0))
-                                .child(div().text_size(px(12.0)).line_height(px(17.0)).child(
+                                .child(div().text_size(zoomed(12.0)).line_height(px(17.0)).child(
                                     self.text_element(
                                         &origin,
                                         origin_runs(&origin, &links, run, self.muted, self.link),
@@ -343,7 +344,7 @@ impl Painter {
             .px(px(7.0))
             .rounded(px(5.0))
             .cursor_pointer()
-            .text_size(px(11.5))
+            .text_size(zoomed(11.5))
             .text_color(tint)
             .bg(tint.opacity(0.1))
             .hover(move |style| style.bg(tint.opacity(0.2)))
@@ -369,7 +370,7 @@ impl Painter {
                     _ => TEXT_SIZE,
                 };
                 div()
-                    .text_size(px(size))
+                    .text_size(zoomed(size))
                     .line_height(px(size * 1.4))
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(*level >= 5, |el| el.text_color(self.muted))
@@ -415,7 +416,7 @@ impl Painter {
             .py(px(6.0))
             .rounded(px(6.0))
             .bg(self.code_background)
-            .text_size(px(CODE_SIZE))
+            .text_size(zoomed(CODE_SIZE))
             .child(self.text_element(text, vec![run], Vec::new(), false))
             .into_any_element()
     }
@@ -448,7 +449,7 @@ impl Painter {
             .py(px(8.0))
             .rounded(px(6.0))
             .bg(self.code_background)
-            .text_size(px(CODE_SIZE))
+            .text_size(zoomed(CODE_SIZE))
             .line_height(px(CODE_SIZE * 1.5))
             .whitespace_normal()
             .child(self.text_element(code, runs, Vec::new(), false))

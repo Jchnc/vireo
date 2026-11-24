@@ -138,11 +138,21 @@ impl Workspace {
     /// Writes the switch `key` into the settings file, so a choice made from
     /// a button outlives the session.
     pub(super) fn save_flag(key: &str, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        Self::save_setting(key, serde_json::Value::Bool(on), window, cx);
+    }
+
+    /// Writes `value` as the setting `key` into the settings file.
+    pub(super) fn save_setting(
+        key: &str,
+        value: serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let saved = settings_path().ok_or_else(|| "there is no configuration folder".to_owned());
         let saved = saved.and_then(|path| {
             let spec =
                 catalogue::spec(key).ok_or_else(|| "the setting is not listed".to_owned())?;
-            document::save_value(&path, spec, serde_json::Value::Bool(on))
+            document::save_value(&path, spec, value)
         });
         if let Err(err) = saved {
             window.push_notification(

@@ -3,6 +3,7 @@
 //! Shortcuts are written as people read them: keys joined by `+`, chords
 //! separated by spaces, as in `Ctrl+Shift+F` or `Ctrl+K Ctrl+O`.
 
+use crate::zoom::zoomed;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
@@ -140,8 +141,8 @@ impl RenderOnce for Shortcut {
                     .gap(px(3.0))
                     .children(keys.into_iter().map(|key| {
                         let cap = div()
-                            .h(px(cap_height))
-                            .min_w(px(height))
+                            .h(zoomed(cap_height))
+                            .min_w(zoomed(height))
                             .px(px(pad))
                             .flex()
                             .items_center()
@@ -150,7 +151,7 @@ impl RenderOnce for Shortcut {
                             .border_1()
                             .border_color(edge)
                             .bg(face)
-                            .text_size(px(text))
+                            .text_size(zoomed(text))
                             .line_height(px(height - 4.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(label)

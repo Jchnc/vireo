@@ -31,6 +31,7 @@ use super::{
 use crate::group::{Axis, GroupId};
 use crate::settings;
 use crate::workspace::Workspace;
+use vireo_ui::zoom::zoomed;
 
 /// Room around the rows, and between them.
 const PAD: f32 = 6.0;
@@ -105,7 +106,7 @@ pub(super) fn heading(
 ) -> Stateful<Div> {
     let hover = capsule.fill.blend(color.opacity(HEADING_HOVER));
     base.w_full()
-        .h(px(HEADING))
+        .h(zoomed(HEADING))
         .mt(px(CARD_ABOVE))
         .pl(px(10.0))
         .pr(px(8.0))
@@ -190,7 +191,7 @@ pub(crate) fn render(
         .id(("tab-list-column", group.get()))
         .relative()
         .flex_none()
-        .w(px(width))
+        .w(zoomed(width))
         .h_full()
         .bg(theme.tab_bar)
         .border_r_1()
@@ -262,7 +263,7 @@ fn header_row(
     h_flex()
         .flex_none()
         .w_full()
-        .h(px(height))
+        .h(zoomed(height))
         .items_center()
         .justify_between()
         .pl(px(PAD + 6.0))
@@ -271,7 +272,7 @@ fn header_row(
         .border_color(theme.border)
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(zoomed(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.muted_foreground)
                 .child(count),
@@ -288,7 +289,7 @@ fn drop_bar(y: f32, color: Hsla) -> impl IntoElement {
         .left(px(PAD))
         .right(px(PAD))
         .top(px(y - DROP_BAR / 2.0))
-        .h(px(DROP_BAR))
+        .h(zoomed(DROP_BAR))
         .rounded_full()
         .bg(color)
 }
