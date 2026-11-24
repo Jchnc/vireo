@@ -260,20 +260,23 @@ pub(crate) struct TabGroups {
 }
 
 impl TabGroups {
-    /// Tab groups over `count` tabs as `shapes` describe them. Shapes that
-    /// are out of range, overlap one another or are empty are left out.
+    /// Tab groups over `count` tabs as `shapes` describe them. A shape that
+    /// reaches past the last tab is cut short, and one that overlaps an
+    /// earlier shape keeps only the tabs after it; one left with no tab is
+    /// left out.
     pub(crate) fn from_shapes(count: usize, shapes: &[TabGroupShape]) -> Self {
-        let defs = shapes
-            .iter()
-            .filter(|shape| shape.start.saturating_add(shape.len) <= count)
-            .map(|shape| (shape, (shape.start..shape.start + shape.len).collect()));
+        let defs = shapes.iter().map(|shape| {
+            let end = shape.start.saturating_add(shape.len).min(count);
+            (shape, (shape.start.min(end)..end).collect())
+        });
         Self::build(count, defs)
     }
 
     /// As [`Self::from_shapes`], for tabs that are not where the shapes
     /// were written: `positions` gives the place of each tab they number,
     /// or none for one that is gone. A group that is no longer made of
-    /// neighbors is left out.
+    /// neighbors is left out, and one that overlaps an earlier group keeps
+    /// only the tabs after it.
     pub(crate) fn from_positions(
         count: usize,
         shapes: &[TabGroupShape],
@@ -303,11 +306,20 @@ impl TabGroups {
         };
         for (shape, mut members) in defs {
             members.sort_unstable();
+            members.dedup();
             let neighbors = members.windows(2).all(|pair| pair[1] == pair[0] + 1);
-            let free = members
-                .iter()
-                .all(|&at| built.slots.get(at).is_some_and(Option::is_none));
-            if members.is_empty() || !neighbors || !free {
+            if !neighbors {
+                continue;
+            }
+            // Tabs an earlier group has are not this one's: the first run of
+            // free tabs is.
+            let free = |at: &usize| built.slots.get(*at).is_some_and(Option::is_none);
+            let members: Vec<usize> = members
+                .into_iter()
+                .skip_while(|at| !free(at))
+                .take_while(free)
+                .collect();
+            if members.is_empty() {
                 continue;
             }
             let id = built.create();
@@ -414,6 +426,24 @@ impl TabGroups {
             }
         }
         entries
+    }
+
+    /// The position a tab opened from the one at `index` goes to, so that it
+    /// is in no tab group: right after that tab, or after the last tab of the
+    /// tab group it is in.
+    pub(crate) fn past(&self, index: usize) -> usize {
+        let end = self
+            .of(index)
+            .and_then(|id| self.span(id))
+            .map_or(index + 1, |span| span.end);
+        end.min(self.slots.len())
+    }
+
+    /// The gap nearest to the one before the tab at `gap` that is not inside
+    /// a tab group: `gap`, or the nearer end of the group it is inside of.
+    pub(crate) fn outside(&self, gap: usize) -> usize {
+        let rest = self.identity();
+        self.settle(&rest, gap.min(rest.len()))
     }
 
     /// Opens the group of the tab at `index` if it is collapsed.
@@ -1184,17 +1214,61 @@ mod tests {
         assert!(group.collapsed && !group.locked);
     }
 
+    /// The groups of `shapes` over `count` tabs as names and spans.
+    fn repaired(count: usize, shapes: &[TabGroupShape]) -> Vec<(String, Range<usize>)> {
+        let g = TabGroups::from_shapes(count, shapes);
+        g.spans()
+            .into_iter()
+            .map(|(id, span)| (g.get(id).expect("exists").name.clone(), span))
+            .collect()
+    }
+
     #[test]
-    fn mistaken_shapes_are_left_out() {
+    fn empty_and_unreachable_shapes_are_left_out() {
         let shapes = [
-            shape("past the end", 4, 3),
             shape("empty", 0, 0),
-            shape("ok", 0, 2),
-            shape("overlaps", 1, 2),
+            shape("far", 9, 2),
+            shape("at the end", 5, 1),
+            shape("ok", 1, 2),
         ];
-        let g = TabGroups::from_shapes(5, &shapes);
-        let names: Vec<_> = g.shapes().into_iter().map(|shape| shape.name).collect();
-        assert_eq!(names, ["ok"]);
+        assert_eq!(repaired(5, &shapes), [("ok".to_owned(), 1..3)]);
+        assert_eq!(repaired(0, &[shape("a", 0, 1)]), []);
+        assert_eq!(repaired(3, &[]), []);
+    }
+
+    #[test]
+    fn a_shape_reaching_past_the_last_tab_is_cut_short() {
+        assert_eq!(
+            repaired(5, &[shape("long", 3, 4)]),
+            [("long".to_owned(), 3..5)]
+        );
+        // A length that would overflow cannot panic.
+        let huge = shape("huge", 2, usize::MAX);
+        assert_eq!(repaired(4, &[huge]), [("huge".to_owned(), 2..4)]);
+    }
+
+    #[test]
+    fn a_shape_overlapping_an_earlier_one_keeps_the_tabs_after_it() {
+        let shapes = [shape("a", 0, 2), shape("b", 1, 3), shape("c", 2, 1)];
+        assert_eq!(
+            repaired(5, &shapes),
+            [("a".to_owned(), 0..2), ("b".to_owned(), 2..4)]
+        );
+        // One inside another leaves nothing.
+        let shapes = [shape("outer", 0, 4), shape("inner", 1, 2)];
+        assert_eq!(repaired(4, &shapes), [("outer".to_owned(), 0..4)]);
+    }
+
+    #[test]
+    fn repaired_groups_keep_their_look_and_lock() {
+        let mut long = shape("long", 1, 9);
+        long.collapsed = true;
+        long.locked = true;
+        let g = TabGroups::from_shapes(3, &[long]);
+        let id = id(&g, 1);
+        let group = g.get(id).expect("exists");
+        assert!(group.collapsed && group.locked);
+        assert_eq!(g.span(id), Some(1..3));
     }
 
     #[test]
@@ -1221,5 +1295,142 @@ mod tests {
             .map(|shape| (shape.name.as_str(), shape.start, shape.len))
             .collect();
         assert_eq!(spans, [("a", 0, 1), ("c", 1, 1)]);
+    }
+
+    #[test]
+    fn groups_that_overlap_after_their_tabs_moved_keep_what_the_first_left() {
+        let shapes = [shape("a", 0, 2), shape("b", 1, 4)];
+        let positions = [Some(0), Some(1), Some(2), Some(3), Some(4)];
+        let g = TabGroups::from_positions(5, &shapes, &positions);
+        let spans: Vec<_> = g.spans().into_iter().map(|(_, span)| span).collect();
+        assert_eq!(spans, [0..2, 2..5]);
+        // Tabs still apart are left out, with or without an overlap.
+        let apart = [Some(0), Some(1), Some(3), Some(4), Some(5)];
+        let g = TabGroups::from_positions(6, &[shape("a", 0, 2), shape("b", 1, 4)], &apart);
+        assert_eq!(g.spans().len(), 1);
+    }
+
+    #[test]
+    fn tabs_listed_twice_still_make_one_group() {
+        // A file listed twice in a saved group is one tab.
+        let g = TabGroups::from_positions(2, &[shape("a", 0, 3)], &[Some(0), Some(1), Some(1)]);
+        assert_eq!(g.spans().len(), 1);
+        assert_eq!(g.span(id(&g, 1)), Some(0..2));
+    }
+
+    #[test]
+    fn a_tab_opened_from_a_tab_goes_past_its_tab_group() {
+        let g = groups(&[0, 1, 1, 1, 0]);
+        // Out of a group: after its last tab, wherever in it the tab is.
+        for at in 1..=3 {
+            assert_eq!(g.past(at), 4);
+        }
+        // Out of no group: right after.
+        assert_eq!(g.past(0), 1);
+        assert_eq!(g.past(4), 5);
+        // Past the strip, and over no tabs, it is the end.
+        assert_eq!(g.past(9), 5);
+        assert_eq!(TabGroups::default().past(0), 0);
+        let mut g = g;
+        g.insert_slot(4, None);
+        assert_eq!(view(&g), [0, 1, 1, 1, 0, 0]);
+    }
+
+    #[test]
+    fn a_tab_opened_beside_two_groups_joins_neither() {
+        let mut g = groups(&[1, 1, 2, 2]);
+        let at = g.past(0);
+        assert_eq!(at, 2);
+        g.insert_slot(at, None);
+        assert_eq!(view(&g), [1, 1, 0, 2, 2]);
+        assert_neighbors(&g);
+    }
+
+    #[test]
+    fn a_gap_inside_a_group_is_moved_to_its_nearer_end() {
+        let g = groups(&[0, 1, 1, 1, 1, 0]);
+        assert_eq!(g.outside(0), 0);
+        assert_eq!(g.outside(1), 1);
+        assert_eq!(g.outside(2), 1);
+        assert_eq!(g.outside(4), 5);
+        assert_eq!(g.outside(5), 5);
+        assert_eq!(g.outside(6), 6);
+        assert_eq!(g.outside(99), 6);
+        assert_eq!(TabGroups::default().outside(3), 0);
+    }
+
+    #[test]
+    fn closing_tabs_at_the_start_the_end_and_the_middle_keeps_the_group() {
+        for closed in [1, 2, 3] {
+            let mut g = groups(&[0, 1, 1, 1, 0]);
+            g.remove_slot(closed);
+            assert_eq!(view(&g), [0, 1, 1, 0], "closed {closed}");
+        }
+    }
+
+    #[test]
+    fn closing_every_tab_of_a_collapsed_group_removes_it_and_its_label() {
+        let mut g = groups(&[0, 1, 1, 0]);
+        let first = id(&g, 1);
+        g.get_mut(first).expect("exists").collapsed = true;
+        g.remove_slot(1);
+        assert!(!g.is_empty());
+        g.remove_slot(1);
+        assert!(g.is_empty());
+        assert!(
+            g.entries()
+                .iter()
+                .all(|entry| matches!(entry, Entry::Tab(_)))
+        );
+        assert_eq!(g.entries().len(), 2);
+    }
+
+    #[test]
+    fn groups_next_to_each_other_stay_apart() {
+        let mut g = groups(&[1, 1, 2, 2]);
+        g.remove_slot(1);
+        g.remove_slot(0);
+        assert_eq!(view(&g), [1, 1]);
+        assert_eq!(g.spans().len(), 1);
+    }
+
+    #[test]
+    fn a_collapsed_group_labels_without_its_tabs() {
+        let mut g = groups(&[1, 1, 2]);
+        let (first, second) = (id(&g, 1), id(&g, 2));
+        g.get_mut(first).expect("exists").collapsed = true;
+        g.get_mut(second).expect("exists").collapsed = true;
+        assert_eq!(g.entries(), [Entry::Label(first), Entry::Label(second)]);
+    }
+
+    #[test]
+    fn retaining_shapes_that_reach_past_the_tabs_cannot_panic() {
+        let shapes = vec![
+            shape("a", 3, 9),
+            shape("b", 40, 2),
+            shape("c", 0, usize::MAX),
+        ];
+        let shapes = retain_shapes(shapes, &[true, true, true, true]);
+        let spans: Vec<_> = shapes
+            .iter()
+            .map(|shape| (shape.name.as_str(), shape.start, shape.len))
+            .collect();
+        assert_eq!(spans, [("a", 3, 1), ("c", 0, 4)]);
+    }
+
+    #[test]
+    fn a_group_without_a_name_is_called_by_its_color() {
+        let mut g = groups(&[1]);
+        let id = id(&g, 1);
+        let group = g.get_mut(id).expect("exists");
+        assert_eq!(group.title(), "Blue group");
+        group.name = "api".to_owned();
+        assert_eq!(group.title(), "api");
+        group.dress(Look {
+            name: String::new(),
+            color: TabGroupColor::Pink,
+            icon: None,
+        });
+        assert_eq!(group.title(), "Pink group");
     }
 }

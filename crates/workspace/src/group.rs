@@ -475,6 +475,27 @@ impl<T> Groups<T> {
         }
     }
 
+    /// Adds `tab`, a tab that is opened rather than put somewhere, to the
+    /// group right after its active tab, or after the tab group the active
+    /// tab is in, so that it joins none. It becomes the active one.
+    pub(crate) fn open(&mut self, id: GroupId, tab: T) {
+        if let Some(group) = self.get_mut(id) {
+            group.insert_tab(group.open_index(), tab, None);
+        }
+    }
+
+    /// Takes `tab` out of its tab group, if it is in one.
+    pub(crate) fn ungroup(&mut self, tab: &T)
+    where
+        T: PartialEq,
+    {
+        if let Some((id, index)) = self.locate(tab)
+            && let Some(group) = self.get_mut(id)
+        {
+            group.ungroup_tabs(&[index]);
+        }
+    }
+
     /// Adds `tab` at the end of the group behind the others: the active tab
     /// stays, unless there was none.
     pub(crate) fn append(&mut self, id: GroupId, tab: T) {
@@ -833,5 +854,178 @@ mod tests {
         groups.insert(only, 0, 1);
         groups.join_all();
         assert_eq!(groups.focused_group().tabs, [1]);
+    }
+
+    /// The first group of `two`, with its first two tabs in a tab group.
+    fn with_tab_group() -> (Groups<u32>, GroupId, GroupId, TabGroupId) {
+        let (mut groups, first, second) = two();
+        let id = groups
+            .get_mut(first)
+            .expect("a group")
+            .group_tabs(&[0, 1], None)
+            .expect("grouped");
+        (groups, first, second, id)
+    }
+
+    #[test]
+    fn an_opened_tab_lands_outside_the_tab_group_of_the_active_tab() {
+        let (mut groups, first, _, id) = with_tab_group();
+        for active in 0..2 {
+            groups.get_mut(first).expect("a group").active = active;
+            groups.open(first, 9);
+            let group = groups.get(first).expect("a group");
+            assert_eq!(group.tabs[2], 9, "active was {active}");
+            assert_eq!(group.tab_group_tabs(id), [1, 2]);
+            assert!(group.tab_groups.of(2).is_none());
+            assert_eq!(group.active_tab(), Some(&9));
+            groups.take(&9);
+        }
+    }
+
+    #[test]
+    fn an_opened_tab_lands_after_a_tab_outside_every_tab_group() {
+        let (mut groups, first, _, id) = with_tab_group();
+        groups.get_mut(first).expect("a group").active = 2;
+        groups.open(first, 9);
+        let group = groups.get(first).expect("a group");
+        assert_eq!(group.tabs, [1, 2, 3, 9]);
+        assert_eq!(group.tab_group_tabs(id), [1, 2]);
+        // Before the tab group: the one it is next to is not joined either.
+        groups.take(&9);
+        groups
+            .get_mut(first)
+            .expect("a group")
+            .ungroup_tabs(&[0, 1]);
+        groups
+            .get_mut(first)
+            .expect("a group")
+            .group_tabs(&[1, 2], None);
+        groups.get_mut(first).expect("a group").active = 0;
+        groups.open(first, 8);
+        let group = groups.get(first).expect("a group");
+        assert_eq!(group.tabs, [1, 8, 2, 3]);
+        assert!(group.tab_groups.of(1).is_none());
+    }
+
+    #[test]
+    fn an_opened_tab_fills_an_empty_group() {
+        let mut groups = Groups::<u32>::default();
+        let only = groups.focused();
+        groups.open(only, 5);
+        groups.open(only, 6);
+        let group = groups.focused_group();
+        assert_eq!(group.tabs, [5, 6]);
+        assert_eq!(group.active_tab(), Some(&6));
+        // An unknown group takes nothing.
+        let other = {
+            let (mut groups, _, second) = two();
+            groups.remove(second);
+            second
+        };
+        groups.open(other, 1);
+        assert_eq!(groups.focused_group().tabs, [5, 6]);
+    }
+
+    #[test]
+    fn an_opened_tab_shows_even_when_a_collapsed_tab_group_follows() {
+        let (mut groups, first, _, id) = with_tab_group();
+        let group = groups.get_mut(first).expect("a group");
+        group.active = 2;
+        group.set_collapsed(id, true);
+        groups.open(first, 9);
+        let group = groups.get(first).expect("a group");
+        assert_eq!(group.tabs, [1, 2, 3, 9]);
+        assert!(group.tab_groups.get(id).expect("exists").collapsed);
+        assert!(!group.tab_groups.hidden(group.active));
+    }
+
+    #[test]
+    fn a_tab_leaves_its_tab_group_alone() {
+        let (mut groups, first, _, id) = with_tab_group();
+        groups.ungroup(&1);
+        let group = groups.get(first).expect("a group");
+        assert_eq!(group.tab_group_tabs(id), [2]);
+        assert_eq!(group.tabs, [1, 2, 3]);
+        assert!(group.tab_groups.of(0).is_none());
+        // Out of every group already, or not open at all, nothing changes.
+        groups.ungroup(&3);
+        groups.ungroup(&42);
+        assert_eq!(groups.get(first).expect("a group").tabs, [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_tab_moved_to_another_group_leaves_its_tab_group_and_empties_it() {
+        let (mut groups, first, second, id) = with_tab_group();
+        groups.take(&1);
+        groups.insert(second, 0, 1);
+        groups.take(&2);
+        groups.insert(second, 1, 2);
+        let source = groups.get(first).expect("a group");
+        assert!(source.tab_groups.get(id).is_none());
+        assert!(source.tab_groups.is_empty());
+        assert!(groups.get(second).expect("a group").tab_groups.is_empty());
+    }
+
+    #[test]
+    fn a_tab_dropped_inside_a_tab_group_of_another_group_joins_it() {
+        let (mut groups, first, second, id) = with_tab_group();
+        groups.insert(second, 0, 7);
+        groups.insert_joining(first, 1, 7, None);
+        let group = groups.get(first).expect("a group");
+        assert_eq!(group.tab_group_tabs(id), [1, 7, 2]);
+        assert_eq!(group.active_tab(), Some(&7));
+    }
+
+    #[test]
+    fn a_tab_dropped_at_the_end_of_a_tab_group_joins_only_when_asked() {
+        let (mut groups, first, second, id) = with_tab_group();
+        groups.insert(second, 0, 7);
+        groups.insert(second, 0, 8);
+        groups.insert(first, 2, 7);
+        assert_eq!(
+            groups.get(first).expect("a group").tab_group_tabs(id),
+            [1, 2]
+        );
+        groups.insert_joining(first, 2, 8, Some(id));
+        assert_eq!(
+            groups.get(first).expect("a group").tab_group_tabs(id),
+            [1, 2, 8]
+        );
+    }
+
+    #[test]
+    fn joining_every_group_keeps_each_tab_group_apart_and_whole() {
+        let (mut groups, first, second, id) = with_tab_group();
+        groups.insert(second, usize::MAX, 4);
+        groups.insert(second, usize::MAX, 5);
+        groups
+            .get_mut(second)
+            .expect("a group")
+            .group_tabs(&[0, 1], None)
+            .expect("grouped");
+        groups.join_all();
+        let group = groups.get(first).expect("a group");
+        assert_eq!(group.tabs, [1, 2, 3, 4, 5]);
+        assert_eq!(group.tab_groups.spans().len(), 2);
+        assert_eq!(group.tab_group_tabs(id), [1, 2]);
+        let others: Vec<_> = group
+            .tab_groups
+            .spans()
+            .into_iter()
+            .filter(|(group_id, _)| *group_id != id)
+            .map(|(_, span)| (span.start, span.end))
+            .collect();
+        assert_eq!(others, [(3, 5)]);
+    }
+
+    #[test]
+    fn closing_the_only_tabs_of_the_first_group_leaves_the_others_alone() {
+        let (mut groups, first, second, _) = with_tab_group();
+        groups.insert(second, 0, 7);
+        for tab in [1, 2, 3] {
+            groups.take(&tab);
+        }
+        assert!(groups.get(first).expect("a group").tab_groups.is_empty());
+        assert_eq!(groups.get(second).expect("a group").tabs, [7]);
     }
 }

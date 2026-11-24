@@ -87,6 +87,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<EditorView>> {
+        self.show_in_place(source, Place::at(group, index), window, cx)
+    }
+
+    /// As [`Self::show_in_group`], joining the tab group of `place` when it is
+    /// next to the place.
+    fn show_in_place(
+        &mut self,
+        source: &Entity<EditorView>,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<EditorView>> {
+        let Place { group, index, join } = place;
         if let Some(shown) = self.view_in_group(group, source).cloned() {
             self.activate_editor(&shown, window, cx);
             return Some(shown);
@@ -95,7 +108,7 @@ impl Workspace {
         let view = self.new_view(source, window, cx);
         self.area
             .groups
-            .insert(group, index, TabKey::Editor(view.entity_id()));
+            .insert_joining(group, index, TabKey::Editor(view.entity_id()), join);
         self.area.groups.focus(group);
         self.groups_changed(window, cx);
         Some(view)
@@ -156,7 +169,7 @@ impl Workspace {
         let mut index = place.index;
         for source in &sources {
             let before = self.group(place.group).map_or(0, |group| group.tabs.len());
-            self.show_in_group(source, place.group, index, window, cx);
+            self.show_in_place(source, Place { index, ..place }, window, cx);
             // A view that was there already moves nothing.
             if self.group(place.group).map_or(0, |group| group.tabs.len()) > before {
                 index = index.saturating_add(1);

@@ -450,6 +450,8 @@ impl Workspace {
                 self.area
                     .groups
                     .replace(&TabKey::Editor(replaced.entity_id()), key);
+                // The file took the place of the empty tab, not its tab group.
+                self.area.groups.ungroup(&key);
             }
             None => self.add_tab(key),
         }
@@ -985,26 +987,12 @@ impl Workspace {
     }
 
     /// Moves to the next or previous tab of the focused group, wrapping
-    /// around.
+    /// around. Tabs of a collapsed tab group are passed over.
     fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.area.groups.focused_group();
-        let len = group.tabs.len();
-        if len == 0 {
-            return;
+        if let Some(next) = group.step(forward) {
+            self.activate_tab(group.id, next, window, cx);
         }
-        // Tabs of a collapsed group are passed over.
-        let step = |from: usize| {
-            if forward {
-                (from + 1) % len
-            } else {
-                (from + len - 1) % len
-            }
-        };
-        let mut next = step(group.active);
-        while group.tab_groups.hidden(next) && next != group.active {
-            next = step(next);
-        }
-        self.activate_tab(group.id, next, window, cx);
     }
 
     // --- Saving and confirmation -----------------------------------------

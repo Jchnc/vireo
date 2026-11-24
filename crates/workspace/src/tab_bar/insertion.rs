@@ -67,8 +67,9 @@ pub(crate) enum Dragged {
     Tab {
         from: Option<(usize, Option<TabGroupId>)>,
     },
-    /// A whole tab group of this strip, over the positions `first` to `end`.
-    Group { first: usize, end: usize },
+    /// A whole tab group, over the positions `first` to `end` of this strip
+    /// when it comes from it, else from another strip, where it always lands.
+    Group { from: Option<(usize, usize)> },
 }
 
 /// The gap a drop would put the dragged item in.
@@ -149,8 +150,10 @@ pub(crate) fn changes_nothing(dragged: Dragged, insertion: &Insertion) -> bool {
         Dragged::Tab {
             from: Some((from, group)),
         } => landing(from, insertion.index) == from && insertion.join == group,
-        Dragged::Tab { from: None } => false,
-        Dragged::Group { first, end } => (first..=end).contains(&insertion.index),
+        Dragged::Tab { from: None } | Dragged::Group { from: None } => false,
+        Dragged::Group {
+            from: Some((first, end)),
+        } => (first..=end).contains(&insertion.index),
     }
 }
 
@@ -313,7 +316,7 @@ mod tests {
             tab(3, 380.0, Some(b)),
         ];
         // Over the first group's tabs, the nearer side of the whole group.
-        let group = Dragged::Group { first: 9, end: 9 };
+        let group = Dragged::Group { from: None };
         let over_start = insertion_for(group, &items, 4, 150.0);
         assert_eq!(
             (over_start.index, over_start.join, over_start.x),
@@ -355,12 +358,14 @@ mod tests {
             join: None,
             x: 0.0,
         };
-        let group = Dragged::Group { first: 2, end: 4 };
+        let group = Dragged::Group { from: Some((2, 4)) };
         for index in 2..=4 {
             assert!(changes_nothing(group, &at(index)));
         }
         assert!(!changes_nothing(group, &at(1)));
         assert!(!changes_nothing(group, &at(5)));
+        // A group from another strip always lands.
+        assert!(!changes_nothing(Dragged::Group { from: None }, &at(3)));
     }
 
     #[test]
