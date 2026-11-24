@@ -101,6 +101,27 @@ pub(super) fn rename_selection(name: &str, is_dir: bool) -> Range<usize> {
     }
 }
 
+/// The name of a copy of `name` that is free among `siblings`: `main copy.rs`,
+/// then `main copy 2.rs`, and so on. A folder or a dotfile has no extension
+/// to keep after the added words.
+pub(super) fn duplicate_name<'a>(
+    name: &str,
+    is_dir: bool,
+    siblings: impl IntoIterator<Item = &'a str>,
+    rules: Rules,
+) -> String {
+    let siblings: Vec<&str> = siblings.into_iter().collect();
+    let stem_end = rename_selection(name, is_dir).end;
+    let (stem, extension) = name.split_at(stem_end);
+    (1..=u32::MAX)
+        .map(|number| match number {
+            1 => format!("{stem} copy{extension}"),
+            _ => format!("{stem} copy {number}{extension}"),
+        })
+        .find(|candidate| check_name(candidate, siblings.iter().copied(), rules).is_none())
+        .expect("a free name is found long before the numbers run out")
+}
+
 /// `path` relative to `root` with `/` separators on every platform, for
 /// pasting into commands and documents.
 pub(super) fn relative_path(root: &Path, path: &Path) -> String {
@@ -121,6 +142,16 @@ pub(super) fn target_dir(root: &Path, clicked: &Path, is_dir: bool) -> PathBuf {
     } else {
         clicked.parent().unwrap_or(root).to_path_buf()
     }
+}
+
+/// The folder of the tree that holds `path` directly in the root, which is
+/// what stays in view when everything is collapsed. `path` itself when it is
+/// not inside the root.
+pub(super) fn top_level(root: &Path, path: &Path) -> PathBuf {
+    path.ancestors()
+        .find(|ancestor| ancestor.parent() == Some(root))
+        .unwrap_or(path)
+        .to_path_buf()
 }
 
 /// Where `path` ends up after `from` was moved to `to`, when it was inside.
@@ -208,6 +239,41 @@ mod tests {
     }
 
     #[test]
+    fn copies_are_numbered_until_the_name_is_free() {
+        let free = |name: &str, is_dir, siblings: &[&str]| {
+            duplicate_name(name, is_dir, siblings.iter().copied(), LINUX)
+        };
+        assert_eq!(free("main.rs", false, &["main.rs"]), "main copy.rs");
+        assert_eq!(
+            free("main.rs", false, &["main.rs", "main copy.rs"]),
+            "main copy 2.rs"
+        );
+        assert_eq!(
+            free("main.rs", false, &["main copy.rs", "main copy 2.rs"]),
+            "main copy 3.rs"
+        );
+        assert_eq!(free("src", true, &["src"]), "src copy");
+        assert_eq!(free("v1.2", true, &["v1.2"]), "v1.2 copy");
+        assert_eq!(free(".env", false, &[".env"]), ".env copy");
+        assert_eq!(free("Makefile", false, &["Makefile"]), "Makefile copy");
+        assert_eq!(
+            free("archive.tar.gz", false, &[]),
+            "archive.tar copy.gz",
+            "the last extension stays last"
+        );
+    }
+
+    #[test]
+    fn a_copy_avoids_names_that_differ_only_by_case_on_windows() {
+        let taken = ["a.txt", "A COPY.txt"];
+        assert_eq!(
+            duplicate_name("a.txt", false, taken, WINDOWS),
+            "a copy 2.txt"
+        );
+        assert_eq!(duplicate_name("a.txt", false, taken, LINUX), "a copy.txt");
+    }
+
+    #[test]
     fn relative_paths_use_forward_slashes() {
         let root = Path::new("project");
         let nested = root.join("src").join("lib.rs");
@@ -223,6 +289,24 @@ mod tests {
         assert_eq!(target_dir(root, &dir, true), dir);
         assert_eq!(target_dir(root, &file, false), dir);
         assert_eq!(target_dir(root, root, true), root);
+    }
+
+    #[test]
+    fn collapsing_everything_leaves_the_top_level_folder_of_a_path() {
+        let root = Path::new("project");
+        assert_eq!(
+            top_level(root, Path::new("project/src/ui/button.rs")),
+            PathBuf::from("project/src")
+        );
+        assert_eq!(
+            top_level(root, Path::new("project/README.md")),
+            PathBuf::from("project/README.md")
+        );
+        assert_eq!(top_level(root, root), PathBuf::from("project"));
+        assert_eq!(
+            top_level(root, Path::new("elsewhere/a.rs")),
+            PathBuf::from("elsewhere/a.rs")
+        );
     }
 
     #[test]

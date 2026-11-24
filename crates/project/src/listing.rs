@@ -91,8 +91,9 @@ pub fn list_dir(root: &Path, dir: &Path) -> io::Result<Vec<DirEntry>> {
     Ok(entries)
 }
 
-/// Directories first, then files, each in natural order.
-pub(crate) fn sort_entries(entries: &mut [DirEntry]) {
+/// Orders `entries` as the file tree lists them: directories first, then
+/// files, each in case-insensitive natural order.
+pub fn sort_entries(entries: &mut [DirEntry]) {
     entries.sort_by(|a, b| {
         (a.kind == EntryKind::File)
             .cmp(&(b.kind == EntryKind::File))
