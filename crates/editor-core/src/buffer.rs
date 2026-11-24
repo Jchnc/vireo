@@ -130,6 +130,14 @@ impl Buffer {
         io::encode(&self.rope, self.line_ending, self.bom)
     }
 
+    /// [`Buffer::encode`] as a job to run later or elsewhere. The text is
+    /// shared, not copied, so taking the job is cheap however big the file
+    /// is, and edits made after do not change what it returns.
+    pub fn encoder(&self) -> impl FnOnce() -> Vec<u8> + Send + 'static + use<> {
+        let (rope, line_ending, bom) = (self.rope.clone(), self.line_ending, self.bom);
+        move || io::encode(&rope, line_ending, bom)
+    }
+
     /// Writes the content atomically with the original line ending and byte
     /// order mark, then marks the buffer as saved.
     pub fn save(&mut self, path: &Path) -> Result<(), SaveError> {
@@ -822,6 +830,16 @@ mod tests {
         assert_eq!(buffer.encode(), b"\xEF\xBB\xBFa\r\nb");
         buffer.set_line_ending(LineEnding::Lf);
         assert_eq!(buffer.encode(), b"\xEF\xBB\xBFa\nb");
+    }
+
+    #[test]
+    fn an_encoder_returns_the_text_as_it_was_taken() {
+        let mut buffer =
+            Buffer::from(crate::decode(b"\xEF\xBB\xBFa\r\nb", Path::new("f")).unwrap());
+        let encoder = buffer.encoder();
+        buffer.edit_at([ins(0, "x")], Instant::now()).unwrap();
+        assert_eq!(encoder(), b"\xEF\xBB\xBFa\r\nb");
+        assert_eq!(buffer.encode(), b"\xEF\xBB\xBFxa\r\nb");
     }
 
     #[test]
