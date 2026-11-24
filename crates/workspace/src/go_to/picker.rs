@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use vireo_git::Branch;
@@ -23,11 +23,9 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{CountBadge, ListRow};
 
-use super::entries::{
-    CommandEntry, SymbolEntry, WorkspaceEntry, branch_hits, command_hits, prefix_hits,
-    suggested_hits, symbol_hits, workspace_hits,
-};
-use super::files::file_hit;
+use super::assemble::{Inputs, assemble};
+use super::entries::{CommandEntry, SymbolEntry, WorkspaceEntry};
+use super::files::rank;
 use super::list::{self, Group, Hit, Key, Row, Section, Target};
 use super::query::{Jump, Mode, Query, split_jump};
 use crate::quick_input::{label_text, palette_field};
@@ -41,9 +39,6 @@ const ROW_HEIGHT: f32 = FieldSize::Medium.height();
 const LIST_INSET: f32 = 4.0;
 const VISIBLE_ROWS: usize = 13;
 const PAGE: isize = 10;
-
-/// The most files one search keeps.
-const FILE_LIMIT: usize = 200;
 
 /// How long typing pauses before the language servers are asked for symbols.
 const WORKSPACE_DEBOUNCE: Duration = Duration::from_millis(180);
@@ -357,65 +352,22 @@ impl GoTo {
         self.rebuild(cx);
     }
 
-    /// The sections for what is typed now, in the order they are listed:
-    /// what answers late goes last, so nothing moves under the selection.
+    /// The sections for what is typed now.
     fn assemble(&self, query: &Query<'_>) -> Vec<Group> {
-        let text = query.text.trim();
-        match query.mode {
-            Mode::Line => parse_line(text, self.sources.editing.as_deref())
-                .map(|hit| vec![Group::new(Section::Line, vec![hit])])
-                .unwrap_or_default(),
-            Mode::Commands => vec![Group::new(
-                Section::Commands,
-                command_hits(&self.sources.commands, text),
-            )],
-            Mode::Symbols => vec![Group::new(
-                Section::Symbols,
-                symbol_hits(&self.sources.symbols, text),
-            )],
-            Mode::Help => vec![Group::new(Section::Prefixes, prefix_hits())],
-            Mode::Workspace => vec![Group::new(
-                Section::Workspace,
-                workspace_hits(&self.workspace.entries, text),
-            )],
-            Mode::All if text.is_empty() => vec![
-                Group::new(Section::Recent, self.sources.recent.clone()),
-                Group::new(Section::Suggested, suggested_hits(&self.sources.commands)),
-            ],
-            Mode::All => {
-                let jump = self.jump;
-                let hits = self
-                    .files
-                    .hits
-                    .iter()
-                    .cloned()
-                    .map(|hit| with_jump(hit, jump))
-                    .collect();
-                let mut files = Group::new(Section::Files, hits);
-                files.total = self.files.total;
-                let mut groups = vec![files];
-                // A line asked for belongs to a file, not to symbols.
-                if jump.is_none() {
-                    groups.push(Group::new(
-                        Section::Symbols,
-                        symbol_hits(&self.sources.symbols, text),
-                    ));
-                    groups.push(Group::new(
-                        Section::Commands,
-                        command_hits(&self.sources.commands, text),
-                    ));
-                    groups.push(Group::new(
-                        Section::Branches,
-                        branch_hits(&self.sources.branches, text),
-                    ));
-                    groups.push(Group::new(
-                        Section::Workspace,
-                        workspace_hits(&self.workspace.entries, text),
-                    ));
-                }
-                groups
-            }
-        }
+        assemble(
+            query,
+            &Inputs {
+                editing: self.sources.editing.as_deref(),
+                recent: &self.sources.recent,
+                files: &self.files.hits,
+                files_total: self.files.total,
+                jump: self.jump,
+                commands: &self.sources.commands,
+                symbols: &self.sources.symbols,
+                branches: &self.sources.branches,
+                workspace: &self.workspace.entries,
+            },
+        )
     }
 
     /// Lists the sections again, keeping the selection on what it rests on
@@ -672,50 +624,6 @@ fn highlighted(text: &str, ranges: &[Range<usize>], cx: &App) -> StyledText {
     )
 }
 
-/// The hit that goes to the line `text` names, in the file being edited.
-fn parse_line(text: &str, editing: Option<&str>) -> Option<Hit> {
-    let name = editing?;
-    let jump = super::query::parse_jump(text)?;
-    let place = match jump.column {
-        0 => format!("line {}", jump.line + 1),
-        column => format!("line {}, column {}", jump.line + 1, column + 1),
-    };
-    Some(Hit::new(
-        Target::Line(jump),
-        IconName::File,
-        format!("Go to {place}"),
-        name.to_owned(),
-    ))
-}
-
-/// `hit` with the line to land on, when it opens a file.
-fn with_jump(mut hit: Hit, jump: Option<Jump>) -> Hit {
-    if let Target::File { jump: at, .. } = &mut hit.target {
-        *at = jump;
-    }
-    hit
-}
-
-/// The best files for `query`, with how many matched.
-fn rank(
-    search: &Mutex<PathSearch>,
-    query: &str,
-    paths: &[Arc<str>],
-    boosts: &[Boost],
-    root: &std::path::Path,
-) -> (Vec<Hit>, usize) {
-    // A poisoned lock only means a ranking panicked midway; the search
-    // starts from every path again when its last query is not a prefix of
-    // the next, and a half-updated one never is, so it stays usable.
-    let mut search = search.lock().unwrap_or_else(PoisonError::into_inner);
-    let found = search.search(query, paths, boosts, FILE_LIMIT);
-    let hits = found
-        .iter()
-        .map(|found| file_hit(root, &paths[found.index], &found.positions, None))
-        .collect();
-    (hits, search.matched())
-}
-
 impl Render for GoTo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -780,43 +688,5 @@ impl Render for GoTo {
                     .child(input),
             )
             .child(div().w_full().p(px(LIST_INSET)).child(body))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_line_hit_names_the_line_and_the_file_it_is_in() {
-        let hit = parse_line("42", Some("main.rs")).expect("a line");
-        assert_eq!(hit.label, "Go to line 42");
-        assert_eq!(hit.detail, "main.rs");
-        assert_eq!(
-            hit.target,
-            Target::Line(Jump {
-                line: 41,
-                column: 0
-            })
-        );
-        let hit = parse_line("7:3", Some("main.rs")).expect("a line");
-        assert_eq!(hit.label, "Go to line 7, column 3");
-    }
-
-    #[test]
-    fn there_is_no_line_to_go_to_without_a_file_or_a_number() {
-        assert!(parse_line("42", None).is_none());
-        assert!(parse_line("x", Some("main.rs")).is_none());
-        assert!(parse_line("", Some("main.rs")).is_none());
-    }
-
-    #[test]
-    fn the_typed_line_is_added_to_the_files_that_open() {
-        let hit = file_hit(std::path::Path::new("p"), "a.rs", &[], None);
-        let jump = Some(Jump { line: 4, column: 2 });
-        let Target::File { jump: at, .. } = with_jump(hit, jump).target else {
-            panic!("a file");
-        };
-        assert_eq!(at, jump);
     }
 }

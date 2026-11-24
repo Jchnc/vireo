@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use vireo_search::{Boost, PathSearch};
 use vireo_ui::gpui::assets::IconName;
 
 use super::frecency::Ranked;
@@ -75,6 +76,30 @@ pub(crate) fn absolute(root: &Path, relative: &str) -> PathBuf {
     relative
         .split('/')
         .fold(root.to_path_buf(), |path, part| path.join(part))
+}
+
+/// The most files one search keeps.
+pub(crate) const FILE_LIMIT: usize = 200;
+
+/// The best files for `query`, with how many matched. A query that goes on
+/// from the last one only looks at the files that matched it.
+pub(crate) fn rank(
+    search: &Mutex<PathSearch>,
+    query: &str,
+    paths: &[Arc<str>],
+    boosts: &[Boost],
+    root: &Path,
+) -> (Vec<Hit>, usize) {
+    // A poisoned lock only means a ranking panicked midway; the search
+    // starts from every path again when its last query is not a prefix of
+    // the next, and a half-updated one never is, so it stays usable.
+    let mut search = search.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = search.search(query, paths, boosts, FILE_LIMIT);
+    let hits = found
+        .iter()
+        .map(|found| file_hit(root, &paths[found.index], &found.positions, None))
+        .collect();
+    (hits, search.matched())
 }
 
 /// The hit for the file at `path`, relative to `root`, with the characters
@@ -310,5 +335,32 @@ mod tests {
         };
         assert_eq!(at("src/lib.rs").detail, "src");
         assert_eq!(at("README.md").detail, "");
+    }
+
+    #[test]
+    fn a_query_that_goes_on_only_looks_at_the_files_that_matched() {
+        let paths: Vec<Arc<str>> = (0..400)
+            .map(|at| Arc::from(format!("src/part{}/file{at}.rs", at % 20)))
+            .collect();
+        let search = Mutex::new(PathSearch::new());
+        let (_, wide) = rank(&search, "fi", &paths, &[], Path::new("p"));
+        assert_eq!(wide, 400);
+        let (hits, narrow) = rank(&search, "file12", &paths, &[], Path::new("p"));
+        let scanned = search.lock().expect("unpoisoned").scanned();
+        assert_eq!(scanned, wide);
+        assert!(narrow < wide);
+        // The answer is what a search from scratch gives.
+        let fresh = Mutex::new(PathSearch::new());
+        let (again, total) = rank(&fresh, "file12", &paths, &[], Path::new("p"));
+        assert_eq!(total, narrow);
+        let names = |hits: &[Hit]| {
+            hits.iter()
+                .map(|hit| hit.label.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&hits), names(&again));
+        // And typing on narrows again from there.
+        let _ = rank(&search, "file120", &paths, &[], Path::new("p"));
+        assert_eq!(search.lock().expect("unpoisoned").scanned(), narrow);
     }
 }

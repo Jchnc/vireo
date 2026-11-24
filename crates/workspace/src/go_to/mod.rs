@@ -1,6 +1,7 @@
 //! One picker for everything the user goes to. Its parts live here, apart
 //! from the view that shows them.
 
+mod assemble;
 mod entries;
 pub(crate) mod files;
 pub(crate) mod frecency;
@@ -9,6 +10,8 @@ mod list;
 mod picker;
 pub(crate) mod query;
 pub(crate) mod standing;
+#[cfg(test)]
+mod timing;
 
 pub(crate) use entries::{CommandEntry, CommandId, SymbolEntry, WorkspaceEntry, branch_detail};
 pub(crate) use kinds::{describe, kind_label};
