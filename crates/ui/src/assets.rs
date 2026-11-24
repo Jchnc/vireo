@@ -73,6 +73,7 @@ icon_assets!(
         FoldVertical,
         Folder,
         FolderClosed,
+        FolderGit,
         FolderOpen,
         FolderPlus,
         GitBranch,

@@ -1,0 +1,237 @@
+//! The commit box: the message with how its subject stands, the split button that commits, and
+//! the error that stopped the last operation.
+
+use vireo_ui::Shortcut;
+use vireo_ui::form::{IconButton, SplitButton, TextArea};
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, div, px,
+};
+use vireo_ui::menu::{Menu, MenuItem};
+use vireo_ui::tip::{Tip, Tipped};
+
+use super::message::{self, Blocker, Counts, SubjectHint, SubjectLevel};
+use super::{AfterCommit, Load, ScmPanel};
+
+/// The key that commits from the message box: Command on macOS, Control elsewhere.
+const COMMIT_KEYS: &str = if cfg!(target_os = "macos") {
+    "Cmd+Enter"
+} else {
+    "Ctrl+Enter"
+};
+
+impl ScmPanel {
+    /// The message box with what is known of its subject, the commit button and the last error.
+    pub(super) fn render_commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let message = self.message.read(cx).value().to_string();
+        let counts = Counts::of(
+            &self.changes.staged,
+            &self.changes.unstaged,
+            &self.untracked,
+        );
+        let blocker = message::blocker(self.busy, self.amend, self.has_changes(), &message);
+        v_flex()
+            .p_2()
+            .gap_1p5()
+            .child(TextArea::new("scm-message", &self.message))
+            .child(self.render_message_footer(&message, cx))
+            .child(self.render_commit_button(blocker, counts, cx))
+            .children(self.render_error(cx))
+    }
+
+    /// Under the message: the amend notice or the length of the subject, and the key that commits.
+    fn render_message_footer(&self, message: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let notice: Option<AnyElement> = if self.amend {
+            Some(Self::render_amend_notice(&theme, cx))
+        } else {
+            message::subject_hint(message).map(|hint| subject_counter(hint, &theme))
+        };
+        h_flex()
+            .h(px(18.0))
+            .px_0p5()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .text_size(px(11.0))
+            .text_color(theme.muted_foreground)
+            .child(div().min_w_0().overflow_hidden().children(notice))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .items_center()
+                    .child(Shortcut::new(COMMIT_KEYS).subtle())
+                    // The amend notice needs the room.
+                    .when(!self.amend, |el| el.child("to commit")),
+            )
+    }
+
+    /// The chip that says the next commit rewrites the last one, and ends it when clicked.
+    fn render_amend_notice(theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let warning = theme.warning;
+        Tipped::new(
+            "scm-amending-tip",
+            Tip::new("Stop amending"),
+            h_flex()
+                .id("scm-amending")
+                .h(px(18.0))
+                .pl_1p5()
+                .pr_1()
+                .gap_1()
+                .items_center()
+                .rounded(px(9.0))
+                .bg(warning.opacity(0.14))
+                .text_color(warning)
+                .cursor_pointer()
+                .hover(move |style| style.bg(warning.opacity(0.24)))
+                .child(Icon::new(IconName::Pencil).with_size(px(11.0)))
+                .child("Amending last commit")
+                .child(Icon::new(IconName::X).with_size(px(11.0)))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_amend(window, cx))),
+        )
+        .into_any_element()
+    }
+
+    /// The commit button, with an arrow that opens the ways to commit, push or sync, and amend.
+    /// When it cannot commit, its tooltip says why.
+    fn render_commit_button(
+        &self,
+        blocker: Option<Blocker>,
+        counts: Counts,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (amend, can_amend) = (self.amend, self.head.is_some());
+        let tooltip = blocker.map_or_else(
+            || message::commit_tooltip(amend, counts),
+            |blocker| blocker.reason().to_owned(),
+        );
+        let panel = cx.entity().downgrade();
+        SplitButton::new("scm-commit", message::commit_label(amend, counts.staged))
+            .icon(IconName::Check)
+            .disabled(blocker.is_some())
+            .busy(self.busy)
+            .tooltip(Tip::new(tooltip))
+            .menu_tooltip("More Commit Actions")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.commit(AfterCommit::Nothing, window, cx);
+            }))
+            .menu(move |_, _| commit_menu(&panel, amend, can_amend, blocker))
+            .w_full()
+    }
+
+    /// Why the last operation failed, or why the repository could not be read.
+    pub(super) fn render_error(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let text = self.error.clone().or_else(|| match &self.load {
+            Load::Failed(error) => Some(error.clone()),
+            _ => None,
+        })?;
+        let danger = theme.danger;
+        Some(
+            h_flex()
+                .items_start()
+                .gap_2()
+                .py_1p5()
+                .pl_2()
+                .pr_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(danger.opacity(0.35))
+                .bg(danger.opacity(0.1))
+                .child(
+                    div().flex_none().pt(px(2.0)).child(
+                        Icon::new(IconName::TriangleAlert)
+                            .with_size(px(14.0))
+                            .text_color(danger),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.0))
+                        .text_color(theme.foreground)
+                        .child(text),
+                )
+                .when(self.error.is_some(), |el| {
+                    el.child(
+                        IconButton::new("scm-dismiss-error", IconName::X)
+                            .row()
+                            .tooltip("Dismiss")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.error = None;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+}
+
+/// How long the subject is, in the color of how it stands: calm while short, a warning past 50
+/// characters and an error past 72.
+fn subject_counter(hint: SubjectHint, theme: &Theme) -> AnyElement {
+    let (color, advice): (Hsla, &str) = match hint.level {
+        SubjectLevel::Short => (
+            theme.muted_foreground,
+            "A short subject reads well in a list.",
+        ),
+        SubjectLevel::Long => (
+            theme.warning,
+            "Past 50 characters; try to keep the subject short.",
+        ),
+        SubjectLevel::TooLong => (
+            theme.danger,
+            "Past 72 characters: most tools cut the subject off.",
+        ),
+    };
+    Tipped::new(
+        "scm-subject-tip",
+        Tip::new(format!("Subject line: {} characters", hint.length)).detail(advice),
+        div()
+            .id("scm-subject")
+            .text_color(color)
+            .child(format!("{}/{}", hint.length, hint.limit)),
+    )
+    .into_any_element()
+}
+
+/// What the arrow of the commit button offers. Amending rewrites a commit that may be published
+/// already, which a plain push refuses, so it comes without the push variants.
+fn commit_menu(
+    panel: &WeakEntity<ScmPanel>,
+    amend: bool,
+    can_amend: bool,
+    blocker: Option<Blocker>,
+) -> Menu {
+    let stopped = blocker.is_some();
+    let item = |label, icon, after: AfterCommit| {
+        MenuItem::new(label)
+            .icon(icon)
+            .on_view(panel, move |this, window, cx| {
+                this.commit(after, window, cx);
+            })
+    };
+    Menu::new()
+        .item(item("Commit", IconName::Check, AfterCommit::Nothing).disabled(stopped))
+        .item(
+            item("Commit & Push", IconName::ArrowUp, AfterCommit::Push).disabled(amend || stopped),
+        )
+        .item(
+            item("Commit & Sync", IconName::RefreshCw, AfterCommit::Sync)
+                .disabled(amend || stopped),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Amend Last Commit")
+                .icon(IconName::Pencil)
+                .checked(amend)
+                .disabled(!amend && !can_amend)
+                .on_view(panel, ScmPanel::toggle_amend),
+        )
+}

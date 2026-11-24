@@ -20,7 +20,7 @@ use vireo_ui::tip::{Tip, Tipped};
 use super::resize::MAX_SHARE;
 use super::{Base, CommitGraph, Details, Ready};
 use crate::file_icons;
-use crate::local_history::ago;
+use crate::local_history::{ago, now_seconds};
 use crate::scm_panel::letter_and_color;
 use crate::view_state::COMMIT_DETAILS_HEIGHT;
 
@@ -204,7 +204,7 @@ impl CommitGraph {
             theme.mono_font_family.clone(),
             theme.link,
         );
-        let now = super::rows::now_seconds();
+        let now = now_seconds();
         let committed_apart = info.committer.name != info.author.name
             || info.committer.email != info.author.email
             || info.committer.time != info.author.time;

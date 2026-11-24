@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use vireo_git::{Repository, RowKind, aligned_rows};
 
-pub(crate) use age::ago;
+pub(crate) use age::{ago, now_seconds};
 pub(crate) use index::{Entry, Reason};
 pub(crate) use store::{Limits, Store};
 

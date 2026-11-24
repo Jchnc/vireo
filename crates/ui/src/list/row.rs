@@ -314,7 +314,8 @@ impl ListRow {
     }
 
     /// What stays at the end of the row: a count, a status letter, a
-    /// shortcut.
+    /// shortcut. The [buttons](Self::actions) take its place while the
+    /// pointer is on the row.
     #[must_use]
     pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
         self.trailing = Some(trailing.into_any_element());
@@ -352,6 +353,8 @@ impl RenderOnce for ListRow {
         // What the buttons sit on, so the row's text does not show through.
         let hover = look.hover_background;
         let buttons: Vec<_> = self.actions.into_iter().map(IconButton::row).collect();
+        // The buttons lie over the trailing part, which would show through them.
+        let covered = !passive && !buttons.is_empty();
         let tray = (!buttons.is_empty()).then(|| {
             let tray = div()
                 .flex()
@@ -430,10 +433,19 @@ impl RenderOnce for ListRow {
             })
             .when_some(inline, ParentElement::child)
             .when_some(self.trailing, |el, trailing| {
-                el.child(div().flex_none().whitespace_nowrap().child(trailing))
+                el.child(trailing_cell(trailing, covered))
             })
             .when_some(over, ParentElement::child)
     }
+}
+
+/// The trailing part of a row, which gives way to the row's buttons when they are shown.
+fn trailing_cell(trailing: AnyElement, covered: bool) -> Div {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .when(covered, |el| el.group_hover(GROUP, Styled::invisible))
+        .child(trailing)
 }
 
 /// One line that is cut off with an ellipsis instead of wrapping.

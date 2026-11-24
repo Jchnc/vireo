@@ -2,7 +2,6 @@
 //! the author, the age and the id, which line up from row to row.
 
 use std::ops::Range;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use vireo_git::{GraphCommit, GraphRef, PALETTE, RefKind};
 use vireo_ui::form::FieldSize;
@@ -19,7 +18,7 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::CommitGraph;
 use super::menu;
-use crate::local_history::ago;
+use crate::local_history::{ago, now_seconds};
 
 /// Where the content of a row starts: the padding of a list row and its border.
 pub(super) const ROW_INSET: f32 = FieldSize::Medium.inset() + 1.0;
@@ -140,13 +139,6 @@ impl CommitGraph {
             .context_menu(move |_, _| menu::build(&view, &menu_commit, index, is_head))
             .into_any_element()
     }
-}
-
-/// Seconds since the Unix epoch, as of now.
-pub(super) fn now_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// What a row needs to be drawn.

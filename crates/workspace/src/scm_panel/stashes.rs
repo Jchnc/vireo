@@ -19,7 +19,9 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
 use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
 
-use super::{FILE_INDENT, Row, ScmEvent, ScmPanel, letter_and_color, row_button, section_title};
+use super::{
+    FILE_INDENT, Row, ScmEvent, ScmPanel, letter_and_color, row_button, section_title, status_badge,
+};
 use crate::file_icons;
 
 /// What the panel asks the workspace to do with the stashes.
@@ -340,13 +342,7 @@ impl ScmPanel {
             .file_icon(file_icons::of_name(&name, IconName::FileText, cx))
             .label(div().child(name))
             .detail(dir)
-            .trailing(
-                div()
-                    .w(px(12.0))
-                    .text_size(px(11.0))
-                    .text_color(color)
-                    .child(letter),
-            )
+            .trailing(status_badge(letter, color))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(ScmEvent::Stash(request.clone()));
             }))
