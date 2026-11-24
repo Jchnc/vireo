@@ -15,6 +15,7 @@ mod error;
 mod folding;
 mod hover;
 mod inlays;
+mod launch;
 mod position;
 mod registry;
 mod server;
@@ -29,6 +30,7 @@ pub use error::LspError;
 pub use folding::{FoldingKind, FoldingRange};
 pub use hover::hover_markdown;
 pub use inlays::{InlayHint, InlayKind};
+pub use launch::{Launched, Launcher, LocalLauncher, ServerProcess};
 pub use lsp_types;
 pub use position::{
     PositionEncoding, lsp_position, lsp_range, offset_from_lsp, point_from_lsp, range_from_lsp,
@@ -38,4 +40,4 @@ pub use server::{
     CompletionResult, FileEdits, LanguageServer, ServerConfig, ServerEvent, file_edits,
 };
 pub use symbols::Symbol;
-pub use uri::{path_from_uri, uri_from_path};
+pub use uri::{UriMap, path_from_uri, uri_from_path};

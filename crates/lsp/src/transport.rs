@@ -11,6 +11,7 @@ use futures::channel::oneshot;
 use serde_json::{Value, json};
 
 use crate::LspError;
+use crate::uri::UriMap;
 
 const JSON_RPC_METHOD_NOT_FOUND: i64 = -32601;
 
@@ -40,6 +41,8 @@ struct Pending {
 
 struct Shared {
     out: mpsc::Sender<Vec<u8>>,
+    /// Rewrites the URIs of every message, when the server sees other paths.
+    uri_map: Option<UriMap>,
     pending: Mutex<Pending>,
     next_id: AtomicI64,
 }
@@ -64,6 +67,7 @@ impl Transport {
         reader: R,
         writer: W,
         handler: Box<dyn Handler>,
+        uri_map: Option<UriMap>,
     ) -> Result<Self, LspError>
     where
         R: Read + Send + 'static,
@@ -72,6 +76,7 @@ impl Transport {
         let (out, queue) = mpsc::channel();
         let shared = Arc::new(Shared {
             out,
+            uri_map,
             pending: Mutex::new(Pending::default()),
             next_id: AtomicI64::new(1),
         });
@@ -103,7 +108,7 @@ impl Transport {
         }
         let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
         message["params"] = params;
-        if !self.send(&message) {
+        if !self.send(message) {
             let callback = lock(&self.shared.pending).callbacks.remove(&id);
             if let Some(callback) = callback {
                 callback(Err(LspError::ServerExited));
@@ -133,11 +138,14 @@ impl Transport {
     pub(crate) fn notify(&self, method: &str, params: Value) {
         let mut message = json!({"jsonrpc": "2.0", "method": method});
         message["params"] = params;
-        self.send(&message);
+        self.send(message);
     }
 
-    fn send(&self, message: &Value) -> bool {
-        let frame = encode_frame(message);
+    fn send(&self, mut message: Value) -> bool {
+        if let Some(map) = &self.shared.uri_map {
+            map.to_remote(&mut message);
+        }
+        let frame = encode_frame(&message);
         tracing::trace!(message = %String::from_utf8_lossy(&frame), "lsp send");
         self.shared.out.send(frame).is_ok()
     }
@@ -160,7 +168,12 @@ impl Transport {
                 Ok(Frame::Message(body)) => {
                     tracing::trace!(message = %String::from_utf8_lossy(&body), "lsp receive");
                     match serde_json::from_slice::<Value>(&body) {
-                        Ok(value) => self.dispatch(value, handler.as_mut()),
+                        Ok(mut value) => {
+                            if let Some(map) = &self.shared.uri_map {
+                                map.to_local(&mut value);
+                            }
+                            self.dispatch(value, handler.as_mut());
+                        }
                         Err(error) => tracing::warn!(%error, "dropping malformed lsp message"),
                     }
                 }
@@ -230,7 +243,7 @@ impl Transport {
                 },
             }),
         };
-        self.send(&reply);
+        self.send(reply);
     }
 }
 
@@ -451,6 +464,7 @@ mod tests {
             client_reader,
             client_writer,
             Box::new(RecordingHandler(events)),
+            None,
         )
         .expect("spawn");
         (transport, peer, receiver)

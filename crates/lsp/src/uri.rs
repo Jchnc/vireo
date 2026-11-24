@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use lsp_types::Uri;
+use serde_json::{Map, Value};
 
 use crate::LspError;
 
@@ -132,9 +133,288 @@ fn decode_file_uri(uri: &str, windows: bool) -> Option<String> {
     }
 }
 
+/// The fields of the protocol that hold the URI of a file, whatever message
+/// they are in: where a location, a diagnostic, a document link, an edit or
+/// a workspace folder says which file it is about.
+const URI_FIELDS: [&str; 7] = [
+    "uri",
+    "targetUri",
+    "rootUri",
+    "oldUri",
+    "newUri",
+    "scopeUri",
+    "target",
+];
+
+/// The field of a workspace edit that maps the URIs of files to their edits.
+const EDIT_CHANGES: &str = "changes";
+
+/// Makes the files of the machine a server runs on appear under the folder
+/// Vireo shows them in, and back.
+///
+/// A server that runs on another machine knows its files by their paths
+/// there, `file:///home/me/proj/a.rs`, while Vireo opens the same file as
+/// `file://host/home/me/proj/a.rs`. The map rewrites the URIs of every
+/// message in both directions, so neither side learns of the other's view.
+///
+/// Only the fields that hold a file's URI are rewritten, never text: a
+/// document that happens to contain `file:///` must reach the server as it
+/// is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UriMap {
+    /// What the URIs of the machine's files start with here, ending in `/`.
+    local: String,
+    /// What they start with on the machine, ending in `/`.
+    remote: String,
+}
+
+impl UriMap {
+    /// A map for the folder `local_root` of this machine's view, which is
+    /// the folder `remote_root`, an absolute POSIX path, on the machine the
+    /// server runs on.
+    ///
+    /// # Errors
+    /// Fails when either is not an absolute path.
+    pub fn new(local_root: &Path, remote_root: &str) -> Result<Self, LspError> {
+        let local = uri_from_path(local_root)?;
+        let remote = encode_file_uri(remote_root, false)
+            .ok_or_else(|| LspError::InvalidPath(remote_root.to_owned()))?;
+        Ok(Self::from_prefixes(local.as_str(), &remote))
+    }
+
+    fn from_prefixes(local: &str, remote: &str) -> Self {
+        let with_slash = |prefix: &str| {
+            if prefix.ends_with('/') {
+                prefix.to_owned()
+            } else {
+                format!("{prefix}/")
+            }
+        };
+        Self {
+            local: with_slash(local),
+            remote: with_slash(remote),
+        }
+    }
+
+    /// Rewrites the URIs in a message that is about to be sent to the
+    /// server.
+    pub fn to_remote(&self, message: &mut Value) {
+        rewrite(message, &self.local, &self.remote);
+    }
+
+    /// Rewrites the URIs in a message the server sent.
+    pub fn to_local(&self, message: &mut Value) {
+        rewrite(message, &self.remote, &self.local);
+    }
+}
+
+/// The URI of the folder a prefix stands for: the prefix without the `/`
+/// that ends it, unless that would leave the root of a host, `file:///`.
+fn folder(prefix: &str) -> &str {
+    let trimmed = prefix.strip_suffix('/').unwrap_or(prefix);
+    if trimmed.ends_with("//") {
+        prefix
+    } else {
+        trimmed
+    }
+}
+
+/// `uri` with the beginning `from` replaced by `to`, when it has it. The
+/// folder itself, which has no `/` after it, is replaced too.
+fn replace_prefix(uri: &str, from: &str, to: &str) -> Option<String> {
+    if let Some(rest) = uri.strip_prefix(from) {
+        return Some(format!("{to}{rest}"));
+    }
+    (uri == folder(from)).then(|| folder(to).to_owned())
+}
+
+fn rewrite(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                rewrite(item, from, to);
+            }
+        }
+        Value::Object(fields) => {
+            for (name, field) in fields.iter_mut() {
+                match field {
+                    Value::String(text) if URI_FIELDS.contains(&name.as_str()) => {
+                        if let Some(replaced) = replace_prefix(text, from, to) {
+                            *text = replaced;
+                        }
+                    }
+                    Value::Object(files) if name == EDIT_CHANGES => {
+                        rewrite_keys(files, from, to);
+                        for edits in files.values_mut() {
+                            rewrite(edits, from, to);
+                        }
+                    }
+                    other => rewrite(other, from, to),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Renames the entries of a workspace edit's `changes`, which are keyed by
+/// the URI of the file.
+fn rewrite_keys(files: &mut Map<String, Value>, from: &str, to: &str) {
+    let renamed: Vec<(String, String)> = files
+        .keys()
+        .filter_map(|key| Some((key.clone(), replace_prefix(key, from, to)?)))
+        .collect();
+    for (old, new) in renamed {
+        if let Some(edits) = files.remove(&old) {
+            files.insert(new, edits);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    fn map() -> UriMap {
+        UriMap::from_prefixes("file://vireo-ssh/box", "file:///")
+    }
+
+    #[test]
+    fn uris_of_fields_cross_in_both_directions() {
+        let mut message = json!({
+            "method": "textDocument/hover",
+            "params": {"textDocument": {"uri": "file://vireo-ssh/box/home/me/a%20b.rs"}},
+        });
+        map().to_remote(&mut message);
+        assert_eq!(
+            message["params"]["textDocument"]["uri"],
+            "file:///home/me/a%20b.rs"
+        );
+        map().to_local(&mut message);
+        assert_eq!(
+            message["params"]["textDocument"]["uri"],
+            "file://vireo-ssh/box/home/me/a%20b.rs"
+        );
+    }
+
+    #[test]
+    fn locations_links_and_diagnostics_are_rewritten_wherever_they_are() {
+        let mut message = json!({"result": [
+            {"uri": "file:///a.rs", "range": {}},
+            {"targetUri": "file:///b.rs", "targetRange": {}},
+            {"location": {"uri": "file:///c.rs"}, "message": "see"},
+            {"target": "file:///d.md"},
+            {"target": "https://example.com/e"},
+        ]});
+        map().to_local(&mut message);
+        let found: Vec<&str> = message["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|item| {
+                [
+                    item.pointer("/uri"),
+                    item.pointer("/targetUri"),
+                    item.pointer("/location/uri"),
+                    item.pointer("/target"),
+                ]
+            })
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "file://vireo-ssh/box/a.rs",
+                "file://vireo-ssh/box/b.rs",
+                "file://vireo-ssh/box/c.rs",
+                "file://vireo-ssh/box/d.md",
+                "https://example.com/e",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_files_of_a_workspace_edit_are_renamed_too() {
+        let mut message = json!({"params": {"edit": {
+            "changes": {"file:///x.rs": [{"newText": "file:///not-a-uri"}]},
+            "documentChanges": [{"textDocument": {"uri": "file:///y.rs", "version": 1}}],
+        }}});
+        map().to_local(&mut message);
+        let edit = &message["params"]["edit"];
+        assert_eq!(
+            edit["changes"]["file://vireo-ssh/box/x.rs"][0]["newText"],
+            "file:///not-a-uri"
+        );
+        assert_eq!(
+            edit["documentChanges"][0]["textDocument"]["uri"],
+            "file://vireo-ssh/box/y.rs"
+        );
+        assert!(edit["changes"].get("file:///x.rs").is_none());
+    }
+
+    #[test]
+    fn text_is_never_rewritten() {
+        let text = "let url = \"file:///home/me/a.rs\";";
+        let mut message = json!({"params": {
+            "textDocument": {"uri": "file://vireo-ssh/box/a.rs", "text": text},
+            "contentChanges": [{"text": "file:///x"}],
+        }});
+        map().to_remote(&mut message);
+        assert_eq!(message["params"]["textDocument"]["text"], text);
+        assert_eq!(message["params"]["contentChanges"][0]["text"], "file:///x");
+        assert_eq!(message["params"]["textDocument"]["uri"], "file:///a.rs");
+    }
+
+    #[test]
+    fn the_folder_itself_is_mapped_and_other_places_are_not() {
+        let mut message = json!({"rootUri": "file://vireo-ssh/box"});
+        map().to_remote(&mut message);
+        assert_eq!(message["rootUri"], "file:///");
+        let mut message = json!({"uri": "file://elsewhere/x.rs"});
+        map().to_remote(&mut message);
+        assert_eq!(message["uri"], "file://elsewhere/x.rs");
+    }
+
+    #[test]
+    fn a_map_of_a_folder_leaves_files_outside_it_alone() {
+        let map = UriMap::from_prefixes("file://vireo-ssh/box/work", "file:///home/me/proj");
+        let mut message = json!([
+            {"uri": "file:///home/me/proj/a.rs"},
+            {"uri": "file:///home/me/proj"},
+            {"uri": "file:///home/me/proj2/b.rs"},
+        ]);
+        map.to_local(&mut message);
+        assert_eq!(message[0]["uri"], "file://vireo-ssh/box/work/a.rs");
+        assert_eq!(message[1]["uri"], "file://vireo-ssh/box/work");
+        assert_eq!(message[2]["uri"], "file:///home/me/proj2/b.rs");
+    }
+
+    #[test]
+    fn a_map_is_made_from_the_folders() {
+        let root = if cfg!(windows) {
+            r"\\vireo-ssh\box\"
+        } else {
+            "/vireo-ssh/box"
+        };
+        let map = UriMap::new(Path::new(root), "/").expect("absolute");
+        let mut message = json!({"uri": "file:///home/a.rs"});
+        map.to_local(&mut message);
+        let uri = Uri::from_str(message["uri"].as_str().unwrap()).unwrap();
+        let path = path_from_uri(&uri).expect("a path");
+        assert!(path.starts_with(root), "{}", path.display());
+        assert!(path.ends_with("a.rs"));
+        assert!(matches!(
+            UriMap::new(Path::new("relative"), "/"),
+            Err(LspError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            UriMap::new(Path::new(root), "relative"),
+            Err(LspError::InvalidPath(_))
+        ));
+    }
 
     #[test]
     fn windows_drive_path_encodes_spaces() {

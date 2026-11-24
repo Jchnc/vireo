@@ -4,7 +4,6 @@ use std::future::Future;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -26,13 +25,11 @@ use vireo_editor_core::{Point, TextChange};
 use crate::LspError;
 use crate::folding::{self, FoldingRange};
 use crate::inlays::{self, InlayHint};
+use crate::launch::{Launched, Launcher, LocalLauncher, ServerProcess};
 use crate::position::{PositionEncoding, lsp_position, lsp_range};
 use crate::symbols::{self, Symbol};
 use crate::transport::{Callback, Handler, Transport};
-use crate::uri::uri_from_path;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::uri::{UriMap, uri_from_path};
 
 // How long a server gets to answer `shutdown` and to exit afterwards.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
@@ -253,8 +250,11 @@ impl Core {
 pub struct LanguageServer {
     name: String,
     core: Arc<Core>,
-    child: Option<Arc<Mutex<Child>>>,
+    process: Option<SharedProcess>,
 }
+
+/// The process of a server, held by the client and by what watches for its end.
+type SharedProcess = Arc<Mutex<Box<dyn ServerProcess>>>;
 
 impl LanguageServer {
     /// Starts the server process for the workspace at `root` and begins the handshake.
@@ -266,51 +266,52 @@ impl LanguageServer {
         root: &Path,
         on_event: impl Fn(ServerEvent) + Send + 'static,
     ) -> Result<Self, LspError> {
+        Self::start_with(&LocalLauncher, config, root, on_event)
+    }
+
+    /// Starts the server as `launcher` does, which may run it on another machine, and
+    /// begins the handshake. `root` is the folder of the workspace as this machine knows
+    /// it. See [`start`](Self::start).
+    pub fn start_with(
+        launcher: &dyn Launcher,
+        config: &ServerConfig,
+        root: &Path,
+        on_event: impl Fn(ServerEvent) + Send + 'static,
+    ) -> Result<Self, LspError> {
         // Checked first so a bad root does not leave a process behind.
         let root_uri = uri_from_path(root)?;
-        let program = which::which(&config.command)
-            .map_err(|_| LspError::NotFound(config.command.display().to_string()))?;
-        let mut command = Command::new(program);
-        command
-            .args(&config.args)
-            .current_dir(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // A GUI app must not flash a console for every server it starts.
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = command
-            .spawn()
-            .map_err(|error| LspError::Spawn(format!("{}: {error}", config.command.display())))?;
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            kill_child(&mut child);
-            return Err(LspError::Spawn("missing standard streams".to_owned()));
-        };
+        let Launched {
+            reader,
+            writer,
+            stderr,
+            process,
+            uri_map,
+            local,
+        } = launcher.launch(config, root)?;
         let tail = drain_stderr(&config.name, stderr);
-        let child = Arc::new(Mutex::new(child));
+        let process = Arc::new(Mutex::new(process));
+        let wiring = Wiring {
+            process: Some((Arc::clone(&process), tail)),
+            uri_map,
+            local,
+        };
         Self::connect(
             &config.name,
-            stdout,
-            stdin,
-            Some((Arc::clone(&child), tail)),
+            reader,
+            writer,
+            wiring,
             &root_uri,
             root,
             on_event,
         )
-        .inspect_err(|_| kill_child(&mut lock(&child)))
+        .inspect_err(|_| lock(&process).kill())
     }
 
     pub(crate) fn connect<R, W>(
         name: &str,
         reader: R,
         writer: W,
-        process: Option<(Arc<Mutex<Child>>, Arc<StderrTail>)>,
+        wiring: Wiring,
         root_uri: &Uri,
         root: &Path,
         on_event: impl Fn(ServerEvent) + Send + 'static,
@@ -319,13 +320,18 @@ impl LanguageServer {
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
-        let (child, stderr) = process.unzip();
+        let Wiring {
+            process,
+            uri_map,
+            local,
+        } = wiring;
+        let (process, stderr) = process.unzip();
         let handler = EventHandler {
             on_event: Box::new(on_event),
-            child: child.clone(),
+            process: process.clone(),
             stderr,
         };
-        let transport = Transport::spawn(name, reader, writer, Box::new(handler))?;
+        let transport = Transport::spawn(name, reader, writer, Box::new(handler), uri_map)?;
         let core = Arc::new(Core {
             transport,
             gate: Mutex::new(Gate::Starting(Vec::new())),
@@ -334,7 +340,7 @@ impl LanguageServer {
         // Sent from here so it is the first thing the server receives.
         let answer = core
             .transport
-            .request_future("initialize", initialize_params(root_uri, root));
+            .request_future("initialize", initialize_params(root_uri, root, local));
         let for_thread = Arc::clone(&core);
         std::thread::Builder::new()
             .name(format!("lsp-{name}-handshake"))
@@ -343,7 +349,7 @@ impl LanguageServer {
         Ok(Self {
             name: name.to_owned(),
             core,
-            child,
+            process,
         })
     }
 
@@ -782,9 +788,9 @@ impl LanguageServer {
         // A server that never answers is killed below like one that never exits.
         let _ = receiver.recv_timeout(SHUTDOWN_GRACE);
         self.notify_when_ready("exit", Value::Null);
-        if let Some(child) = &self.child {
+        if let Some(process) = &self.process {
             while Instant::now() < deadline {
-                if matches!(lock(child).try_wait(), Ok(Some(_))) {
+                if lock(process).try_exit().is_some() {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -845,8 +851,8 @@ impl LanguageServer {
 
 impl Drop for LanguageServer {
     fn drop(&mut self) {
-        if let Some(child) = &self.child {
-            kill_child(&mut lock(child));
+        if let Some(process) = &self.process {
+            lock(process).kill();
         }
     }
 }
@@ -942,13 +948,15 @@ fn client_capabilities() -> Value {
     })
 }
 
-fn initialize_params(root_uri: &Uri, root: &Path) -> Value {
+fn initialize_params(root_uri: &Uri, root: &Path, local: bool) -> Value {
     let folder = root.file_name().map_or_else(
         || "workspace".to_owned(),
         |n| n.to_string_lossy().into_owned(),
     );
     json!({
-        "processId": std::process::id(),
+        // A server on another machine cannot see this process, and would end as soon as it
+        // failed to find it.
+        "processId": local.then(std::process::id),
         "clientInfo": {"name": "Vireo", "version": env!("CARGO_PKG_VERSION")},
         "rootUri": root_uri.as_str(),
         "workspaceFolders": [{"uri": root_uri.as_str(), "name": folder}],
@@ -1145,7 +1153,7 @@ fn inserted_range(change: &TextChange, later: &[TextChange]) -> Option<Range<usi
 
 struct EventHandler {
     on_event: Box<dyn Fn(ServerEvent) + Send>,
-    child: Option<Arc<Mutex<Child>>>,
+    process: Option<SharedProcess>,
     stderr: Option<Arc<StderrTail>>,
 }
 
@@ -1201,9 +1209,9 @@ impl Handler for EventHandler {
 
     fn closed(self: Box<Self>) {
         let status = self
-            .child
+            .process
             .as_ref()
-            .and_then(|child| wait_for_exit(child, SHUTDOWN_GRACE));
+            .and_then(|process| wait_for_exit(process, SHUTDOWN_GRACE));
         let stderr = self.stderr.as_ref().and_then(|tail| tail.text());
         (self.on_event)(ServerEvent::Exited { status, stderr });
     }
@@ -1238,42 +1246,34 @@ fn progress_event(params: ProgressParams) -> ServerEvent {
 }
 
 // The streams are closed, so the process is exiting or stuck; kill it if it does not go on its own.
-fn wait_for_exit(child: &Mutex<Child>, grace: Duration) -> Option<i32> {
+fn wait_for_exit(process: &Mutex<Box<dyn ServerProcess>>, grace: Duration) -> Option<i32> {
     let deadline = Instant::now() + grace;
     loop {
         {
-            let mut child = lock(child);
-            match child.try_wait() {
-                Ok(Some(status)) => return status.code(),
-                Ok(None) if Instant::now() >= deadline => {
-                    kill_child(&mut child);
-                    return child.wait().ok().and_then(|status| status.code());
+            let mut process = lock(process);
+            match process.try_exit() {
+                Some(status) => return status,
+                None if Instant::now() >= deadline => {
+                    process.kill();
+                    return process.wait();
                 }
-                Ok(None) => {}
-                Err(_) => return None,
+                None => {}
             }
         }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
-fn kill_child(child: &mut Child) {
-    if !matches!(child.try_wait(), Ok(None)) {
-        return;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // npm shims run the real server as a grandchild that `kill` alone leaves behind.
-        let _ = Command::new("taskkill")
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-    }
-    let _ = child.kill();
+/// How a connection reaches the server behind it.
+#[derive(Default)]
+pub(crate) struct Wiring {
+    /// The process and what it said on its error output; `None` for a connection that has
+    /// none.
+    pub(crate) process: Option<(SharedProcess, Arc<StderrTail>)>,
+    /// How the URIs of files differ from the server's, when they do.
+    pub(crate) uri_map: Option<UriMap>,
+    /// Whether the server runs on this machine.
+    pub(crate) local: bool,
 }
 
 /// The last lines a server wrote to its error output.
@@ -1310,7 +1310,7 @@ impl StderrTail {
 }
 
 // A server that logs to stderr would block once the pipe fills if nobody read it.
-fn drain_stderr(name: &str, stderr: ChildStderr) -> Arc<StderrTail> {
+fn drain_stderr(name: &str, stderr: impl Read + Send + 'static) -> Arc<StderrTail> {
     let tail = Arc::new(StderrTail {
         lines: Mutex::new(std::collections::VecDeque::new()),
         done: std::sync::atomic::AtomicBool::new(false),

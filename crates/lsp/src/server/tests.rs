@@ -6,6 +6,7 @@ use vireo_editor_core::{Buffer, Edit};
 
 use super::*;
 use crate::testing::{Fake, FakeOptions, Peer, fake_server};
+use crate::uri::path_from_uri;
 
 struct Harness {
     server: LanguageServer,
@@ -33,12 +34,24 @@ fn start_with(
     options: FakeOptions,
     on_message: impl FnMut(&Value, &mut Peer) + Send + 'static,
 ) -> Harness {
+    let wiring = Wiring {
+        local: true,
+        ..Wiring::default()
+    };
+    start_wired(options, wiring, on_message)
+}
+
+fn start_wired(
+    options: FakeOptions,
+    wiring: Wiring,
+    on_message: impl FnMut(&Value, &mut Peer) + Send + 'static,
+) -> Harness {
     let (reader, writer, fake) = fake_server(options, on_message);
     let (sender, events) = mpsc::channel();
     let root = root();
     let root_uri = uri_from_path(&root).expect("root uri");
     let server =
-        LanguageServer::connect("fake", reader, writer, None, &root_uri, &root, move |e| {
+        LanguageServer::connect("fake", reader, writer, wiring, &root_uri, &root, move |e| {
             let _ = sender.send(e);
         })
         .expect("connect");
@@ -1385,4 +1398,118 @@ fn negotiated_settings_read_the_sync_options() {
         caps(json!({"positionEncoding": "utf-32"})).encoding,
         PositionEncoding::Utf16
     );
+}
+
+/// The folder of the tests, as a server on another machine knows it.
+const REMOTE_ROOT: &str = "/srv/work";
+
+fn on_another_machine(
+    capabilities: Value,
+    on_message: impl FnMut(&Value, &mut Peer) + Send + 'static,
+) -> Harness {
+    let wiring = Wiring {
+        uri_map: Some(UriMap::new(&root(), REMOTE_ROOT).expect("a map")),
+        ..Wiring::default()
+    };
+    start_wired(FakeOptions::new(capabilities), wiring, on_message)
+}
+
+#[test]
+fn a_server_on_another_machine_is_started_with_its_own_paths_and_no_process_id() {
+    let harness = on_another_machine(json!({}), ignore);
+    let messages = harness.finish();
+    let params = &messages[0]["params"];
+    assert_eq!(params["rootUri"], "file:///srv/work");
+    assert_eq!(params["workspaceFolders"][0]["uri"], "file:///srv/work");
+    assert_eq!(params["workspaceFolders"][0]["name"], "vireo lsp root");
+    assert_eq!(params["processId"], Value::Null);
+}
+
+#[test]
+fn requests_to_a_server_on_another_machine_name_files_as_it_does() {
+    let path = file("src").join("a b.rs");
+    let rope = Rope::from_str("let url = \"file:///not/a/uri\";");
+    let harness = on_another_machine(
+        json!({"hoverProvider": true}),
+        canned(vec![("textDocument/hover", vec![Value::Null])]),
+    );
+    harness
+        .server
+        .did_open(&path, "rust", 1, &rope)
+        .expect("open");
+    block_on(harness.server.hover(&path, &rope, point(0, 0))).expect("hover");
+    harness.server.did_save(&path, None).expect("save");
+    harness.server.did_close(&path).expect("close");
+    let messages = harness.finish();
+
+    let uris: Vec<&str> = messages
+        .iter()
+        .filter_map(|message| message["params"]["textDocument"]["uri"].as_str())
+        .collect();
+    assert_eq!(uris, ["file:///srv/work/src/a%20b.rs"; 3].to_vec());
+    // The text of the document is the user's and goes as it is.
+    assert_eq!(
+        messages[2]["params"]["textDocument"]["text"],
+        "let url = \"file:///not/a/uri\";"
+    );
+}
+
+#[test]
+fn answers_of_a_server_on_another_machine_name_files_as_this_one_does() {
+    let harness = on_another_machine(
+        json!({"definitionProvider": true}),
+        canned(vec![(
+            "textDocument/definition",
+            vec![json!([{
+                "uri": "file:///srv/work/lib/b.rs",
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+            }])],
+        )]),
+    );
+    let path = file("a.rs");
+    let found =
+        block_on(harness.server.definition(&path, &Rope::new(), point(0, 0))).expect("definition");
+    harness.finish();
+    assert_eq!(found.len(), 1);
+    assert_eq!(path_from_uri(&found[0].uri), Some(file("lib").join("b.rs")));
+}
+
+#[test]
+fn what_a_server_on_another_machine_reports_is_mapped_back() {
+    let harness = on_another_machine(json!({}), |message, peer| {
+        if message["method"] != "initialized" {
+            return;
+        }
+        peer.send(
+            &json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
+                "uri": "file:///srv/work/m.rs",
+                "diagnostics": [],
+            }}),
+        );
+        peer.send(&json!({"jsonrpc": "2.0", "id": 90, "method": "workspace/applyEdit", "params": {
+            "edit": {"changes": {"file:///srv/work/n.rs": [{
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+                "newText": "x",
+            }]}},
+        }}));
+    });
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        seen.push(
+            harness
+                .events
+                .recv_timeout(Duration::from_secs(10))
+                .expect("event"),
+        );
+    }
+    harness.finish();
+    let ServerEvent::Diagnostics { uri, .. } = &seen[0] else {
+        panic!("diagnostics first: {seen:?}");
+    };
+    assert_eq!(path_from_uri(uri), Some(file("m.rs")));
+    let ServerEvent::ApplyEdit { edit, .. } = &seen[1] else {
+        panic!("an edit second: {seen:?}");
+    };
+    let edits = file_edits(edit.clone());
+    assert_eq!(path_from_uri(&edits[0].uri), Some(file("n.rs")));
 }

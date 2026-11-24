@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::ServerConfig;
@@ -253,13 +253,31 @@ impl ServerRegistry {
     /// the resolved path. Results are cached; call [`clear_cache`](Self::clear_cache) after
     /// the user installs a server.
     pub fn find(&self, language: &str) -> Option<ServerConfig> {
+        self.find_with(language, |command| self.resolve(command))
+    }
+
+    /// Like [`find`](Self::find), with `resolve` saying where an executable is, or that it is
+    /// nowhere: for servers that run where this machine's `PATH` does not apply. Nothing is
+    /// cached.
+    pub fn find_with(
+        &self,
+        language: &str,
+        mut resolve: impl FnMut(&Path) -> Option<PathBuf>,
+    ) -> Option<ServerConfig> {
         self.entry(language)?.servers.iter().find_map(|server| {
-            let command = self.resolve(&server.command)?;
+            let command = resolve(&server.command)?;
             Some(ServerConfig {
                 command,
                 ..server.clone()
             })
         })
+    }
+
+    /// The servers that can handle `language`, best first, whether or not they are
+    /// installed. Their `command` is the name to look up.
+    pub fn candidates(&self, language: &str) -> &[ServerConfig] {
+        self.entry(language)
+            .map_or(&[], |entry| entry.servers.as_slice())
     }
 
     /// Forgets which executables were found or missing.
@@ -274,10 +292,10 @@ impl ServerRegistry {
         self.entries.iter().find(|entry| entry.language == language)
     }
 
-    fn resolve(&self, command: &PathBuf) -> Option<PathBuf> {
+    fn resolve(&self, command: &Path) -> Option<PathBuf> {
         let mut resolved = self.resolved.lock().unwrap_or_else(PoisonError::into_inner);
         resolved
-            .entry(command.clone())
+            .entry(command.to_path_buf())
             .or_insert_with(|| {
                 match &self.search_path {
                     Some(path) => {
@@ -384,6 +402,26 @@ mod tests {
         let registry = registry_with(dir.path());
         assert_eq!(registry.find("Rust"), None);
         assert_eq!(registry.find("Unknown"), None);
+    }
+
+    #[test]
+    fn a_resolver_of_ones_own_decides_what_is_installed() {
+        let registry = ServerRegistry::builtin();
+        let found = registry
+            .find_with("Python", |command| {
+                (command == Path::new("pylsp")).then(|| PathBuf::from("/usr/bin/pylsp"))
+            })
+            .expect("pylsp");
+        assert_eq!(found.name, "pylsp");
+        assert_eq!(found.command, Path::new("/usr/bin/pylsp"));
+        assert_eq!(registry.find_with("Python", |_| None), None);
+        let names: Vec<&str> = registry
+            .candidates("Python")
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect();
+        assert_eq!(names, ["basedpyright", "pyright", "pylsp"]);
+        assert_eq!(registry.candidates("Brainfuck"), []);
     }
 
     #[test]
