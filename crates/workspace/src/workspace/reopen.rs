@@ -22,10 +22,17 @@ use super::{Workspace, file_name};
 use crate::file_icons;
 use crate::group::{Batch, ClosedTab, Closure, GroupId, Kept, Membership, Page, TabGroupId};
 use crate::group_actions::{ReopenClosedTab, ShowRecentlyClosed};
-use crate::quick_input::{QuickInputOptions, QuickItem};
+use crate::local_history::{self, ago};
+use crate::quick_input::{QuickColumn, QuickInputOptions, QuickItem};
 
 /// The names a row of a list spells out before it says how many more.
 const SHOWN_NAMES: usize = 3;
+
+/// The width of the cell that says where the tabs of a row were, in pixels.
+const PLACE_WIDTH: f32 = 130.0;
+
+/// The width of the cell that says how long ago they closed, in pixels.
+const AGE_WIDTH: f32 = 64.0;
 
 /// What reopening a closed tab came to.
 enum Step {
@@ -81,6 +88,12 @@ impl Workspace {
         let membership = self
             .group(group)
             .and_then(|group| Membership::of(&group.tab_groups, index));
+        let ids = self.area.groups.ids();
+        let group_number = ids
+            .iter()
+            .position(|id| *id == group)
+            .filter(|_| ids.len() > 1)
+            .map(|at| at + 1);
         self.area.closed.record(
             batch,
             ClosedTab {
@@ -88,6 +101,8 @@ impl Workspace {
                 group,
                 index,
                 membership,
+                group_number,
+                closed_at: local_history::now(),
             },
         );
     }
@@ -338,6 +353,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let now = local_history::now();
         // Steps whose files are all gone are not offered.
         let (places, items): (Vec<usize>, Vec<QuickItem>) = self
             .area
@@ -345,7 +361,7 @@ impl Workspace {
             .recent()
             .enumerate()
             .filter(|(_, closure)| closure.tabs().iter().any(|tab| self.can_reopen(&tab.page)))
-            .map(|(nth, closure)| (nth, self.closed_item(closure, cx)))
+            .map(|(nth, closure)| (nth, self.closed_item(closure, now, cx)))
             .unzip();
         if items.is_empty() {
             window.push_notification(Toast::info("No closed tabs to reopen."), cx);
@@ -370,7 +386,7 @@ impl Workspace {
     }
 
     /// A closing step as a row: the file it closed, or the files together.
-    fn closed_item(&self, closure: &Closure, cx: &App) -> QuickItem {
+    fn closed_item(&self, closure: &Closure, now: u64, cx: &App) -> QuickItem {
         let tabs = closure.tabs();
         let names: Vec<String> = tabs.iter().map(|tab| page_name(&tab.page)).collect();
         let tooltip = tabs
@@ -384,6 +400,10 @@ impl Workspace {
         let mut item = QuickItem {
             label: listing(&names).into(),
             tooltip: Some(tooltip.into()),
+            columns: vec![
+                QuickColumn::new(closure.places(), PLACE_WIDTH),
+                QuickColumn::new(ago(now, closure.closed_at()), AGE_WIDTH).end(),
+            ],
             ..QuickItem::default()
         };
         match tabs.first().map(|tab| &tab.page) {
