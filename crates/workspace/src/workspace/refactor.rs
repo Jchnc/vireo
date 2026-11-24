@@ -13,6 +13,7 @@ use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
+use super::snippets::word_around;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
 /// Text edits from a language server as byte edits of `rope`.
@@ -28,21 +29,6 @@ pub(super) fn byte_edits(rope: &Rope, edits: &[TextEdit], encoding: PositionEnco
             }
         })
         .collect()
-}
-
-/// The word of identifier characters around `offset`.
-fn word_around(rope: &Rope, offset: usize) -> String {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let char_index = rope.byte_to_char(offset.min(rope.len_bytes()));
-    let mut start = char_index;
-    while start > 0 && is_word(rope.char(start - 1)) {
-        start -= 1;
-    }
-    let mut end = char_index;
-    while end < rope.len_chars() && is_word(rope.char(end)) {
-        end += 1;
-    }
-    rope.slice(start..end).to_string()
 }
 
 impl Workspace {

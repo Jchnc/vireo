@@ -97,7 +97,7 @@ pub(super) struct SnippetState {
 }
 
 /// The word that ends or surrounds `offset`: letters, digits and underscores.
-fn word_around(rope: &Rope, offset: usize) -> String {
+pub(super) fn word_around(rope: &Rope, offset: usize) -> String {
     let at = rope.byte_to_char(offset.min(rope.len_bytes()));
     let word = |c: &char| c.is_alphanumeric() || *c == '_';
     let before: Vec<char> = rope.chars_at(at).reversed().take_while(word).collect();
