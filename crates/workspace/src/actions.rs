@@ -70,7 +70,9 @@ actions!(
         TerminateTask,
         RestartTask,
         ConfigureTasks,
-        ShowTaskOutput
+        ShowTaskOutput,
+        ConfigureSnippets,
+        InsertSnippet
     ]
 );
 

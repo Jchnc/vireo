@@ -8,20 +8,69 @@ use std::time::Duration;
 
 use ropey::Rope;
 use vireo_editor_core::{Expansion, Snippet, Variables};
-use vireo_editor_view::{Completion, CompletionKind, EditorView};
+use vireo_editor_view::{Completion, CompletionKind, EditorView, languages};
+use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, Task, Window};
 
 use super::Workspace;
+use crate::actions::{ConfigureSnippets, InsertSnippet};
+use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::settings::SnippetSuggestions;
-use crate::snippets::{Library, Stamp, UserSnippet, is_snippet_file, language_ids, snippets_dir};
+use crate::snippets::{
+    Library, Stamp, UserSnippet, file_stem, is_snippet_file, language_ids, snippets_dir, template,
+};
 
 /// How often the snippet files are looked at for changes made elsewhere.
 const POLL: Duration = Duration::from_millis(1500);
 
 /// Mistakes in the files shown at most this many at a time.
 const PROBLEMS_SHOWN: usize = 6;
+
+/// A snippet file to open or start.
+enum Target {
+    /// The one for snippets of any language.
+    Global,
+    /// The one of a language, by its name.
+    Language(String),
+    /// The one of text that has no language.
+    PlainText,
+}
+
+impl Target {
+    /// The language, when the file is of one.
+    fn language_name(&self) -> Option<&str> {
+        match self {
+            Self::Language(name) => Some(name),
+            Self::Global | Self::PlainText => None,
+        }
+    }
+
+    /// What the choice is called.
+    fn label(&self) -> String {
+        match self {
+            Self::Global => "New Global Snippets File".to_owned(),
+            Self::Language(name) => name.clone(),
+            Self::PlainText => "Plain Text".to_owned(),
+        }
+    }
+
+    /// The name of the file in the snippets folder.
+    fn file(&self) -> String {
+        let stem = match self {
+            Self::Global => "global".to_owned(),
+            Self::Language(name) => file_stem(Some(name)),
+            Self::PlainText => file_stem(None),
+        };
+        format!("{stem}.json")
+    }
+
+    /// What the file starts with when there is none.
+    fn template(&self) -> String {
+        template(self.language_name(), matches!(self, Self::Global))
+    }
+}
 
 /// What the workspace keeps of the user's snippets.
 #[derive(Default)]
@@ -266,6 +315,124 @@ impl Workspace {
         if fine {
             window.push_notification(Notification::success("Snippets applied."), cx);
         }
+    }
+
+    // ---- the commands ----
+
+    /// Lists the languages to choose the snippets file of, and opens it,
+    /// creating it from an example first when there is none.
+    pub(super) fn configure_snippets(
+        &mut self,
+        _: &ConfigureSnippets,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dir) = snippets_dir() else {
+            window.push_notification(
+                Notification::error("There is no configuration folder to keep snippets in."),
+                cx,
+            );
+            return;
+        };
+        let current = self
+            .active_editor()
+            .and_then(|editor| editor.read(cx).language().map(|l| l.name().to_owned()));
+        let mut names: Vec<String> = languages(cx).names().map(str::to_owned).collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names.retain(|name| Some(name) != current.as_ref());
+        // A file for any language, the language being edited, then the rest.
+        let targets: Vec<Target> = std::iter::once(Target::Global)
+            .chain(current.iter().cloned().map(Target::Language))
+            .chain(names.into_iter().map(Target::Language))
+            .chain(std::iter::once(Target::PlainText))
+            .collect();
+        let items = targets
+            .iter()
+            .map(|target| {
+                let exists = dir.join(target.file()).exists();
+                let mut detail = target.file();
+                if target.language_name().is_some() && target.language_name() == current.as_deref()
+                {
+                    detail.push_str(" · current language");
+                }
+                if exists {
+                    detail.push_str(" · exists");
+                }
+                QuickItem {
+                    icon: Some(IconName::TextCursorInput),
+                    label: target.label().into(),
+                    detail: detail.into(),
+                    ..QuickItem::default()
+                }
+            })
+            .collect();
+        let options = QuickInputOptions {
+            placeholder: "Select a language, or a new global file, to write snippets for".into(),
+            items,
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            let Some(target) = item.and_then(|index| targets.get(index)) else {
+                return;
+            };
+            this.open_config_file(dir.join(target.file()), &target.template(), window, cx);
+        });
+    }
+
+    /// Lists the snippets for the language of the active editor and inserts
+    /// the one chosen at the cursor.
+    pub(super) fn insert_snippet(
+        &mut self,
+        _: &InsertSnippet,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        let found = self.snippets_for(&editor, cx);
+        if found.is_empty() {
+            window.push_notification(
+                Notification::info(
+                    "No snippets for this language yet. Snippets: Configure User Snippets starts a file for them.",
+                ),
+                cx,
+            );
+            return;
+        }
+        let items = found
+            .iter()
+            .map(|snippet| {
+                let mut detail = snippet.prefixes.join(", ");
+                if !snippet.description.is_empty() {
+                    if !detail.is_empty() {
+                        detail.push_str(" · ");
+                    }
+                    detail.push_str(&snippet.description);
+                }
+                QuickItem {
+                    icon: Some(IconName::TextCursorInput),
+                    label: snippet.name.clone().into(),
+                    detail: detail.into(),
+                    ..QuickItem::default()
+                }
+            })
+            .collect();
+        let options = QuickInputOptions {
+            placeholder: "Select a snippet to insert".into(),
+            items,
+            empty_text: Some("No matching snippets".into()),
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            let Some(snippet) = item.and_then(|index| found.get(index)) else {
+                return;
+            };
+            this.focus_active(window, cx);
+            let variables = this.snippet_variables(&editor, snippet.uses_clipboard(), cx);
+            let expansion = Snippet::parse(&snippet.body).expand_with(&variables);
+            editor.update(cx, |view, cx| view.insert_snippet(expansion, window, cx));
+        });
     }
 }
 

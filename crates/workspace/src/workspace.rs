@@ -1357,6 +1357,8 @@ impl Workspace {
             .on_action(cx.listener(Self::go_to_symbol_in_workspace))
             .on_action(cx.listener(Self::select_language))
             .on_action(cx.listener(Self::select_indentation))
+            .on_action(cx.listener(Self::configure_snippets))
+            .on_action(cx.listener(Self::insert_snippet))
             .on_action(cx.listener(Self::select_line_ending))
             .on_action(cx.listener(Self::close_other_tabs))
             .on_action(cx.listener(Self::close_tabs_to_right))

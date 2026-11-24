@@ -114,6 +114,20 @@ pub(crate) fn language_ids(language: Option<&str>) -> Vec<String> {
     std::iter::once(name).chain(also).collect()
 }
 
+/// The name of the file of `language` in the snippets folder, without its
+/// extension, as Visual Studio Code names it: `cpp` for C++.
+pub(crate) fn file_stem(language: Option<&str>) -> String {
+    let name = language.map_or_else(|| "plaintext".to_owned(), str::to_lowercase);
+    match name.as_str() {
+        "c++" => "cpp",
+        "tsx" => "typescriptreact",
+        "bash" => "shellscript",
+        "markdown inline" => "markdown",
+        other => other,
+    }
+    .to_owned()
+}
+
 impl Library {
     /// Reads the snippet files of `dir`; a folder that is not there has none.
     pub fn load(dir: &Path) -> Self {
@@ -259,6 +273,25 @@ fn optional(fields: &Map<String, Value>, key: &str, wrong: &str) -> Result<Vec<S
     fields.get(key).map_or_else(
         || Ok(Vec::new()),
         |value| strings(value).ok_or_else(|| wrong.to_owned()),
+    )
+}
+
+/// What a new snippet file for `language` starts with: how snippets are
+/// written, and one as a comment to uncomment and change. `None` is a file
+/// of snippets for all languages.
+pub(crate) fn template(language: Option<&str>, global: bool) -> String {
+    let whose = if global {
+        "any language, or those a snippet names in its scope".to_owned()
+    } else {
+        language.map_or_else(|| "text without a language".to_owned(), str::to_owned)
+    };
+    let scope = if global {
+        "\n  //   \"scope\": \"rust,toml\","
+    } else {
+        ""
+    };
+    format!(
+        "{{\n  // Snippets for {whose}, in the format of Visual Studio Code's snippet files.\n  // A snippet has a name, a prefix that is typed to get it, a body, as text or\n  // a list of lines, and a description. In the body $1, $2 and so on are the\n  // places Tab goes to, ${{1:text}} is one with text in it, ${{1|a,b|}} offers\n  // a choice, $0 is where the cursor ends, and a variable such as\n  // $TM_FILENAME, $TM_SELECTED_TEXT, $CLIPBOARD, $CURRENT_YEAR or $UUID is\n  // replaced by its value. Uncomment the example and change it:\n  //\n  // \"Print a value\": {{\n  //   \"prefix\": \"log\",{scope}\n  //   \"body\": [\"println!(\\\"${{1:value}} = {{}}\\\", $1);\", \"$0\"],\n  //   \"description\": \"Print a value and its name\"\n  // }}\n}}\n"
     )
 }
 
@@ -490,6 +523,9 @@ mod tests {
         assert_eq!(names(&library.for_language(&ids("Bash"))), ["b"]);
         assert_eq!(names(&library.for_language(&ids("TSX"))), ["t"]);
         assert_eq!(names(&library.for_language(&language_ids(None))), ["p"]);
+        assert_eq!(file_stem(Some("C++")), "cpp");
+        assert_eq!(file_stem(Some("Rust")), "rust");
+        assert_eq!(file_stem(None), "plaintext");
     }
 
     #[test]
@@ -556,5 +592,31 @@ mod tests {
         let before = Stamp::of(dir.path());
         std::fs::write(dir.path().join("notes.txt"), "xy").expect("written");
         assert_eq!(Stamp::of(dir.path()), before);
+    }
+
+    #[test]
+    fn a_new_file_starts_with_an_example_that_can_be_uncommented() {
+        for (language, global) in [(Some("Rust"), false), (None, false), (None, true)] {
+            let text = template(language, global);
+            // As it is, it is an empty set of snippets.
+            let library = Library::from_files([("rust.json".to_owned(), text.clone())]);
+            assert_eq!(library.problems, Vec::<String>::new(), "{text}");
+            assert_eq!(library.for_language(&ids("rust")).len(), 0);
+            // Uncommented, the example is a snippet.
+            let uncommented: String = text
+                .lines()
+                .map(|line| line.strip_prefix("  // ").unwrap_or(line))
+                .skip_while(|line| !line.starts_with("\"Print a value\""))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let file = format!("{{\n  {uncommented}");
+            let library = Library::from_files([("global.json".to_owned(), file.clone())]);
+            assert_eq!(library.problems, Vec::<String>::new(), "{file}");
+            let found = library.for_language(&ids("rust"));
+            assert_eq!(names(&found), ["Print a value"], "{file}");
+            assert_eq!(found[0].prefixes, ["log"]);
+            assert_eq!(found[0].body, "println!(\"${1:value} = {}\", $1);\n$0");
+        }
+        assert!(template(Some("Rust"), false).contains("Snippets for Rust"));
     }
 }
