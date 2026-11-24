@@ -6,7 +6,7 @@ use vireo_ui::gpui::assets::IconName;
 
 use super::entries::{
     CommandEntry, SymbolEntry, WorkspaceEntry, branch_hits, command_hits, grouped_symbol_hits,
-    prefix_hits, suggested_hits, symbol_hits, workspace_hits,
+    mixed_command_hits, prefix_hits, suggested_hits, symbol_hits, workspace_hits,
 };
 use super::list::{Group, Hit, Section, Target};
 use super::query::{Jump, Mode, Query, parse_jump};
@@ -72,7 +72,7 @@ pub(crate) fn assemble(query: &Query<'_>, inputs: &Inputs<'_>) -> Vec<Group> {
             if inputs.jump.is_none() {
                 groups.extend([
                     Group::new(Section::Symbols, symbol_hits(inputs.symbols, text)),
-                    Group::new(Section::Commands, command_hits(inputs.commands, text)),
+                    Group::new(Section::Commands, mixed_command_hits(inputs.commands, text)),
                     Group::new(Section::Branches, branch_hits(inputs.branches, text)),
                     Group::new(Section::Workspace, workspace_hits(inputs.workspace, text)),
                 ]);

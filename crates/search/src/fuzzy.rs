@@ -3,8 +3,7 @@
 use std::cmp::Reverse;
 use std::sync::Arc;
 
-use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use crate::scorer::{Kind, Query, Scorer};
 
 /// One ranked path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,9 +12,8 @@ pub struct PathMatch {
     pub index: usize,
     /// Higher is better. Only comparable within one `rank` call.
     pub score: u32,
-    /// Sorted, unique character positions in the path to highlight. Positions
-    /// count Unicode grapheme clusters, which equals `char` indices for
-    /// precomposed text. Empty for an empty query.
+    /// Sorted, unique character positions in the path to highlight, exactly
+    /// the characters the score was given for. Empty for an empty query.
     pub positions: Vec<u32>,
 }
 
@@ -41,38 +39,30 @@ struct Candidate {
     index: usize,
 }
 
-/// Reusable fuzzy matcher for `/`-separated paths.
+/// Reusable fuzzy matcher for `/`-separated paths, built on the [`Scorer`]
+/// that ranks every other list too.
 ///
 /// Keeping one instance alive between keystrokes avoids reallocating the
-/// matcher's scratch memory on every query.
+/// scorer's scratch memory on every query.
+#[derive(Default)]
 pub struct PathMatcher {
-    matcher: Matcher,
-    chars: Vec<char>,
+    scorer: Scorer,
     candidates: Vec<Candidate>,
-}
-
-impl Default for PathMatcher {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl PathMatcher {
     /// Creates a matcher with path-aware scoring.
     pub fn new() -> Self {
-        Self {
-            matcher: Matcher::new(Config::DEFAULT.match_paths()),
-            chars: Vec::new(),
-            candidates: Vec::new(),
-        }
+        Self::default()
     }
 
     /// Returns the best `limit` paths for `query`, best first.
     ///
     /// Matching is smart-case (an uppercase letter makes the word case
     /// sensitive) and ignores accents on latin letters. Whitespace separates
-    /// words that must all match. Matches inside the file name outrank
-    /// matches that only land in directories. An empty query returns the
+    /// words that must all match, in any order. Matches inside the file name
+    /// outrank matches that only land in directories, and letters spread over
+    /// several words are no match, see [`Scorer`]. An empty query returns the
     /// first `limit` paths in their original order.
     pub fn rank(&mut self, query: &str, paths: &[Arc<str>], limit: usize) -> Vec<PathMatch> {
         self.rank_within(query, paths, None, &[], limit).top
@@ -90,16 +80,9 @@ impl PathMatcher {
         boosts: &[Boost],
         limit: usize,
     ) -> Ranked {
-        // `new` rather than `parse`: characters like `^` or `$` are common in
-        // file names and must not turn into operators.
-        let pattern = Pattern::new(
-            query,
-            CaseMatching::Smart,
-            Normalization::Smart,
-            AtomKind::Fuzzy,
-        );
+        let query = Query::new(query);
 
-        if pattern.atoms.is_empty() {
+        if query.is_empty() {
             let top = paths
                 .iter()
                 .take(limit)
@@ -121,12 +104,12 @@ impl PathMatcher {
         match within {
             Some(within) => {
                 for &index in within {
-                    self.consider(&pattern, paths, index as usize, boosts, &mut matched);
+                    self.consider(&query, paths, index as usize, boosts, &mut matched);
                 }
             }
             None => {
                 for index in 0..paths.len() {
-                    self.consider(&pattern, paths, index, boosts, &mut matched);
+                    self.consider(&query, paths, index, boosts, &mut matched);
                 }
             }
         }
@@ -139,8 +122,13 @@ impl PathMatcher {
 
         let mut top = Vec::with_capacity(self.candidates.len());
         for candidate in &self.candidates {
-            let haystack = Utf32Str::new(&paths[candidate.index], &mut self.chars);
-            let positions = positions(&pattern, &mut self.matcher, haystack);
+            let mut positions = Vec::new();
+            self.scorer.score_with_positions(
+                &query,
+                &paths[candidate.index],
+                Kind::Path,
+                &mut positions,
+            );
             top.push(PathMatch {
                 index: candidate.index,
                 score: candidate.score.0,
@@ -154,7 +142,7 @@ impl PathMatcher {
     /// in `matched` when it matches.
     fn consider(
         &mut self,
-        pattern: &Pattern,
+        query: &Query,
         paths: &[Arc<str>],
         index: usize,
         boosts: &[Boost],
@@ -163,20 +151,15 @@ impl PathMatcher {
         let Some(path) = paths.get(index) else {
             return;
         };
-        let haystack = Utf32Str::new(path, &mut self.chars);
-        let Some(score) = pattern.score(haystack, &mut self.matcher) else {
+        let Some(score) = self.scorer.score(query, path, Kind::Path) else {
             return;
         };
-        // Scoring the file name again counts a name match twice, which is
-        // what lifts it above a path that only matches in directories.
-        let name = file_name(haystack);
-        let bonus = pattern.score(name, &mut self.matcher).unwrap_or(0);
         let at = u32::try_from(index).unwrap_or(u32::MAX);
         let boost = boosts
             .binary_search_by_key(&at, |&(at, _)| at)
             .map_or(0, |found| boosts[found].1);
         self.candidates.push(Candidate {
-            score: Reverse(score.saturating_add(bonus).saturating_add(boost)),
+            score: Reverse(score.saturating_add(boost)),
             len: path.len(),
             index,
         });
@@ -237,34 +220,6 @@ impl PathSearch {
     pub fn matched(&self) -> usize {
         self.matched.len()
     }
-}
-
-/// The part of `path` after the last `/`.
-fn file_name(path: Utf32Str<'_>) -> Utf32Str<'_> {
-    let start = (0..path.len())
-        .rev()
-        .find(|&i| path.get(u32::try_from(i).unwrap_or(u32::MAX)) == '/')
-        .map_or(0, |i| i + 1);
-    path.slice(start..)
-}
-
-/// Highlight positions, preferring the file name when it matches on its own,
-/// which is the match the ranking rewarded.
-fn positions(pattern: &Pattern, matcher: &mut Matcher, path: Utf32Str<'_>) -> Vec<u32> {
-    let name = file_name(path);
-    let offset = u32::try_from(path.len() - name.len()).unwrap_or(0);
-    let mut positions = Vec::new();
-    if pattern.indices(name, matcher, &mut positions).is_some() {
-        for position in &mut positions {
-            *position += offset;
-        }
-    } else {
-        positions.clear();
-        pattern.indices(path, matcher, &mut positions);
-    }
-    positions.sort_unstable();
-    positions.dedup();
-    positions
 }
 
 #[cfg(test)]
@@ -406,6 +361,37 @@ mod tests {
         // A boost never makes a path match.
         let none = PathMatcher::new().rank_within("zzz", &items, None, &[(1, 5_000)], 10);
         assert_eq!(none.top, Vec::new());
+    }
+
+    #[test]
+    fn frecency_breaks_ties_between_equal_matches_not_better_matches() {
+        let items = paths(&["a/lib.rs", "b/lib.rs", "src/library.rs"]);
+        let mut matcher = PathMatcher::new();
+        let order = |ranked: Ranked| ranked.top.iter().map(|m| m.index).collect::<Vec<_>>();
+        let plain = matcher.rank_within("lib.rs", &items, None, &[], 10);
+        assert_eq!(order(plain), [0, 1, 2]);
+        // The file opened lately goes first among files that match alike.
+        let lately = matcher.rank_within("lib.rs", &items, None, &[(1, 12)], 10);
+        assert_eq!(order(lately), [1, 0, 2]);
+        // A small boost does not lift a file over an exact name match.
+        let items = paths(&["src/library.rs", "docs/lib.rs"]);
+        let lately = matcher.rank_within("lib", &items, None, &[(0, 12)], 10);
+        assert_eq!(order(lately), [1, 0]);
+    }
+
+    #[test]
+    fn matches_that_spread_over_several_words_are_left_out() {
+        let items = paths(&["docs/focus_active_editor.md", "src/saved_groups.rs"]);
+        let found: Vec<usize> = rank(
+            "saved",
+            &["docs/focus_active_editor.md", "src/saved_groups.rs"],
+            10,
+        )
+        .iter()
+        .map(|m| m.index)
+        .collect();
+        assert_eq!(found, [1]);
+        assert_eq!(PathMatcher::new().rank("fae", &items, 10)[0].index, 0);
     }
 
     #[test]

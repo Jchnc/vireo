@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use vireo_git::Branch;
 use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types::{self, SymbolKind};
+use vireo_search::TextMatcher;
 use vireo_ui::gpui::SharedString;
 use vireo_ui::gpui::assets::IconName;
 
@@ -15,7 +16,6 @@ use super::kinds::{Family, describe};
 use super::list::{Group, Hit, Section, Target};
 use super::query::PREFIXES;
 use crate::breadcrumbs::glyph;
-use crate::quick_input::match_text;
 
 /// The most hits one source gives.
 pub(crate) const HIT_LIMIT: usize = 200;
@@ -26,6 +26,13 @@ const SUGGESTED: usize = 5;
 /// What a command used lately adds to its score, by how lately: the latest
 /// run is worth a second word-start match.
 const RECENT_BONUS: [i64; 5] = [14, 11, 8, 5, 3];
+
+/// The most commands listed among the files, and how well they must match:
+/// how many letters are typed at least, and the score each letter must
+/// earn.
+const MIXED_COMMANDS: usize = 3;
+const MIXED_MIN_LETTERS: usize = 3;
+const MIXED_MIN_SCORE: i64 = 20;
 
 /// Taken off the score of a command found by its shortcut.
 const KEYS_PENALTY: i64 = 30;
@@ -75,17 +82,32 @@ pub(crate) struct WorkspaceEntry {
     pub encoding: PositionEncoding,
 }
 
+/// What scoring an entry gives: its score and what to highlight.
+type Scored = Option<(i64, Vec<Range<usize>>)>;
+
 /// The hits of `entries` for `text`, best first, with how many matched.
 fn ranked<T>(
     entries: &[T],
     text: &str,
-    score: impl Fn(&T, &str) -> Option<(i64, Vec<Range<usize>>)>,
+    score: impl Fn(&T, &mut TextMatcher) -> Scored,
+    make: impl Fn(&T, Vec<Range<usize>>) -> Hit,
+) -> Vec<Hit> {
+    ranked_by(entries, TextMatcher::new(text), score, make)
+}
+
+/// [`ranked`] with a matcher that is already made.
+fn ranked_by<T>(
+    entries: &[T],
+    mut matcher: TextMatcher,
+    score: impl Fn(&T, &mut TextMatcher) -> Scored,
     make: impl Fn(&T, Vec<Range<usize>>) -> Hit,
 ) -> Vec<Hit> {
     let mut found: Vec<(i64, usize, Vec<Range<usize>>)> = entries
         .iter()
         .enumerate()
-        .filter_map(|(at, entry)| score(entry, text).map(|(score, ranges)| (score, at, ranges)))
+        .filter_map(|(at, entry)| {
+            score(entry, &mut matcher).map(|(score, ranges)| (score, at, ranges))
+        })
         .collect();
     // Equal scores keep the order the source gave.
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -96,18 +118,24 @@ fn ranked<T>(
         .collect()
 }
 
+/// The score of `name` for what the matcher holds, nothing typed matching
+/// all with 0.
+fn by_name(matcher: &mut TextMatcher, name: &str) -> Scored {
+    if matcher.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    matcher
+        .score_with_ranges(name)
+        .map(|(score, ranges)| (i64::from(score), ranges))
+}
+
 /// The symbols matching `text`, best first; all of them in the order of the
 /// file when nothing is typed.
 pub(crate) fn symbol_hits(symbols: &[SymbolEntry], text: &str) -> Vec<Hit> {
     ranked(
         symbols,
         text,
-        |symbol, text| {
-            if text.trim().is_empty() {
-                return Some((0, Vec::new()));
-            }
-            match_text(text, &symbol.name)
-        },
+        |symbol, matcher| by_name(matcher, &symbol.name),
         |symbol, ranges| {
             let (icon, _) = glyph(symbol.kind);
             Hit {
@@ -157,12 +185,7 @@ pub(crate) fn workspace_hits(symbols: &[WorkspaceEntry], text: &str) -> Vec<Hit>
     ranked(
         symbols,
         text,
-        |symbol, text| {
-            if text.trim().is_empty() {
-                return Some((0, Vec::new()));
-            }
-            match_text(text, &symbol.name)
-        },
+        |symbol, matcher| by_name(matcher, &symbol.name),
         |symbol, ranges| {
             let (icon, _) = glyph(symbol.kind);
             Hit {
@@ -222,12 +245,7 @@ pub(crate) fn branch_hits(branches: &[Branch], text: &str) -> Vec<Hit> {
     ranked(
         branches,
         text,
-        |branch, text| {
-            if text.trim().is_empty() {
-                return Some((0, Vec::new()));
-            }
-            match_text(text, &branch.name)
-        },
+        |branch, matcher| by_name(matcher, &branch.name),
         |branch, ranges| Hit {
             label_ranges: ranges,
             ..Hit::new(
@@ -249,20 +267,23 @@ fn recent_bonus(entry: &CommandEntry) -> i64 {
         .unwrap_or(0)
 }
 
-/// The score of `entry` for `text`: its label first, else its shortcut.
-fn command_score(entry: &CommandEntry, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
-    if text.trim().is_empty() {
+/// The score of `entry`: its label first, else, when `keys` is set, its
+/// shortcut.
+fn command_score(entry: &CommandEntry, matcher: &mut TextMatcher, keys: bool) -> Scored {
+    if matcher.is_empty() {
         // The commands run lately first, the latest on top.
         let rank = entry
             .recent
             .map_or(0, |recent| i64::try_from(recent).unwrap_or(0) - 1_000);
         return Some((-rank, Vec::new()));
     }
-    let found = match_text(text, &entry.label);
+    let found = matcher
+        .score_with_ranges(&entry.label)
+        .map(|(score, ranges)| (i64::from(score), ranges));
     let (score, ranges) = found.or_else(|| {
-        let keys = entry.keys.as_deref()?;
-        let (score, _) = match_text(text, keys)?;
-        Some((score - KEYS_PENALTY, Vec::new()))
+        let shortcut = entry.keys.as_deref().filter(|_| keys)?;
+        let score = matcher.score(shortcut)?;
+        Some((i64::from(score) - KEYS_PENALTY, Vec::new()))
     })?;
     Some((score + recent_bonus(entry), ranges))
 }
@@ -284,7 +305,34 @@ fn command_hit(entry: &CommandEntry, ranges: Vec<Range<usize>>) -> Hit {
 /// The commands matching `text`, best first, those run lately ahead of equal
 /// matches; with nothing typed, those run lately and then the rest in order.
 pub(crate) fn command_hits(commands: &[CommandEntry], text: &str) -> Vec<Hit> {
-    ranked(commands, text, command_score, command_hit)
+    ranked(
+        commands,
+        text,
+        |entry, matcher| command_score(entry, matcher, true),
+        command_hit,
+    )
+}
+
+/// The commands that can be listed among the files `text` finds: at most a
+/// few, and only those it matches well. Each word typed must be one run of
+/// the label or the first letters of its words, as `fae` is for `Focus Active
+/// Editor`, the score must be high for the letters typed, and a letter or two
+/// matches too many to say anything. A shortcut does not count.
+pub(crate) fn mixed_command_hits(commands: &[CommandEntry], text: &str) -> Vec<Hit> {
+    let matcher = TextMatcher::new(text).strict();
+    let letters = matcher.letters();
+    if letters < MIXED_MIN_LETTERS {
+        return Vec::new();
+    }
+    let least = i64::try_from(letters).unwrap_or(i64::MAX) * MIXED_MIN_SCORE;
+    let mut hits = ranked_by(
+        commands,
+        matcher,
+        |entry, matcher| command_score(entry, matcher, false).filter(|(score, _)| *score >= least),
+        command_hit,
+    );
+    hits.truncate(MIXED_COMMANDS);
+    hits
 }
 
 /// The commands offered before anything is typed: those run lately, then
@@ -347,6 +395,83 @@ mod tests {
         assert!(!labels(&hits).contains(&"Editor: Select All"));
         assert_eq!(hits[0].label_ranges, vec![6..10]);
         assert!(hits[0].category);
+    }
+
+    fn palette() -> Vec<CommandEntry> {
+        [
+            "View: Focus Active Editor",
+            "Tabs: Reopen Saved Group…",
+            "Tabs: Close Saved",
+            "File: Save",
+            "File: Save As…",
+            "Editor: Select All",
+            "Terminal: Focus Terminal",
+            "Git: Fetch All",
+            "Merge: Accept Incoming Change",
+        ]
+        .into_iter()
+        .map(|label| command(label, None))
+        .collect()
+    }
+
+    #[test]
+    fn commands_among_the_files_are_those_that_match_well_and_only_a_few() {
+        let commands = palette();
+        let table: [(&str, &[&str]); 9] = [
+            // Letters spread over the words of `Focus Active Editor` are
+            // not a match, whatever the palette itself would show.
+            ("saved", &["Tabs: Close Saved", "Tabs: Reopen Saved Group…"]),
+            ("fae", &["View: Focus Active Editor"]),
+            (
+                "sav",
+                &["File: Save", "File: Save As…", "Tabs: Close Saved"],
+            ),
+            // Word starts of a few words.
+            ("fsa", &["File: Save As…"]),
+            // Too few letters say nothing, and a skipped letter is no match.
+            ("sa", &[]),
+            ("s", &[]),
+            ("svd", &[]),
+            // The first letters of words, then a letter that is not one.
+            ("main", &[]),
+            ("zzz", &[]),
+        ];
+        for (text, expected) in table {
+            assert_eq!(
+                labels(&mixed_command_hits(&commands, text)),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_palette_still_finds_what_the_files_leave_out() {
+        let commands = palette();
+        let hits = command_hits(&commands, "saved");
+        assert_eq!(
+            labels(&hits),
+            ["Tabs: Close Saved", "Tabs: Reopen Saved Group…"]
+        );
+        assert_eq!(
+            labels(&command_hits(&commands, "fae")),
+            ["View: Focus Active Editor"]
+        );
+        // Letters inside a word may be left out in the palette.
+        let svd = command_hits(&commands, "svd");
+        assert_eq!(
+            labels(&svd)[..2],
+            ["Tabs: Close Saved", "Tabs: Reopen Saved Group…"]
+        );
+    }
+
+    #[test]
+    fn the_commands_among_the_files_never_pass_the_cap() {
+        let commands: Vec<CommandEntry> = (0..10)
+            .map(|at| command(Box::leak(format!("Save {at}").into_boxed_str()), None))
+            .collect();
+        assert_eq!(mixed_command_hits(&commands, "save").len(), MIXED_COMMANDS);
+        assert_eq!(command_hits(&commands, "save").len(), 10);
     }
 
     #[test]
