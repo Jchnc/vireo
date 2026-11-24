@@ -2,7 +2,8 @@
 //!
 //! A [`Menu`] lists items, separators, headers and [`Section`]s of the caller's own, which
 //! the Tab key stops at; [`ContextMenuExt`] opens
-//! it on a right click and [`DropdownMenuExt`] below a button on a left one.
+//! it on a right click, or from the keyboard (Shift+F10 or the Menu key, see
+//! [`ContextMenu::keyboard_anchor`]), and [`DropdownMenuExt`] below a button on a left one.
 //! Items that dispatch an action show the keys the keymap currently gives
 //! it, through the lookup installed with [`set_shortcut_lookup`]. An item made
 //! with [`MenuItem::submenu`] opens a menu of its own beside it, to any depth.
@@ -54,6 +55,18 @@ mod commands {
     );
 }
 
+/// Opens the menu of the element that has the focus, at the place it names
+/// for the keyboard. Shift+F10 and the Menu key do it.
+mod open {
+    // The `actions!` macro cannot carry doc comments.
+    #![allow(missing_docs)]
+    use gpui_kit::actions;
+
+    actions!(vireo_menu, [ShowContextMenu]);
+}
+
+pub use open::ShowContextMenu;
+
 use commands::{
     CloseSubmenu, Confirm, Dismiss, NextStop, OpenSubmenu, PreviousStop, SelectFirst, SelectLast,
     SelectNext, SelectPrevious,
@@ -89,4 +102,23 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("tab", NextStop, context),
         KeyBinding::new("shift-tab", PreviousStop, context),
     ]);
+    cx.bind_keys([
+        KeyBinding::new("shift-f10", ShowContextMenu, None),
+        KeyBinding::new("menu", ShowContextMenu, None),
+    ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // KeyBinding::new panics on a malformed keystroke, which would otherwise
+    // only surface when the application starts.
+    #[test]
+    fn the_keyboard_keys_for_the_menu_parse() {
+        for keys in ["shift-f10", "menu"] {
+            let binding = KeyBinding::new(keys, ShowContextMenu, None);
+            assert_eq!(binding.keystrokes().len(), 1, "{keys}");
+        }
+    }
 }

@@ -20,8 +20,10 @@ use vireo_ui::gpui::{
     anchored, deferred, div, font, point, px, uniform_list,
 };
 use vireo_ui::list::ListRow;
+use vireo_ui::tip::Tipped;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use crate::completion_tip::completion_tip;
 use crate::hover::HoverState;
 use crate::rows::Visible;
 use crate::syntax::{Languages, map_forward};
@@ -101,6 +103,9 @@ pub struct Completion {
     pub label: String,
     /// Extra information shown beside the label, such as a signature.
     pub detail: Option<String>,
+    /// What the entry does, in plain text, shown with the whole signature in a
+    /// tip when the pointer rests on the entry.
+    pub documentation: Option<String>,
     /// What the entry is.
     pub kind: CompletionKind,
     /// Text matched against what was typed.
@@ -813,22 +818,34 @@ impl EditorView {
                         let item = &menu.items[*menu.visible.get(row)?];
                         let selected = row == menu.selected;
                         let label_color = colors(item.kind).unwrap_or(theme.foreground);
-                        Some(
-                            ListRow::new(("completion", row))
-                                .mx_1()
-                                .selected(selected)
-                                .label(div().text_color(label_color).child(item.label.clone()))
-                                .when_some(
-                                    item.detail.clone().filter(|detail| *detail != item.label),
-                                    |row, detail| row.detail(detail).detail_end(),
-                                )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(menu) = this.features.menu.as_mut() {
-                                        menu.selected = row;
-                                    }
-                                    this.accept_completion(window, cx);
-                                })),
-                        )
+                        let tip = completion_tip(item);
+                        let row_element = ListRow::new(("completion", row))
+                            .mx_1()
+                            .selected(selected)
+                            .label(div().text_color(label_color).child(item.label.clone()))
+                            .when_some(
+                                item.detail.clone().filter(|detail| *detail != item.label),
+                                |row, detail| row.detail(detail).detail_end(),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(menu) = this.features.menu.as_mut() {
+                                    menu.selected = row;
+                                }
+                                this.accept_completion(window, cx);
+                            }));
+                        Some(match tip {
+                            // The row cuts the text off or never had room for it.
+                            Some(tip) => Tipped::new(
+                                ("completion-tip", row),
+                                tip,
+                                div()
+                                    .id(("completion-row", row))
+                                    .relative()
+                                    .child(row_element),
+                            )
+                            .into_any_element(),
+                            None => row_element.into_any_element(),
+                        })
                     })
                     .collect()
             }),
@@ -987,6 +1004,7 @@ mod tests {
         Completion {
             label: label.to_owned(),
             detail: None,
+            documentation: None,
             kind: CompletionKind::Other,
             filter_text: label.to_owned(),
             insert_text: label.to_owned(),

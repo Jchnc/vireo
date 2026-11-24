@@ -2,7 +2,7 @@
 //! both follow the edits made to the text.
 
 use vireo_editor_core::{Buffer, TextChange};
-use vireo_language::{FoldRange, normalize};
+use vireo_language::{FoldKind, FoldRange, normalize};
 
 use crate::edit_map::{Run, Span, moves_lines};
 use crate::rows::HiddenLines;
@@ -31,6 +31,17 @@ pub(crate) struct Folds {
     version: u64,
     /// Whether `ranges` came from a language server.
     from_server: bool,
+}
+
+/// How deep each of the sorted, nested ranges lies, counting the outermost
+/// ones as level 1; `parents` is what [`parents`] gives for them.
+fn levels(parents: &[Option<usize>]) -> Vec<usize> {
+    let mut levels: Vec<usize> = Vec::with_capacity(parents.len());
+    for parent in parents {
+        // A range is always after the one it is inside.
+        levels.push(parent.map_or(1, |at| levels[at] + 1));
+    }
+    levels
 }
 
 /// Where lines `start..=end` end up after `change`, or `None` when the
@@ -313,6 +324,84 @@ impl Folds {
         changed
     }
 
+    /// Folds every range at nesting `level`, the outermost ones being level 1,
+    /// and opens the ranges around them so the folded ones show. Folds
+    /// deeper down stay as they are. Returns whether anything changed.
+    pub(crate) fn fold_level(&mut self, level: usize) -> bool {
+        let levels = levels(&self.parents);
+        let enclosing: Vec<usize> = self.at_levels(&levels, |at| at < level);
+        let target: Vec<Folded> = self
+            .ranges
+            .iter()
+            .zip(&levels)
+            .filter(|&(_, &at)| at == level)
+            .map(|(range, _)| Folded {
+                start: range.start,
+                end: range.end,
+            })
+            .collect();
+        let before = self.folded.clone();
+        self.folded
+            .retain(|fold| enclosing.binary_search(&fold.start).is_err());
+        self.add_folds(target);
+        self.folded != before
+    }
+
+    /// Folds every range that holds comments. Returns whether anything changed.
+    pub(crate) fn fold_comments(&mut self) -> bool {
+        let found: Vec<Folded> = self
+            .ranges
+            .iter()
+            .filter(|range| range.kind == FoldKind::Comment)
+            .map(|range| Folded {
+                start: range.start,
+                end: range.end,
+            })
+            .collect();
+        let before = self.folded.len();
+        self.add_folds(found);
+        self.folded.len() != before
+    }
+
+    /// Folds every range except those that include one of the sorted `lines`,
+    /// which are opened. Returns whether anything changed.
+    pub(crate) fn fold_except(&mut self, lines: &[usize]) -> bool {
+        let keeps = |range: &FoldRange| {
+            let at = lines.partition_point(|line| *line < range.start);
+            lines.get(at).is_some_and(|line| *line <= range.end)
+        };
+        let all: Vec<Folded> = self
+            .ranges
+            .iter()
+            .filter(|range| !keeps(range))
+            .map(|range| Folded {
+                start: range.start,
+                end: range.end,
+            })
+            .collect();
+        let changed = all != self.folded;
+        self.folded = all;
+        self.refresh_hidden();
+        changed
+    }
+
+    /// The start lines, in order, of the ranges whose level `wanted` accepts.
+    fn at_levels(&self, levels: &[usize], wanted: impl Fn(usize) -> bool) -> Vec<usize> {
+        self.ranges
+            .iter()
+            .zip(levels)
+            .filter(|&(_, &level)| wanted(level))
+            .map(|(range, _)| range.start)
+            .collect()
+    }
+
+    /// Adds `found` to the folds, keeping them sorted and without repeats.
+    fn add_folds(&mut self, found: Vec<Folded>) {
+        self.folded.extend(found);
+        self.folded.sort_by_key(|fold| fold.start);
+        self.refresh_hidden();
+    }
+
     /// Unfolds everything; returns whether anything was folded.
     pub(crate) fn unfold_all(&mut self) -> bool {
         let any = self.any_folded();
@@ -414,6 +503,88 @@ mod tests {
     /// The offset of the start of `line` in a buffer of numbered lines.
     fn at(buffer: &Buffer, line: usize) -> usize {
         buffer.rope().line_to_byte(line)
+    }
+
+    /// Ranges nested three deep in two places:
+    ///
+    /// ```text
+    /// 0..=9
+    ///   1..=4       5..=8
+    ///     2..=3       6..=7
+    /// ```
+    const NESTED: [(usize, usize); 5] = [(0, 9), (1, 4), (2, 3), (5, 8), (6, 7)];
+
+    fn starts(folds: &Folds) -> Vec<usize> {
+        folds.folded().iter().map(|fold| fold.start).collect()
+    }
+
+    #[test]
+    fn levels_count_how_deep_a_range_lies() {
+        let buffer = buffer(12);
+        let folds = folds(&buffer, &NESTED);
+        assert_eq!(levels(&folds.parents), [1, 2, 3, 2, 3]);
+        assert_eq!(levels(&[]), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn folding_a_level_folds_each_range_of_it_and_nothing_else() {
+        let buffer = buffer(12);
+        let mut folds = folds(&buffer, &NESTED);
+        assert!(folds.fold_level(2));
+        assert_eq!(starts(&folds), [1, 5]);
+        assert_eq!(hidden(&folds), [2, 3, 4, 6, 7, 8]);
+        // The same level again changes nothing.
+        assert!(!folds.fold_level(2));
+        // Deeper than the document goes folds nothing.
+        let mut other = self::folds(&buffer, &NESTED);
+        assert!(!other.fold_level(4));
+        assert!(!other.any_folded());
+    }
+
+    #[test]
+    fn folding_a_level_opens_the_levels_around_it_and_keeps_those_below() {
+        let buffer = buffer(12);
+        let mut folds = folds(&buffer, &NESTED);
+        folds.fold_level(2);
+        folds.fold_level(3);
+        // The level 2 ranges opened so that the level 3 ones show folded.
+        assert_eq!(starts(&folds), [2, 6]);
+        assert_eq!(hidden(&folds), [3, 7]);
+        // Level 1 hides the rest, and the folds inside it stay for later.
+        folds.fold_level(1);
+        assert_eq!(starts(&folds), [0, 2, 6]);
+        assert_eq!(hidden(&folds), (1..=9).collect::<Vec<_>>());
+        folds.unfold_at(0);
+        assert_eq!(hidden(&folds), [3, 7]);
+    }
+
+    #[test]
+    fn folding_comments_leaves_other_folds_alone() {
+        let buffer = buffer(12);
+        let mut ranges: Vec<FoldRange> = [(0, 3), (5, 8)].map(|(a, b)| range(a, b)).to_vec();
+        ranges[0].kind = FoldKind::Comment;
+        let mut folds = Folds::default();
+        folds.install(ranges, buffer.version(), &buffer, false);
+        folds.fold_lines(&[6]);
+        assert!(folds.fold_comments());
+        assert_eq!(starts(&folds), [0, 5]);
+        assert!(!folds.fold_comments());
+    }
+
+    #[test]
+    fn folding_all_but_the_cursors_keeps_what_they_are_in_open() {
+        let buffer = buffer(12);
+        let mut folds = folds(&buffer, &NESTED);
+        assert!(folds.fold_except(&[3]));
+        // Line 3 is in 0..=9, 1..=4 and 2..=3; the other branch folds, its inner range too.
+        assert_eq!(starts(&folds), [5, 6]);
+        assert_eq!(hidden(&folds), [6, 7, 8]);
+        // A cursor on the header line counts as inside, one outside every range folds all.
+        assert!(folds.fold_except(&[5, 11]));
+        assert_eq!(starts(&folds), [1, 2, 6]);
+        assert!(folds.fold_except(&[11]));
+        assert_eq!(starts(&folds), [0, 1, 2, 5, 6]);
+        assert!(!folds.fold_except(&[11]));
     }
 
     #[test]

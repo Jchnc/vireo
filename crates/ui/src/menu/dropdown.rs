@@ -78,7 +78,7 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce f
                 window.prevent_default();
                 let bounds = pressed.read(cx).bounds.get();
                 let at = point(bounds.left(), bounds.bottom() + px(GAP));
-                open_at(&pressed, &build, at, window, cx);
+                open_at(&pressed, &build, at, false, window, cx);
             })
             .when_some(overlay, ParentElement::child)
     }

@@ -6,7 +6,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use vireo_editor_core::{
-    Buffer, ClipboardText, Editor, LoadError, Motion, Point as BufferPoint, SaveError, Selections,
+    BoxCorner, Buffer, ClipboardText, Editor, LoadError, Motion, Point as BufferPoint, SaveError,
+    Selections,
 };
 use vireo_language::{HighlightSpan, Runnable};
 use vireo_ui::gpui::{
@@ -18,10 +19,11 @@ use vireo_ui::gpui::{
 use vireo_ui::menu::ContextMenuExt as _;
 
 use crate::actions::{
-    AddCursorAbove, AddCursorBelow, Backspace, CodeActions, CollapseSelections, Copy, Cut, Delete,
-    DeleteLines, DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReferences,
-    FindReplace, FormatDocument, GoToDefinition, Home, JumpToBracket, KEY_CONTEXT, MoveDown,
-    MoveLeft, MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
+    AddCursorAbove, AddCursorBelow, Backspace, CodeActions, CollapseSelections, ColumnSelectDown,
+    ColumnSelectLeft, ColumnSelectRight, ColumnSelectUp, Copy, Cut, Delete, DeleteLines,
+    DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReferences, FindReplace,
+    FormatDocument, GoToDefinition, Home, JumpToBracket, KEY_CONTEXT, MoveDown, MoveLeft,
+    MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
     MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, Redo, RenameSymbol, SelectAll,
     SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
     SelectPageUp, SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft,
@@ -42,7 +44,7 @@ use crate::hover::{hover_keys, hover_pointer};
 use crate::inlays::{InlayHint, Inlays};
 use crate::inline::InlineState;
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
-use crate::menu::{MenuSource, editor_menu};
+use crate::menu::{MenuSource, editor_menu, keyboard_menu_anchor};
 use crate::rows::RowMap;
 use crate::runs::{RunAction, Runs};
 use crate::syntax::SyntaxState;
@@ -200,13 +202,26 @@ pub(crate) struct Bar {
     pub thumb: Bounds<Pixels>,
 }
 
-struct SelectionDrag {
-    granularity: Granularity,
-    anchor: Range<usize>,
-    position: Point<Pixels>,
+pub(crate) struct SelectionDrag {
+    pub shape: DragShape,
+    /// The mouse button held down, which ends the drag when released.
+    pub button: MouseButton,
+    pub position: Point<Pixels>,
 }
 
-enum Drag {
+/// What a selection drag selects.
+#[derive(Clone)]
+pub(crate) enum DragShape {
+    /// Text from an anchor, by characters, words or lines.
+    Text {
+        granularity: Granularity,
+        anchor: Range<usize>,
+    },
+    /// The box of cells between a corner and the pointer.
+    Box { anchor: BoxCorner },
+}
+
+pub(crate) enum Drag {
     Selection(SelectionDrag),
     Thumb { axis: Axis, grab: f32 },
 }
@@ -259,13 +274,15 @@ pub struct EditorView {
     pub(crate) inlays: Inlays,
     /// Where the right-click menu asks what the window around the view knows.
     pub(crate) menu_source: Option<MenuSource>,
+    /// Where the keyboard is opening the menu, for the build that follows.
+    pub(crate) menu_origin: Option<Point<Pixels>>,
     pub(crate) find: Option<crate::find::FindBar>,
     /// Highlights of the rows painted this frame, as `(byte range, spans)`,
     /// so shaping them does not query the tree once per row.
     pub(crate) frame_highlights: Vec<(Range<usize>, Vec<HighlightSpan>)>,
-    drag: Option<Drag>,
+    pub(crate) drag: Option<Drag>,
     blink: Task<()>,
-    drag_ticks: Task<()>,
+    pub(crate) drag_ticks: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -325,6 +342,7 @@ impl EditorView {
             blame: InlineBlame::default(),
             inlays: Inlays::default(),
             menu_source: None,
+            menu_origin: None,
             find: None,
             frame_highlights: Vec::new(),
             drag: None,
@@ -591,7 +609,7 @@ impl EditorView {
 
     /// Runs `edit` and reports what it changed. Drags pass `reveal = false`
     /// so the pointer, not the cursor margin, drives scrolling.
-    fn run<R>(
+    pub(crate) fn run<R>(
         &mut self,
         reveal: bool,
         window: &Window,
@@ -828,15 +846,8 @@ impl EditorView {
         window: &Window,
     ) -> Option<usize> {
         let layout = self.layout?;
-        let y = (position.y - layout.bounds.top())
-            .as_f32()
-            .clamp(0.0, (layout.height() - 1.0).max(0.0));
-        let last_line = self.editor.buffer().line_count().saturating_sub(1);
-        let last_row = self.rows.total().saturating_sub(1);
-        let display = floor_index((y + self.scroll_top) / layout.line_height).min(last_row);
-        let (row, sub_row) = self.rows.locate(display);
-        let row = row.min(last_line);
-        let x = (position.x - layout.bounds.left()).as_f32() - layout.gutter + self.scroll_left;
+        let (row, sub_row) = self.line_at(position, layout);
+        let x = self.text_x(position, layout);
         let shaped = self.shaped_row(row, window)?;
         let column = shaped.column_at(sub_row, px(x.max(0.0)));
         Some(
@@ -844,6 +855,25 @@ impl EditorView {
                 .buffer()
                 .point_to_offset(BufferPoint { row, column }),
         )
+    }
+
+    /// The line under `position` and the wrapped row of it; a position above
+    /// or below the text counts as the first or last row.
+    pub(crate) fn line_at(&self, position: Point<Pixels>, layout: Layout) -> (usize, usize) {
+        let y = (position.y - layout.bounds.top())
+            .as_f32()
+            .clamp(0.0, (layout.height() - 1.0).max(0.0));
+        let last_line = self.editor.buffer().line_count().saturating_sub(1);
+        let last_row = self.rows.total().saturating_sub(1);
+        let display = floor_index((y + self.scroll_top) / layout.line_height).min(last_row);
+        let (row, sub_row) = self.rows.locate(display);
+        (row.min(last_line), sub_row)
+    }
+
+    /// Horizontal distance of `position` from the start of the text, scroll
+    /// included; negative over the gutter.
+    pub(crate) fn text_x(&self, position: Point<Pixels>, layout: Layout) -> f32 {
+        (position.x - layout.bounds.left()).as_f32() - layout.gutter + self.scroll_left
     }
 
     /// Top-left corner in window coordinates of the character at `offset`.
@@ -867,11 +897,15 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.button != MouseButton::Left {
+        if !matches!(event.button, MouseButton::Left | MouseButton::Middle) {
             return;
         }
         window.focus(&self.focus_handle, cx);
         let Some(layout) = self.layout else { return };
+        if event.button == MouseButton::Middle {
+            self.start_box_drag(event, hitbox, window, cx);
+            return;
+        }
 
         if let Some(bar) = self.bar_at(event.position) {
             let (cursor, thumb_start, thumb_length) = match bar.axis {
@@ -908,6 +942,10 @@ impl EditorView {
             return;
         }
         let in_gutter = (event.position.x - layout.bounds.left()).as_f32() < layout.gutter;
+        if !in_gutter && event.modifiers.alt && event.modifiers.shift {
+            self.start_box_drag(event, hitbox, window, cx);
+            return;
+        }
         let granularity = if in_gutter {
             Granularity::Line
         } else {
@@ -943,9 +981,26 @@ impl EditorView {
             Granularity::Line => self.apply(window, cx, |editor| editor.select_line(row)),
         }
         let anchor = self.editor.selections().newest().range();
-        self.drag = Some(Drag::Selection(SelectionDrag {
+        let shape = DragShape::Text {
             granularity,
             anchor,
+        };
+        self.start_selection_drag(shape, event, hitbox, window, cx);
+    }
+
+    /// Captures the pointer for a drag that selects `shape`, and keeps
+    /// scrolling while the pointer is held beyond an edge.
+    pub(crate) fn start_selection_drag(
+        &mut self,
+        shape: DragShape,
+        event: &MouseDownEvent,
+        hitbox: HitboxId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drag = Some(Drag::Selection(SelectionDrag {
+            shape,
+            button: event.button,
             position: event.position,
         }));
         window.capture_pointer(hitbox);
@@ -968,7 +1023,11 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.drag.is_some() && event.pressed_button != Some(MouseButton::Left) {
+        let held = match &self.drag {
+            Some(Drag::Selection(drag)) => drag.button,
+            _ => MouseButton::Left,
+        };
+        if self.drag.is_some() && event.pressed_button != Some(held) {
             self.end_drag(cx);
         }
         match &mut self.drag {
@@ -1009,8 +1068,17 @@ impl EditorView {
         let Some(Drag::Selection(drag)) = &self.drag else {
             return;
         };
-        let (granularity, anchor, position) =
-            (drag.granularity, drag.anchor.clone(), drag.position);
+        let (position, shape) = (drag.position, drag.shape.clone());
+        let (granularity, anchor) = match shape {
+            DragShape::Text {
+                granularity,
+                anchor,
+            } => (granularity, anchor),
+            DragShape::Box { anchor } => {
+                self.drag_box(anchor, position, window, cx);
+                return;
+            }
+        };
         let Some(offset) = self.offset_for_position(position, window) else {
             return;
         };
@@ -1277,6 +1345,10 @@ impl Render for EditorView {
             SelectNextOccurrence => |e| e.select_next_occurrence(),
             AddCursorAbove => |e| e.add_cursor_above(),
             AddCursorBelow => |e| e.add_cursor_below(),
+            ColumnSelectLeft => |e| e.extend_box(0, -1),
+            ColumnSelectRight => |e| e.extend_box(0, 1),
+            ColumnSelectUp => |e| e.extend_box(-1, 0),
+            ColumnSelectDown => |e| e.extend_box(1, 0),
             MoveLinesUp => |e| e.move_lines_up(),
             MoveLinesDown => |e| e.move_lines_down(),
             DuplicateLines => |e| e.duplicate_lines(),
@@ -1317,7 +1389,11 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::paste))
             .child(EditorElement::new(cx.entity()))
             .children(popups)
-            .context_menu(move |window, cx| editor_menu(&menu_view, window, cx));
+            .context_menu({
+                let view = menu_view.clone();
+                move |window, cx| editor_menu(&view, window, cx)
+            })
+            .keyboard_anchor(move |window, cx| keyboard_menu_anchor(&menu_view, window, cx));
         // The find bar sits beside the editor's key context, so editing
         // shortcuts do not act on the text while typing a search.
         div()

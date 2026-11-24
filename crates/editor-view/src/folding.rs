@@ -12,7 +12,10 @@ use vireo_ui::gpui::{
     Window,
 };
 
-use crate::actions::{Fold, FoldAll, ToggleFold, Unfold, UnfoldAll};
+use crate::actions::{
+    Fold, FoldAll, FoldAllBlockComments, FoldAllExceptCursor, FoldLevel1, FoldLevel2, FoldLevel3,
+    FoldLevel4, FoldLevel5, FoldLevel6, FoldLevel7, ToggleFold, Unfold, UnfoldAll,
+};
 use crate::folds::{Folded, Folds};
 use crate::view::{EditorEvent, EditorView};
 
@@ -371,6 +374,29 @@ impl EditorView {
         self.change_folds(window, cx, |folds, _| folds.unfold_all());
     }
 
+    /// Folds the ranges at nesting `level`, the outermost being level 1.
+    pub(crate) fn fold_level(&mut self, level: usize, window: &Window, cx: &mut Context<Self>) {
+        self.change_folds(window, cx, |folds, _| folds.fold_level(level));
+    }
+
+    pub(crate) fn fold_block_comments(
+        &mut self,
+        _: &FoldAllBlockComments,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_folds(window, cx, |folds, _| folds.fold_comments());
+    }
+
+    pub(crate) fn fold_except_cursor(
+        &mut self,
+        _: &FoldAllExceptCursor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_folds(window, cx, Folds::fold_except);
+    }
+
     /// Folds the range that starts on `line`, or unfolds it.
     pub(crate) fn toggle_fold_at(&mut self, line: usize, window: &Window, cx: &mut Context<Self>) {
         self.change_folds(window, cx, |folds, _| folds.toggle(line));
@@ -406,11 +432,32 @@ impl EditorView {
 
 /// Registers the folding commands on the editor's root element.
 pub(crate) fn fold_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
-    root.on_action(cx.listener(EditorView::fold))
+    /// One handler for each action that folds a fixed level.
+    macro_rules! levels {
+        ($root:expr, $($action:ident => $level:literal),* $(,)?) => {
+            $root$(.on_action(cx.listener(|this, _: &$action, window, cx| {
+                this.fold_level($level, window, cx);
+            })))*
+        };
+    }
+    let root = root
+        .on_action(cx.listener(EditorView::fold))
         .on_action(cx.listener(EditorView::unfold))
         .on_action(cx.listener(EditorView::toggle_fold))
         .on_action(cx.listener(EditorView::fold_all))
         .on_action(cx.listener(EditorView::unfold_all))
+        .on_action(cx.listener(EditorView::fold_block_comments))
+        .on_action(cx.listener(EditorView::fold_except_cursor));
+    levels!(
+        root,
+        FoldLevel1 => 1,
+        FoldLevel2 => 2,
+        FoldLevel3 => 3,
+        FoldLevel4 => 4,
+        FoldLevel5 => 5,
+        FoldLevel6 => 6,
+        FoldLevel7 => 7,
+    )
 }
 
 #[cfg(test)]

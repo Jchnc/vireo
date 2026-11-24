@@ -71,6 +71,10 @@ vireo_ui::gpui::actions!(
         SelectNextOccurrence,
         AddCursorAbove,
         AddCursorBelow,
+        ColumnSelectLeft,
+        ColumnSelectRight,
+        ColumnSelectUp,
+        ColumnSelectDown,
         MoveLinesUp,
         MoveLinesDown,
         DuplicateLines,
@@ -100,6 +104,15 @@ vireo_ui::gpui::actions!(
         ToggleFold,
         FoldAll,
         UnfoldAll,
+        FoldLevel1,
+        FoldLevel2,
+        FoldLevel3,
+        FoldLevel4,
+        FoldLevel5,
+        FoldLevel6,
+        FoldLevel7,
+        FoldAllBlockComments,
+        FoldAllExceptCursor,
         NextChange,
         PreviousChange,
         RevertHunk,
@@ -166,6 +179,10 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary!("d"), SelectNextOccurrence, context),
         KeyBinding::new(secondary!("alt-up"), AddCursorAbove, context),
         KeyBinding::new(secondary!("alt-down"), AddCursorBelow, context),
+        KeyBinding::new(secondary!("shift-alt-left"), ColumnSelectLeft, context),
+        KeyBinding::new(secondary!("shift-alt-right"), ColumnSelectRight, context),
+        KeyBinding::new(secondary!("shift-alt-up"), ColumnSelectUp, context),
+        KeyBinding::new(secondary!("shift-alt-down"), ColumnSelectDown, context),
         KeyBinding::new("alt-up", MoveLinesUp, context),
         KeyBinding::new("alt-down", MoveLinesDown, context),
         KeyBinding::new(secondary!("shift-d"), DuplicateLines, context),
@@ -212,10 +229,26 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", CollapseSelections, context),
     ];
     bindings.extend(word_bindings(context));
+    bindings.extend(fold_level_bindings(context));
     bindings.extend(change_bindings(context));
     #[cfg(target_os = "macos")]
     bindings.extend(macos_line_bindings(context));
     bindings
+}
+
+// Folding to a depth, all comments, or all but the cursor's blocks.
+fn fold_level_bindings(context: Option<&str>) -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(chord!("1"), FoldLevel1, context),
+        KeyBinding::new(chord!("2"), FoldLevel2, context),
+        KeyBinding::new(chord!("3"), FoldLevel3, context),
+        KeyBinding::new(chord!("4"), FoldLevel4, context),
+        KeyBinding::new(chord!("5"), FoldLevel5, context),
+        KeyBinding::new(chord!("6"), FoldLevel6, context),
+        KeyBinding::new(chord!("7"), FoldLevel7, context),
+        KeyBinding::new(chord!("/"), FoldAllBlockComments, context),
+        KeyBinding::new(chord!("-"), FoldAllExceptCursor, context),
+    ]
 }
 
 // Moving between changes and acting on them, which are macOS-aware like the rest.

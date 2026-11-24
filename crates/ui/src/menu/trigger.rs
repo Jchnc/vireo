@@ -11,8 +11,8 @@ use gpui_kit::{
     Window, anchored, deferred, div, point, px,
 };
 
-use super::Menu;
 use super::view::MenuView;
+use super::{Menu, ShowContextMenu};
 
 pub(super) type Build = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
@@ -37,6 +37,7 @@ pub trait ContextMenuExt:
             id,
             element: self,
             build: Rc::new(build),
+            anchor: None,
         }
     }
 }
@@ -49,6 +50,26 @@ pub struct ContextMenu<E: InteractiveElement + ParentElement + IntoElement + 'st
     id: ElementId,
     element: E,
     build: Build,
+    anchor: Option<KeyAnchor>,
+}
+
+/// Says where the menu opens when the keyboard asks for it, if it can.
+type KeyAnchor = Rc<dyn Fn(&mut Window, &mut App) -> Option<Point<Pixels>>>;
+
+impl<E: InteractiveElement + ParentElement + IntoElement + 'static> ContextMenu<E> {
+    /// Lets Shift+F10 and the Menu key open the menu while the element or
+    /// something inside it has the focus. `anchor` gives the window position the
+    /// menu opens at, such as below the cursor, or `None` to leave the key alone;
+    /// it runs just before the menu is built. A menu opened this way has its
+    /// first row selected, so the arrow keys, Enter and Escape work at once.
+    #[must_use]
+    pub fn keyboard_anchor(
+        mut self,
+        anchor: impl Fn(&mut Window, &mut App) -> Option<Point<Pixels>> + 'static,
+    ) -> Self {
+        self.anchor = Some(Rc::new(anchor));
+        self
+    }
 }
 
 /// Where the menu of one trigger stands: closed, or open at a point.
@@ -73,6 +94,7 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce f
             .as_ref()
             .map(|open| overlay(open, window));
         let build = self.build;
+        let key = (self.anchor, slot.clone(), build.clone());
         self.element
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 // The innermost trigger takes the click; the ones around it
@@ -81,7 +103,16 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce f
                     return;
                 }
                 window.prevent_default();
-                open_at(&slot, &build, event.position, window, cx);
+                open_at(&slot, &build, event.position, false, window, cx);
+            })
+            .when_some(key.0, |element, anchor| {
+                let (slot, build) = (key.1, key.2);
+                element.on_action(move |_: &ShowContextMenu, window, cx| {
+                    if let Some(at) = anchor(window, cx) {
+                        cx.stop_propagation();
+                        open_at(&slot, &build, at, true, window, cx);
+                    }
+                })
             })
             .when_some(overlay, ParentElement::child)
     }
@@ -89,10 +120,12 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce f
 
 /// Builds the menu and shows it at `at` once the click has been handled
 /// everywhere, so the focus it returns to is the one the click settled on.
+/// A menu opened from the `keyboard` starts with its first row selected.
 pub(super) fn open_at(
     slot: &Entity<Slot>,
     build: &Build,
     at: Point<Pixels>,
+    keyboard: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -117,6 +150,9 @@ pub(super) fn open_at(
             .detach();
         let focus = view.read(cx).initial_focus();
         focus.focus(window, cx);
+        if keyboard {
+            view.update(cx, |view, cx| view.select_first(window, cx));
+        }
         slot.update(cx, |slot, cx| {
             slot.open = Some(Open { at, view });
             cx.notify();
