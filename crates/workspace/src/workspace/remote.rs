@@ -495,9 +495,12 @@ impl Workspace {
         });
     }
 
-    /// Line shown in the status bar while connecting.
+    /// Line shown in the status bar while connecting or cloning.
     pub(super) fn remote_activity(&self) -> Option<SharedString> {
-        self.remote_status.clone().map(Into::into)
+        self.remote_status
+            .clone()
+            .map(Into::into)
+            .or_else(|| self.clone_activity())
     }
 }
 

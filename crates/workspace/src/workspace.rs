@@ -1,6 +1,7 @@
 mod blame;
 mod bottom;
 mod branches;
+mod cloning;
 mod commands;
 mod completion;
 mod copies;
@@ -28,6 +29,7 @@ mod lsp;
 mod menu_bar;
 mod nav;
 mod navigate;
+mod onboarding;
 mod operations;
 mod outline;
 mod panel;
@@ -55,6 +57,7 @@ mod tab_list;
 mod tasks;
 mod views;
 mod visits;
+mod welcome;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -67,16 +70,12 @@ use vireo_editor_view::{EditorEvent, EditorView};
 use vireo_ui::gpui::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action, AnyElement, AppContext as _, Context, Div, Entity, EntityId, FocusHandle,
-    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseMoveEvent,
-    ParentElement as _, PathPromptOptions, Pixels, Render, SharedString, Styled as _, Subscription,
-    Window, div, px,
+    AnyElement, AppContext as _, Context, Div, Entity, EntityId, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, PathPromptOptions,
+    Pixels, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 
-use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::confirm::{Choice, Prompt, alert, confirm};
-use vireo_ui::form::FieldSize;
-use vireo_ui::list::LinkRow;
 use vireo_ui::{Press, ResizeHandle};
 
 use self::documents::{Closed, Documents};
@@ -95,12 +94,10 @@ pub(crate) use self::tab_groups::RENAME_CONTEXT;
 use self::tasks::TaskState;
 pub(crate) use self::tasks::{Phase, TaskStatus};
 use crate::actions::{
-    CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
-    OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview,
+    CloseTab, KEY_CONTEXT, NewFile, NextTab, Open, PreviousTab, Save, SaveAs, TogglePreview,
 };
 use crate::diff_view::LocalCopy;
 use crate::go_to::GoTo;
-use crate::keybindings::shortcut;
 use crate::markdown_preview::MarkdownPreview;
 use crate::perf_overlay::PerfOverlay;
 use crate::quick_input::QuickInput;
@@ -162,6 +159,12 @@ pub struct Workspace {
     restoring: bool,
     /// The folders the welcome page offers, read in the background.
     recent: recent::Recent,
+    /// What the welcome page keeps between frames.
+    welcome: welcome::Welcome,
+    /// The clone that is running, if any.
+    clone_job: Option<cloning::CloneJob>,
+    /// The first-run setup, while its card is open.
+    onboarding: Option<vireo_ui::gpui::WeakEntity<onboarding::Onboarding>>,
     /// Where the keyboard is in the breadcrumbs.
     crumbs: crumbs::Crumbs,
     /// How files were left, kept for the next time they open.
@@ -253,6 +256,9 @@ impl Workspace {
             fold_tasks: std::collections::HashMap::new(),
             restoring: false,
             recent: recent::Recent::default(),
+            welcome: welcome::Welcome::new(cx),
+            clone_job: None,
+            onboarding: None,
             crumbs: crumbs::Crumbs::new(window, cx),
             remembered: Remembered::default(),
             visited: None,
@@ -284,6 +290,10 @@ impl Workspace {
         this.start_autofetch(cx);
         this.watch_snippets(window, cx);
         Self::load_recent_folders(cx);
+        Self::start_tip_rotation(cx);
+        if Self::is_first_run() {
+            Self::show_onboarding_soon(window, cx);
+        }
         match path {
             Some(path) if path.is_dir() => {
                 this.set_project(path, window, cx);
@@ -727,6 +737,7 @@ impl Workspace {
                 let handle = editor.focus_handle(cx);
                 window.focus(&handle, cx);
             }
+            None if self.shows_welcome() => window.focus(self.welcome.focus_handle(), cx),
             None => window.focus(&self.focus_handle, cx),
         }
     }
@@ -1319,106 +1330,6 @@ impl Workspace {
                 .child(title),
         )
     }
-
-    /// Actions offered on the welcome page, as label and action.
-    fn start_actions(&self) -> Vec<(&'static str, Box<dyn Action>)> {
-        let mut start: Vec<(&'static str, Box<dyn Action>)> = vec![
-            ("New File", Box::new(NewFile)),
-            ("Open File…", Box::new(Open)),
-            ("Open Folder…", Box::new(OpenFolder)),
-            ("Connect to Host…", Box::new(ConnectToHost)),
-        ];
-        if self.project.is_some() {
-            start.extend([
-                ("Go to File…", Box::new(GoToFile) as Box<dyn Action>),
-                ("Search in Folder", Box::new(ShowSearch)),
-            ]);
-        }
-        start.push(("Show All Commands", Box::new(CommandPalette)));
-        start
-    }
-
-    /// The welcome page shown with no file open: common actions and the
-    /// folders opened recently.
-    fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let start: Vec<_> = self
-            .start_actions()
-            .into_iter()
-            .map(|(label, action)| (label, shortcut(&*action, cx).unwrap_or_default(), action))
-            .collect();
-
-        let heading = |text: &'static str| {
-            div()
-                .pb_1()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        // The rows sit flush with the heading text, their tint reaching past it.
-        let link = |id: SharedString, label: SharedString| {
-            LinkRow::new(id, label).mx(px(-FieldSize::Medium.inset()))
-        };
-
-        let start_rows = start
-            .into_iter()
-            .enumerate()
-            .map(|(index, (label, keys, action))| {
-                link(format!("start-{index}").into(), label.into())
-                    .keys(keys)
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(action.boxed_clone(), cx);
-                    })
-            });
-        let recent_rows: Vec<_> = self
-            .recent
-            .folders()
-            .iter()
-            .take(6)
-            .cloned()
-            .enumerate()
-            .map(|(index, folder)| {
-                let name = folder.file_name().map_or_else(
-                    || folder.display().to_string(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
-                let parent = folder
-                    .parent()
-                    .map(|parent| parent.display().to_string())
-                    .unwrap_or_default();
-                link(format!("recent-{index}").into(), name.into())
-                    .detail(parent)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_project(folder.clone(), window, cx);
-                    }))
-            })
-            .collect();
-
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(vireo_ui::color(cx.vireo_theme().colors.editor_background))
-            .child(
-                v_flex()
-                    .w(px(420.0))
-                    .gap_6()
-                    .text_size(px(13.0))
-                    .child(
-                        div()
-                            .text_size(px(24.0))
-                            .font_weight(FontWeight::LIGHT)
-                            .text_color(theme.muted_foreground)
-                            .child("Vireo"),
-                    )
-                    .child(v_flex().child(heading("START")).children(start_rows))
-                    .when(!recent_rows.is_empty(), |el| {
-                        el.child(v_flex().child(heading("RECENT")).children(recent_rows))
-                    }),
-            )
-    }
 }
 
 impl Workspace {
@@ -1470,6 +1381,9 @@ impl Workspace {
         root.on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_folder))
+            .on_action(cx.listener(Self::clone_repository))
+            .on_action(cx.listener(Self::cancel_clone_action))
+            .on_action(cx.listener(Self::show_onboarding))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::save_all))

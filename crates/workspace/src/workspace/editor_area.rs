@@ -282,7 +282,7 @@ fn render_body(
         if workspace.group_count() > 1 {
             render_placeholder(cx)
         } else {
-            workspace.render_empty(cx).into_any_element()
+            workspace.render_empty(width, cx).into_any_element()
         }
     });
     let measured = workspace.area.measured.clone();
