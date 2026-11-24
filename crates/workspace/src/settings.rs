@@ -99,6 +99,22 @@ pub struct EditorSettings {
     /// Show the signature and documentation of the selected completion in a
     /// panel beside the list; Ctrl+Space toggles it while the list is open.
     pub completion_docs: bool,
+    /// Where snippets are listed among the completions: `first`, `inline`
+    /// (sorted in with the rest) or `last`.
+    pub snippet_suggestions: SnippetSuggestions,
+}
+
+/// Where snippets are listed among the completions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnippetSuggestions {
+    /// Above the other completions.
+    First,
+    /// Sorted in with the other completions.
+    #[default]
+    Inline,
+    /// Below the other completions.
+    Last,
 }
 
 /// How the cursor is drawn.
@@ -420,6 +436,7 @@ impl Default for EditorSettings {
             diagnostic_line_highlight: true,
             run_buttons: true,
             completion_docs: true,
+            snippet_suggestions: SnippetSuggestions::Inline,
         }
     }
 }
@@ -675,6 +692,24 @@ mod tests {
         ] {
             assert!(Settings::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn snippets_are_listed_inline_unless_told_otherwise() {
+        assert_eq!(
+            Settings::default().editor.snippet_suggestions,
+            SnippetSuggestions::Inline
+        );
+        for (name, expected) in [
+            ("first", SnippetSuggestions::First),
+            ("inline", SnippetSuggestions::Inline),
+            ("last", SnippetSuggestions::Last),
+        ] {
+            let text = format!(r#"{{ "editor": {{ "snippet_suggestions": "{name}" }} }}"#);
+            let parsed = Settings::parse(&text).expect("valid");
+            assert_eq!(parsed.editor.snippet_suggestions, expected);
+        }
+        assert!(Settings::parse(r#"{ "editor": { "snippet_suggestions": "top" } }"#).is_err());
     }
 
     #[test]

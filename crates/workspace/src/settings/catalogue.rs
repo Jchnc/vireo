@@ -355,6 +355,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "editor.snippet_suggestions",
+        section: Section::Editor,
+        group: "Suggestions",
+        title: "Snippet Suggestions",
+        description: "Where snippets are listed among the completions: above them, sorted in with them, or below them.",
+        kind: Kind::Enum(&[("first", "First"), ("inline", "Inline"), ("last", "Last")]),
+    },
+    SettingSpec {
         key: "files.auto_save",
         section: Section::Files,
         group: "Auto Save",

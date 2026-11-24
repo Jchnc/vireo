@@ -9,15 +9,17 @@ use std::time::Duration;
 use ropey::Rope;
 use vireo_editor_core::{Snippet, Variables};
 use vireo_editor_view::{Completion, CompletionDocs, CompletionKind, EditorView};
-use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types::{
     self, CompletionItem, CompletionItemKind, CompletionTextEdit, Documentation,
 };
+use vireo_lsp::{LanguageServer, PositionEncoding};
 use vireo_ui::gpui::{Context, Entity, Task, Window};
 
 use self::resolve::{Resolver, Step, additional_edits};
 use super::Workspace;
 use super::lsp::lsp_range_to_offsets;
+use super::snippets::{arrange, word_start};
+use crate::settings;
 
 /// How long an item stays selected before the server is asked about it, so
 /// that moving through the list asks about the item it stops on only.
@@ -155,7 +157,18 @@ impl Request<'_> {
     }
 }
 
+/// Whether the server wants completions asked for after `trigger` was typed.
+fn is_trigger(server: &LanguageServer, trigger: char) -> bool {
+    server
+        .capabilities()
+        .and_then(|capabilities| capabilities.completion_provider.as_ref())
+        .and_then(|provider| provider.trigger_characters.as_ref())
+        .is_some_and(|triggers| triggers.iter().any(|t| t.starts_with(trigger)))
+}
+
 impl Workspace {
+    /// Offers what completes the word at `offset` in `editor`: the language
+    /// server's items, if there is a server, and the user's snippets.
     pub(super) fn lsp_complete(
         &mut self,
         editor: &Entity<EditorView>,
@@ -165,40 +178,36 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.lsp_changed(editor, cx);
-        let Some((path, server)) = self.document_server(editor) else {
-            return;
-        };
-        if let Some(trigger) = trigger {
-            let triggers = server
-                .capabilities()
-                .and_then(|capabilities| capabilities.completion_provider.as_ref())
-                .and_then(|provider| provider.trigger_characters.clone())
-                .unwrap_or_default();
-            if !triggers.iter().any(|t| t.starts_with(trigger)) {
-                return;
-            }
-        }
         let buffer = editor.read(cx).editor().buffer();
         let rope = buffer.rope().clone();
         let point = buffer.offset_to_point(offset);
+        // Snippets are for words, not for what is typed after punctuation.
+        let snippets = if trigger.is_none() {
+            let replace = word_start(&rope, offset)..offset;
+            self.snippet_completions(editor, &replace, cx)
+        } else {
+            Vec::new()
+        };
+        let order = settings::settings(cx).editor.snippet_suggestions;
+        let Some((path, server)) = self.document_server(editor) else {
+            if !snippets.is_empty() {
+                let items = arrange(Vec::new(), snippets, order);
+                editor.update(cx, |view, cx| view.show_completions(items, cx));
+            }
+            return;
+        };
+        if trigger.is_some_and(|trigger| !is_trigger(&server, trigger)) {
+            return;
+        }
         let encoding = server.position_encoding();
         let resolvable = server.supports_completion_resolve();
         let request = server.completion(&path, &rope, point, trigger);
         let editor = editor.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(result) = request.await else {
-                return;
-            };
-            let word_start = {
-                let mut start = offset;
-                let mut chars = rope.chars_at(rope.byte_to_char(offset)).reversed();
-                while let Some(c) = chars.next()
-                    && (c.is_alphanumeric() || c == '_')
-                {
-                    start -= c.len_utf8();
-                }
-                start
-            };
+            // A server that fails still leaves the snippets.
+            let answered = request.await;
+            let failed = answered.is_err();
+            let result = answered.unwrap_or_default();
             // A new list ends the questions about the last one.
             let kept = if resolvable {
                 result.items.clone()
@@ -224,18 +233,19 @@ impl Workspace {
                 rope: &rope,
                 encoding,
                 offset,
-                word_start,
+                word_start: word_start(&rope, offset),
                 variables: &variables,
             };
-            let mut items: Vec<(String, Completion)> = result
+            let items: Vec<(String, Completion)> = result
                 .items
                 .into_iter()
                 .zip(first..)
                 .map(|(item, key)| request.completion(item, resolvable.then_some(key)))
                 .collect();
-            items.sort_by(|a, b| a.0.cmp(&b.0));
-            let items = items.into_iter().map(|(_, item)| item).collect();
-            editor.update(cx, |view, cx| view.show_completions(items, cx));
+            let items = arrange(items, snippets, order);
+            if !(failed && items.is_empty()) {
+                editor.update(cx, |view, cx| view.show_completions(items, cx));
+            }
         })
         .detach();
     }

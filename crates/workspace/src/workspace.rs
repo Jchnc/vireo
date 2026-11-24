@@ -113,6 +113,8 @@ pub struct Workspace {
     area: EditorArea,
     project: Option<Project>,
     lsp: Lsp,
+    /// The snippets of the user, read from their files.
+    snippets: snippets::SnippetState,
     /// Tasks found, running and finished, and the problems they reported.
     tasks: TaskState,
     /// Symbols of the open files, for the breadcrumbs.
@@ -208,6 +210,7 @@ impl Workspace {
             area: EditorArea::default(),
             project: None,
             lsp: Lsp::default(),
+            snippets: snippets::SnippetState::default(),
             tasks: TaskState::default(),
             outlines: Outlines::default(),
             git: Git::default(),
@@ -244,6 +247,7 @@ impl Workspace {
         };
         Self::report_key_problems(window, cx);
         this.start_autofetch(cx);
+        this.watch_snippets(window, cx);
         Self::load_recent_folders(cx);
         match path {
             Some(path) if path.is_dir() => {
@@ -426,6 +430,7 @@ impl Workspace {
                 self.apply_terminal_settings(cx);
             }
             Self::keybindings_saved(&path, window, cx);
+            self.snippets_saved(&path, window, cx);
             self.task_files_saved(&path);
             self.apply_view_settings(window, cx);
             self.apply_saved_inlay_setting(&path, window, cx);

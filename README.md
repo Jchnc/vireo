@@ -96,6 +96,26 @@ The file is a list of entries, in the style of VS Code; comments and trailing co
 
 Keys are written `ctrl-shift-d` or `Ctrl+Shift+D`; a chord is several keys separated by spaces, as in `ctrl-k ctrl-o`. A command is named as in the shortcut list: `workspace::` for window commands and `editor::` for text editing. Without a `context`, an entry applies where the command's own keys do (`Workspace` or `Editor`). Entries that are wrong are reported with their line and left out; the rest still apply.
 
+### Snippets
+
+Snippets are written in files of the `snippets` folder in the configuration directory, next to `settings.json`, in the format of Visual Studio Code's snippet files, so that snippets can be pasted from there. `<language>.json` holds the snippets of one language and is named as the language is, in lowercase (`rust.json`, `python.json`, `typescript.json`; also `cpp.json` for C++, `typescriptreact.json` for TSX, `shellscript.json` for Bash and `plaintext.json` for files without a language). `global.json`, and any file ending in `.code-snippets`, hold snippets for every language or, with a `scope`, for the languages it lists. Comments and trailing commas are allowed.
+
+```json
+{
+  "Print a value": {
+    "prefix": ["log", "pr"],
+    "body": ["println!(\"${1:value} = {}\", $1);", "$0"],
+    "description": "Print a value and its name"
+  }
+}
+```
+
+A snippet is a name with a `prefix` (the text typed to get it, or a list of them; without one the snippet is only inserted by name), a `body` (a string or a list of lines, which are joined with line breaks and lined up with the line they go into) and a `description`. A snippet in a global file may have a `scope` such as `"rust,toml"`. A snippet of a language file replaces the one of a global file that has the same name. The files are read again when they change, whether written in Vireo, where saving also says "Snippets applied.", or by another program, which is noticed within a couple of seconds; a mistake in a file is reported with its file and place, and the snippets that are fine are kept.
+
+The body is written as snippets are for language servers: `$1`, `$2` are the places Tab goes to in that order, `${1:text}` has text in it, placeholders nest (`${1:a ${2:b}}`), `${1|one,two|}` offers a list of choices, `$0` is where the cursor ends (the end of the text without it), and a place written twice is a mirror: what is typed into the first is copied into the others. `\$`, `\}` and `\\` write the characters they name. Variables are written `$NAME`, `${NAME}`, `${NAME:default}` (the default stands in when the variable has no value) or `${NAME/regex/format/options}`, which changes the value with a regular expression; the format takes `$1` and `${1:/upcase}`, `/downcase`, `/capitalize`, `/pascalcase`, `/camelcase`, `${1:+text}`, `${1:-text}` and `${1:?then:otherwise}`. The ones known are `TM_SELECTED_TEXT`, `TM_CURRENT_LINE`, `TM_CURRENT_WORD`, `TM_LINE_INDEX`, `TM_LINE_NUMBER`, `TM_FILENAME`, `TM_FILENAME_BASE`, `TM_DIRECTORY`, `TM_FILEPATH`, `RELATIVE_FILEPATH`, `WORKSPACE_NAME`, `WORKSPACE_FOLDER`, `CLIPBOARD` (read only when a snippet uses it), `CURSOR_INDEX`, `CURSOR_NUMBER`, `LINE_COMMENT`, `BLOCK_COMMENT_START`, `BLOCK_COMMENT_END`, `RANDOM`, `RANDOM_HEX`, `UUID` and `CURRENT_YEAR`, `CURRENT_YEAR_SHORT`, `CURRENT_MONTH`, `CURRENT_MONTH_NAME`, `CURRENT_MONTH_NAME_SHORT`, `CURRENT_DATE`, `CURRENT_DAY_NAME`, `CURRENT_DAY_NAME_SHORT`, `CURRENT_HOUR`, `CURRENT_MINUTE`, `CURRENT_SECOND`, `CURRENT_SECONDS_UNIX` and `CURRENT_TIMEZONE_OFFSET`; the date and time are in UTC. A known variable that has no value where the snippet goes is nothing, a name that is not known is written as itself and becomes a place to type, and anything that does not read as snippet syntax (an unfinished `${1:`, a lone `$`) is text.
+
+The snippets of the language of the file are in the completion list, found by their prefix, with a snippet icon, what they are for beside the prefix and, in the panel, the text they insert. Several prefixes make several items. `editor.snippet_suggestions` (Snippet Suggestions in the settings) says where they sit among what the language server offers: `first`, `inline` (sorted in with the rest, the default) or `last`. Snippets are offered where there is no language server too.
+
 ## Everyday use
 
 - Ctrl+F finds in the file and Ctrl+H replaces, with case, whole word and regular expression options (Alt+C, Alt+W, Alt+R); regex replacements accept `$1` and `${name}`. Matches are highlighted in the text and Replace All is a single undo step. In large files, which are searched in the background, the highlights follow your typing while the search runs again instead of vanishing.
