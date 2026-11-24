@@ -72,6 +72,20 @@ impl Target {
     }
 }
 
+/// What a notification says of the mistakes found in the files: the first
+/// few, and how many more there are.
+fn problem_lines(problems: &[String]) -> String {
+    let mut lines: Vec<String> = problems.iter().take(PROBLEMS_SHOWN).cloned().collect();
+    if problems.len() > PROBLEMS_SHOWN {
+        lines.push(format!("…and {} more.", problems.len() - PROBLEMS_SHOWN));
+    }
+    lines.push("The other snippets were loaded.".to_owned());
+    lines.join(
+        "
+",
+    )
+}
+
 /// What the workspace keeps of the user's snippets.
 #[derive(Default)]
 pub(super) struct SnippetState {
@@ -286,15 +300,14 @@ impl Workspace {
         self.snippets.stamp = stamp;
         self.snippets.library = Arc::new(library);
         if !problems.is_empty() {
-            let mut lines: Vec<String> = problems.iter().take(PROBLEMS_SHOWN).cloned().collect();
-            if problems.len() > PROBLEMS_SHOWN {
-                lines.push(format!("…and {} more.", problems.len() - PROBLEMS_SHOWN));
-            }
-            lines.push("The other snippets were loaded.".to_owned());
-            window.push_notification(
-                Notification::error(lines.join("\n")).title("The snippet files have mistakes"),
-                cx,
-            );
+            let text = problem_lines(&problems);
+            // The window may have no root to show notifications in yet.
+            window.defer(cx, move |window, cx| {
+                window.push_notification(
+                    Notification::error(text).title("The snippet files have mistakes"),
+                    cx,
+                );
+            });
         }
     }
 
@@ -532,6 +545,58 @@ mod tests {
         };
         let listed = completion(&plain, "log", &expansion, 0..0);
         assert_eq!(listed.detail.as_deref(), Some("Print a value"));
+    }
+
+    #[test]
+    fn each_choice_of_the_picker_is_a_file_in_the_snippets_folder() {
+        let files = [
+            (Target::Global, "global.json", "New Global Snippets File"),
+            (Target::Language("Rust".to_owned()), "rust.json", "Rust"),
+            (Target::Language("C++".to_owned()), "cpp.json", "C++"),
+            (Target::PlainText, "plaintext.json", "Plain Text"),
+        ];
+        for (target, file, label) in files {
+            assert_eq!(target.file(), file);
+            assert_eq!(target.label(), label);
+        }
+        // A new file is made for what it is for.
+        assert!(Target::Global.template().contains("any language"));
+        assert!(
+            Target::Language("Rust".to_owned())
+                .template()
+                .contains("for Rust")
+        );
+        assert_eq!(Target::Global.language_name(), None);
+        assert_eq!(
+            Target::Language("Go".to_owned()).language_name(),
+            Some("Go")
+        );
+    }
+
+    #[test]
+    fn a_few_mistakes_are_listed_and_the_rest_counted() {
+        let one = vec!["rust.json: bad".to_owned()];
+        assert_eq!(
+            problem_lines(&one),
+            "rust.json: bad
+The other snippets were loaded."
+        );
+        let many: Vec<String> = (1..=9).map(|n| format!("p{n}")).collect();
+        let text = problem_lines(&many);
+        assert!(
+            text.starts_with(
+                "p1
+p2
+p3
+p4
+p5
+p6
+"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("…and 3 more."), "{text}");
+        assert!(!text.contains("p7"), "{text}");
     }
 
     #[test]
