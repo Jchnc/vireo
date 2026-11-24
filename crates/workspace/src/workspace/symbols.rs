@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures::future::join_all;
 use vireo_editor_view::EditorView;
-use vireo_lsp::lsp_types::{self, OneOf, SymbolKind};
+use vireo_lsp::lsp_types::{self, OneOf};
 use vireo_lsp::{LanguageServer, PositionEncoding, Symbol, path_from_uri};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::component::notification::Notification;
@@ -19,6 +19,7 @@ use super::Workspace;
 use super::lsp::lsp_range_to_offsets;
 use super::remote::{QuickInputHooks, TypedHook};
 use crate::actions::{GoToSymbolInFile, GoToSymbolInWorkspace};
+use crate::go_to::describe;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
 /// How long typing pauses before the workspace is searched.
@@ -35,47 +36,6 @@ struct Found {
 /// Whether a server capability is switched on.
 pub(super) fn offered<T>(provider: Option<&OneOf<bool, T>>) -> bool {
     !matches!(provider, None | Some(OneOf::Left(false)))
-}
-
-/// What a symbol is, in a word.
-fn kind_label(kind: SymbolKind) -> &'static str {
-    match kind {
-        SymbolKind::FILE => "file",
-        SymbolKind::MODULE => "module",
-        SymbolKind::NAMESPACE => "namespace",
-        SymbolKind::PACKAGE => "package",
-        SymbolKind::CLASS => "class",
-        SymbolKind::METHOD => "method",
-        SymbolKind::PROPERTY => "property",
-        SymbolKind::FIELD => "field",
-        SymbolKind::CONSTRUCTOR => "constructor",
-        SymbolKind::ENUM => "enum",
-        SymbolKind::INTERFACE => "interface",
-        SymbolKind::FUNCTION => "function",
-        SymbolKind::VARIABLE => "variable",
-        SymbolKind::CONSTANT => "constant",
-        SymbolKind::STRING => "string",
-        SymbolKind::NUMBER => "number",
-        SymbolKind::BOOLEAN => "boolean",
-        SymbolKind::ARRAY => "array",
-        SymbolKind::OBJECT => "object",
-        SymbolKind::KEY => "key",
-        SymbolKind::NULL => "null",
-        SymbolKind::ENUM_MEMBER => "enum member",
-        SymbolKind::STRUCT => "struct",
-        SymbolKind::EVENT => "event",
-        SymbolKind::OPERATOR => "operator",
-        SymbolKind::TYPE_PARAMETER => "type parameter",
-        _ => "symbol",
-    }
-}
-
-/// The text after a symbol's name: its kind and where it sits.
-fn describe(kind: SymbolKind, place: Option<&str>) -> String {
-    match place {
-        Some(place) => format!("{} · {place}", kind_label(kind)),
-        None => kind_label(kind).to_owned(),
-    }
 }
 
 impl Workspace {
@@ -346,16 +306,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn symbols_are_described_by_kind_and_place() {
-        assert_eq!(describe(SymbolKind::FUNCTION, None), "function");
-        assert_eq!(
-            describe(SymbolKind::METHOD, Some("Parser")),
-            "method · Parser"
-        );
-        assert_eq!(describe(SymbolKind::ENUM_MEMBER, None), "enum member");
-    }
 
     #[test]
     fn unannounced_features_are_still_tried() {

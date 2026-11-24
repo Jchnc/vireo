@@ -11,6 +11,7 @@ mod diff_view;
 mod drag;
 mod extensions;
 mod file_finder;
+mod go_to;
 mod group;
 mod group_actions;
 mod keybindings;
