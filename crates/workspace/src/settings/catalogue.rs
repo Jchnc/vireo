@@ -74,6 +74,27 @@ impl Section {
     }
 }
 
+/// Where a setting may be set: only in the user's `settings.json`, or in a
+/// folder's `.vireo/settings.json` as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Settings of the folder may override it.
+    Folder,
+    /// Belongs to the window or the whole application, such as its zoom and
+    /// menu bar, so only the user's file sets it.
+    User,
+    /// Could make Vireo run a program a folder names, so a folder may not
+    /// set it until folders can be marked as trusted.
+    Restricted,
+}
+
+impl Scope {
+    /// Whether a folder's settings file may set it.
+    pub fn allows_folder(self) -> bool {
+        self == Self::Folder
+    }
+}
+
 /// What kind of value a setting holds, and so which control edits it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -105,6 +126,8 @@ pub struct SettingSpec {
     pub key: &'static str,
     /// The page it is listed on.
     pub section: Section,
+    /// Whether a folder's settings may override it.
+    pub scope: Scope,
     /// The titled group of its page it belongs to; a group's settings are
     /// listed together.
     pub group: &'static str,
@@ -137,8 +160,8 @@ pub fn matches_query(query: &str, fields: &[&str]) -> bool {
 const ON_OFF: &[(&str, &str)] = &[("on", "On"), ("off", "Off")];
 
 /// Settings kept in the file only, because no control edits their kind of
-/// value (lists).
-#[cfg(test)]
+/// value (lists). They are the arguments of programs, so they are
+/// [`Scope::Restricted`].
 pub const FILE_ONLY: &[&str] = &["terminal.shell_args"];
 
 /// All settings, in the order they are listed.
@@ -146,6 +169,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.font_family",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Font",
         title: "Font Family",
         description: "Font of the editor; empty keeps the theme's.",
@@ -156,6 +180,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.font_size",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Font",
         title: "Font Size",
         description: "Size of the editor text in points; 0 keeps the theme's.",
@@ -168,6 +193,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.line_height",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Font",
         title: "Line Height",
         description: "Height of a line as a multiple of the font size; 0 keeps the theme's.",
@@ -180,6 +206,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.mouse_wheel_zoom",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Font",
         title: "Zoom with the Mouse Wheel",
         description: "Zoom the text of the editor with the mouse wheel while Ctrl is held. Ctrl+0 sets it back.",
@@ -188,6 +215,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.tab_size",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Indentation",
         title: "Tab Size",
         description: "Width of a tab stop and of one indent level.",
@@ -200,6 +228,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.insert_spaces",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Indentation",
         title: "Insert Spaces",
         description: "Indent with spaces rather than tabs.",
@@ -208,6 +237,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.detect_indentation",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Indentation",
         title: "Detect Indentation",
         description: "Follow the indentation a file already uses when it is opened.",
@@ -216,6 +246,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.smart_paste",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Indentation",
         title: "Smart Paste",
         description: "Move pasted code to the indentation of the cursor; Paste Plain leaves it as copied.",
@@ -224,6 +255,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.line_numbers",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Display",
         title: "Line Numbers",
         description: "Numbers beside the lines: absolute, counted from the cursor, or none.",
@@ -232,6 +264,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.word_wrap",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Display",
         title: "Word Wrap",
         description: "Wrap long lines at the edge of the editor instead of scrolling sideways.",
@@ -240,6 +273,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.render_whitespace",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Display",
         title: "Render Whitespace",
         description: "Which spaces and tabs are marked with faint dots and arrows.",
@@ -253,6 +287,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.highlight_active_line",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Display",
         title: "Highlight Active Line",
         description: "Shade the line the cursor is on.",
@@ -261,6 +296,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.indent_guides",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Display",
         title: "Indent Guides",
         description: "Draw faint lines at each indentation level.",
@@ -269,6 +305,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.folding",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Display",
         title: "Folding",
         description: "Fold blocks of code away from a chevron beside the line numbers.",
@@ -277,6 +314,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.sticky_scroll",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Display",
         title: "Sticky Scroll",
         description: "Pin the headers of the blocks around the top line, such as the function and class you are in, over the text while scrolling.",
@@ -285,6 +323,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.sticky_scroll_max_lines",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Display",
         title: "Sticky Scroll Lines",
         description: "Most headers that stay pinned at once.",
@@ -297,6 +336,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.minimap",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Display",
         title: "Minimap",
         description: "Show an overview of the whole file along the right edge; click or drag it to scroll.",
@@ -305,6 +345,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.minimap_scale",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Display",
         title: "Minimap Scale",
         description: "How large the minimap is drawn, in pixels for each character.",
@@ -317,6 +358,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.breadcrumbs",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Display",
         title: "Breadcrumbs",
         description: "Show the path of the file and the symbols around the cursor.",
@@ -325,6 +367,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.cursor_style",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Cursor",
         title: "Cursor Style",
         description: "Shape of the text cursor.",
@@ -337,6 +380,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.cursor_blinking",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Cursor",
         title: "Cursor Blinking",
         description: "Blink the text cursor while the editor has focus.",
@@ -345,6 +389,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.auto_close_brackets",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Language Features",
         title: "Auto Close Brackets",
         description: "Type closing brackets and quotes along with opening ones.",
@@ -353,6 +398,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.format_on_paste",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Language Features",
         title: "Format on Paste",
         description: "Format pasted text with the language server, as part of the paste's undo step.",
@@ -361,6 +407,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.inlay_hints",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Language Features",
         title: "Inlay Hints",
         description: "Show what language servers infer, such as types and parameter names.",
@@ -369,6 +416,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.inline_diagnostics",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Language Features",
         title: "Inline Diagnostics",
         description: "Write the most serious problem of a line after its text.",
@@ -382,6 +430,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.diagnostic_line_highlight",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Language Features",
         title: "Tint Diagnostic Lines",
         description: "Shade a line that has a problem written after it in the problem's color.",
@@ -390,6 +439,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.run_buttons",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Language Features",
         title: "Run Buttons",
         description: "Show a play button in the gutter beside programs and tests.",
@@ -398,6 +448,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.completion_docs",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Suggestions",
         title: "Suggestion Details",
         description: "Show the signature and documentation of the selected completion beside the list. Ctrl+Space shows or hides them while the list is open.",
@@ -406,6 +457,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "editor.snippet_suggestions",
         section: Section::Editor,
+        scope: Scope::Folder,
         group: "Suggestions",
         title: "Snippet Suggestions",
         description: "Where snippets are listed among the completions: above them, sorted in with them, or below them.",
@@ -414,6 +466,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "files.auto_save",
         section: Section::Files,
+        scope: Scope::Folder,
         group: "Auto Save",
         title: "Auto Save",
         description: "When modified files save themselves.",
@@ -426,6 +479,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "files.trim_trailing_whitespace",
         section: Section::Files,
+        scope: Scope::Folder,
         group: "On Save",
         title: "Trim Trailing Whitespace",
         description: "Remove spaces and tabs at the ends of lines on save.",
@@ -434,6 +488,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "files.insert_final_newline",
         section: Section::Files,
+        scope: Scope::Folder,
         group: "On Save",
         title: "Insert Final Newline",
         description: "End the file with a line break on save.",
@@ -442,6 +497,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "files.format_on_save",
         section: Section::Files,
+        scope: Scope::Folder,
         group: "On Save",
         title: "Format on Save",
         description: "Format the file with its language server before saving.",
@@ -450,6 +506,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "files.env_censor",
         section: Section::Files,
+        scope: Scope::Folder,
         group: "Secrets",
         title: "Hide .env Values",
         description: "Draw the values in .env files as bullets until they are shown with the eye button above the editor. The text and the saved file stay as they are.",
@@ -458,6 +515,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "terminal.shell",
         section: Section::Terminal,
+        scope: Scope::Restricted,
         group: "Shell",
         title: "Shell",
         description: "Program new terminals run; empty picks PowerShell 7, then Windows PowerShell.",
@@ -468,6 +526,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "terminal.font_size",
         section: Section::Terminal,
+        scope: Scope::Folder,
         group: "Appearance",
         title: "Font Size",
         description: "Size of the terminal text in points; 0 follows the editor.",
@@ -480,6 +539,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "terminal.cursor_style",
         section: Section::Terminal,
+        scope: Scope::Folder,
         group: "Appearance",
         title: "Cursor Style",
         description: "Shape of the terminal's cursor.",
@@ -492,6 +552,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "terminal.scrollback",
         section: Section::Terminal,
+        scope: Scope::Folder,
         group: "Behavior",
         title: "Scrollback",
         description: "Lines of output kept above the screen in new terminals.",
@@ -504,6 +565,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "terminal.copy_on_select",
         section: Section::Terminal,
+        scope: Scope::Folder,
         group: "Behavior",
         title: "Copy on Select",
         description: "Copy text to the clipboard as soon as it is selected.",
@@ -512,6 +574,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "tasks.auto_detect",
         section: Section::Tasks,
+        scope: Scope::Folder,
         group: "Detection",
         title: "Detect Tasks",
         description: "List the tasks of Cargo, npm, Makefile and justfile projects beside those in .vireo/tasks.json.",
@@ -520,6 +583,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "tasks.clear_terminal",
         section: Section::Tasks,
+        scope: Scope::Folder,
         group: "Running",
         title: "Clear Terminal",
         description: "Empty a task's terminal before the task runs again.",
@@ -528,6 +592,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "git.autofetch",
         section: Section::Git,
+        scope: Scope::Folder,
         group: "Remotes",
         title: "Auto Fetch",
         description: "Fetch from the remote every few minutes, so branches show what is new there.",
@@ -536,6 +601,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "git.confirm_publish",
         section: Section::Git,
+        scope: Scope::Folder,
         group: "Confirmations",
         title: "Confirm Publishing",
         description: "Ask before creating a branch on the remote when it has no upstream branch.",
@@ -544,6 +610,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "git.confirm_checkout",
         section: Section::Git,
+        scope: Scope::Folder,
         group: "Confirmations",
         title: "Confirm Checking Out a Commit",
         description: "Ask before checking out a commit from the graph, which detaches HEAD.",
@@ -552,6 +619,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "git.inline_blame",
         section: Section::Git,
+        scope: Scope::Folder,
         group: "Blame",
         title: "Inline Blame",
         description: "Show who last changed the line at the cursor, and when, after the line.",
@@ -560,6 +628,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "workbench.tab_style",
         section: Section::Workbench,
+        scope: Scope::User,
         group: "Tabs",
         title: "Tab Style",
         description: "Pills are rounded tabs on a calm strip; classic keeps flat tabs with separators.",
@@ -568,6 +637,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "workbench.tab_position",
         section: Section::Workbench,
+        scope: Scope::User,
         group: "Tabs",
         title: "Tab Position",
         description: "Show the tabs of an editor group as a strip along its top, or as a list down its left side, which can be dragged wider or narrower.",
@@ -576,6 +646,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "workbench.file_icons",
         section: Section::Workbench,
+        scope: Scope::User,
         group: "Icons",
         title: "File Icons",
         description: "Draw files with an icon and a color for their language, in the tree, the tabs and the lists, rather than one generic icon.",
@@ -584,6 +655,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "local_history.enabled",
         section: Section::LocalHistory,
+        scope: Scope::Folder,
         group: "Recording",
         title: "Keep Local History",
         description: "Keep a copy of a file before a save, a reload or a restore replaces it.",
@@ -592,6 +664,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "local_history.max_entries",
         section: Section::LocalHistory,
+        scope: Scope::Folder,
         group: "Limits",
         title: "Copies per File",
         description: "Most copies kept of one file; the oldest go first.",
@@ -604,6 +677,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "local_history.max_file_size_kb",
         section: Section::LocalHistory,
+        scope: Scope::Folder,
         group: "Limits",
         title: "Largest File (KB)",
         description: "Files bigger than this are not copied.",
@@ -616,6 +690,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "local_history.max_age_days",
         section: Section::LocalHistory,
+        scope: Scope::Folder,
         group: "Limits",
         title: "Days to Keep",
         description: "Copies older than this are removed.",
@@ -628,6 +703,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "search.index",
         section: Section::Search,
+        scope: Scope::Folder,
         group: "Index",
         title: "Index the Folder",
         description: "Keep the text of the folder in an index in memory, so a search opens only the files that can match. The results are the same with or without it; remote folders are never indexed.",
@@ -636,6 +712,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "search.index_max_size_mb",
         section: Section::Search,
+        scope: Scope::Folder,
         group: "Index",
         title: "Most Text Indexed (MB)",
         description: "Files past this much text are searched without the index. The index takes about half of it in memory.",
@@ -648,6 +725,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
+        scope: Scope::User,
         group: "Startup",
         title: "Restore Session",
         description: "Reopen the last folder and files when started without arguments.",
@@ -656,6 +734,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "window.zoom",
         section: Section::Window,
+        scope: Scope::User,
         group: "Appearance",
         title: "Zoom",
         description: "How large the whole window is drawn, as a multiple of its usual size. Ctrl+= and Ctrl+- change it and Ctrl+0 sets it back to 1.",
@@ -668,6 +747,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
         key: "window.menu_bar",
         section: Section::Window,
+        scope: Scope::User,
         group: "Title Bar",
         title: "Menu Bar",
         description: "Show the menus in the title bar, fold them into one button, or hide them until Alt is pressed.",
@@ -678,6 +758,16 @@ pub const CATALOGUE: &[SettingSpec] = &[
         ]),
     },
 ];
+
+/// Where the setting at the dotted `key` may be set; settings that have no
+/// control, such as lists, are looked up by their key alone.
+pub fn scope_of(key: &str) -> Scope {
+    match spec(key) {
+        Some(spec) => spec.scope,
+        None if FILE_ONLY.contains(&key) => Scope::Restricted,
+        None => Scope::Folder,
+    }
+}
 
 /// The setting at the dotted `key`.
 pub fn spec(key: &str) -> Option<&'static SettingSpec> {

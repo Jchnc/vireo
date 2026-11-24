@@ -1,15 +1,13 @@
 //! The settings tab: opening and closing it, and keeping the workspace and
-//! the tab in step with `settings.json`.
+//! the tab in step with `settings.json` and the folder's own settings file.
 
-use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
-use vireo_ui::toast::Toast;
 
 use super::{TabKey, Workspace, is_dirty};
 use crate::actions::OpenSettings;
 use crate::group::Batch;
-use crate::settings::{Settings, settings_path};
-use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::settings::settings_path;
+use crate::settings_view::{SettingsEvent, SettingsView, Target};
 
 /// The open settings tab.
 pub(super) struct SettingsTab {
@@ -58,13 +56,14 @@ impl Workspace {
         if self.settings.is_some() {
             return;
         }
-        let view = cx.new(|cx| SettingsView::new(window, cx));
+        let folder = self.local_folder().map(std::path::Path::to_path_buf);
+        let view = cx.new(|cx| SettingsView::new(folder, window, cx));
         let events = cx.subscribe_in(
             &view,
             window,
             |this, _, event: &SettingsEvent, window, cx| {
-                let SettingsEvent::Written(text) = event;
-                this.settings_written(text, window, cx);
+                let SettingsEvent::Written { target, text } = event;
+                this.settings_written(*target, text, window, cx);
             },
         );
         self.settings = Some(SettingsTab {
@@ -104,8 +103,8 @@ impl Workspace {
         // view's own events can no longer reach the workspace.
         drop(events);
         let written = view.update(cx, SettingsView::flush);
-        if let Some(text) = written {
-            self.settings_written(&text, window, cx);
+        if let Some((target, text)) = written {
+            self.settings_written(target, &text, window, cx);
         }
         self.groups_changed(window, cx);
     }
@@ -145,13 +144,18 @@ impl Workspace {
         let Some(tab) = &self.settings else {
             return;
         };
-        let unsaved = settings_path().is_some_and(|path| {
-            self.items.iter().any(|item| {
-                item.editor.read(cx).path() == Some(path.as_path()) && is_dirty(&item.editor, cx)
+        let unsaved = |path: Option<std::path::PathBuf>| {
+            path.is_some_and(|path| {
+                self.items.iter().any(|item| {
+                    item.editor.read(cx).path() == Some(path.as_path())
+                        && is_dirty(&item.editor, cx)
+                })
             })
-        });
+        };
+        let user = unsaved(settings_path());
+        let folder = unsaved(self.folder_settings_file());
         tab.view
-            .update(cx, |view, cx| view.set_json_unsaved(unsaved, cx));
+            .update(cx, |view, cx| view.set_json_unsaved(user, folder, cx));
     }
 
     /// The settings file was saved from an editor: the tab reads it again.
@@ -162,38 +166,35 @@ impl Workspace {
         self.sync_settings_guard(cx);
     }
 
-    /// The settings tab wrote the file: applies it as saving it from an
+    /// The settings tab wrote a file: applies it as saving it from an
     /// editor does, without announcing it, and brings an open editor of
     /// the file up to date.
-    fn settings_written(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match Settings::parse(text) {
-            Ok(settings) => {
-                settings.apply(cx);
-                self.sync_outlines(window, cx);
-                self.apply_view_settings(window, cx);
-                self.apply_inlay_hints(window, cx);
-            }
-            Err(err) => {
-                window.push_notification(
-                    Toast::error(err).title("The settings file has a mistake"),
-                    cx,
-                );
-            }
+    fn settings_written(
+        &mut self,
+        target: Target,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_written_settings(target, text, window, cx);
+        let path = match target {
+            Target::User => settings_path(),
+            Target::Folder => self.folder_settings_file(),
+        };
+        if let Some(path) = path {
+            self.reload_settings_editor(&path, window, cx);
         }
-        self.reload_settings_editor(window, cx);
         cx.notify();
     }
 
-    /// Reloads the settings file's tab, unless it holds unsaved changes.
-    fn reload_settings_editor(&self, window: &mut Window, cx: &mut App) {
-        let Some(path) = settings_path() else {
-            return;
-        };
+    /// Reloads the tab of the settings file at `path`, unless it holds
+    /// unsaved changes.
+    fn reload_settings_editor(&self, path: &std::path::Path, window: &mut Window, cx: &mut App) {
         let editor = self
             .items
             .iter()
             .map(|item| &item.editor)
-            .find(|editor| editor.read(cx).path() == Some(path.as_path()))
+            .find(|editor| editor.read(cx).path() == Some(path))
             .filter(|editor| !is_dirty(editor, cx))
             .cloned();
         if let Some(editor) = editor {

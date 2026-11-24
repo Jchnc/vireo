@@ -294,6 +294,15 @@ impl Editor {
         }
     }
 
+    /// Changes whether saving writes a UTF-8 byte order mark; the document
+    /// then reads as modified.
+    pub fn set_bom(&mut self, bom: bool) {
+        if self.shared.buffer().has_bom() != bom {
+            self.shared.buffer_mut().set_bom(bom);
+            self.shared.buffer_mut().mark_unsaved();
+        }
+    }
+
     /// Mutable indentation settings.
     pub fn settings_mut(&mut self) -> &mut EditorSettings {
         &mut self.settings

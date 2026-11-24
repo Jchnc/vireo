@@ -228,6 +228,17 @@ impl Buffer {
         self.line_ending = line_ending;
     }
 
+    /// Whether the file is written with a UTF-8 byte order mark.
+    pub fn has_bom(&self) -> bool {
+        self.bom
+    }
+
+    /// Sets whether the file is written with a UTF-8 byte order mark; this is
+    /// not an undoable change.
+    pub fn set_bom(&mut self, bom: bool) {
+        self.bom = bom;
+    }
+
     /// Replaces the whole content with `other`, as freshly loaded and
     /// saved, when it differs. Undo history is cleared.
     ///
@@ -853,6 +864,17 @@ mod tests {
         assert_eq!(buffer.encode(), b"\xEF\xBB\xBFa\r\nb");
         buffer.set_line_ending(LineEnding::Lf);
         assert_eq!(buffer.encode(), b"\xEF\xBB\xBFa\nb");
+    }
+
+    #[test]
+    fn the_byte_order_mark_can_be_added_and_dropped() {
+        let mut buffer = Buffer::from(crate::decode(b"a\r\nb", Path::new("f")).unwrap());
+        assert!(!buffer.has_bom());
+        buffer.set_bom(true);
+        assert!(buffer.has_bom());
+        assert_eq!(buffer.encode(), b"\xEF\xBB\xBFa\r\nb");
+        buffer.set_bom(false);
+        assert_eq!(buffer.encode(), b"a\r\nb");
     }
 
     #[test]

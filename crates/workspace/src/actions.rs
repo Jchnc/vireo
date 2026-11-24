@@ -52,6 +52,7 @@ actions!(
         ReloadExtensions,
         OpenSettings,
         OpenSettingsJson,
+        OpenFolderSettingsJson,
         OpenKeybindingsFile,
         ShowKeybindings,
         ToggleProblems,

@@ -59,11 +59,10 @@ pub use workspace::Workspace;
 
 /// Registers workspace and editor key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
-    let (settings, problem) = Settings::load();
-    if let Some(problem) = problem {
+    let text = settings_path().and_then(|path| std::fs::read_to_string(path).ok());
+    if let Err(problem) = settings::layers::apply_user_file(text.as_deref(), cx) {
         tracing::warn!("settings.json has a mistake, using defaults: {problem}");
     }
-    settings.apply(cx);
     vireo_editor_view::init(cx);
     actions::init(cx);
     group_actions::init(cx);

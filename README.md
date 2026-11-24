@@ -392,6 +392,26 @@ In `local_history`, `enabled` set to `false` stops copies from being kept, `max_
 
 In `search`, `index` set to `false` turns off the in-memory index that makes searching a folder quick, and `index_max_size_mb` is how much text it may hold, 256 MB by default; the index takes about half of that in memory, and files past the limit are still searched, only without it.
 
+### Settings of a folder and of a language
+
+A folder can carry settings of its own in `.vireo/settings.json`, with the same keys as `settings.json`; they override the user's for that folder and are read again whenever either file changes. Preferences: Open Folder Settings (JSON) opens it, starting it when there is none. Settings that belong to the window or the application (`window`, `workbench`, the theme) are only set in the user's file, and so are `terminal.shell` and `terminal.shell_args`: a folder that could choose them could run any program when its terminal opens, and Vireo has no trusted folders to ask about yet. Such keys in a folder's file are ignored and marked with a squiggle in the editor, as are keys that are not settings. A folder's file that is not valid JSON is reported with its line and column, and the last good settings stay in effect.
+
+In the settings tab, a switch at the top chooses between the user's file (User) and the open folder's (Folder). In Folder only the settings a folder may set are listed, a change is written to `.vireo/settings.json` (made when there is none), and a setting the folder sets carries a Folder badge and a button that sets it back to the user's value. In User, the badge shows that the folder overrides the row and leads to the folder's value.
+
+A block named after a language, such as `"[rust]"` (any name or alias Vireo uses for the language: `"[py]"`, `"[typescript]"`), holds the settings of the editors of that language, in either file:
+
+```json
+{
+  "editor": { "tab_size": 4 },
+  "[rust]": { "editor": { "tab_size": 4, "word_wrap": "off" }, "files": { "format_on_save": true } },
+  "[markdown]": { "editor": { "word_wrap": "on" } }
+}
+```
+
+Language blocks take the `editor` and `files` settings. What an editor uses is the first of these that sets a key: the folder's language block, the folder's file, `.editorconfig`, the user's language block, the user's file, the defaults.
+
+Vireo also reads `.editorconfig` files, from the folder of a file upward to one that says `root = true`: `indent_style`, `indent_size`, `tab_width`, `end_of_line`, `insert_final_newline`, `trim_trailing_whitespace` and `charset` (`utf-8` and `utf-8-bom`) apply, with the globs `*`, `**`, `?`, `[abc]`, `[!abc]`, `{a,b}` and `{1..3}`. They rank below the folder's settings. `end_of_line` and `charset` apply when the file is saved. With `detect_indentation` on, a file keeps the indentation it already uses unless the folder's settings or an `.editorconfig` set the indentation.
+
 ## Extensions
 
 An extension is a folder in the user extension directory (`%APPDATA%\Vireo\extensions` on Windows, `~/Library/Application Support/Vireo/extensions` on macOS, `~/.config/vireo/extensions` on Linux) with an `extension.toml` manifest. It can contribute themes, file associations for the bundled languages, language servers and commands; commands and event handlers are written in Luau:

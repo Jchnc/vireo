@@ -6,7 +6,7 @@ use std::time::Duration;
 use vireo_editor_core::Edit;
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{Context, Entity, Window};
+use vireo_ui::gpui::{App, Context, Entity, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
@@ -16,6 +16,7 @@ use crate::actions::{
 use crate::keybindings::{self, keybindings_path};
 use crate::keymap;
 use crate::session::Session;
+use crate::settings::layers::{self, Resolved};
 use crate::settings::{
     self, AutoSave, InlayHints, Settings, WordWrap, catalogue, detect_indentation, document,
     settings_path,
@@ -41,6 +42,53 @@ fn problems_notification(problems: &[String]) -> Toast {
     .title("The key bindings file has mistakes")
 }
 
+/// The settings of `editor`: those of its language, and the folder's and
+/// `.editorconfig`'s for its file, over the user's.
+pub(super) fn editor_settings(editor: &Entity<EditorView>, cx: &App) -> Resolved {
+    let view = editor.read(cx);
+    layers::resolve(
+        cx,
+        view.language().map(|language| language.name()),
+        view.path(),
+    )
+}
+
+/// Gives `view` the indentation its settings ask for, or the one its text
+/// already uses when nothing but the user's own settings says otherwise.
+fn set_indentation(view: &mut EditorView, resolved: &Resolved, cx: &mut Context<EditorView>) {
+    let config = &resolved.settings.editor;
+    let detected = (config.detect_indentation && !resolved.indentation_set)
+        .then(|| {
+            let buffer = view.editor().buffer();
+            // A prefix is plenty to judge indentation.
+            let end = buffer.len().min(256 * 1024);
+            let end = buffer.rope().byte_to_char(end);
+            detect_indentation(&buffer.rope().slice(..end).to_string())
+        })
+        .flatten();
+    let (spaces, width) = detected.unwrap_or((config.insert_spaces, config.tab_size));
+    let settings = view.editor_mut(cx).settings_mut();
+    settings.insert_spaces = spaces;
+    settings.tab_width = width.clamp(1, 16);
+}
+
+/// Gives `view` the look and the typing aids its settings ask for.
+fn set_look(
+    view: &mut EditorView,
+    settings: &Settings,
+    window: &Window,
+    cx: &mut Context<EditorView>,
+) {
+    let config = &settings.editor;
+    let editing = view.editor_mut(cx).settings_mut();
+    editing.auto_close = config.auto_close_brackets;
+    editing.smart_paste = config.smart_paste;
+    view.set_soft_wrap(config.word_wrap.is_on(), cx);
+    view.set_appearance(config.appearance(), window, cx);
+    view.set_inline_blame(settings.git.inline_blame, cx);
+    view.set_hides_values(settings.files.env_censor, cx);
+}
+
 impl Workspace {
     /// Gives a newly opened editor the configured indentation, or the one
     /// its text already uses, and the configured look.
@@ -49,32 +97,33 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let (config, git, hide_values) = {
-            let settings = settings::settings(cx);
-            (settings.editor, settings.git, settings.files.env_censor)
-        };
+        let resolved = editor_settings(editor, cx);
         editor.update(cx, |view, cx| {
-            let detected = config
-                .detect_indentation
-                .then(|| {
-                    let buffer = view.editor().buffer();
-                    // A prefix is plenty to judge indentation.
-                    let end = buffer.len().min(256 * 1024);
-                    let end = buffer.rope().byte_to_char(end);
-                    detect_indentation(&buffer.rope().slice(..end).to_string())
-                })
-                .flatten();
-            let settings = view.editor_mut(cx).settings_mut();
-            let (spaces, width) = detected.unwrap_or((config.insert_spaces, config.tab_size));
-            settings.insert_spaces = spaces;
-            settings.tab_width = width.clamp(1, 16);
-            settings.auto_close = config.auto_close_brackets;
-            settings.smart_paste = config.smart_paste;
-            view.set_soft_wrap(config.word_wrap.is_on(), cx);
-            view.set_appearance(config.appearance(), window, cx);
-            view.set_inline_blame(git.inline_blame, cx);
-            view.set_hides_values(hide_values, cx);
+            set_indentation(view, &resolved, cx);
+            set_look(view, &resolved.settings, window, cx);
         });
+    }
+
+    /// Gives an editor the settings of its language again, once its
+    /// language was chosen.
+    pub(super) fn apply_language_settings(
+        editor: &Entity<EditorView>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let resolved = editor_settings(editor, cx);
+        editor.update(cx, |view, cx| {
+            set_look(view, &resolved.settings, window, cx);
+        });
+    }
+
+    /// Gives every open editor the indentation its settings ask for, as
+    /// after the files that say so changed.
+    pub(super) fn apply_indentation_settings(&mut self, cx: &mut Context<Self>) {
+        for editor in self.items.iter().map(|item| &item.editor) {
+            let resolved = editor_settings(editor, cx);
+            editor.update(cx, |view, cx| set_indentation(view, &resolved, cx));
+        }
     }
 
     pub(super) fn toggle_word_wrap(
@@ -164,17 +213,11 @@ impl Workspace {
 
     /// Wraps every open editor and gives it the look the settings say.
     pub(super) fn apply_view_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (config, git, hide_values) = {
-            let settings = settings::settings(cx);
-            (settings.editor, settings.git, settings.files.env_censor)
-        };
         // Every view, a host out of sight too: it decides what the others show.
         for editor in self.items.iter().map(|item| &item.editor) {
+            let resolved = editor_settings(editor, cx);
             editor.update(cx, |view, cx| {
-                view.set_soft_wrap(config.word_wrap.is_on(), cx);
-                view.set_appearance(config.appearance(), window, cx);
-                view.set_inline_blame(git.inline_blame, cx);
-                view.set_hides_values(hide_values, cx);
+                set_look(view, &resolved.settings, window, cx);
             });
         }
         self.apply_folding(window, cx);
@@ -194,18 +237,6 @@ impl Workspace {
         };
         cx.set_global(settings);
         self.apply_inlay_hints(window, cx);
-    }
-
-    /// Applies the inlay hint setting once the settings file was saved.
-    pub(super) fn apply_saved_inlay_setting(
-        &mut self,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if settings_path().as_deref() == Some(path) {
-            self.apply_inlay_hints(window, cx);
-        }
     }
 
     pub(super) fn open_settings_json(
@@ -253,31 +284,6 @@ impl Workspace {
             }
         }
         self.open_path(path, window, cx);
-        true
-    }
-
-    /// Applies the settings file again after it was saved in the editor.
-    ///
-    /// Returns whether `path` is the settings file, applied or not.
-    pub(super) fn settings_saved(path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if settings_path().as_deref() != Some(path) {
-            return false;
-        }
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return true;
-        };
-        match Settings::parse(&text) {
-            Ok(settings) => {
-                settings.apply(cx);
-                window.push_notification(Toast::success("Settings applied."), cx);
-            }
-            Err(err) => {
-                window.push_notification(
-                    Toast::error(err).title("The settings file has a mistake"),
-                    cx,
-                );
-            }
-        }
         true
     }
 

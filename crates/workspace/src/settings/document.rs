@@ -1,7 +1,9 @@
 //! The settings file as JSON the settings editor reads and writes by path.
 //!
 //! Only values that differ from the defaults are kept, and everything else
-//! the file holds is left as it was.
+//! the file holds is left as it was. A folder's file is the exception: it
+//! overrides the user's settings, not the defaults, so what it sets is kept
+//! even when it equals a default.
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -9,11 +11,11 @@ use std::sync::OnceLock;
 
 use serde_json::{Map, Value};
 
-use super::Settings;
 use super::catalogue::SettingSpec;
+use super::{Settings, layers};
 
 /// The defaults as JSON, for lookups by dotted key.
-fn defaults() -> &'static Value {
+pub(super) fn defaults() -> &'static Value {
     static DEFAULTS: OnceLock<Value> = OnceLock::new();
     DEFAULTS.get_or_init(|| serde_json::to_value(Settings::default()).unwrap_or(Value::Null))
 }
@@ -78,11 +80,17 @@ fn insert(object: &mut Map<String, Value>, path: &[&str], value: Value) {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     root: Map<String, Value>,
+    /// Whether values equal to the default stay in the file: those of a
+    /// folder's file, which override the user's settings.
+    explicit: bool,
 }
 
 impl Default for Document {
     fn default() -> Self {
-        Self { root: Map::new() }
+        Self {
+            root: Map::new(),
+            explicit: false,
+        }
     }
 }
 
@@ -94,8 +102,32 @@ impl Document {
             return Ok(Self::default());
         }
         Settings::parse(text)?;
+        Self::of_object(text, false)
+    }
+
+    /// Reads a folder's settings file: what it sets is kept in the file even
+    /// when it equals a default, as it overrides the user's settings. Keys
+    /// that are not settings, or that a folder may not set, are kept as they
+    /// are rather than refused, as the window ignores them too.
+    pub fn parse_folder(text: &str) -> Result<Self, String> {
+        if text.trim().is_empty() {
+            return Ok(Self {
+                explicit: true,
+                ..Self::default()
+            });
+        }
+        let analysis = layers::analyze(text, layers::Origin::Folder);
+        match analysis.error(text) {
+            Some(error) => Err(error),
+            None => Self::of_object(text, true),
+        }
+    }
+
+    /// The object `text` holds, which is known to be valid JSON.
+    fn of_object(text: &str, explicit: bool) -> Result<Self, String> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         match serde_json::from_str(text) {
-            Ok(Value::Object(root)) => Ok(Self { root }),
+            Ok(Value::Object(root)) => Ok(Self { root, explicit }),
             Ok(_) => Err("the settings file must hold an object".to_owned()),
             Err(err) => Err(err.to_string()),
         }
@@ -109,29 +141,35 @@ impl Document {
             .unwrap_or(Value::Null)
     }
 
-    fn explicit(&self, spec: &SettingSpec) -> Option<&Value> {
+    /// The value the file gives `spec`, when it gives one.
+    pub fn explicit(&self, spec: &SettingSpec) -> Option<&Value> {
         let mut parts = spec.key.split('.');
         let first = self.root.get(parts.next()?)?;
         parts.try_fold(first, |value, part| value.get(part))
     }
 
-    /// Whether the file sets `spec` to something other than its default.
+    /// Whether the file sets `spec` to something other than its default; a
+    /// folder's file, whether it sets it at all.
     pub fn is_modified(&self, spec: &SettingSpec) -> bool {
-        self.explicit(spec)
-            .is_some_and(|value| default_of(spec.key).is_none_or(|default| !same(value, default)))
+        self.explicit(spec).is_some_and(|value| {
+            self.explicit || default_of(spec.key).is_none_or(|default| !same(value, default))
+        })
     }
 
     /// Sets `spec`. A value equal to the default is removed from the file
-    /// instead, with any object it leaves empty.
+    /// instead, with any object it leaves empty; not from a folder's file.
     pub fn set(&mut self, spec: &SettingSpec, value: Value) {
         let path: Vec<&str> = spec.key.split('.').collect();
         match default_of(spec.key) {
-            Some(default) if same(&value, default) => remove(&mut self.root, &path),
+            Some(default) if !self.explicit && same(&value, default) => {
+                remove(&mut self.root, &path);
+            }
             _ => insert(&mut self.root, &path, value),
         }
     }
 
-    /// Takes `spec` back to its default.
+    /// Takes `spec` back to its default, or to the user's setting in a
+    /// folder's file.
     pub fn reset(&mut self, spec: &SettingSpec) {
         let path: Vec<&str> = spec.key.split('.').collect();
         remove(&mut self.root, &path);
@@ -234,6 +272,7 @@ mod tests {
                 .as_object()
                 .cloned()
                 .expect("an object"),
+            explicit: false,
         };
         document.set(spec("editor.tab_size"), json!(4));
         document.set(spec("editor.breadcrumbs"), json!(false));
@@ -247,6 +286,67 @@ mod tests {
             .cloned()
             .expect("an object")
         );
+    }
+
+    #[test]
+    fn a_folders_file_keeps_values_that_equal_the_default() {
+        let mut document = Document::parse_folder("").expect("blank is empty");
+        document.set(spec("editor.tab_size"), json!(4));
+        assert!(document.is_modified(spec("editor.tab_size")));
+        assert_eq!(
+            document.to_text(),
+            "{
+  \"editor\": {
+    \"tab_size\": 4
+  }
+}
+"
+        );
+        assert_eq!(document.explicit(spec("editor.tab_size")), Some(&json!(4)));
+        assert!(document.explicit(spec("editor.word_wrap")).is_none());
+        document.reset(spec("editor.tab_size"));
+        assert_eq!(
+            document.to_text(),
+            "{}
+"
+        );
+        assert!(!document.is_modified(spec("editor.tab_size")));
+    }
+
+    #[test]
+    fn a_folders_file_with_keys_that_are_ignored_still_opens() {
+        let text = r#"{ "editor": { "tab_size": 6, "tab_sise": 3 }, "window": { "zoom": 1.5 } }"#;
+        let mut document = Document::parse_folder(text).expect("only keys are wrong");
+        assert_eq!(document.explicit(spec("editor.tab_size")), Some(&json!(6)));
+        document.set(spec("editor.word_wrap"), json!("on"));
+        let written = document.to_text();
+        // What the window ignores is left in the file.
+        assert!(
+            written.contains("tab_sise") && written.contains("zoom"),
+            "{written}"
+        );
+        // The user's own file refuses the same text.
+        assert!(Document::parse(text).is_err());
+        assert!(Document::parse_folder("{ \"editor\": ").is_err());
+        assert!(Document::parse_folder("[]").is_err());
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_stop_a_file_from_opening() {
+        let text = "\u{feff}{ \"editor\": { \"tab_size\": 2 } }";
+        let user = Document::parse(text).expect("valid");
+        assert!(user.is_modified(spec("editor.tab_size")));
+        assert!(Document::parse_folder(text).is_ok());
+    }
+
+    #[test]
+    fn language_blocks_of_the_file_are_kept() {
+        let text = r#"{ "[rust]": { "editor": { "tab_size": 2 } } }"#;
+        let mut document = Document::parse(text).expect("valid");
+        document.set(spec("editor.word_wrap"), json!("on"));
+        let written = document.to_text();
+        assert!(written.contains("\"[rust]\""), "{written}");
+        assert!(Document::parse(&written).is_ok());
     }
 
     #[test]

@@ -18,13 +18,14 @@ use crate::actions::{
     CompareActiveFileWith, ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit, ExplainError,
     FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NavigateBack,
     NavigateForward, NewFile, NewTerminal, NextProblem, NextTab, Open, OpenExtensionsFolder,
-    OpenFolder, OpenSettings, OpenSettingsJson, PreviousProblem, PreviousTab, ReloadExtensions,
-    ResetZoom, RestartTask, RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save,
-    SaveAll, SaveAs, SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowOnboarding,
-    ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, TerminateTask,
-    ToggleAutoSave, ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
-    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
-    ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
+    OpenFolder, OpenFolderSettingsJson, OpenSettings, OpenSettingsJson, PreviousProblem,
+    PreviousTab, ReloadExtensions, ResetZoom, RestartTask, RunAllTests, RunBuildTask,
+    RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectTheme, ShowAbout,
+    ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch, ShowSourceControl,
+    ShowTaskOutput, ShowTesting, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs,
+    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
+    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleWordWrap, ZoomIn,
+    ZoomOut,
 };
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
@@ -193,6 +194,7 @@ const FILE: &[Node] = &[
 const PREFERENCES: &[Node] = &[
     Node::Item(command!("Settings", OpenSettings)),
     Node::Item(command!("Open Settings (JSON)", OpenSettingsJson)),
+    Node::Item(command!("Open Folder Settings (JSON)", OpenFolderSettingsJson).when(When::Folder)),
     Node::Separator,
     Node::Item(command!("Keyboard Shortcuts", ShowKeybindings)),
     Node::Item(command!("Color Theme…", SelectTheme)),
