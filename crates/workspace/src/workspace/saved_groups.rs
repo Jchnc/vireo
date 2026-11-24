@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::group::{GroupId, SavedGroup, TabGroupId};
@@ -47,7 +47,7 @@ impl Workspace {
             .collect();
         if files.is_empty() {
             window.push_notification(
-                Notification::info("Only tabs of saved files can be kept in a group."),
+                Toast::info("Only tabs of saved files can be kept in a group."),
                 cx,
             );
             return;
@@ -61,10 +61,7 @@ impl Workspace {
         };
         let folder = self.groups_folder();
         self.remember_group(&folder, saved, cx);
-        window.push_notification(
-            Notification::success(format!("Saved the group “{name}”.")),
-            cx,
-        );
+        window.push_notification(Toast::success(format!("Saved the group “{name}”.")), cx);
     }
 
     /// Offers the groups kept in the folder, and opens the one chosen as a
@@ -79,9 +76,7 @@ impl Workspace {
         let saved = self.remembered_groups(&folder);
         if saved.is_empty() {
             window.push_notification(
-                Notification::info(
-                    "No saved groups yet. Save one from the menu of a group's label.",
-                ),
+                Toast::info("No saved groups yet. Save one from the menu of a group's label."),
                 cx,
             );
             return;
@@ -120,7 +115,7 @@ impl Workspace {
             .collect();
         if files.is_empty() {
             window.push_notification(
-                Notification::warning(format!("The files of “{}” are gone.", saved.name)),
+                Toast::warning(format!("The files of “{}” are gone.", saved.name)),
                 cx,
             );
             return;

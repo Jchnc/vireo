@@ -14,8 +14,8 @@ use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types::{Position, Range};
 use vireo_terminal::{ShellKind, TerminalOptions, shell_kind};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{AppContext as _, Context, Div, Entity, InteractiveElement as _, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::actions::{
@@ -110,7 +110,7 @@ pub(crate) enum Phase {
 }
 
 fn notify(window: &mut Window, cx: &mut Context<Workspace>, message: &str) {
-    window.push_notification(Notification::info(message.to_owned()), cx);
+    window.push_notification(Toast::info(message.to_owned()), cx);
 }
 
 /// The kind of shell tasks run in, for the command lines the lists show.
@@ -226,7 +226,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match created {
                 Ok(()) => this.open_path(path, window, cx),
                 Err(err) => window.push_notification(
-                    Notification::error(err.to_string()).title("The tasks file could not be made"),
+                    Toast::error(err.to_string()).title("The tasks file could not be made"),
                     cx,
                 ),
             });
@@ -323,7 +323,7 @@ impl Workspace {
                 }
                 if !detected.problems.is_empty() {
                     window.push_notification(
-                        Notification::warning(detected.problems.join("\n"))
+                        Toast::warning(detected.problems.join("\n"))
                             .title("Some tasks were left out"),
                         cx,
                     );

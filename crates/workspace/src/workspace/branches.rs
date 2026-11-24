@@ -3,8 +3,8 @@
 
 use vireo_git::{Branch, BranchKind};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{AppContext as _, Context, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use super::operations::Operation;
@@ -25,10 +25,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.git_root() else {
-            window.push_notification(
-                Notification::info("Open a folder in a git repository first."),
-                cx,
-            );
+            window.push_notification(Toast::info("Open a folder in a git repository first."), cx);
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -40,7 +37,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match read {
                 Ok(branches) => this.show_branch_picker(order(branches), window, cx),
                 Err(err) => window.push_notification(
-                    Notification::error(err.detail()).title("The branches could not be listed"),
+                    Toast::error(err.detail()).title("The branches could not be listed"),
                     cx,
                 ),
             });

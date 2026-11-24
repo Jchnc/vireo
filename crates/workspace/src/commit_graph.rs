@@ -615,7 +615,7 @@ impl CommitGraph {
     /// Copies the whole message of a commit, reading it first when it is not at hand.
     fn copy_message(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         use vireo_ui::gpui::component::WindowExt as _;
-        use vireo_ui::gpui::component::notification::Notification;
+        use vireo_ui::toast::Toast;
         let known = match &self.details {
             Details::Ready(ready) if ready.info.id == id => Some(ready.info.message.clone()),
             _ => None,
@@ -632,7 +632,7 @@ impl CommitGraph {
             let _ = this.update_in(cx, |_, window, cx| match read {
                 Ok(info) => cx.write_to_clipboard(ClipboardItem::new_string(info.message)),
                 Err(err) => window.push_notification(
-                    Notification::error(err.detail()).title("The message could not be read"),
+                    Toast::error(err.detail()).title("The message could not be read"),
                     cx,
                 ),
             });

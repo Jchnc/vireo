@@ -4,8 +4,8 @@
 use vireo_editor_view::EditorView;
 use vireo_search::{LineMatch, ReplaceError, Replacement};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::search_panel::{ReplaceReport, ReplaceRequest, ReplaceScope, describe};
@@ -89,7 +89,7 @@ impl Workspace {
         let (occurrences, files) = report.totals();
         if *scope == ReplaceScope::Everything && occurrences > 0 {
             window.push_notification(
-                Notification::success(format!("Replaced {}.", describe(occurrences, files))),
+                Toast::success(format!("Replaced {}.", describe(occurrences, files))),
                 cx,
             );
         }
@@ -104,12 +104,9 @@ impl Workspace {
             } else {
                 format!("Replace skipped {failed} files")
             };
-            window.push_notification(
-                Notification::warning(report.problems(name)).title(title),
-                cx,
-            );
+            window.push_notification(Toast::warning(report.problems(name)).title(title), cx);
         } else if occurrences == 0 {
-            window.push_notification(Notification::info("Nothing was replaced."), cx);
+            window.push_notification(Toast::info("Nothing was replaced."), cx);
         }
     }
 }

@@ -784,7 +784,7 @@ impl SettingsView {
         )
     }
 
-    fn render_rows(&self, locked: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rows(&self, locked: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let query = self.query.read(cx).value().to_string();
         let searching = !query.trim().is_empty();
         let listed = listing(self.page, &query);
@@ -815,7 +815,7 @@ impl SettingsView {
                     .enumerate()
                     .map(|(index, row)| {
                         let row = match row {
-                            Row::Setting(spec) => self.setting_row(spec, locked, cx),
+                            Row::Setting(spec) => self.setting_row(spec, locked, window, cx),
                             Row::Link(link) => Self::link_row(link, &theme, cx),
                         };
                         row.edges(index == 0, index + 1 == count).render(&theme)
@@ -837,6 +837,7 @@ impl SettingsView {
         &self,
         spec: &'static SettingSpec,
         locked: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> SettingRow {
         let value = self.document.value(spec);
@@ -844,11 +845,15 @@ impl SettingsView {
         let modified = self.document.is_modified(spec);
         let reset = modified.then(|| {
             let holder = self.resets.get(spec.key).cloned();
+            // Shown while the pointer is over the row or the button has the
+            // focus; not while a view around it does, as `in_focus` would.
+            let focused = holder
+                .as_ref()
+                .is_some_and(|handle| handle.contains_focused(window, cx));
             div()
                 .when_some(holder, |el, handle| el.track_focus(&handle))
-                .invisible()
+                .when(!focused, Styled::invisible)
                 .group_hover(spec.key, Styled::visible)
-                .in_focus(Styled::visible)
                 .child(
                     IconButton::new(
                         SharedString::from(format!("reset-{}", spec.key)),
@@ -950,14 +955,14 @@ fn read_file() -> Option<String> {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let notice = self.notice();
         let locked = notice.as_ref().is_some_and(Notice::locks);
         let background = vireo_ui::color(cx.vireo_theme().colors.editor_background);
         let nav = self.render_nav(cx);
         let header = self.render_header(cx);
         let banner = notice.map(|notice| Self::render_notice(&notice, cx));
-        let rows = self.render_rows(locked, cx);
+        let rows = self.render_rows(locked, window, cx);
         h_flex()
             .id("settings-view")
             .key_context("SettingsView")

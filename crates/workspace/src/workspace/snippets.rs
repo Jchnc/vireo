@@ -11,8 +11,8 @@ use vireo_editor_core::{Expansion, Snippet, Variables};
 use vireo_editor_view::{Completion, CompletionKind, EditorView, languages};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, Task, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::actions::{ConfigureSnippets, InsertSnippet};
@@ -304,7 +304,7 @@ impl Workspace {
             // The window may have no root to show notifications in yet.
             window.defer(cx, move |window, cx| {
                 window.push_notification(
-                    Notification::error(text).title("The snippet files have mistakes"),
+                    Toast::error(text).title("The snippet files have mistakes"),
                     cx,
                 );
             });
@@ -326,7 +326,7 @@ impl Workspace {
         let fine = library.problems.is_empty();
         self.snippets_loaded(stamp, library, window, cx);
         if fine {
-            window.push_notification(Notification::success("Snippets applied."), cx);
+            window.push_notification(Toast::success("Snippets applied."), cx);
         }
     }
 
@@ -342,7 +342,7 @@ impl Workspace {
     ) {
         let Some(dir) = snippets_dir() else {
             window.push_notification(
-                Notification::error("There is no configuration folder to keep snippets in."),
+                Toast::error("There is no configuration folder to keep snippets in."),
                 cx,
             );
             return;
@@ -406,7 +406,7 @@ impl Workspace {
         let found = self.snippets_for(&editor, cx);
         if found.is_empty() {
             window.push_notification(
-                Notification::info(
+                Toast::info(
                     "No snippets for this language yet. Snippets: Configure User Snippets starts a file for them.",
                 ),
                 cx,

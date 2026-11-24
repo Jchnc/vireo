@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use vireo_git::{Change, FileChange, FileCommit, GitError, Stash, StashKind, StashOutcome};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{AppContext as _, Context, Div, InteractiveElement as _, PromptLevel, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use super::operations::{Operation, Outcome};
@@ -195,10 +195,7 @@ impl Workspace {
         then: impl FnOnce(&mut Self, Stash, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let Some(root) = self.git_root() else {
-            window.push_notification(
-                Notification::info("Open a folder in a git repository first."),
-                cx,
-            );
+            window.push_notification(Toast::info("Open a folder in a git repository first."), cx);
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -207,7 +204,7 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match read {
                 Ok(stashes) if stashes.is_empty() => {
-                    window.push_notification(Notification::info("There are no stashes."), cx);
+                    window.push_notification(Toast::info("There are no stashes."), cx);
                 }
                 Ok(stashes) => {
                     let options = QuickInputOptions {
@@ -229,7 +226,7 @@ impl Workspace {
                     );
                 }
                 Err(err) => window.push_notification(
-                    Notification::error(err.detail()).title("The stashes could not be listed"),
+                    Toast::error(err.detail()).title("The stashes could not be listed"),
                     cx,
                 ),
             });
@@ -252,7 +249,7 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match read {
                 Ok(files) if files.is_empty() => {
-                    window.push_notification(Notification::info("The stash has no changes."), cx);
+                    window.push_notification(Toast::info("The stash has no changes."), cx);
                 }
                 Ok(files) => {
                     let options = QuickInputOptions {
@@ -277,7 +274,7 @@ impl Workspace {
                     );
                 }
                 Err(err) => window.push_notification(
-                    Notification::error(err.detail()).title("The stash could not be read"),
+                    Toast::error(err.detail()).title("The stash could not be read"),
                     cx,
                 ),
             });

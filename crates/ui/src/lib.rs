@@ -19,6 +19,7 @@ mod selectable_text;
 mod theme;
 mod theme_state;
 pub mod tip;
+pub mod toast;
 
 pub use assets::Assets;
 pub use file_icon::{FileIcon, INTENSITY as FILE_ICON_INTENSITY, Tone as FileIconTone};
