@@ -557,19 +557,18 @@ impl EditorView {
     }
 
     /// Sets the file this document is saved to, and picks the language
-    /// for it when the file type changes.
+    /// for it when the file type changes. The other views of the document
+    /// take the path and the language too.
     pub fn set_path(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.tell_peers(cx, {
-            let path = path.clone();
-            move |peer, cx| peer.take_path(path.clone(), cx)
-        });
-        self.take_path(path, cx);
-    }
-
-    fn take_path(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
         let extension = |path: Option<&Path>| path.and_then(Path::extension).map(ToOwned::to_owned);
         let file_type_changed = self.language().is_none()
             || extension(self.path.as_deref()) != extension(path.as_deref());
+        // Only this view picks the language, and tells the others: one that did it on being told
+        // would tell this view back while it is still being updated.
+        self.tell_peers(cx, {
+            let path = path.clone();
+            move |peer, _| peer.path.clone_from(&path)
+        });
         self.path = path;
         if file_type_changed {
             let path = self.path.clone();
@@ -598,12 +597,9 @@ impl EditorView {
         let Some(path) = self.path.clone() else {
             return Ok(false);
         };
-        let changed = self.run(false, window, cx, |editor| editor.reload(&path))?;
-        if changed {
-            // The file may now hold conflicts a merge just wrote.
-            self.conflicts.forget();
-        }
-        Ok(changed)
+        // The file may now hold conflicts a merge just wrote; every view of the document looks
+        // again, as the reload leaves no edits to follow.
+        self.run(false, window, cx, |editor| editor.reload(&path))
     }
 
     /// Selects `range` (byte offsets, clamped to the text) and scrolls it

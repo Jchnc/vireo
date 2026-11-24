@@ -1399,7 +1399,8 @@ impl Editor {
         isolated: bool,
         joined: bool,
     ) -> Option<Vec<Range<usize>>> {
-        if isolated {
+        // Typing goes on with the step of the typing before it, unless another editor made that.
+        if isolated || (!joined && self.last_step_is_of_another()) {
             self.shared.buffer_mut().break_undo_group();
         }
         let depth = self.shared.buffer().undo_depth();
@@ -1421,6 +1422,17 @@ impl Editor {
         }
         self.synced();
         Some(ranges)
+    }
+
+    /// Whether the last undo step was made by another editor over the text, so that undoing it
+    /// puts back that editor's selections, not these.
+    fn last_step_is_of_another(&self) -> bool {
+        let depth = self.shared.buffer().undo_depth();
+        let document = self.shared.document();
+        depth
+            .checked_sub(1)
+            .and_then(|index| document.undo_selections.get(index))
+            .is_some_and(|(owner, _)| *owner != self.id)
     }
 
     /// Applies one edit per selection and places each selection from the
@@ -2853,6 +2865,34 @@ ef"
         assert!(b.is_dirty());
         b.mark_saved();
         assert!(!a.is_dirty());
+    }
+
+    #[test]
+    fn typing_in_another_editor_starts_a_step_of_its_own() {
+        let mut a = editor("|");
+        let mut b = sharing(&a, 0);
+        a.insert("x");
+        b.follow();
+        // Typed straight after, which would otherwise join the step of the first editor.
+        b.insert("y");
+        assert_eq!(a.buffer().rope().to_string().len(), 2);
+        b.undo();
+        assert_eq!(a.buffer().rope().to_string(), "x");
+        a.follow();
+        a.undo();
+        assert_eq!(render(&a), "|");
+    }
+
+    #[test]
+    fn typing_in_the_same_editor_still_joins_its_step() {
+        let mut a = editor("|");
+        let mut b = sharing(&a, 0);
+        a.insert("x");
+        b.follow();
+        a.insert("y");
+        a.undo();
+        assert_eq!(a.buffer().rope().to_string(), "");
+        assert!(b.follow());
     }
 
     #[test]

@@ -291,7 +291,9 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
     "minimap_scale": 1,
     "inline_diagnostics": "warnings",
     "diagnostic_line_highlight": true,
-    "run_buttons": true
+    "run_buttons": true,
+    "completion_docs": true,
+    "snippet_suggestions": "inline"
   },
   "files": {
     "auto_save": "off",

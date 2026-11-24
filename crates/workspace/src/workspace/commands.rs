@@ -448,11 +448,15 @@ impl Workspace {
             let Some(&(_, spaces, width)) = item.and_then(|index| choices.get(index)) else {
                 return;
             };
-            editor.update(cx, |view, cx| {
-                let settings = view.editor_mut(cx).settings_mut();
-                settings.insert_spaces = spaces;
-                settings.tab_width = width;
-            });
+            // The indentation belongs to the document, whichever of its views is typed in.
+            let peers = editor.read(cx).peers();
+            for view in std::iter::once(&editor).chain(&peers) {
+                view.update(cx, |view, cx| {
+                    let settings = view.editor_mut(cx).settings_mut();
+                    settings.insert_spaces = spaces;
+                    settings.tab_width = width;
+                });
+            }
             this.focus_active(window, cx);
             cx.notify();
         });

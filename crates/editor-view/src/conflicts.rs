@@ -2,9 +2,9 @@
 //!
 //! The lines of the markers come from [`vireo_editor_core::conflicts`]. Reading every line of a
 //! text costs, so the view looks only when it has a reason: a text that holds `<<<<<<<` is read
-//! once when it is shown or loaded again from its file, and while it has conflicts the edits that
+//! once when it is shown or replaced by a reload, and while it has conflicts the edits that
 //! cannot have changed a marker line are told apart from the ones that could, and only the
-//! latter read it again. A text without markers is never read again until its file changes.
+//! latter read it again. A text without markers is never read again until it is replaced.
 //! Drawing lives in `element::conflicts`.
 
 use vireo_editor_core::conflicts::{self, Conflict, Resolution};
@@ -54,7 +54,7 @@ impl LinkAction {
 /// What the view keeps about the conflicts of its text.
 #[derive(Default)]
 pub(crate) struct ConflictState {
-    /// Whether the text was looked at since it was shown or loaded.
+    /// Whether the text was looked at since it was shown.
     checked: bool,
     /// The buffer version the conflicts were found in.
     version: u64,
@@ -67,36 +67,40 @@ pub(crate) struct ConflictState {
 }
 
 impl ConflictState {
-    /// Forgets that the text was looked at, so it is looked at again: its file changed.
-    pub(crate) fn forget(&mut self) {
-        self.checked = false;
+    /// Brings the conflicts up to date with `buffer`, reading the text only when that is needed.
+    ///
+    /// Edits that are not known any more, as when the text was replaced by a reload made through
+    /// another view of the document, are read again whatever the text held before: a merge may
+    /// just have written markers into it.
+    fn sync(&mut self, buffer: &Buffer) {
+        let version = buffer.version();
+        if !self.checked {
+            self.checked = true;
+            self.version = version;
+            self.blocks = find(buffer);
+        } else if self.version != version {
+            let reread = match buffer.changes_since(self.version) {
+                None => true,
+                // Without conflicts nothing is looked for, however the text changes.
+                Some(changes) => {
+                    !self.blocks.is_empty()
+                        && needs_reading(&self.blocks, &changes, |row| {
+                            starts_like_marker(buffer, row)
+                        })
+                }
+            };
+            self.version = version;
+            if reread {
+                self.blocks = find(buffer);
+            }
+        }
     }
 }
 
 impl EditorView {
     /// Brings the conflicts up to date with the text, reading it only when that is needed.
     pub(crate) fn sync_conflicts(&mut self) {
-        let guard = self.editor.buffer();
-        let buffer = &*guard;
-        let version = buffer.version();
-        let state = &mut self.conflicts;
-        if !state.checked {
-            state.checked = true;
-            state.version = version;
-            state.blocks = find(buffer);
-        } else if state.version != version {
-            // Without conflicts nothing is looked for, however the text changes.
-            let reread = !state.blocks.is_empty()
-                && buffer.changes_since(state.version).is_none_or(|changes| {
-                    needs_reading(&state.blocks, &changes, |row| {
-                        starts_like_marker(buffer, row)
-                    })
-                });
-            state.version = version;
-            if reread {
-                state.blocks = find(buffer);
-            }
-        }
+        self.conflicts.sync(&self.editor.buffer());
     }
 
     /// How many conflicts the text has.
