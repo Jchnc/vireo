@@ -28,6 +28,7 @@ use crate::actions::{
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
     ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
+use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
 
@@ -210,6 +211,10 @@ const PREFERENCES: &[Node] = &[
     Node::Item(command!("Color Theme…", SelectTheme)),
     Node::Item(command!("File Icon Theme…", SelectIconTheme)),
     Node::Item(command!("Configure User Snippets", ConfigureSnippets)),
+    Node::Separator,
+    Node::Item(command!("Export Settings…", ExportSettings)),
+    Node::Item(command!("Import Settings…", ImportSettings)),
+    Node::Item(command!("Reset Settings to Default…", ResetSettings)),
 ];
 
 const EDIT: &[Node] = &[

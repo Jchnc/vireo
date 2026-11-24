@@ -34,6 +34,7 @@ use crate::actions::{
     ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleTestWatch,
     ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
+use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
 use crate::file_icons;
 use crate::go_to::{CommandEntry, CommandId};
 use crate::group::Batch;
@@ -45,6 +46,7 @@ use crate::group_actions::{
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
+use crate::shortcuts::{self, Command as ShortcutCommand};
 
 /// Commands remembered as recently used in the palette.
 const RECENT_COMMANDS: usize = 5;
@@ -214,6 +216,9 @@ fn workbench_commands() -> Vec<Command> {
             OpenFolderSettingsJson
         ),
         command!("Preferences: Keyboard Shortcuts", ShowKeybindings),
+        command!("Preferences: Export Settings…", ExportSettings),
+        command!("Preferences: Import Settings…", ImportSettings),
+        command!("Preferences: Reset Settings to Default…", ResetSettings),
         command!("Help: About Vireo", ShowAbout),
         command!("Help: Check for Updates", CheckForUpdates),
         command!("Help: Restart to Update", RestartToUpdate),
@@ -423,28 +428,6 @@ impl Workspace {
                 window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
             }
         }
-    }
-
-    /// Lists every command with its keys; choosing one starts an entry for
-    /// it in the key bindings file.
-    pub(super) fn show_keybindings(
-        &mut self,
-        _: &ShowKeybindings,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (items, names) = shortcut_items(cx);
-        let options = QuickInputOptions {
-            placeholder: "Search by command or keys, choose one to change its keys".into(),
-            items,
-            empty_text: Some("No matching commands".into()),
-            ..QuickInputOptions::default()
-        };
-        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
-            if let Some(command) = item.and_then(|index| names.get(index)) {
-                this.add_keybinding_entry(command, window, cx);
-            }
-        });
     }
 
     /// Opens the go-to picker asking for a line of the active file.
@@ -776,6 +759,9 @@ impl Workspace {
         if !self.area.groups.is_locked(&TabKey::Commits) {
             self.close_commit_graph_in(batch, window, cx);
         }
+        if !self.area.groups.is_locked(&TabKey::Shortcuts) {
+            self.close_shortcuts_in(batch, window, cx);
+        }
         let all = self.tabs().cloned().collect();
         let all = self.without_locked(all);
         self.close_many_then(batch, all, then, window, cx);
@@ -875,46 +861,57 @@ impl Workspace {
     }
 }
 
-/// Every command that can be bound to keys, with its current keys, and
-/// the action names the items stand for. Palette commands come first.
-fn shortcut_items(cx: &App) -> (Vec<QuickItem>, Vec<&'static str>) {
-    let mut palette: Vec<(&'static str, &'static str)> = commands()
-        .iter()
-        .map(|command| (command.label, (command.action)().name()))
-        .collect();
-    palette.sort_unstable();
-    let known: HashSet<&str> = palette.iter().map(|(_, name)| *name).collect();
-    let mut others: Vec<&'static str> = cx
-        .all_action_names()
-        .iter()
-        .copied()
-        .filter(|name| {
-            matches!(name.split_once("::"), Some(("workspace" | "editor", _)))
-                && !known.contains(name)
-        })
-        .collect();
-    others.sort_unstable();
-    others.dedup();
-    // Commands outside the palette are listed by their name alone.
-    let rows = palette
-        .into_iter()
-        .map(|(label, name)| (label, name, true))
-        .chain(others.into_iter().map(|name| (name, name, false)));
-    let mut items = Vec::new();
-    let mut ids = Vec::new();
-    for (label, name, show_name) in rows {
-        let Ok(action) = cx.build_action(name, None) else {
-            continue;
-        };
-        items.push(QuickItem {
-            label: label.into(),
-            detail: if show_name { name.into() } else { "".into() },
-            keys: shortcut(&*action, cx).map(Into::into),
-            ..QuickItem::default()
-        });
-        ids.push(name);
+impl Workspace {
+    /// Every command that can be bound to keys: those of the palette under
+    /// their labels, the other editor and workspace actions under their names
+    /// read as words, and the commands of the extensions.
+    pub(super) fn shortcut_commands(cx: &App) -> Vec<ShortcutCommand> {
+        let palette: Vec<(&'static str, &'static str)> = commands()
+            .iter()
+            .map(|command| (command.label, (command.action)().name()))
+            .collect();
+        let known: HashSet<&str> = palette.iter().map(|(_, name)| *name).collect();
+        let mut others: Vec<&'static str> = cx
+            .all_action_names()
+            .iter()
+            .copied()
+            .filter(|name| {
+                matches!(name.split_once("::"), Some(("workspace" | "editor", _)))
+                    && !known.contains(name)
+            })
+            .collect();
+        others.sort_unstable();
+        others.dedup();
+        let named = palette
+            .into_iter()
+            .map(|(label, name)| (name, label.to_owned()))
+            .chain(
+                others
+                    .into_iter()
+                    .map(|name| (name, shortcuts::humanize(name))),
+            );
+        let mut found: Vec<ShortcutCommand> = named
+            .filter(|(name, _)| cx.build_action(name, None).is_ok())
+            .map(|(name, label)| ShortcutCommand {
+                name: name.to_owned(),
+                label,
+                extension: false,
+            })
+            .collect();
+        if let Some(extensions) = cx.try_global::<crate::extensions::Extensions>() {
+            found.extend(
+                extensions
+                    .commands
+                    .iter()
+                    .map(|(title, id)| ShortcutCommand {
+                        name: id.clone(),
+                        label: title.clone(),
+                        extension: true,
+                    }),
+            );
+        }
+        found
     }
-    (items, ids)
 }
 
 #[cfg(test)]

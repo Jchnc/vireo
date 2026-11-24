@@ -80,6 +80,20 @@ pub fn select_theme(name: &str, cx: &mut App) -> bool {
     true
 }
 
+/// Shows the default theme for `appearance`, as at a start without a theme
+/// chosen; returns its name.
+pub fn select_default_theme(appearance: Appearance, cx: &mut App) -> Option<String> {
+    let theme = Arc::clone(
+        cx.try_global::<ThemeState>()?
+            .registry
+            .default_for(appearance),
+    );
+    let name = theme.name.clone();
+    apply_theme(theme, cx);
+    name.clone_into(&mut cx.global_mut::<ThemeState>().active);
+    Some(name)
+}
+
 /// Changes the installed themes, then shows the active one again so edits
 /// to it take effect. Returns the theme now showing.
 pub fn update_themes(cx: &mut App, update: impl FnOnce(&mut ThemeRegistry)) -> Option<Arc<Theme>> {

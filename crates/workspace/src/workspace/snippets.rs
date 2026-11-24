@@ -320,15 +320,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dir) = snippets_dir().filter(|dir| is_snippet_file(path, dir)) else {
+        if snippets_dir().is_none_or(|dir| !is_snippet_file(path, &dir)) {
             return;
+        }
+        if self.reload_snippets(window, cx) {
+            window.push_notification(Toast::success("Snippets applied."), cx);
+        }
+    }
+
+    /// Reads the snippet files again and takes them in; whether they were
+    /// all in order.
+    pub(super) fn reload_snippets(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(dir) = snippets_dir() else {
+            return true;
         };
         let (stamp, library) = (Stamp::of(&dir), Library::load(&dir));
         let fine = library.problems.is_empty();
         self.snippets_loaded(stamp, library, window, cx);
-        if fine {
-            window.push_notification(Toast::success("Snippets applied."), cx);
-        }
+        fine
     }
 
     // ---- the commands ----

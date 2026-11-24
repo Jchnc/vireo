@@ -12,11 +12,15 @@
 //! ]
 //! ```
 //!
-//! This module only reads and checks the file; `keybindings` puts the
-//! entries into the application's key map.
+//! This module reads and checks the file, and [`edit`] changes its text;
+//! `keybindings` puts the entries into the application's key map.
+
+mod edit;
 
 use serde::{Deserialize, Deserializer};
 use vireo_ui::gpui::{KeyBindingContextPredicate, Keystroke, Modifiers, OperatingSystem};
+
+pub(crate) use edit::{Change, apply as apply_changes};
 
 /// Name of the file in the configuration folder.
 pub(crate) const KEYBINDINGS_FILE: &str = "keybindings.json";
@@ -224,7 +228,7 @@ fn normalize_stroke(stroke: &str) -> String {
 }
 
 /// The context in the form it is compared in; `None` for a blank one.
-fn parse_context(text: &str) -> Result<Option<String>, String> {
+pub(crate) fn parse_context(text: &str) -> Result<Option<String>, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
@@ -270,19 +274,20 @@ pub(crate) fn stroke_label(modifiers: Modifiers, key: &str) -> String {
     parts.join("+")
 }
 
-/// The edit that adds an entry for a command.
+/// Where a new entry goes in the text of the file.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct NewEntry {
-    /// Offset the text goes to: right after the last entry.
-    pub at: usize,
-    pub text: String,
-    /// Offset in the edited file of the empty key, between its quotes.
-    pub cursor: usize,
+struct Insertion {
+    /// Offset the entry goes to: right after the last one.
+    at: usize,
+    /// What separates the entry from the one before it.
+    separator: &'static str,
+    /// Whether the closing bracket needs a line of its own after the entry.
+    newline: bool,
 }
 
-/// An entry for `command` with an empty key, ready to be filled in, added
-/// at the end of the list in `text`. `None` when `text` has no list.
-pub(crate) fn new_entry(text: &str, command: &str) -> Option<NewEntry> {
+/// Where an entry goes at the end of the list in `text`. `None` when `text`
+/// has no list.
+fn insertion(text: &str) -> Option<Insertion> {
     let blanked = blank_comments(text);
     let bytes = blanked.as_bytes();
     let close = code_indices(bytes)
@@ -298,17 +303,11 @@ pub(crate) fn new_entry(text: &str, command: &str) -> Option<NewEntry> {
     } else {
         ",\n"
     };
-    let opening = "    { \"key\": \"";
-    let name = serde_json::to_string(command).ok()?;
-    let mut text = format!("{separator}{opening}\", \"command\": {name} }}");
-    // The closing bracket stays on a line of its own.
-    if !blanked[at..close].contains('\n') {
-        text.push('\n');
-    }
-    Some(NewEntry {
+    Some(Insertion {
         at,
-        cursor: at + separator.len() + opening.len(),
-        text,
+        separator,
+        // The closing bracket stays on a line of its own.
+        newline: !blanked[at..close].contains('\n'),
     })
 }
 
@@ -598,51 +597,33 @@ mod tests {
         assert_eq!(print("ctrl-pageup"), "Ctrl+Pageup");
     }
 
-    fn applied(text: &str, entry: &NewEntry) -> String {
-        let mut out = text.to_owned();
-        out.insert_str(entry.at, &entry.text);
-        out
+    fn placed(text: &str) -> Option<(usize, &'static str, bool)> {
+        insertion(text).map(|place| (place.at, place.separator, place.newline))
     }
 
     #[test]
-    fn new_entries_extend_the_list() {
-        let new = r#"{ "key": "", "command": "editor::Undo" }"#;
-        let old = r#"{ "key": "f1", "command": "editor::Redo" }"#;
-        for (text, expected) in [
-            ("[]\n".to_owned(), format!("[\n    {new}\n]\n")),
-            (
-                "// c\n[\n]\n".to_owned(),
-                format!("// c\n[\n    {new}\n]\n"),
-            ),
-            (
-                format!("[\n    {old}\n]\n"),
-                format!("[\n    {old},\n    {new}\n]\n"),
-            ),
-            (
-                format!("[\n    {old},\n]\n"),
-                format!("[\n    {old},\n    {new}\n]\n"),
-            ),
-            (format!("[ {old} ]"), format!("[ {old},\n    {new}\n ]")),
-        ] {
-            let entry = new_entry(&text, "editor::Undo").expect("a list");
-            let edited = applied(&text, &entry);
-            assert_eq!(edited, expected);
-            assert_eq!(&edited[entry.cursor - 1..=entry.cursor], "\"\"");
-            // What is written reads back, with the key still to be typed.
-            let parsed = parse(&edited, |_| true);
-            assert!(parsed.entries.len() <= 2, "{:?}", parsed.problems);
-        }
-        assert!(new_entry("{}", "editor::Undo").is_none());
-        assert!(new_entry("", "editor::Undo").is_none());
+    fn entries_go_after_the_last_one() {
+        assert_eq!(placed("[]\n"), Some((1, "\n", true)));
+        assert_eq!(placed("// c\n[\n]\n"), Some((6, "\n", false)));
+        let one = "[\n    { \"key\": \"a\" }\n]\n";
+        assert_eq!(
+            placed(one),
+            Some((one.find('}').expect("an end") + 1, ",\n", false))
+        );
+        let trailing = "[ { \"key\": \"a\" }, ]";
+        assert_eq!(
+            placed(trailing),
+            Some((trailing.find(',').expect("a comma") + 1, "\n", true))
+        );
+        assert_eq!(placed("{}"), None);
+        assert_eq!(placed(""), None);
     }
 
     #[test]
     fn a_closing_bracket_in_a_comment_or_string_is_ignored() {
         let text = "[\n  { \"key\": \"]\", \"command\": \"x\" }\n  // ]\n]\n";
-        let entry = new_entry(text, "editor::Undo").expect("a list");
-        let edited = applied(text, &entry);
-        assert!(edited.contains("\"x\" },\n    { \"key\": \"\""), "{edited}");
-        assert!(edited.ends_with("// ]\n]\n"), "{edited}");
+        let (at, _, _) = placed(text).expect("a list");
+        assert_eq!(&text[..at], "[\n  { \"key\": \"]\", \"command\": \"x\" }");
     }
 
     #[test]
@@ -650,6 +631,6 @@ mod tests {
         let parsed = parse(TEMPLATE, known);
         assert_eq!(parsed.entries.len(), 0);
         assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
-        assert!(new_entry(TEMPLATE, "editor::Undo").is_some());
+        assert!(insertion(TEMPLATE).is_some());
     }
 }

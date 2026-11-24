@@ -11,6 +11,7 @@ use vireo_ui::gpui::{
 };
 
 use crate::keymap::{self, Entry, KEYBINDINGS_FILE, Op, Parsed};
+use crate::shortcuts::{Binding, Bound, Source};
 
 /// Marks the bindings that come from the user's file.
 const USER: KeyBindingMetaIndex = KeyBindingMetaIndex(0);
@@ -166,6 +167,54 @@ pub(crate) fn with_shortcut(text: &str, action: &dyn Action, cx: &App) -> String
         Some(keys) => format!("{text} ({keys})"),
         None => text.to_owned(),
     }
+}
+
+/// Every binding of the key map, defaults and the user's in the order they
+/// were added, as the shortcuts tab lists them.
+pub(crate) fn bound(cx: &App) -> Vec<Bound> {
+    let no_action = NoAction.name();
+    cx.key_bindings()
+        .borrow()
+        .bindings()
+        .map(|binding| {
+            let strokes = binding.keystrokes();
+            Bound {
+                command: binding.action().name().to_owned(),
+                binding: Binding {
+                    keys: strokes
+                        .iter()
+                        .map(|stroke| stroke.inner().unparse(keymap::host_os()))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    label: strokes
+                        .iter()
+                        .map(|stroke| keymap::stroke_label(*stroke.modifiers(), stroke.key()))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    context: binding.predicate().map(|predicate| predicate.to_string()),
+                    source: if binding.meta() == Some(USER) {
+                        Source::User
+                    } else {
+                        Source::Default
+                    },
+                },
+                clears: binding.action().name() == no_action,
+            }
+        })
+        .collect()
+}
+
+/// The commands the entries of the key bindings file in `text` bind or
+/// remove keys of.
+pub(crate) fn touched(text: &str) -> HashSet<String> {
+    keymap::parse(text, |_| true)
+        .entries
+        .into_iter()
+        .filter_map(|entry| match entry.op {
+            Op::Bind(command) | Op::Remove(command) => Some(command),
+            Op::Clear => None,
+        })
+        .collect()
 }
 
 fn label(keymap: &Keymap, action: &dyn Action) -> Option<String> {

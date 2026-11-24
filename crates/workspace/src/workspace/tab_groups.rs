@@ -580,6 +580,9 @@ impl Workspace {
         if keys.contains(&TabKey::Commits) {
             self.close_commit_graph_in(batch, window, cx);
         }
+        if keys.contains(&TabKey::Shortcuts) {
+            self.close_shortcuts_in(batch, window, cx);
+        }
         let editors: Vec<_> = keys
             .iter()
             .filter_map(|key| self.editor_for(*key).cloned())

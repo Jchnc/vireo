@@ -37,6 +37,7 @@ mod perf;
 mod preferences;
 mod preview;
 mod problems;
+mod profile_ops;
 mod project;
 mod project_settings;
 mod recent;
@@ -47,6 +48,7 @@ mod saved_groups;
 mod search_index;
 mod search_replace;
 mod settings_tab;
+mod shortcuts_tab;
 mod sidebar;
 mod snippets;
 mod stash;
@@ -94,6 +96,7 @@ use self::outline::Outlines;
 pub(crate) use self::project::strip_verbatim;
 use self::project::{Project, ProjectSource};
 use self::settings_tab::SettingsTab;
+use self::shortcuts_tab::ShortcutsTab;
 use self::sidebar::Sidebar;
 use self::state::Remembered;
 pub(crate) use self::tab_groups::RENAME_CONTEXT;
@@ -219,6 +222,8 @@ pub struct Workspace {
     comparing: Option<PathBuf>,
     /// The settings tab, after the files' tabs, while it is open.
     settings: Option<SettingsTab>,
+    /// The keyboard shortcuts tab, while it is open.
+    shortcuts: Option<ShortcutsTab>,
     /// The settings of this window: the user's with those of its folder over
     /// them, and what a menu or a button changed since.
     window_settings: Settings,
@@ -317,6 +322,7 @@ impl Workspace {
             diff_tab: None,
             comparing: None,
             settings: None,
+            shortcuts: None,
             window_settings: settings::settings(cx),
             files_settings: settings::settings(cx),
             settings_folder: None,
@@ -587,7 +593,7 @@ impl Workspace {
     ) {
         if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
             self.settings_saved(&path, window, cx);
-            Self::keybindings_saved(&path, window, cx);
+            self.keybindings_saved(&path, window, cx);
             self.snippets_saved(&path, window, cx);
             self.task_files_saved(&path);
             self.tests_file_saved(&path, window, cx);
@@ -797,6 +803,11 @@ impl Workspace {
             window.focus(&handle, cx);
             return;
         }
+        if let Some(shortcuts) = self.active_shortcuts() {
+            let handle = shortcuts.focus_handle(cx);
+            window.focus(&handle, cx);
+            return;
+        }
         if let Some(diff) = self.active_diff(cx) {
             let handle = diff.focus_handle(cx);
             window.focus(&handle, cx);
@@ -857,6 +868,8 @@ impl Workspace {
             parts.push("Settings".to_owned());
         } else if self.commit_graph_active() {
             parts.push("Commits".to_owned());
+        } else if self.shortcuts_active() {
+            parts.push("Keyboard Shortcuts".to_owned());
         }
         if let Some(name) = self.folder_name() {
             parts.push(name);
@@ -1090,6 +1103,8 @@ impl Workspace {
             self.close_settings(window, cx);
         } else if self.commit_graph_active() {
             self.close_commit_graph(window, cx);
+        } else if self.shortcuts_active() {
+            self.close_shortcuts(window, cx);
         } else if let Some(editor) = self.active_editor().cloned() {
             self.close_item(&editor, window, cx);
         }
@@ -1416,6 +1431,10 @@ impl Workspace {
                         self.commit_graph_active()
                             .then(|| SharedString::from("Commits"))
                     })
+                    .or_else(|| {
+                        self.shortcuts_active()
+                            .then(|| SharedString::from("Keyboard Shortcuts"))
+                    })
             },
             |editor| {
                 let path = editor.read(cx).path();
@@ -1554,6 +1573,9 @@ impl Workspace {
             .on_action(cx.listener(Self::open_changes))
             .on_action(cx.listener(Self::show_local_history))
             .on_action(cx.listener(Self::command_palette))
+            .on_action(cx.listener(Self::export_settings))
+            .on_action(cx.listener(Self::import_settings))
+            .on_action(cx.listener(Self::reset_settings))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::go_to_symbol_in_file))
             .on_action(cx.listener(Self::go_to_symbol_in_workspace))

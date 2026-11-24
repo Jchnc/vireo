@@ -54,6 +54,8 @@ pub(crate) enum TabKey {
     Settings,
     /// The history of the repository as a graph.
     Commits,
+    /// The keyboard shortcuts editor.
+    Shortcuts,
 }
 
 /// A place in the editor area whose size is measured as it is drawn.
@@ -222,6 +224,7 @@ impl Workspace {
         match key {
             TabKey::Settings => self.show_settings(window, cx),
             TabKey::Commits => self.show_commit_graph_tab(window, cx),
+            TabKey::Shortcuts => self.show_shortcuts(window, cx),
             TabKey::Editor(_) => self.focus_group(group, window, cx),
         }
     }
@@ -567,13 +570,20 @@ impl Workspace {
                 .is_some_and(|group| group.tabs.contains(&key))
                 && !self.area.groups.is_locked(&key)
         };
-        let (settings, commits) = (closable(TabKey::Settings), closable(TabKey::Commits));
+        let (settings, commits, shortcuts) = (
+            closable(TabKey::Settings),
+            closable(TabKey::Commits),
+            closable(TabKey::Shortcuts),
+        );
         let batch = self.area.closed.begin();
         if settings {
             self.close_settings_in(batch, window, cx);
         }
         if commits {
             self.close_commit_graph_in(batch, window, cx);
+        }
+        if shortcuts {
+            self.close_shortcuts_in(batch, window, cx);
         }
         self.close_group_if_empty(id);
         let editors = self.without_locked(self.group_editors(id));

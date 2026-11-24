@@ -76,6 +76,7 @@ impl Workspace {
         let page = match key {
             TabKey::Settings => Page::Settings,
             TabKey::Commits => Page::Commits,
+            TabKey::Shortcuts => Page::Shortcuts,
             TabKey::Editor(_) => {
                 let path = self
                     .editor_for(key)
@@ -208,6 +209,9 @@ impl Workspace {
             Page::Commits => {
                 self.reopen_view(TabKey::Commits, place, Self::open_commit_graph, window, cx)
             }
+            Page::Shortcuts => {
+                self.reopen_view(TabKey::Shortcuts, place, Self::show_shortcuts, window, cx)
+            }
         }
     }
 
@@ -216,7 +220,7 @@ impl Workspace {
     fn can_reopen(&self, page: &Page) -> bool {
         match page {
             Page::File(path) => still_there(path),
-            Page::Settings => true,
+            Page::Settings | Page::Shortcuts => true,
             Page::Commits => self.commit_graph.is_some() || self.git_root().is_some(),
         }
     }
@@ -418,6 +422,7 @@ impl Workspace {
             }
             Some(Page::Settings) => item.icon = Some(Lucide::Settings),
             Some(Page::Commits) => item.icon = Some(Lucide::GitGraph),
+            Some(Page::Shortcuts) => item.icon = Some(Lucide::Keyboard),
             None => {}
         }
         item
@@ -461,6 +466,7 @@ fn page_name(page: &Page) -> String {
         Page::File(path) => file_name(Some(path)).to_string(),
         Page::Settings => "Settings".to_owned(),
         Page::Commits => "Commits".to_owned(),
+        Page::Shortcuts => "Keyboard Shortcuts".to_owned(),
     }
 }
 
