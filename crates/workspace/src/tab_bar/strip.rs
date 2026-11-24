@@ -1,15 +1,19 @@
 //! The state of one tab strip that outlives a frame: its scroll, and the
 //! drop being aimed at while something is dragged over it.
+//!
+//! A strip runs along one axis: the tabs of a group lie side by side along
+//! the top of it, or one under another in a list down its side. Everything
+//! here works on the position along that axis, so both share it.
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
-use vireo_ui::gpui::{Pixels, ScrollHandle, px};
+use vireo_ui::gpui::{Bounds, Pixels, Point, ScrollHandle, px};
 
 use super::insertion::{
     Dragged, Insertion, Item, Kind, auto_scroll, changes_nothing, insertion_for, scrolled,
 };
-use crate::group::TabGroupId;
+use crate::group::{Axis, TabGroupId};
 
 /// The longest a frame is taken to last when the strip scrolls, so a stall
 /// does not throw it far.
@@ -28,6 +32,7 @@ pub(crate) struct Aim {
 #[derive(Default)]
 pub(crate) struct TabStrip {
     scroll: ScrollHandle,
+    axis: Cell<Option<Axis>>,
     revealed: Cell<Option<usize>>,
     /// Frames left to scroll the revealed tab into view: a tab opened just
     /// now has no place in the strip until it has been laid out once.
@@ -36,7 +41,7 @@ pub(crate) struct TabStrip {
     kinds: RefCell<Vec<Kind>>,
     /// How many tabs there are.
     tabs: Cell<usize>,
-    /// The pointer's place along the window, and what it carries, while it
+    /// The pointer's place along the strip, and what it carries, while it
     /// is over the strip.
     pointer: Cell<Option<(f32, Dragged)>>,
     aim: Cell<Option<Aim>>,
@@ -49,10 +54,57 @@ impl TabStrip {
         &self.scroll
     }
 
-    /// Records what the strip draws, in order, for `tabs` tabs.
-    pub(crate) fn set_layout(&self, kinds: Vec<Kind>, tabs: usize) {
+    /// The axis the strip runs along; the top strip's until it is told.
+    fn axis(&self) -> Axis {
+        self.axis.get().unwrap_or(Axis::Horizontal)
+    }
+
+    /// Records what the strip draws, in order, for `tabs` tabs, along
+    /// `axis`. A strip that changes axis starts from its beginning.
+    pub(crate) fn set_layout(&self, axis: Axis, kinds: Vec<Kind>, tabs: usize) {
+        if self.axis.replace(Some(axis)).is_some_and(|was| was != axis) {
+            self.scroll.set_offset(Point::default());
+            self.pointer.set(None);
+            self.aim.set(None);
+        }
         *self.kinds.borrow_mut() = kinds;
         self.tabs.set(tabs);
+    }
+
+    /// The place of `point` along the strip, in window coordinates.
+    pub(crate) fn along(&self, point: Point<Pixels>) -> f32 {
+        match self.axis() {
+            Axis::Horizontal => point.x.as_f32(),
+            Axis::Vertical => point.y.as_f32(),
+        }
+    }
+
+    /// The start and end of `bounds` along the strip.
+    fn span(&self, bounds: Bounds<Pixels>) -> (f32, f32) {
+        match self.axis() {
+            Axis::Horizontal => (bounds.left().as_f32(), bounds.right().as_f32()),
+            Axis::Vertical => (bounds.top().as_f32(), bounds.bottom().as_f32()),
+        }
+    }
+
+    /// How far the strip is scrolled along itself; zero or less.
+    fn offset(&self) -> f32 {
+        self.along(self.scroll.offset())
+    }
+
+    /// The most the strip can be scrolled along itself.
+    fn max_offset(&self) -> f32 {
+        self.along(self.scroll.max_offset())
+    }
+
+    /// Scrolls the strip to `offset` along itself.
+    fn set_offset(&self, offset: f32) {
+        let mut point = self.scroll.offset();
+        match self.axis() {
+            Axis::Horizontal => point.x = px(offset),
+            Axis::Vertical => point.y = px(offset),
+        }
+        self.scroll.set_offset(point);
     }
 
     /// The place of the tab at `index` among what the strip draws.
@@ -79,22 +131,20 @@ impl TabStrip {
         Some(self.scroll.bounds_for_item(child)?.size.width)
     }
 
-    /// Scrolls the tab at `index` into view when it becomes the active one,
-    /// so the strip otherwise stays where the user scrolled it. Returns
-    /// whether another frame is needed to finish.
     /// Pulls the scroll back into range: revealing a tab works from the last
     /// frame's places, which can leave the strip scrolled past its content
     /// once tabs fit again.
     pub(crate) fn clamp(&self) {
-        let max = self.scroll.max_offset().x.as_f32();
-        let mut offset = self.scroll.offset();
-        let clamped = offset.x.as_f32().clamp(-max, 0.0);
-        if (clamped - offset.x.as_f32()).abs() > f32::EPSILON {
-            offset.x = px(clamped);
-            self.scroll.set_offset(offset);
+        let offset = self.offset();
+        let clamped = offset.clamp(-self.max_offset(), 0.0);
+        if (clamped - offset).abs() > f32::EPSILON {
+            self.set_offset(clamped);
         }
     }
 
+    /// Scrolls the tab at `index` into view when it becomes the active one,
+    /// so the strip otherwise stays where the user scrolled it. Returns
+    /// whether another frame is needed to finish.
     pub(crate) fn reveal(&self, index: usize) -> bool {
         if self.revealed.replace(Some(index)) != Some(index) {
             self.pending.set(2);
@@ -118,32 +168,33 @@ impl TabStrip {
         let Some(item) = self.scroll.bounds_for_item(child) else {
             return false;
         };
-        let view = self.scroll.bounds();
-        item.left() >= view.left() && item.right() <= view.right()
+        let ((start, end), (view_start, view_end)) =
+            (self.span(item), self.span(self.scroll.bounds()));
+        start >= view_start && end <= view_end
     }
 
     /// What the strip draws, with each item's place along the window.
     fn items(&self) -> Vec<Item> {
-        let shift = self.scroll.offset().x.as_f32();
+        let shift = self.offset();
         self.kinds
             .borrow()
             .iter()
             .enumerate()
             .filter_map(|(child, kind)| {
-                let bounds = self.scroll.bounds_for_item(child)?;
+                let (start, end) = self.span(self.scroll.bounds_for_item(child)?);
                 Some(Item {
-                    left: bounds.left().as_f32() + shift,
-                    right: bounds.right().as_f32() + shift,
+                    start: start + shift,
+                    end: end + shift,
                     kind: kind.clone(),
                 })
             })
             .collect()
     }
 
-    /// The drop that `dragged` would make with the pointer at window
-    /// position `x`.
-    pub(crate) fn aim_at(&self, x: f32, dragged: Dragged) -> Aim {
-        let insertion = insertion_for(dragged, &self.items(), self.tabs.get(), x);
+    /// The drop that `dragged` would make with the pointer at `at` along
+    /// the window.
+    pub(crate) fn aim_at(&self, at: f32, dragged: Dragged) -> Aim {
+        let insertion = insertion_for(dragged, &self.items(), self.tabs.get(), at);
         Aim {
             insertion,
             dragged,
@@ -165,19 +216,15 @@ impl TabStrip {
         let next = self
             .pointer
             .get()
-            .map(|(x, dragged)| self.aim_at(x, dragged));
+            .map(|(at, dragged)| self.aim_at(at, dragged));
         self.aim.replace(next) != next
     }
 
     /// The speed the strip scrolls at toward the pointer, if it is over.
     fn speed(&self) -> Option<f32> {
-        let (x, _) = self.pointer.get()?;
-        let bounds = self.scroll.bounds();
-        Some(auto_scroll(
-            x,
-            bounds.left().as_f32(),
-            bounds.right().as_f32(),
-        ))
+        let (at, _) = self.pointer.get()?;
+        let (start, end) = self.span(self.scroll.bounds());
+        Some(auto_scroll(at, start, end))
     }
 
     /// Scrolls toward the pointer by the time since the last frame. Returns
@@ -191,14 +238,7 @@ impl TabStrip {
         }
         if let Some(last) = last {
             let seconds = now.duration_since(last).as_secs_f32().min(LONGEST_FRAME);
-            let mut offset = self.scroll.offset();
-            offset.x = px(scrolled(
-                offset.x.as_f32(),
-                speed,
-                seconds,
-                self.scroll.max_offset().x.as_f32(),
-            ));
-            self.scroll.set_offset(offset);
+            self.set_offset(scrolled(self.offset(), speed, seconds, self.max_offset()));
             // The tabs moved under the pointer, so the gap did.
             self.refresh();
         }
@@ -206,14 +246,56 @@ impl TabStrip {
     }
 
     /// The bar that marks where a drop would land, as its distance from the
-    /// strip's left edge and the tab group the dropped item would join.
-    /// None when the drop would change nothing or the gap is out of view.
+    /// strip's start and the tab group the dropped item would join. None
+    /// when the drop would change nothing or the gap is out of view.
     pub(crate) fn bar(&self) -> Option<(f32, Option<TabGroupId>)> {
         let aim = self.aim.get().filter(|aim| !aim.noop)?;
-        let bounds = self.scroll.bounds();
-        let x = aim.insertion.x - bounds.left().as_f32();
-        (0.0..=bounds.size.width.as_f32())
-            .contains(&x)
-            .then_some((x, aim.insertion.join))
+        let (start, end) = self.span(self.scroll.bounds());
+        let at = aim.insertion.x - start;
+        (0.0..=end - start)
+            .contains(&at)
+            .then_some((at, aim.insertion.join))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_ui::gpui::point;
+
+    use super::*;
+
+    #[test]
+    fn the_place_along_a_strip_follows_its_axis() {
+        let strip = TabStrip::default();
+        let pointer = point(px(30.0), px(90.0));
+        // A strip is the top one until it is told otherwise.
+        assert!((strip.along(pointer) - 30.0).abs() < f32::EPSILON);
+        strip.set_layout(Axis::Vertical, Vec::new(), 0);
+        assert!((strip.along(pointer) - 90.0).abs() < f32::EPSILON);
+        strip.set_layout(Axis::Horizontal, Vec::new(), 0);
+        assert!((strip.along(pointer) - 30.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_strip_that_changes_axis_forgets_where_the_pointer_was() {
+        let strip = TabStrip::default();
+        strip.set_layout(Axis::Horizontal, Vec::new(), 0);
+        let tab = Dragged::Tab { from: None };
+        strip.point(Some((120.0, tab)));
+        assert!(strip.bar().is_none() || strip.aim.get().is_some());
+        strip.set_layout(Axis::Vertical, Vec::new(), 0);
+        assert!(strip.aim.get().is_none());
+        assert!(strip.pointer.get().is_none());
+    }
+
+    #[test]
+    fn an_empty_strip_takes_a_drop_at_its_start_on_either_axis() {
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            let strip = TabStrip::default();
+            strip.set_layout(axis, Vec::new(), 0);
+            let aim = strip.aim_at(75.0, Dragged::Tab { from: None });
+            assert_eq!(aim.insertion.index, 0);
+            assert!(!aim.noop);
+        }
     }
 }

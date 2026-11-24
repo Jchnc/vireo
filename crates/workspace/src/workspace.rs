@@ -39,6 +39,7 @@ mod symbols;
 mod sync;
 mod tab_drag;
 mod tab_groups;
+mod tab_list;
 mod tasks;
 mod views;
 mod visits;
@@ -1433,6 +1434,7 @@ impl Render for Workspace {
             .track_focus(&self.focus_handle)
             .on_mouse_move(cx.listener(Self::resize_preview))
             .on_mouse_move(cx.listener(Self::resize_groups))
+            .on_mouse_move(cx.listener(Self::resize_tab_list))
             .capture_key_down(cx.listener(Self::cancel_drag_on_escape))
             .relative()
             .size_full()

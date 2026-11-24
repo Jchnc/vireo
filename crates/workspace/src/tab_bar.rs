@@ -8,6 +8,8 @@ mod label;
 mod menu;
 mod palette;
 mod seat;
+mod side;
+
 mod strip;
 mod style;
 
@@ -22,8 +24,8 @@ use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, ExternalPaths, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Window, div, linear_color_stop, linear_gradient, px,
 };
 
@@ -32,13 +34,14 @@ use self::insertion::Kind;
 use self::label::Label;
 use self::menu::TabMenu;
 use self::seat::{Seat, frame_element};
+pub(crate) use self::side::render as render_list;
 pub(crate) use self::strip::TabStrip;
 use self::style::{Capsule, Mark};
 pub(crate) use self::style::{Metrics, stack_depth};
 use crate::actions::{OpenChanges, TogglePreview};
 use crate::drag::{DraggedFile, DraggedTab, DraggedTabGroup, TabChip};
 use crate::file_icons;
-use crate::group::{Entry, Group, GroupId, TabGroupId};
+use crate::group::{Axis, Entry, Group, GroupId, TabGroupId};
 use crate::group_actions::SplitRight;
 use crate::keybindings::with_shortcut;
 use crate::settings::{self, TabStyle};
@@ -74,6 +77,8 @@ struct Look {
     track: Hsla,
     /// Whether the group has the focus.
     focused: bool,
+    /// Which way the strip runs: along the top, or down the side.
+    axis: Axis,
 }
 
 /// How a tab looks beyond what its file gives it.
@@ -208,6 +213,7 @@ fn label_child(
             .and_then(|strip| strip.label_width(id)),
         metrics: look.metrics,
         capsule: Capsule::new(look.track, color),
+        listed: look.axis == Axis::Vertical,
     };
     let kind = Kind::Label {
         group: id,
@@ -227,6 +233,7 @@ fn tab_child(
     cx: &mut Context<Workspace>,
 ) -> (AnyElement, Kind) {
     let (group, key) = (data.id, data.tabs[index]);
+    let listed = look.axis == Axis::Vertical;
     let tab_group = data.tab_groups.of(index);
     let color = tab_group
         .and_then(|id| data.tab_groups.get(id))
@@ -234,11 +241,15 @@ fn tab_child(
     let styling = Styling {
         marked: workspace.is_marked(key),
         picked_up: workspace.is_picked_up(key),
-        underline: color.filter(|_| look.metrics.mark == Mark::Underline),
+        underline: color.filter(|_| !listed && look.metrics.mark == Mark::Underline),
         width: workspace
             .tab_strip(group)
             .and_then(|strip| strip.tab_width(index)),
-        shape: look.style.shape(),
+        shape: if listed {
+            TabShape::Row
+        } else {
+            look.style.shape()
+        },
         focused: look.focused,
     };
     let is_active = index == data.active;
@@ -272,6 +283,13 @@ fn tab_child(
         )
         .into_any_element(),
     };
+    if listed {
+        let kind = Kind::Tab {
+            index,
+            group: tab_group,
+        };
+        return (side::row(element, color), kind);
+    }
     let seat = match tab_group {
         Some(id) => Seat::Inside {
             last: data
@@ -323,13 +341,14 @@ pub(crate) fn render(
         dark: theme.is_dark(),
         track: theme.tab_bar,
         focused,
+        axis: Axis::Horizontal,
     };
     let metrics = look.metrics;
     let marked = workspace.group_count() > 1 && focused && metrics.focus_line;
     let Children { elements, kinds } = strip_children(workspace, group, look, cx);
     let strip = workspace.tab_strip(group);
     if let Some(strip) = strip {
-        strip.set_layout(kinds, data.tabs.len());
+        strip.set_layout(Axis::Horizontal, kinds, data.tabs.len());
         strip.clamp();
         if strip.reveal(data.active) | strip.autoscroll() {
             cx.notify();
@@ -388,14 +407,42 @@ fn strip_row(
         let scroll = strip.scroll();
         style::fades(scroll.offset().x.as_f32(), scroll.max_offset().x.as_f32())
     });
-    let row = h_flex()
-        .id(("tab-strip", group.get()))
-        .size_full()
-        .pl(px(metrics.lead))
-        .overflow_x_scroll()
-        .when_some(strip, |el, strip| el.track_scroll(strip.scroll()))
-        .children(children)
-        .child(strip_end(group, &metrics, theme, cx))
+    let row = accept_tab_drops(
+        h_flex()
+            .id(("tab-strip", group.get()))
+            .size_full()
+            .pl(px(metrics.lead))
+            .overflow_x_scroll()
+            .when_some(strip, |el, strip| el.track_scroll(strip.scroll()))
+            .children(children)
+            .child(strip_end(group, Axis::Horizontal, &metrics, theme, cx)),
+        group,
+        cx,
+    );
+    let fade = metrics.fade;
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .child(row)
+        .when(fade > 0.0 && before, |el| {
+            el.child(edge_fade(true, fade, look.track))
+        })
+        .when(fade > 0.0 && after, |el| {
+            el.child(edge_fade(false, fade, look.track))
+        })
+}
+
+/// Lets `strip`, the scrolling row or list of the tabs of `group`, take the
+/// drops of tabs and tab groups, and aim them at the gap they would land
+/// in: the same for a strip along the top and a list down the side.
+fn accept_tab_drops(
+    strip: Stateful<Div>,
+    group: GroupId,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    strip
         .on_drag_move::<DraggedTab>(cx.listener(
             move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
                 let tab = event.drag(cx).clone();
@@ -417,20 +464,7 @@ fn strip_row(
             cx.listener(move |this, dragged: &DraggedTabGroup, window, cx| {
                 this.drop_tab_group_on_strip(dragged, group, window, cx);
             }),
-        );
-    let fade = metrics.fade;
-    div()
-        .relative()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .child(row)
-        .when(fade > 0.0 && before, |el| {
-            el.child(edge_fade(true, fade, look.track))
-        })
-        .when(fade > 0.0 && after, |el| {
-            el.child(edge_fade(false, fade, look.track))
-        })
+        )
 }
 
 /// A gradient from the strip's color to nothing over an edge of the strip,
@@ -475,6 +509,7 @@ fn drop_bar(x: f32, color: Hsla, metrics: &Metrics) -> impl IntoElement {
 /// group.
 fn strip_end(
     group: GroupId,
+    axis: Axis,
     metrics: &Metrics,
     theme: &Theme,
     cx: &mut Context<Workspace>,
@@ -483,10 +518,15 @@ fn strip_end(
     div()
         .id(("tab-strip-end", group.get()))
         .flex_1()
-        .min_w(px(metrics.lead))
-        .h_full()
-        .when(!metrics.ruled, |el| {
-            el.border_b_1().border_color(theme.border)
+        .when(axis == Axis::Horizontal, |el| {
+            el.min_w(px(metrics.lead))
+                .h_full()
+                .when(!metrics.ruled, |el| {
+                    el.border_b_1().border_color(theme.border)
+                })
+        })
+        .when(axis == Axis::Vertical, |el| {
+            el.min_h(px(metrics.lead)).w_full()
         })
         .drag_over::<DraggedFile>(move |style, _, _, _| style.bg(highlight))
         .on_drop(cx.listener(move |this, file: &DraggedFile, window, cx| {
@@ -498,7 +538,7 @@ fn strip_end(
 }
 
 /// Buttons at the right end of a tab bar for the group's active file.
-fn toolbar(
+pub(super) fn toolbar(
     workspace: &Workspace,
     group: GroupId,
     metrics: &Metrics,
@@ -683,7 +723,7 @@ fn apply(tab: TabItem, styling: Styling, icon: Option<FileIcon>) -> TabItem {
 /// one, in the hue of its language; with them off only pills have, and the
 /// same one everywhere, as they did before there were file icons.
 fn tab_icon(icon: FileIcon, generic: Lucide, styling: Styling, cx: &App) -> Option<FileIcon> {
-    (settings::file_icons(cx) || styling.shape == TabShape::Pill)
+    (settings::file_icons(cx) || matches!(styling.shape, TabShape::Pill | TabShape::Row))
         .then(|| file_icons::shown(icon, generic, cx))
 }
 

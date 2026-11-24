@@ -160,6 +160,8 @@ impl Workspace {
             Some(Edge::Top)
         } else if self.preview_resizing {
             Some(Edge::Left)
+        } else if self.area.list.resizing.is_some() {
+            Some(Edge::Right)
         } else {
             None
         }
@@ -171,6 +173,7 @@ impl Workspace {
             self.sidebar.resizing = false;
             self.panel.resizing = false;
             self.preview_resizing = false;
+            self.end_tab_list_resize();
             cx.notify();
         }
     }

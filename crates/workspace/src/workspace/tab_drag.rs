@@ -58,7 +58,7 @@ impl Workspace {
         };
         let probe = dragged
             .filter(|_| bounds.contains(&position))
-            .map(|dragged| (position.x.as_f32(), dragged));
+            .map(|dragged| (strip.along(position), dragged));
         if strip.point(probe) {
             cx.notify();
         }
@@ -102,7 +102,7 @@ impl Workspace {
         let Some(strip) = self.area.strips.get(&group) else {
             return;
         };
-        let aim = strip.aim_at(window.mouse_position().x.as_f32(), dragged);
+        let aim = strip.aim_at(strip.along(window.mouse_position()), dragged);
         if aim.noop {
             cx.notify();
             return;
@@ -136,7 +136,7 @@ impl Workspace {
         let Some(strip) = self.area.strips.get(&group) else {
             return;
         };
-        let aim = strip.aim_at(window.mouse_position().x.as_f32(), kind);
+        let aim = strip.aim_at(strip.along(window.mouse_position()), kind);
         if !aim.noop
             && let Some(group) = self.area.groups.get_mut(group)
         {

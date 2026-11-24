@@ -20,6 +20,7 @@ use crate::actions::GoToFile;
 use crate::drag::{DraggedFile, DraggedTab};
 use crate::group::{Axis, Group, Node, Side, Split, Zone};
 use crate::keybindings::shortcut;
+use crate::settings::{self, TabPosition};
 use crate::{breadcrumbs, tab_bar};
 
 impl Workspace {
@@ -208,7 +209,7 @@ fn render_divider(
         .into_any_element()
 }
 
-/// One group: its tab strip over its body.
+/// One group: its tabs, as a strip over its body or as a list beside it.
 fn render_group(
     workspace: &Workspace,
     group: &Group<TabKey>,
@@ -218,9 +219,23 @@ fn render_group(
     let id = group.id;
     // A lone, empty group is the welcome page, which needs no tabs.
     let welcome = group.tabs.is_empty() && workspace.group_count() == 1;
-    let strip = (!welcome).then(|| tab_bar::render(workspace, id, cx));
-    let body = render_body(workspace, group, width, cx);
-    v_flex()
+    let listed = !welcome && settings::tab_position(cx) == TabPosition::Side;
+    let list_width = if listed {
+        workspace.tab_list_width()
+    } else {
+        0.0
+    };
+    let strip = (!welcome && !listed).then(|| tab_bar::render(workspace, id, cx));
+    let list = listed.then(|| tab_bar::render_list(workspace, id, list_width, cx));
+    let body = render_body(workspace, group, width - list_width, cx);
+    let column = v_flex()
+        .id(("group-column", id.get()))
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .children(strip)
+        .child(body);
+    h_flex()
         .id(("group", id.get()))
         .size_full()
         .min_w_0()
@@ -230,8 +245,8 @@ fn render_group(
         .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
             this.pointer_focus(id, window, cx);
         }))
-        .children(strip)
-        .child(body)
+        .children(list)
+        .child(column)
         .into_any_element()
 }
 

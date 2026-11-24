@@ -175,6 +175,7 @@ impl Workspace {
             bottom_maximized: self.bottom.is_some() && self.panel.maximized,
             preview_share: self.preview_share,
             diff_share: self.diff_share,
+            tab_list_width: self.area.list.width,
             settings: if self.settings_active() {
                 SettingsTab::Showing
             } else if self.settings_open() {
@@ -213,6 +214,7 @@ impl Workspace {
         };
         self.preview_share = layout.preview_share;
         self.diff_share = layout.diff_share;
+        self.area.list.width = layout.tab_list_width;
         self.panel.height = layout.bottom_height;
         // Only the panel comes back: the shell in it starts afresh.
         match layout.bottom {

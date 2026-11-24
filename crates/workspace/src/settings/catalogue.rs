@@ -477,6 +477,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Enum(&[("pills", "Pills"), ("classic", "Classic")]),
     },
     SettingSpec {
+        key: "workbench.tab_position",
+        section: Section::Workbench,
+        group: "Tabs",
+        title: "Tab Position",
+        description: "Show the tabs of an editor group as a strip along its top, or as a list down its left side, which can be dragged wider or narrower.",
+        kind: Kind::Enum(&[("top", "Top"), ("side", "Side")]),
+    },
+    SettingSpec {
         key: "workbench.file_icons",
         section: Section::Workbench,
         group: "Icons",

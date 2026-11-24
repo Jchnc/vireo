@@ -48,6 +48,8 @@ pub(super) enum Spot {
     Split(Vec<usize>),
     /// The body of a group, below its tabs.
     Group(GroupId),
+    /// The list of tabs down the side of a group.
+    TabList(GroupId),
 }
 
 /// The sizes found while drawing, which dragging needs to turn pointer
@@ -105,6 +107,8 @@ pub(super) struct EditorArea {
     /// The tab group a file asked for in the quick open panel joins.
     pub(super) joining: Option<(GroupId, TabGroupId)>,
     pub(super) measured: Measured,
+    /// The lists of tabs down the side of groups.
+    pub(super) list: super::tab_list::TabList,
 }
 
 impl EditorArea {
