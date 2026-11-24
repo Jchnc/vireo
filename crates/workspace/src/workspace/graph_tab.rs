@@ -14,6 +14,7 @@ use crate::actions::ShowCommitGraph;
 use crate::commit_graph::{Base, CommitGraph, CommitGraphEvent};
 use crate::group::Batch;
 use crate::local_history::ago;
+use crate::local_history::now_seconds;
 use crate::view_state::{CommitPlace, OpenTab};
 
 /// The open Commits tab.
@@ -259,12 +260,6 @@ fn graph_file_commit(commit: &GraphCommit, change: &Change, root: &Path, now: u6
         path,
         previous_path,
     }
-}
-
-fn now_seconds() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 #[cfg(test)]

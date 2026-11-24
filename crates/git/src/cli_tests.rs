@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cli;
 use crate::sandbox::Sandbox;
-use crate::{Change, Changes, FileChange, GitError};
+use crate::{Change, Changes, FileChange, GitError, Repository};
 
 impl Sandbox {
     fn changes(&self) -> Changes {
@@ -196,7 +196,7 @@ fn staging_works_before_the_first_commit() {
     let Some(sb) = Sandbox::new(true) else { return };
     sb.write("a.txt", "a\n");
     sb.write("b.txt", "b\n");
-    assert!(sb.repo().head_summary().is_none());
+    assert!(sb.repo().head_commit().is_none());
     assert!(sb.repo().last_commit_message().is_none());
 
     sb.repo().stage(&[sb.at("a.txt")]).expect("stage");
@@ -280,9 +280,10 @@ fn commit_and_amend_keep_the_message_verbatim() {
         "{id}"
     );
     assert_eq!(sb.repo().last_commit_message().as_deref(), Some(message));
-    let (head, subject) = sb.repo().head_summary().expect("summary");
-    assert_eq!(head, id);
-    assert_eq!(subject, "Fix \"quotes\" and 'ticks' — café 日本語");
+    let head = sb.repo().head_commit().expect("summary");
+    assert_eq!(head.id, id);
+    assert_eq!(head.subject, "Fix \"quotes\" and 'ticks' — café 日本語");
+    assert!(head.time > 1_600_000_000, "{}", head.time);
     assert!(sb.changes().is_empty());
 
     // Amending with a new message and one more staged file keeps a single commit.
@@ -470,4 +471,18 @@ fn index_text_reads_what_is_staged() {
         Some("staged\n")
     );
     assert_eq!(sb.repo().index_text(&sb.at("new.txt")).expect("read"), None);
+}
+
+#[test]
+fn init_makes_a_repository_of_a_plain_folder() {
+    // The sandbox only guards against a missing git and isolates its configuration.
+    let Some(_sb) = Sandbox::new(true) else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("temp dir");
+    let repo = Repository::init(dir.path()).expect("init");
+    assert!(repo.head_commit().is_none());
+    assert!(repo.changes().expect("changes").is_empty());
+    // Initializing again leaves the repository as it is.
+    assert!(Repository::init(dir.path()).is_ok());
 }

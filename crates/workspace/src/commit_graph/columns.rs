@@ -229,7 +229,7 @@ impl CommitGraph {
         } else {
             (theme.font_family.clone(), TEXT_SIZE)
         };
-        let now = super::rows::now_seconds();
+        let now = crate::local_history::now_seconds();
         let measure = |label: &str, size: f32| text_width(window, label, size, &family);
         let widest = self
             .commits

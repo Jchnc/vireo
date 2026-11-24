@@ -46,15 +46,17 @@ impl BranchSummary {
     }
 }
 
+/// `1 commit`, `3 commits`.
+pub(crate) fn commits(count: usize) -> String {
+    if count == 1 {
+        "1 commit".to_owned()
+    } else {
+        format!("{count} commits")
+    }
+}
+
 /// `Synchronize Changes: pull 2 commits and push 1 commit, with origin/main`.
 fn sync_description(ahead: usize, behind: usize, upstream: &str) -> String {
-    let commits = |count: usize| {
-        if count == 1 {
-            "1 commit".to_owned()
-        } else {
-            format!("{count} commits")
-        }
-    };
     match (ahead, behind) {
         (0, 0) => format!("Synchronize Changes with {upstream}"),
         (0, behind) => format!(

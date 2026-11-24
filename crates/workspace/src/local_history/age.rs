@@ -1,11 +1,20 @@
 //! How long ago a copy was kept, in the words the list shows.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
 const WEEK: u64 = 7 * DAY;
 const MONTH: u64 = 30 * DAY;
 const YEAR: u64 = 365 * DAY;
+
+/// Seconds since the Unix epoch, as of now.
+pub(crate) fn now_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
 
 /// `just now`, `3 min ago`, `2 hr ago`, `5 days ago`, `3 wk ago`,
 /// `4 mo ago` or `2 yr ago`: the largest unit that fits. A copy from the
