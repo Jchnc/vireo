@@ -66,11 +66,13 @@ impl Shared {
     }
 
     /// Whether both handles are on the same document.
+    #[cfg(test)]
     pub(crate) fn same(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
     /// How many handles there are on the document.
+    #[cfg(test)]
     pub(crate) fn handles(&self) -> usize {
         Rc::strong_count(&self.0)
     }

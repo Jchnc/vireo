@@ -110,11 +110,6 @@ impl EditorView {
         self.peers.others(self.id)
     }
 
-    /// Whether `other` shows the same document.
-    pub fn shows_document_of(&self, other: &Self) -> bool {
-        self.editor.shares_text_with(&other.editor)
-    }
-
     pub(crate) fn document_data(&mut self) -> DocumentData {
         self.sync_folds();
         DocumentData {

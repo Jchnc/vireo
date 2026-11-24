@@ -150,12 +150,14 @@ impl Editor {
     }
 
     /// Whether `other` edits the same text.
-    pub fn shares_text_with(&self, other: &Self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn shares_text_with(&self, other: &Self) -> bool {
         self.shared.same(&other.shared)
     }
 
     /// How many editors, this one included, are over the text.
-    pub fn sharers(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn sharers(&self) -> usize {
         self.shared.handles()
     }
 
