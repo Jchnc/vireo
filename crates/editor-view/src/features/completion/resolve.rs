@@ -134,6 +134,7 @@ mod tests {
             stops: Vec::new(),
             additional_edits: Vec::new(),
             resolve: Some(7),
+            preselect: false,
         }
     }
 

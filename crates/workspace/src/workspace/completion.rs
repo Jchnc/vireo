@@ -152,6 +152,7 @@ impl Request<'_> {
             replace,
             stops,
             resolve,
+            preselect: item.preselect.unwrap_or(false),
         };
         (sort, completion)
     }

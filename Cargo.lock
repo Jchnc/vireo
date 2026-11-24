@@ -9787,6 +9787,7 @@ dependencies = [
  "vireo-editor-core",
  "vireo-language",
  "vireo-markdown",
+ "vireo-search",
  "vireo-ui",
 ]
 
