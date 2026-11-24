@@ -12,8 +12,9 @@ use vireo_search::TextMatcher;
 use vireo_ui::gpui::SharedString;
 use vireo_ui::gpui::assets::IconName;
 
+use super::icons::command_icon;
 use super::kinds::{Family, describe};
-use super::list::{Group, Hit, Section, Target};
+use super::list::{Group, Hit, HitIcon, Section, Target};
 use super::query::PREFIXES;
 use crate::breadcrumbs::glyph;
 
@@ -211,14 +212,15 @@ pub(crate) fn prefix_hits() -> Vec<Hit> {
         .iter()
         .map(|&(prefix, title, about)| {
             let icon = match prefix {
-                '>' => IconName::Command,
+                '>' => IconName::SquareTerminal,
                 '@' => IconName::Braces,
                 '#' => IconName::Boxes,
+                '=' => IconName::WandSparkles,
                 _ => IconName::CornerDownRight,
             };
             Hit {
                 keys: Some(prefix.to_string().into()),
-                ..Hit::new(Target::Prefix(prefix), icon, title, about)
+                ..Hit::new(Target::Fill(prefix.to_string().into()), icon, title, about)
             }
         })
         .collect()
@@ -288,17 +290,34 @@ fn command_score(entry: &CommandEntry, matcher: &mut TextMatcher, keys: bool) ->
     Some((score + recent_bonus(entry), ranges))
 }
 
+/// A command label split into its category and its name: `File: Save` is
+/// `File` and `Save`.
+fn split_category(label: &str) -> (Option<&str>, &str) {
+    match label.split_once(": ") {
+        Some((category, name)) => (Some(category), name),
+        None => (None, label),
+    }
+}
+
+/// `ranges` of a whole label, moved to the name that starts `cut` bytes in;
+/// what lies in the category before it is dropped.
+fn within_name(ranges: Vec<Range<usize>>, cut: usize) -> Vec<Range<usize>> {
+    ranges
+        .into_iter()
+        .filter(|range| range.end > cut)
+        .map(|range| range.start.max(cut) - cut..range.end - cut)
+        .collect()
+}
+
 fn command_hit(entry: &CommandEntry, ranges: Vec<Range<usize>>) -> Hit {
+    let (category, name) = split_category(&entry.label);
+    let cut = entry.label.len() - name.len();
+    let icon = command_icon(&entry.label).map_or(HitIcon::Blank, HitIcon::from);
     Hit {
-        label_ranges: ranges,
+        label_ranges: within_name(ranges, cut),
         keys: entry.keys.clone(),
-        category: true,
-        ..Hit::new(
-            Target::Command(entry.id.clone()),
-            IconName::Command,
-            entry.label.clone(),
-            "",
-        )
+        tag: category.map(|category| category.to_owned().into()),
+        ..Hit::new(Target::Command(entry.id.clone()), icon, name.to_owned(), "")
     }
 }
 
@@ -382,6 +401,17 @@ mod tests {
         hits.iter().map(|hit| hit.label.as_ref()).collect()
     }
 
+    /// The labels of command hits as the palette has always spelled them,
+    /// with the category in front.
+    fn full_labels(hits: &[Hit]) -> Vec<String> {
+        hits.iter()
+            .map(|hit| match &hit.tag {
+                Some(tag) => format!("{tag}: {}", hit.label),
+                None => hit.label.to_string(),
+            })
+            .collect()
+    }
+
     #[test]
     fn better_matching_commands_come_first() {
         let commands = [
@@ -391,10 +421,11 @@ mod tests {
             command("Tabs: Close Saved", None),
         ];
         let hits = command_hits(&commands, "save");
-        assert_eq!(labels(&hits)[..2], ["File: Save", "File: Save As…"]);
-        assert!(!labels(&hits).contains(&"Editor: Select All"));
-        assert_eq!(hits[0].label_ranges, vec![6..10]);
-        assert!(hits[0].category);
+        assert_eq!(labels(&hits)[..2], ["Save", "Save As…"]);
+        assert!(!labels(&hits).contains(&"Select All"));
+        // The category is a tag of its own, and the match is of the name.
+        assert_eq!(hits[0].label_ranges, vec![0..4]);
+        assert_eq!(hits[0].tag.as_deref(), Some("File"));
     }
 
     fn palette() -> Vec<CommandEntry> {
@@ -438,7 +469,7 @@ mod tests {
         ];
         for (text, expected) in table {
             assert_eq!(
-                labels(&mixed_command_hits(&commands, text)),
+                full_labels(&mixed_command_hits(&commands, text)),
                 expected,
                 "{text}"
             );
@@ -450,17 +481,17 @@ mod tests {
         let commands = palette();
         let hits = command_hits(&commands, "saved");
         assert_eq!(
-            labels(&hits),
+            full_labels(&hits),
             ["Tabs: Close Saved", "Tabs: Reopen Saved Group…"]
         );
         assert_eq!(
-            labels(&command_hits(&commands, "fae")),
+            full_labels(&command_hits(&commands, "fae")),
             ["View: Focus Active Editor"]
         );
         // Letters inside a word may be left out in the palette.
         let svd = command_hits(&commands, "svd");
         assert_eq!(
-            labels(&svd)[..2],
+            full_labels(&svd)[..2],
             ["Tabs: Close Saved", "Tabs: Reopen Saved Group…"]
         );
     }
@@ -481,7 +512,7 @@ mod tests {
             command("File: Save All", Some(0)),
         ];
         assert_eq!(
-            labels(&command_hits(&commands, "file save")),
+            full_labels(&command_hits(&commands, "file save")),
             ["File: Save All", "File: Save As…"]
         );
     }
@@ -492,7 +523,10 @@ mod tests {
             command("View: Toggle Sidebar", Some(0)),
             command("File: Save", None),
         ];
-        assert_eq!(labels(&command_hits(&commands, "save")), ["File: Save"]);
+        assert_eq!(
+            full_labels(&command_hits(&commands, "save")),
+            ["File: Save"]
+        );
     }
 
     #[test]
@@ -512,7 +546,7 @@ mod tests {
         duplicate.keys = Some("Ctrl+Shift+D".into());
         let commands = [command("Editor: Undo", None), duplicate];
         let hits = command_hits(&commands, "ctrl+shift+d");
-        assert_eq!(labels(&hits), ["Editor: Duplicate Lines"]);
+        assert_eq!(full_labels(&hits), ["Editor: Duplicate Lines"]);
         assert_eq!(hits[0].label_ranges, Vec::<Range<usize>>::new());
         assert_eq!(hits[0].keys.as_deref(), Some("Ctrl+Shift+D"));
     }
@@ -658,7 +692,7 @@ mod tests {
     fn every_prefix_has_a_hit_that_types_it() {
         let hits = prefix_hits();
         assert_eq!(hits.len(), PREFIXES.len());
-        assert_eq!(hits[0].target, Target::Prefix('>'));
+        assert_eq!(hits[0].target, Target::Fill(">".into()));
         assert_eq!(hits[0].keys.as_deref(), Some(">"));
         assert_eq!(hits[1].label, "Symbols in file");
     }

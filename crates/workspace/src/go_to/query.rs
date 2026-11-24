@@ -20,13 +20,15 @@ pub(crate) enum Mode {
     Workspace,
     /// A line of the file being edited: `:42`.
     Line,
+    /// The palette's tools alone: `=`.
+    Tools,
     /// The list of prefixes: `?`.
     Help,
 }
 
 /// The prefixes that pick what is listed, with what each is for.
-pub(crate) const PREFIXES: [(char, &str, &str); 4] = [
-    ('>', "Commands", "Run a command, as the palette does"),
+pub(crate) const PREFIXES: [(char, &str, &str); 5] = [
+    ('>', "Commands", "Run a command"),
     (
         '@',
         "Symbols in file",
@@ -38,6 +40,11 @@ pub(crate) const PREFIXES: [(char, &str, &str); 4] = [
         "Search the symbols of every file",
     ),
     (':', "Line", "Go to a line of this file, as :42 or :42:7"),
+    (
+        '=',
+        "Tools",
+        "Calculate, convert units, generate ids, passwords and text",
+    ),
 ];
 
 /// What is typed, read for what it asks of the picker.
@@ -56,8 +63,17 @@ impl<'a> Query<'a> {
         let mode = match input.chars().next() {
             Some('>') => Mode::Commands,
             Some('@') => Mode::Symbols,
+            // A color such as `#ff8800` is a color before it is a symbol; a
+            // symbol that looks like one is searched for with a space after the `#`.
+            Some('#') if is_hex_color(&input[1..]) => {
+                return Self {
+                    mode: Mode::All,
+                    text: input,
+                };
+            }
             Some('#') => Mode::Workspace,
             Some(':') => Mode::Line,
+            Some('=') => Mode::Tools,
             Some('?') => Mode::Help,
             _ => {
                 return Self {
@@ -72,6 +88,11 @@ impl<'a> Query<'a> {
             text: input[1..].trim_start(),
         }
     }
+}
+
+/// Whether `digits` are the digits of a hex color: 3, 4, 6 or 8 of them.
+fn is_hex_color(digits: &str) -> bool {
+    matches!(digits.len(), 3 | 4 | 6 | 8) && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// What follows `@` to list the symbols grouped by kind.
@@ -182,7 +203,14 @@ mod tests {
         assert_eq!(Query::parse("@").mode, Mode::Symbols);
         assert_eq!(Query::parse("@ parse").text, "parse");
         assert_eq!(Query::parse("#Parser").mode, Mode::Workspace);
+        // A color is not a symbol, unless a space says it is.
+        assert_eq!(Query::parse("#ff8800").mode, Mode::All);
+        assert_eq!(Query::parse("#fff").text, "#fff");
+        assert_eq!(Query::parse("# fff").mode, Mode::Workspace);
+        assert_eq!(Query::parse("#ff880").mode, Mode::Workspace);
         assert_eq!(Query::parse("?").mode, Mode::Help);
+        assert_eq!(Query::parse("=2+2").mode, Mode::Tools);
+        assert_eq!(Query::parse("= uuid").text, "uuid");
         assert_eq!(Query::parse("?x").text, "x");
         // Every prefix picks a mode of its own.
         for (prefix, _, _) in PREFIXES {

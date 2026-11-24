@@ -9,7 +9,9 @@ use vireo_editor_core::Point;
 use vireo_editor_view::EditorView;
 use vireo_lsp::{PositionEncoding, Symbol};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, WeakEntity, Window};
+use vireo_ui::gpui::{
+    AppContext as _, ClipboardItem, Context, Entity, Focusable as _, WeakEntity, Window,
+};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
@@ -20,6 +22,7 @@ use crate::actions::{CompareActiveFileWith, GoToFile, Open};
 use crate::go_to::files::recent_hits;
 use crate::go_to::query::Jump;
 use crate::go_to::standing;
+use crate::go_to::tools::MAX_SELECTION;
 use crate::go_to::{GoTo, GoToEvent, Sources, SymbolEntry, Target};
 use crate::group::{GroupId, Side};
 use crate::scm_panel;
@@ -123,6 +126,9 @@ impl Workspace {
                 .is_some()
                 .then(|| file_name(path.as_deref()).to_string()),
             symbols: known.clone().unwrap_or_default(),
+            selection: editor
+                .as_ref()
+                .and_then(|editor| selected_text(editor.read(cx))),
             commands: self.command_entries(cx),
             branches: Vec::new(),
             workspace: !self.workspace_symbol_servers().is_empty(),
@@ -281,8 +287,22 @@ impl Workspace {
             }
             Target::Command(id) => self.run_command(id, window, cx),
             Target::Branch(branch) => self.switch_to(branch, window, cx),
-            // The picker types a prefix itself and stays open.
-            Target::Prefix(_) => {}
+            // The picker types these itself and stays open.
+            Target::Fill(_) => {}
+            Target::Answer { text, .. } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                window.push_notification(
+                    Toast::success(vireo_palette_tools::one_line(text)).title("Copied"),
+                    cx,
+                );
+                self.focus_active(window, cx);
+            }
+            Target::Insert(text) => {
+                if let Some(editor) = self.active_editor().cloned() {
+                    editor.update(cx, |view, cx| view.insert_text(text, window, cx));
+                }
+                self.focus_active(window, cx);
+            }
             Target::Location {
                 path,
                 range,
@@ -401,4 +421,20 @@ fn symbol_entries(symbols: &[Symbol], encoding: PositionEncoding, rope: &Rope) -
             offset: lsp_range_to_offsets(rope, symbol.range, encoding).start,
         })
         .collect()
+}
+
+/// The text the primary selection of `view` covers, when there is one and it
+/// is not too large for the tools to work on.
+fn selected_text(view: &EditorView) -> Option<String> {
+    let editor = view.editor();
+    let size: usize = editor
+        .selections()
+        .iter()
+        .map(|selection| selection.range().len())
+        .sum();
+    if size == 0 || size > MAX_SELECTION {
+        return None;
+    }
+    let copied = editor.copy();
+    (!copied.line_mode).then_some(copied.text)
 }

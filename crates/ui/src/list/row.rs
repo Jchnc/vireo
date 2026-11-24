@@ -94,6 +94,16 @@ impl Look {
     }
 }
 
+/// Whether a row without an icon keeps the room of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IconRoom {
+    /// The label starts where the row does.
+    Fitted,
+    /// The room is left empty, so the label lines up with those of rows that
+    /// have an icon.
+    Reserved,
+}
+
 /// What gives way first in a row that has a label and a detail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Priority {
@@ -150,6 +160,7 @@ pub struct ListRow {
     icon_color: Option<Hsla>,
     file_icon: Option<FileIcon>,
     icon_opacity: f32,
+    icon_room: IconRoom,
     label: Option<AnyElement>,
     field: Option<AnyElement>,
     detail: Option<AnyElement>,
@@ -178,6 +189,7 @@ impl ListRow {
             icon_color: None,
             file_icon: None,
             icon_opacity: 1.0,
+            icon_room: IconRoom::Fitted,
             label: None,
             field: None,
             detail: None,
@@ -284,6 +296,14 @@ impl ListRow {
         self
     }
 
+    /// Leaves the room of an icon empty, so that the label of a row that has
+    /// none lines up with the labels of the rows around it that do.
+    #[must_use]
+    pub fn blank_icon(mut self) -> Self {
+        self.icon_room = IconRoom::Reserved;
+        self
+    }
+
     /// Fades the icon, as a row of an ignored file is faded.
     #[must_use]
     pub fn icon_opacity(mut self, opacity: f32) -> Self {
@@ -366,6 +386,7 @@ impl RenderOnce for ListRow {
             .unwrap_or(muted)
             .opacity(self.icon_opacity);
         let icon_side = px(size.icon());
+        let blank_icon = self.icon_room == IconRoom::Reserved && self.icon.is_none();
         let has_detail = self.detail.is_some();
         let detail_first = has_detail && self.priority == Priority::Detail;
         // What the buttons sit on, so the row's text does not show through.
@@ -406,6 +427,7 @@ impl RenderOnce for ListRow {
             .when_some(self.icon, |el, icon| {
                 el.child(icon.with_size(icon_side).flex_none().text_color(icon_color))
             })
+            .when(blank_icon, |el| el.child(div().flex_none().size(icon_side)))
             .when_some(self.field, ParentElement::child)
             .when_some(self.label, |el, label| {
                 el.child(if detail_first {

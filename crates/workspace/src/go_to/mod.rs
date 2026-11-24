@@ -5,6 +5,7 @@ mod assemble;
 mod entries;
 pub(crate) mod files;
 pub(crate) mod frecency;
+mod icons;
 mod kinds;
 mod list;
 mod picker;
@@ -13,6 +14,7 @@ pub(crate) mod query;
 pub(crate) mod standing;
 #[cfg(test)]
 mod timing;
+pub(crate) mod tools;
 
 pub(crate) use entries::{CommandEntry, CommandId, SymbolEntry, WorkspaceEntry, branch_detail};
 pub(crate) use kinds::kind_label;

@@ -109,18 +109,6 @@ impl Family {
             Self::Other => "Other symbols",
         }
     }
-
-    /// A kind of the family, whose icon stands for all of them.
-    pub(crate) fn sample(self) -> SymbolKind {
-        match self {
-            Self::Modules => SymbolKind::MODULE,
-            Self::Types => SymbolKind::CLASS,
-            Self::Functions => SymbolKind::FUNCTION,
-            Self::Fields => SymbolKind::FIELD,
-            Self::Values => SymbolKind::VARIABLE,
-            Self::Other => SymbolKind::OBJECT,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -128,17 +116,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_kind_belongs_to_a_family_and_the_samples_stand_for_theirs() {
+    fn a_kind_belongs_to_a_family() {
         assert_eq!(Family::of(SymbolKind::STRUCT), Family::Types);
         assert_eq!(Family::of(SymbolKind::METHOD), Family::Functions);
         assert_eq!(Family::of(SymbolKind::ENUM_MEMBER), Family::Fields);
-        for family in Family::ALL {
-            let sample = family.sample();
-            assert!(
-                family == Family::Other || Family::of(sample) == family,
-                "{family:?}"
-            );
-        }
     }
 
     #[test]

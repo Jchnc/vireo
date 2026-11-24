@@ -9,19 +9,20 @@ use std::time::Duration;
 
 use vireo_git::Branch;
 use vireo_search::{Boost, PathSearch};
+use vireo_ui::Shortcut;
 use vireo_ui::form::FieldSize;
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyBinding,
+    FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     ParentElement as _, Render, ScrollStrategy, StatefulInteractiveElement as _, Styled,
-    StyledText, Subscription, Task, UniformListScrollHandle, Window, actions, div, px,
-    uniform_list,
+    StyledText, Subscription, Task, UniformListScrollHandle, Window, actions, div, px, relative,
+    rgb, uniform_list,
 };
-use vireo_ui::list::{CountBadge, ListRow};
+use vireo_ui::list::ListRow;
 
 use super::assemble::{Inputs, assemble};
 use super::entries::{CommandEntry, SymbolEntry, WorkspaceEntry};
@@ -29,13 +30,20 @@ use super::files::rank;
 use super::list::{self, Group, Hit, Key, Layout, Row, Section, Target};
 use super::preview::Place;
 use super::query::{Jump, Mode, Query, split_jump};
-use crate::quick_input::{label_text, palette_field};
+use super::tools::{answer_hits, answers};
+use crate::quick_input::palette_field;
 use vireo_ui::zoom::zoomed;
 
 const KEY_CONTEXT: &str = "GoTo";
 const WIDTH: f32 = 640.0;
-const INPUT_HEIGHT: f32 = 40.0;
+const INPUT_HEIGHT: f32 = 48.0;
+const FOOTER_HEIGHT: f32 = 32.0;
 const ROW_HEIGHT: f32 = FieldSize::Medium.height();
+/// What the window keeps for itself above and below the list: the title bar,
+/// the input, the footer and some air.
+const CHROME: f32 = 190.0;
+/// The fewest rows the list shows, however small the window.
+const LEAST_ROWS: usize = 4;
 // Inset of the list from the panel edge, so the selected row floats free of
 // the border.
 const LIST_INSET: f32 = 4.0;
@@ -56,6 +64,8 @@ actions!(
         PreviousSection,
         Confirm,
         ConfirmBeside,
+        ConfirmAlternative,
+        Regenerate,
         Cancel
     ]
 );
@@ -85,6 +95,8 @@ pub(crate) fn init(cx: &mut App) {
             ConfirmBeside,
             context,
         ),
+        KeyBinding::new("alt-enter", ConfirmAlternative, context),
+        KeyBinding::new("ctrl-r", Regenerate, context),
         KeyBinding::new("escape", Cancel, context),
     ]);
 }
@@ -102,6 +114,18 @@ pub(crate) enum GoToEvent {
     Previewing(Option<Place>),
     /// The picker lost focus or was cancelled.
     Dismissed,
+}
+
+/// How a hit is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    /// Enter.
+    Open,
+    /// Ctrl+Enter: in another editor group.
+    Beside,
+    /// Alt+Enter: the other thing a hit can do, as typing the answer of a
+    /// tool into the editor instead of copying it.
+    Alternative,
 }
 
 /// What the picker lists, known when it opens.
@@ -126,6 +150,8 @@ pub(crate) struct Sources {
     pub workspace: bool,
     /// What the box starts with, such as a prefix.
     pub query: String,
+    /// The text selected in the editor, which the tools work on.
+    pub selection: Option<String>,
 }
 
 /// The files the last search found.
@@ -161,12 +187,15 @@ pub(crate) struct GoTo {
     selected: usize,
     /// What the selection rests on, to keep it there as the list changes.
     key: Option<Key>,
+    /// What the palette's tools answer to what is typed, drawn once per
+    /// change of the text so that a generated value stays what it was.
+    tools: Vec<Hit>,
     /// Whether the user moved the selection since the query last changed;
     /// until then it follows the first hit.
     moved: bool,
     /// Set when Enter came before the files for what was typed did: the
-    /// hit on top is chosen once they are listed. Whether to open it beside.
-    confirm_after: Option<bool>,
+    /// hit on top is chosen once they are listed, as it was asked to be.
+    confirm_after: Option<Choice>,
     expanded: HashSet<Section>,
     /// The place the selection last told the editor to show.
     previewing: Option<Place>,
@@ -196,8 +225,9 @@ impl GoTo {
     /// Creates a picker over `sources`. The query input is not focused yet.
     pub(crate) fn new(sources: Sources, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx)
-                .placeholder("Search files, symbols and commands (? lists the prefixes)");
+            let mut state = InputState::new(window, cx).placeholder(
+                "Search files   > commands   @ symbols   # workspace   : line   = tools",
+            );
             state.set_value(sources.query.clone(), window, cx);
             state
         });
@@ -220,6 +250,7 @@ impl GoTo {
             rows: Vec::new(),
             selected: 0,
             key: None,
+            tools: Vec::new(),
             moved: false,
             confirm_after: None,
             expanded: HashSet::new(),
@@ -253,14 +284,37 @@ impl GoTo {
                 self.jump = jump;
                 self.search_files(file.trim().to_owned(), window, cx);
             }
-            Mode::Commands | Mode::Symbols | Mode::Workspace | Mode::Line | Mode::Help => {
+            Mode::Commands
+            | Mode::Symbols
+            | Mode::Workspace
+            | Mode::Line
+            | Mode::Tools
+            | Mode::Help => {
                 self.ranking = Task::ready(());
                 self.files = Found::default();
                 self.jump = None;
             }
         }
+        self.run_tools(&query);
         self.sync_workspace(&query, cx);
         self.rebuild(cx);
+    }
+
+    /// Asks the palette's tools about what is typed. They are asked once for
+    /// each change of the text, so that what they generate stays put while
+    /// the files and symbols arrive around it.
+    fn run_tools(&mut self, query: &Query<'_>) {
+        let text = query.text.trim();
+        let found = match query.mode {
+            Mode::All if !text.is_empty() => {
+                answers(text, self.sources.selection.as_deref(), false)
+            }
+            Mode::Tools if !text.is_empty() => {
+                answers(text, self.sources.selection.as_deref(), true)
+            }
+            _ => Vec::new(),
+        };
+        self.tools = answer_hits(&found);
     }
 
     /// Starts ranking the files for `text` in the background; the files of
@@ -287,8 +341,8 @@ impl GoTo {
             this.update_in(cx, |this, window, cx| {
                 this.files = Found { text, hits, total };
                 this.rebuild(cx);
-                if let Some(beside) = this.confirm_after.take() {
-                    this.confirm_at(this.selected, beside, window, cx);
+                if let Some(choice) = this.confirm_after.take() {
+                    this.confirm_at(this.selected, choice, window, cx);
                 }
             })
             .ok();
@@ -373,6 +427,7 @@ impl GoTo {
                 files_total: self.files.total,
                 jump: self.jump,
                 commands: &self.sources.commands,
+                tools: &self.tools,
                 symbols: &self.sources.symbols,
                 branches: &self.sources.branches,
                 workspace: &self.workspace.entries,
@@ -451,14 +506,31 @@ impl GoTo {
         self.select(list::step(&self.rows, self.selected, delta), cx);
     }
 
-    /// Chooses the hit on line `at`, or shows the rest of its section.
-    fn confirm_at(&mut self, at: usize, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the hit the selection rests on is one a tool answered, which
+    /// no file found later can outrank.
+    fn on_tool(&self) -> bool {
+        matches!(
+            self.rows.get(self.selected),
+            Some(&Row::Hit(group, _))
+                if self.groups.get(group).is_some_and(|group| group.section == Section::Tools)
+        )
+    }
+
+    /// Chooses the hit on line `at` as `choice` says, or shows the rest of
+    /// its section.
+    fn confirm_at(
+        &mut self,
+        at: usize,
+        choice: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.finished {
             return;
         }
         // The hit on top may not be the best one yet: wait for the files.
-        if !self.moved && self.searching(&Query::parse(&self.text(cx))) {
-            self.confirm_after = Some(beside);
+        if !self.moved && !self.on_tool() && self.searching(&Query::parse(&self.text(cx))) {
+            self.confirm_after = Some(choice);
             return;
         }
         match self.rows.get(at).copied() {
@@ -466,18 +538,30 @@ impl GoTo {
                 let Some(hit) = self.groups.get(group).and_then(|group| group.hits.get(hit)) else {
                     return;
                 };
-                let target = hit.target.clone();
-                // A prefix is typed, not chosen: the picker stays open.
-                if let Target::Prefix(prefix) = target {
-                    self.input.update(cx, |input, cx| {
-                        input.set_value(prefix.to_string(), window, cx);
-                    });
-                    // Setting the text makes no change event of its own.
-                    self.query_changed(window, cx);
-                    return;
-                }
+                let target = match (&hit.target, choice) {
+                    // Text is put in the box, not chosen: the picker stays open.
+                    (Target::Fill(text), _) => {
+                        let text = text.to_string();
+                        self.input
+                            .update(cx, |input, cx| input.set_value(text, window, cx));
+                        // Setting the text makes no change event of its own.
+                        self.query_changed(window, cx);
+                        return;
+                    }
+                    (Target::Answer { text, .. }, Choice::Alternative) => {
+                        // Without an editor there is nowhere to type it.
+                        if self.sources.editing.is_none() {
+                            return;
+                        }
+                        Target::Insert(text.clone())
+                    }
+                    (target, _) => target.clone(),
+                };
                 self.finished = true;
-                cx.emit(GoToEvent::Chosen { target, beside });
+                cx.emit(GoToEvent::Chosen {
+                    target,
+                    beside: choice == Choice::Beside,
+                });
             }
             Some(Row::More(group)) => {
                 if let Some(group) = self.groups.get(group) {
@@ -529,11 +613,39 @@ impl GoTo {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_at(self.selected, false, window, cx);
+        self.confirm_at(self.selected, Choice::Open, window, cx);
     }
 
     fn confirm_beside(&mut self, _: &ConfirmBeside, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_at(self.selected, true, window, cx);
+        self.confirm_at(self.selected, Choice::Beside, window, cx);
+    }
+
+    fn confirm_alternative(
+        &mut self,
+        _: &ConfirmAlternative,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_at(self.selected, Choice::Alternative, window, cx);
+    }
+
+    /// Draws the answers of the tools again, for those that were drawn at
+    /// random, keeping the selection on its line.
+    fn regenerate(&mut self, _: &Regenerate, _: &mut Window, cx: &mut Context<Self>) {
+        let drawn = self
+            .tools
+            .iter()
+            .any(|hit| matches!(hit.target, Target::Answer { fresh: true, .. }));
+        if !drawn {
+            return;
+        }
+        let typed = self.text(cx);
+        self.run_tools(&Query::parse(&typed));
+        let (at, moved) = (self.selected, self.moved);
+        self.moved = false;
+        self.rebuild(cx);
+        self.select(Some(at.min(self.rows.len().saturating_sub(1))), cx);
+        self.moved = moved;
     }
 
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
@@ -552,7 +664,7 @@ impl GoTo {
                     Row::Header(group) => self.render_header(at, group, cx),
                     Row::Hit(group, hit) => {
                         let hit = self.groups.get(group)?.hits.get(hit)?;
-                        self.render_hit(at, hit, cx)
+                        self.render_hit(at, group, hit, cx)
                     }
                     Row::More(group) => self.render_more(at, group, cx),
                 })
@@ -560,53 +672,96 @@ impl GoTo {
             .collect()
     }
 
+    /// The small title over a section. Every line of the list is as tall as a
+    /// hit, so the title sits at the bottom of its line and the space above it
+    /// divides the sections.
     fn render_header(&self, at: usize, group: usize, cx: &App) -> AnyElement {
-        let theme = cx.theme();
+        let muted = cx.theme().muted_foreground;
         let Some(group) = self.groups.get(group) else {
             return div().into_any_element();
         };
-        ListRow::new(("go-to-header", at))
-            .size(FieldSize::Medium)
+        let count = (group.section != Section::Tools).then(|| group.total.to_string());
+        h_flex()
+            .id(("go-to-header", at))
             .w_full()
-            .passive()
-            .icon(group.section.icon())
-            .label(
+            .h(zoomed(ROW_HEIGHT))
+            .flex_none()
+            .items_end()
+            .justify_between()
+            .px(px(FieldSize::Medium.inset() + 2.0))
+            .pb(px(3.0))
+            .text_size(zoomed(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(
                 div()
-                    .text_size(zoomed(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted)
                     .child(group.section.title().to_uppercase()),
             )
-            .trailing(CountBadge::new(group.total))
+            .children(count.map(|count| div().text_color(muted.opacity(0.7)).child(count)))
             .into_any_element()
     }
 
-    fn render_hit(&self, at: usize, hit: &Hit, cx: &mut Context<Self>) -> AnyElement {
+    fn render_hit(&self, at: usize, group: usize, hit: &Hit, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let foreground = theme.popover_foreground;
-        let label = if hit.category {
-            label_text(&hit.label, &hit.label_ranges, cx)
-        } else {
-            highlighted(&hit.label, &hit.label_ranges, cx)
-        };
+        let (foreground, muted, border) = (
+            theme.popover_foreground,
+            theme.muted_foreground,
+            theme.border,
+        );
+        let code_font = theme.mono_font_family.clone();
+        let mut label =
+            div()
+                .text_color(foreground)
+                .child(highlighted(&hit.label, &hit.label_ranges, cx));
+        if hit.mono {
+            label = label.font_family(code_font);
+        }
         let mut row = ListRow::new(("go-to-hit", at))
             .size(FieldSize::Medium)
             .w_full()
             .selected(at == self.selected)
-            .file_icon(hit.icon_on(cx))
-            .label(div().text_color(foreground).child(label))
+            .label(label)
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.confirm_at(at, false, window, cx);
+                this.confirm_at(at, Choice::Open, window, cx);
             }));
+        row = match (hit.swatch, hit.icon_on(cx)) {
+            (Some(rgb), _) => row.field(swatch(rgb, border)),
+            (None, Some(icon)) => row.file_icon(icon),
+            // Rows without a picture keep their labels level with the ones
+            // that have one.
+            (None, None) if self.has_pictures(group) => row.blank_icon(),
+            (None, None) => row,
+        };
         if !hit.detail.is_empty() {
             row = row
                 .detail(highlighted(&hit.detail, &hit.detail_ranges, cx))
                 .detail_end();
+            // A long result is cut off before the name of what it is.
+            if hit.mono {
+                row = row.keep_detail();
+            }
         }
-        if let Some(keys) = &hit.keys {
-            row = row.trailing(vireo_ui::Shortcut::new(keys).small());
+        if hit.tag.is_some() || hit.keys.is_some() {
+            row = row.trailing(
+                h_flex()
+                    .gap(px(8.0))
+                    .items_center()
+                    .children(
+                        hit.tag
+                            .clone()
+                            .map(|tag| div().text_size(zoomed(11.5)).text_color(muted).child(tag)),
+                    )
+                    .children(hit.keys.as_ref().map(|keys| Shortcut::new(keys).small())),
+            );
         }
         row.into_any_element()
+    }
+
+    /// Whether any hit of the group has a picture before its label.
+    fn has_pictures(&self, group: usize) -> bool {
+        self.groups
+            .get(group)
+            .is_some_and(|group| group.hits.iter().any(Hit::has_picture))
     }
 
     fn render_more(&self, at: usize, group: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -620,12 +775,88 @@ impl GoTo {
             .label(
                 div()
                     .text_color(theme.muted_foreground)
-                    .child(format!("Show all ({hidden})")),
+                    .child(format!("Show all {hidden}")),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.confirm_at(at, false, window, cx);
+                this.confirm_at(at, Choice::Open, window, cx);
             }))
             .into_any_element()
+    }
+
+    /// The keys that do something to the selected line, with what each does.
+    fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        let hit = match self.rows.get(self.selected) {
+            Some(&Row::Hit(group, hit)) => {
+                self.groups.get(group).and_then(|group| group.hits.get(hit))
+            }
+            Some(Row::More(_)) => return vec![("Enter", "Show all")],
+            _ => None,
+        };
+        let Some(hit) = hit else {
+            return Vec::new();
+        };
+        match &hit.target {
+            Target::File { .. } => vec![("Enter", "Open"), (BESIDE_KEYS, "To the side")],
+            Target::Location { .. } => vec![("Enter", "Go to"), (BESIDE_KEYS, "To the side")],
+            Target::Symbol(_) | Target::Line(_) => vec![("Enter", "Go to")],
+            Target::Command(_) => vec![("Enter", "Run")],
+            Target::Branch(_) => vec![("Enter", "Switch to")],
+            Target::Fill(_) => vec![("Enter", "Use")],
+            Target::Answer { fresh, .. } => {
+                let mut hints = vec![("Enter", "Copy")];
+                if self.sources.editing.is_some() {
+                    hints.push(("Alt+Enter", "Insert"));
+                }
+                if *fresh {
+                    hints.push(("Ctrl+R", "Another"));
+                }
+                hints
+            }
+            Target::Insert(_) => Vec::new(),
+        }
+    }
+
+    /// The bar under the list: what the keys do for the selected line, and
+    /// how many things matched.
+    fn render_footer(&self, query: &Query<'_>, cx: &App) -> Option<AnyElement> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let matched: usize = self
+            .groups
+            .iter()
+            .filter(|group| !group.hits.is_empty())
+            .map(|group| group.total)
+            .sum();
+        let count = (!query.text.trim().is_empty() || query.mode != Mode::All).then(|| {
+            let s = if matched == 1 { "" } else { "s" };
+            format!("{matched} result{s}")
+        });
+        Some(
+            h_flex()
+                .w_full()
+                .h(zoomed(FOOTER_HEIGHT))
+                .flex_none()
+                .px(px(12.0))
+                .gap(px(14.0))
+                .items_center()
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.muted.opacity(0.4))
+                .text_size(zoomed(11.5))
+                .text_color(theme.muted_foreground)
+                .children(self.hints().into_iter().map(|(keys, what)| {
+                    h_flex()
+                        .gap(px(6.0))
+                        .items_center()
+                        .child(Shortcut::new(keys).subtle())
+                        .child(what)
+                }))
+                .child(div().flex_1())
+                .children(count)
+                .into_any_element(),
+        )
     }
 
     /// Whether the files for what is typed are still being searched.
@@ -646,6 +877,7 @@ impl GoTo {
             Mode::Workspace if query.text.trim().is_empty() => "Type the name of a symbol",
             Mode::Workspace if self.looking() => "Searching…",
             Mode::Symbols | Mode::Workspace => "No matching symbols",
+            Mode::Tools => "Nothing to calculate, convert or generate from that",
             Mode::Help => "",
             Mode::All if self.searching(query) => "",
             Mode::All if query.text.trim().is_empty() => {
@@ -656,14 +888,50 @@ impl GoTo {
     }
 }
 
+/// The keys that open a hit beside, as the keyboard names them.
+const BESIDE_KEYS: &str = if cfg!(target_os = "macos") {
+    "Cmd+Enter"
+} else {
+    "Ctrl+Enter"
+};
+
+/// The name of what a prefix asked for, drawn in the box.
+fn mode_name(mode: Mode) -> Option<&'static str> {
+    match mode {
+        Mode::All => None,
+        Mode::Commands => Some("Commands"),
+        Mode::Symbols => Some("Symbols"),
+        Mode::Workspace => Some("Workspace"),
+        Mode::Line => Some("Line"),
+        Mode::Tools => Some("Tools"),
+        Mode::Help => Some("Help"),
+    }
+}
+
+/// A color shown where an icon would be.
+fn swatch(color: [u8; 3], border: Hsla) -> impl IntoElement {
+    let [red, green, blue] = color;
+    let hex = (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue);
+    div()
+        .flex_none()
+        .size(px(15.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(border)
+        .bg(rgb(hex))
+}
+
 /// How the sections for what is typed are laid out.
 fn layout_of(query: &Query<'_>) -> Layout {
     match query.mode {
         Mode::All => Layout::Mixed,
         Mode::Symbols if query.symbol_search().1 => Layout::Grouped,
-        Mode::Commands | Mode::Symbols | Mode::Workspace | Mode::Line | Mode::Help => {
-            Layout::Single
-        }
+        Mode::Commands
+        | Mode::Symbols
+        | Mode::Workspace
+        | Mode::Line
+        | Mode::Tools
+        | Mode::Help => Layout::Single,
     }
 }
 
@@ -684,13 +952,39 @@ fn highlighted(text: &str, ranges: &[Range<usize>], cx: &App) -> StyledText {
 }
 
 impl Render for GoTo {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let (border, muted, chip) = (theme.border, theme.muted_foreground, theme.muted);
+        let (popover, text_color) = (theme.popover, theme.popover_foreground);
         let typed = self.text(cx);
         let query = Query::parse(&typed);
 
-        let input = palette_field("go-to", &self.input, true, INPUT_HEIGHT - 1.0);
+        let input = palette_field("go-to", &self.input, true, INPUT_HEIGHT - 1.0, 15.0);
+        let mode = mode_name(query.mode).map(|name| {
+            div()
+                .flex_none()
+                .mr(px(12.0))
+                .px(px(8.0))
+                .py(px(2.0))
+                .rounded_full()
+                .bg(chip)
+                .text_size(zoomed(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted)
+                .child(name)
+        });
+
+        // As many rows as the window leaves room for.
+        let zoom = zoomed(1.0).as_f32();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a count of rows that fit, clamped"
+        )]
+        let fit = ((((window.viewport_size().height.as_f32() / zoom - CHROME) / ROW_HEIGHT)
+            .floor()
+            .max(0.0)) as usize)
+            .clamp(LEAST_ROWS, VISIBLE_ROWS);
 
         let body = if self.rows.is_empty() {
             div()
@@ -703,7 +997,7 @@ impl Render for GoTo {
                 .child(self.empty_text(&query))
                 .into_any_element()
         } else {
-            let rows = self.rows.len().min(VISIBLE_ROWS);
+            let rows = self.rows.len().min(fit);
             #[expect(clippy::cast_precision_loss, reason = "at most a dozen rows")]
             let height = rows as f32 * ROW_HEIGHT;
             uniform_list(
@@ -715,6 +1009,7 @@ impl Render for GoTo {
             .h(zoomed(height))
             .into_any_element()
         };
+        let footer = self.render_footer(&query, cx);
 
         v_flex()
             .key_context(KEY_CONTEXT)
@@ -726,26 +1021,31 @@ impl Render for GoTo {
             .on_action(cx.listener(Self::previous_section))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::confirm_beside))
+            .on_action(cx.listener(Self::confirm_alternative))
+            .on_action(cx.listener(Self::regenerate))
             .on_action(cx.listener(Self::cancel))
             // A modal: clicks and the wheel never reach what it covers.
             .occlude()
             .w(zoomed(WIDTH))
+            .max_w(relative(0.94))
             .overflow_hidden()
-            .rounded(px(8.0))
+            .rounded(px(10.0))
             .border_1()
             .border_color(border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
+            .bg(popover)
+            .text_color(text_color)
             .shadow_lg()
             .child(
-                div()
+                h_flex()
                     .h(zoomed(INPUT_HEIGHT))
                     .w_full()
                     .flex_none()
                     .border_b_1()
                     .border_color(border)
-                    .child(input),
+                    .child(div().flex_1().min_w_0().child(input))
+                    .children(mode),
             )
             .child(div().w_full().p(px(LIST_INSET)).child(body))
+            .children(footer)
     }
 }
