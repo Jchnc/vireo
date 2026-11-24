@@ -189,7 +189,12 @@ impl Workspace {
 
     /// Reloads the tab of the settings file at `path`, unless it holds
     /// unsaved changes.
-    fn reload_settings_editor(&self, path: &std::path::Path, window: &mut Window, cx: &mut App) {
+    pub(super) fn reload_settings_editor(
+        &self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let editor = self
             .items
             .iter()

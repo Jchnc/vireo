@@ -218,6 +218,20 @@ impl Workspace {
         self.settings_files_applied(window, cx);
     }
 
+    /// Applies the user's settings file as it is on disk now, without
+    /// announcing it: for a change this window made itself.
+    pub(super) fn apply_user_settings_quietly(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = settings_path().and_then(|path| std::fs::read_to_string(path).ok());
+        let result = layers::apply_user_file(text.as_deref(), cx);
+        report(File::User, result, None, window, cx);
+        self.take_in_settings_files(true, cx);
+        self.settings_files_applied(window, cx);
+    }
+
     /// Applies what the settings tab wrote to the file `target`.
     pub(super) fn apply_written_settings(
         &mut self,

@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use vireo_editor_core::Edit;
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{App, Context, Entity, Window};
@@ -30,7 +29,7 @@ const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
 const PROBLEMS_SHOWN: usize = 6;
 
 /// An error naming the entries of the key bindings file that were left out.
-fn problems_notification(problems: &[String]) -> Toast {
+pub(super) fn problems_notification(problems: &[String]) -> Toast {
     let mut lines: Vec<String> = problems.iter().take(PROBLEMS_SHOWN).cloned().collect();
     if problems.len() > PROBLEMS_SHOWN {
         lines.push(format!("…and {} more.", problems.len() - PROBLEMS_SHOWN));
@@ -286,46 +285,13 @@ impl Workspace {
         true
     }
 
-    /// Opens the key bindings file with a new entry for `command`, the
-    /// cursor in its empty key.
-    pub(super) fn add_keybinding_entry(
-        &mut self,
-        command: &str,
+    /// Applies the key bindings file again after it was saved in the editor.
+    pub(super) fn keybindings_saved(
+        &self,
+        path: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(path) = keybindings_path() else {
-            return;
-        };
-        if !self.open_config_file(path, keymap::TEMPLATE, window, cx) {
-            return;
-        }
-        let Some(editor) = self.active_editor().cloned() else {
-            return;
-        };
-        let text = editor.read(cx).editor().buffer().rope().to_string();
-        let Some(entry) = keymap::new_entry(&text, command) else {
-            let message =
-                "The file has no list of entries to add to. Put the entries between [ and ].";
-            window.push_notification(
-                Toast::error(message).title("The key bindings file cannot be extended"),
-                cx,
-            );
-            return;
-        };
-        editor.update(cx, |view, cx| {
-            let edit = Edit {
-                range: entry.at..entry.at,
-                text: entry.text,
-            };
-            if view.apply_edits(vec![edit], window, cx) {
-                view.select_range(entry.cursor..entry.cursor, window, cx);
-            }
-        });
-    }
-
-    /// Applies the key bindings file again after it was saved in the editor.
-    pub(super) fn keybindings_saved(path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if !keybindings::is_keybindings_file(path) {
             return;
         }
@@ -338,6 +304,7 @@ impl Workspace {
         } else {
             window.push_notification(problems_notification(&problems), cx);
         }
+        self.refresh_shortcuts(cx);
     }
 
     /// Reports mistakes in the key bindings file found at startup.

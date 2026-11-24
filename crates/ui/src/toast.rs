@@ -5,12 +5,16 @@
 //! slides in, fades out and hides itself the way every notification does;
 //! only the card and what is in it are Vireo's.
 
+use std::fmt;
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, div, px,
+    AnyElement, App, ClickEvent, FontWeight, Hsla, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Window, div, px,
 };
 use vireo_theme::Color;
 
@@ -67,6 +71,33 @@ impl ToastKind {
     }
 }
 
+/// What pressing the button of a toast does.
+type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A button of a toast and what pressing it does.
+#[derive(Clone)]
+struct ToastAction {
+    label: SharedString,
+    run: Run,
+}
+
+impl fmt::Debug for ToastAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToastAction")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Two actions are the same when their buttons read the same.
+impl PartialEq for ToastAction {
+    fn eq(&self, other: &Self) -> bool {
+        self.label == other.label
+    }
+}
+
+impl Eq for ToastAction {}
+
 /// A short report shown in a corner of the window until it fades.
 ///
 /// Push it with `window.push_notification`.
@@ -75,6 +106,7 @@ pub struct Toast {
     kind: ToastKind,
     title: Option<SharedString>,
     message: SharedString,
+    action: Option<ToastAction>,
 }
 
 impl Toast {
@@ -83,6 +115,7 @@ impl Toast {
             kind,
             title: None,
             message: message.into(),
+            action: None,
         }
     }
 
@@ -110,6 +143,21 @@ impl Toast {
     #[must_use]
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// Adds a button that runs `run`, such as "Undo", and closes the toast.
+    /// A toast with a button stays until it is dismissed.
+    #[must_use]
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some(ToastAction {
+            label: label.into(),
+            run: Rc::new(run),
+        });
         self
     }
 
@@ -181,13 +229,27 @@ impl Toast {
 impl From<Toast> for Notification {
     fn from(toast: Toast) -> Self {
         let (vertical, horizontal) = PADDING;
+        let action = toast.action.clone();
         // The library's own icon and text columns stay empty, so the card is
         // all content; its surface, border and corners follow the theme.
-        Notification::new()
+        let notification = Notification::new()
             .content(move |_, _, cx| toast.content(cx))
             .py(px(vertical))
             .px(px(horizontal))
-            .gap_0()
+            .gap_0();
+        match action {
+            Some(action) => notification.action(move |_, _, cx| {
+                let run = Rc::clone(&action.run);
+                Button::new("toast-action")
+                    .label(action.label.clone())
+                    .link()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        run(window, cx);
+                        this.dismiss(window, cx);
+                    }))
+            }),
+            None => notification,
+        }
     }
 }
 
@@ -201,6 +263,15 @@ mod tests {
         assert_eq!(toast.kind, ToastKind::Warning);
         assert_eq!(toast.message, "It stopped.");
         assert_eq!(toast.title.as_deref(), Some("rust-analyzer"));
+    }
+
+    #[test]
+    fn a_button_makes_a_toast_another_toast() {
+        let plain = Toast::info("Saved.");
+        let undoable = Toast::info("Saved.").action("Undo", |_, _| {});
+        assert_ne!(plain, undoable);
+        assert_eq!(undoable.clone(), undoable);
+        assert_ne!(undoable, Toast::info("Saved.").action("Redo", |_, _| {}));
     }
 
     #[test]

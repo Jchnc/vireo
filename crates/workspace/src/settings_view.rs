@@ -37,15 +37,15 @@ use vireo_ui::gpui::{
 use vireo_ui::tip::{Tip, Tipped};
 
 use crate::actions::{
-    OpenFolderSettingsJson, OpenKeybindingsFile, OpenSettingsJson, SelectIconTheme, SelectTheme,
-    ShowKeybindings,
+    ExportSettings, ImportSettings, OpenFolderSettingsJson, OpenKeybindingsFile, OpenSettingsJson,
+    ResetSettings, SelectIconTheme, SelectTheme, ShowKeybindings,
 };
 use crate::settings::catalogue::{
     CATALOGUE, Kind, Scope, Section, SettingSpec, groups, matches_query,
 };
 use crate::settings::document::default_of;
 
-mod controls;
+pub(crate) mod controls;
 mod file_state;
 
 use controls::{
@@ -66,7 +66,7 @@ const NAV_WIDTH: f32 = 200.0;
 const ROW_TEXT: f32 = 13.0;
 
 /// Widest the content of a page grows, so rows stay readable on big windows.
-const CONTENT_WIDTH: f32 = 816.0;
+pub(crate) const CONTENT_WIDTH: f32 = 816.0;
 
 /// What the view tells the workspace.
 pub(crate) enum SettingsEvent {
@@ -85,10 +85,12 @@ enum Page {
     Section(Section),
     Appearance,
     Keyboard,
+    /// Taking the settings to another machine, and starting over.
+    Profile,
 }
 
 impl Page {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Section(Section::Editor),
         Self::Section(Section::Files),
         Self::Section(Section::Terminal),
@@ -100,6 +102,7 @@ impl Page {
         Self::Section(Section::Search),
         Self::Appearance,
         Self::Keyboard,
+        Self::Profile,
     ];
 
     /// Whether the page has anything to show in the file `target`.
@@ -112,6 +115,7 @@ impl Page {
             Self::Section(section) => section.title(),
             Self::Appearance => "Appearance",
             Self::Keyboard => "Keyboard",
+            Self::Profile => "Import & Export",
         }
     }
 
@@ -121,6 +125,7 @@ impl Page {
             Self::Section(section) => section.summary(),
             Self::Appearance => "Colors of the window and the editor.",
             Self::Keyboard => "The keys of every command, and how to change them.",
+            Self::Profile => "Take your settings to another machine, or start over.",
         }
     }
 
@@ -137,6 +142,7 @@ impl Page {
             Self::Section(Section::Search) => Lucide::Search,
             Self::Appearance => Lucide::Palette,
             Self::Keyboard => Lucide::Keyboard,
+            Self::Profile => Lucide::Import,
         }
     }
 }
@@ -172,7 +178,7 @@ const LINKS: &[Link] = &[
     Link {
         page: Page::Keyboard,
         title: "Keyboard Shortcuts",
-        description: "See the keys of every command and add an entry to change one.",
+        description: "Search the keys of every command, or press keys to see what they do, and change them.",
         button: "Open Shortcuts",
         action: || Box::new(ShowKeybindings),
         current: None,
@@ -183,6 +189,30 @@ const LINKS: &[Link] = &[
         description: "Edit keybindings.json directly to rebind or free keys.",
         button: "Open File",
         action: || Box::new(OpenKeybindingsFile),
+        current: None,
+    },
+    Link {
+        page: Page::Profile,
+        title: "Export Settings",
+        description: "Save your settings, shortcuts, snippets and themes in one profile file to use on another machine.",
+        button: "Export…",
+        action: || Box::new(ExportSettings),
+        current: None,
+    },
+    Link {
+        page: Page::Profile,
+        title: "Import Settings",
+        description: "Take the parts you choose from a profile file, after seeing what each would change. Your current setup is backed up first.",
+        button: "Import…",
+        action: || Box::new(ImportSettings),
+        current: None,
+    },
+    Link {
+        page: Page::Profile,
+        title: "Reset Settings to Default",
+        description: "Bring the parts you choose back to a fresh install. You can undo it right after.",
+        button: "Reset…",
+        action: || Box::new(ResetSettings),
         current: None,
     },
 ];
@@ -1291,6 +1321,7 @@ mod tests {
             Page::Section(Section::Workbench),
             Page::Appearance,
             Page::Keyboard,
+            Page::Profile,
         ] {
             assert!(folder(page).is_empty(), "{}", page.title());
             assert!(!page.is_listed_in(Target::Folder));

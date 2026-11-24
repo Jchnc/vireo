@@ -96,6 +96,24 @@ impl Kind {
             Self::Danger => colors.error,
         }
     }
+
+    /// The icon on a tint of the kind's color, which heads a dialog.
+    #[must_use]
+    pub fn badge(self, cx: &App) -> AnyElement {
+        let tone = Hsla::from(color(self.tone(cx)));
+        div()
+            .flex_none()
+            .size(zoomed(BADGE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(tone.opacity(TINT))
+            .border_1()
+            .border_color(tone.opacity(RING))
+            .child(Icon::new(self.icon()).size(zoomed(18.0)).text_color(tone))
+            .into_any_element()
+    }
 }
 
 /// The button that was pressed.
@@ -396,27 +414,6 @@ impl Body {
         }
     }
 
-    /// The icon on a tint of the dialog's color.
-    fn badge(&self, cx: &App) -> AnyElement {
-        let tone = Hsla::from(color(self.request.kind.tone(cx)));
-        div()
-            .flex_none()
-            .size(zoomed(BADGE))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(tone.opacity(TINT))
-            .border_1()
-            .border_color(tone.opacity(RING))
-            .child(
-                Icon::new(self.request.kind.icon())
-                    .size(zoomed(18.0))
-                    .text_color(tone),
-            )
-            .into_any_element()
-    }
-
     /// The names under the message, in a well of their own.
     fn list(&self, cx: &App) -> AnyElement {
         let theme = cx.theme();
@@ -528,7 +525,7 @@ impl Render for Body {
                     .px(px(INSET))
                     .pt(px(INSET))
                     .pb(px(INSET - 2.0))
-                    .child(self.badge(cx))
+                    .child(self.request.kind.badge(cx))
                     .child(self.text(cx)),
             )
             .child(self.footer(cx))

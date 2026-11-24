@@ -704,6 +704,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
     } = tab;
     let (name, icon, id) = match key {
         TabKey::Commits => ("Commits", Lucide::GitGraph, "commits-tab"),
+        TabKey::Shortcuts => ("Keyboard Shortcuts", Lucide::Keyboard, "shortcuts-tab"),
         TabKey::Settings | TabKey::Editor(_) => ("Settings", Lucide::Settings, "settings-tab"),
     };
     let label = SharedString::from(name);
@@ -718,6 +719,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
         }))
         .on_close(cx.listener(move |this, (), window, cx| match key {
             TabKey::Commits => this.close_commit_graph(window, cx),
+            TabKey::Shortcuts => this.close_shortcuts(window, cx),
             TabKey::Settings | TabKey::Editor(_) => this.close_settings(window, cx),
         }))
         .on_drag(

@@ -273,6 +273,9 @@ fn render_body(
         Some(TabKey::Commits) => workspace
             .commit_graph_view()
             .map(|view| view.clone().into_any_element()),
+        Some(TabKey::Shortcuts) => workspace
+            .shortcuts_view()
+            .map(|view| view.clone().into_any_element()),
         Some(key) => workspace
             .editor_for(*key)
             .cloned()

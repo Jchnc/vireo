@@ -29,7 +29,11 @@ const TEXT: f32 = 13.0;
 const CARD_RADIUS: Pixels = px(8.0);
 
 /// The title and summary at the top of a page.
-pub(super) fn page_header(title: &'static str, summary: &'static str, theme: &Theme) -> Div {
+pub(crate) fn page_header(
+    title: impl Into<SharedString>,
+    summary: impl Into<SharedString>,
+    theme: &Theme,
+) -> Div {
     v_flex()
         .gap_1()
         .pt_8()
@@ -40,18 +44,18 @@ pub(super) fn page_header(title: &'static str, summary: &'static str, theme: &Th
                 .line_height(zoomed(26.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
-                .child(title),
+                .child(title.into()),
         )
         .child(
             div()
                 .text_size(zoomed(TEXT))
                 .text_color(theme.muted_foreground)
-                .child(summary),
+                .child(summary.into()),
         )
 }
 
 /// The small title above a group of rows.
-pub(super) fn group_title(title: &'static str, theme: &Theme) -> Div {
+pub(crate) fn group_title(title: &'static str, theme: &Theme) -> Div {
     div()
         .pt_6()
         .pb_2()
@@ -162,7 +166,7 @@ pub(super) fn empty_state(query: &str, theme: &Theme) -> Div {
 }
 
 /// An entry of the page list.
-pub(super) fn nav_item(
+pub(crate) fn nav_item(
     id: impl Into<ElementId>,
     icon: Lucide,
     title: &'static str,

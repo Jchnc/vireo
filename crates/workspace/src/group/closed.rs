@@ -23,6 +23,7 @@ pub(crate) enum Page {
     File(PathBuf),
     Settings,
     Commits,
+    Shortcuts,
 }
 
 /// The tab group a closed tab was in, with what it takes to make the group
@@ -219,6 +220,7 @@ mod tests {
                 Page::File(path) => path.display().to_string(),
                 Page::Settings => "settings".to_owned(),
                 Page::Commits => "commits".to_owned(),
+                Page::Shortcuts => "shortcuts".to_owned(),
             })
             .collect()
     }

@@ -38,8 +38,9 @@ pub use scrollbar::popup_scrollbar;
 pub use selectable_text::{LinkHover, OnLink, OnLinkHover, SelectableText};
 pub use theme::{ActiveVireoTheme, FontOverrides, apply_theme, color, window_background};
 pub use theme_state::{
-    active_theme_name, editor_font_offset, install_themes, save_theme, saved_theme, select_theme,
-    set_editor_font_offset, set_font_overrides, set_zoom, theme_named, theme_names, update_themes,
+    active_theme_name, editor_font_offset, install_themes, save_theme, saved_theme,
+    select_default_theme, select_theme, set_editor_font_offset, set_font_overrides, set_zoom,
+    theme_named, theme_names, update_themes,
 };
 
 use gpui_kit::{App, Application};
