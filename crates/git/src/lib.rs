@@ -13,6 +13,9 @@ mod changes;
 mod cli;
 #[cfg(test)]
 mod cli_tests;
+mod commit_info;
+#[cfg(test)]
+mod commit_info_tests;
 mod diff;
 mod error;
 mod graph;
@@ -48,6 +51,7 @@ mod testutil;
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use branch::{Branch, BranchKind};
 pub use changes::{Change, Changes, FileChange};
+pub use commit_info::{CommitInfo, Person};
 pub use diff::{ChangeKind, Hunk, LineChange, hunks, line_changes};
 pub use error::GitError;
 pub use graph::{GraphCommit, GraphPage, GraphQuery, GraphRef, GraphScope, RefKind};
