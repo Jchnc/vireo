@@ -147,8 +147,13 @@ pub fn search_indexed(
     cancel: &AtomicBool,
     on_file: impl Fn(FileMatches) + Sync,
 ) -> Result<SearchSummary, SearchError> {
+    let absolute = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     index.with_index(|index| {
-        let plan = index.map(|index| index.plan(Requirement::of(query).as_ref()));
+        // An index of another folder knows nothing about this one, whose
+        // files would be looked up under the wrong names.
+        let plan = index
+            .filter(|index| index.root() == absolute)
+            .map(|index| index.plan(Requirement::of(query).as_ref()));
         search_with(root, query, options, plan.as_ref(), cancel, on_file)
     })
 }

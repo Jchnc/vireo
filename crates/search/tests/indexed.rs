@@ -329,6 +329,18 @@ fn selective_queries_skip_the_files_that_cannot_match() {
 }
 
 #[test]
+fn an_index_of_another_folder_is_not_used() {
+    let dir = fixture();
+    let index = built(dir.path());
+    let inside = dir.path().join("src");
+    let lookup = query("fn needle_handler(request", true, false, false);
+    let options = SearchOptions::default();
+    let summary = assert_same(&inside, &index, &lookup, &options);
+    assert_eq!(summary.files_skipped, 0, "{summary:?}");
+    assert!(summary.matches > 0);
+}
+
+#[test]
 fn a_search_before_the_index_is_ready_scans() {
     let dir = fixture();
     let index = IndexHandle::default();
