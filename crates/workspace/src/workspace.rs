@@ -22,6 +22,7 @@ mod operations;
 mod outline;
 mod panel;
 mod preferences;
+mod preview;
 mod project;
 mod recent;
 mod refactor;
@@ -116,6 +117,8 @@ pub struct Workspace {
     sidebar: Sidebar,
     search_panel: Entity<SearchPanel>,
     go_to: Option<(Entity<GoTo>, Subscription)>,
+    /// The editor the go-to picker shows places in, while it is open.
+    go_to_preview: Option<preview::Preview>,
     quick_input: Option<(Entity<QuickInput>, Subscription)>,
     recent_commands: Vec<&'static str>,
     /// Pending saves of `auto_save = after_delay`, by editor.
@@ -207,6 +210,7 @@ impl Workspace {
             sidebar: Sidebar::new(cx),
             search_panel,
             go_to: None,
+            go_to_preview: None,
             quick_input: None,
             recent_commands: Vec::new(),
             auto_saves: std::collections::HashMap::new(),

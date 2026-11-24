@@ -8,6 +8,7 @@ pub(crate) mod frecency;
 mod kinds;
 mod list;
 mod picker;
+mod preview;
 pub(crate) mod query;
 pub(crate) mod standing;
 #[cfg(test)]
@@ -17,3 +18,4 @@ pub(crate) use entries::{CommandEntry, CommandId, SymbolEntry, WorkspaceEntry, b
 pub(crate) use kinds::{describe, kind_label};
 pub(crate) use list::Target;
 pub(crate) use picker::{GoTo, GoToEvent, Sources, init};
+pub(crate) use preview::{Place, Session};
