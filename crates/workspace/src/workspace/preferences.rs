@@ -18,7 +18,7 @@ use crate::keymap;
 use crate::session::Session;
 use crate::settings::layers::{self, Resolved};
 use crate::settings::{
-    self, AutoSave, InlayHints, Settings, WordWrap, catalogue, detect_indentation, document,
+    AutoSave, InlayHints, Settings, WordWrap, catalogue, detect_indentation, document,
     settings_path,
 };
 use crate::view_state::Layout;
@@ -41,17 +41,6 @@ fn problems_notification(problems: &[String]) -> Toast {
 ",
     ))
     .title("The key bindings file has mistakes")
-}
-
-/// The settings of `editor`: those of its language, and the folder's and
-/// `.editorconfig`'s for its file, over the user's.
-pub(super) fn editor_settings(editor: &Entity<EditorView>, cx: &App) -> Resolved {
-    let view = editor.read(cx);
-    layers::resolve(
-        cx,
-        view.language().map(|language| language.name()),
-        view.path(),
-    )
 }
 
 /// Gives `view` the indentation its settings ask for, or the one its text
@@ -91,14 +80,28 @@ fn set_look(
 }
 
 impl Workspace {
+    /// The settings of `editor`: those of its language, and the folder's and
+    /// `.editorconfig`'s for its file, over the user's.
+    pub(super) fn editor_settings(&self, editor: &Entity<EditorView>, cx: &App) -> Resolved {
+        let view = editor.read(cx);
+        layers::resolve(
+            cx,
+            self.local_folder(),
+            &self.window_settings,
+            view.language().map(|language| language.name()),
+            view.path(),
+        )
+    }
+
     /// Gives a newly opened editor the configured indentation, or the one
     /// its text already uses, and the configured look.
     pub(super) fn apply_editor_settings(
+        &self,
         editor: &Entity<EditorView>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let resolved = editor_settings(editor, cx);
+        let resolved = self.editor_settings(editor, cx);
         editor.update(cx, |view, cx| {
             set_indentation(view, &resolved, cx);
             set_look(view, &resolved.settings, window, cx);
@@ -108,11 +111,12 @@ impl Workspace {
     /// Gives an editor the settings of its language again, once its
     /// language was chosen.
     pub(super) fn apply_language_settings(
+        &self,
         editor: &Entity<EditorView>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let resolved = editor_settings(editor, cx);
+        let resolved = self.editor_settings(editor, cx);
         editor.update(cx, |view, cx| {
             set_look(view, &resolved.settings, window, cx);
         });
@@ -122,7 +126,7 @@ impl Workspace {
     /// after the files that say so changed.
     pub(super) fn apply_indentation_settings(&mut self, cx: &mut Context<Self>) {
         for editor in self.items.iter().map(|item| &item.editor) {
-            let resolved = editor_settings(editor, cx);
+            let resolved = self.editor_settings(editor, cx);
             editor.update(cx, |view, cx| set_indentation(view, &resolved, cx));
         }
     }
@@ -133,13 +137,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut settings = settings::settings(cx);
-        settings.editor.word_wrap = if settings.editor.word_wrap.is_on() {
+        let wrap = &mut self.window_settings.editor.word_wrap;
+        *wrap = if wrap.is_on() {
             WordWrap::Off
         } else {
             WordWrap::On
         };
-        cx.set_global(settings);
         self.apply_view_settings(window, cx);
     }
 
@@ -149,9 +152,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut settings = settings::settings(cx);
-        settings.editor.breadcrumbs = !settings.editor.breadcrumbs;
-        cx.set_global(settings);
+        let breadcrumbs = &mut self.window_settings.editor.breadcrumbs;
+        *breadcrumbs = !*breadcrumbs;
         self.sync_outlines(window, cx);
         cx.notify();
     }
@@ -164,9 +166,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut settings = settings::settings(cx);
-        settings.editor.completion_docs = visible;
-        cx.set_global(settings);
+        self.window_settings.editor.completion_docs = visible;
         self.apply_view_settings(window, cx);
         Self::save_flag("editor.completion_docs", visible, window, cx);
     }
@@ -174,14 +174,13 @@ impl Workspace {
     /// Stops asking a question the user ticked "Don't ask again" on: `update` turns its setting
     /// off for the session, and the settings file keeps `key` off.
     pub(super) fn stop_asking(
+        &mut self,
         key: &str,
         update: fn(&mut Settings),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut settings = settings::settings(cx);
-        update(&mut settings);
-        cx.set_global(settings);
+        update(&mut self.window_settings);
         Self::save_flag(key, false, window, cx);
     }
 
@@ -216,7 +215,7 @@ impl Workspace {
     pub(super) fn apply_view_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Every view, a host out of sight too: it decides what the others show.
         for editor in self.items.iter().map(|item| &item.editor) {
-            let resolved = editor_settings(editor, cx);
+            let resolved = self.editor_settings(editor, cx);
             editor.update(cx, |view, cx| {
                 set_look(view, &resolved.settings, window, cx);
             });
@@ -230,13 +229,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut settings = settings::settings(cx);
-        settings.editor.inlay_hints = if settings.editor.inlay_hints.is_on() {
+        let hints = &mut self.window_settings.editor.inlay_hints;
+        *hints = if hints.is_on() {
             InlayHints::Off
         } else {
             InlayHints::On
         };
-        cx.set_global(settings);
         self.apply_inlay_hints(window, cx);
     }
 
@@ -360,7 +358,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if settings::settings(cx).files.auto_save != AutoSave::AfterDelay
+        if self.window_settings.files.auto_save != AutoSave::AfterDelay
             || editor.read(cx).path().is_none()
         {
             return;
@@ -381,7 +379,7 @@ impl Workspace {
 
     /// Saves every modified file that has a path, for `on_focus_change`.
     pub(super) fn save_all_on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if settings::settings(cx).files.auto_save != AutoSave::OnFocusChange {
+        if self.window_settings.files.auto_save != AutoSave::OnFocusChange {
             return;
         }
         let dirty: Vec<_> = self

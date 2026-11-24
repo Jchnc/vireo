@@ -15,7 +15,6 @@ use super::{Workspace, is_markdown};
 use crate::actions::{CloseFolder, ShowSearch};
 use crate::local_history::Reason;
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
-use crate::settings::layers;
 
 use super::search_index::SearchIndex;
 
@@ -285,8 +284,6 @@ impl Workspace {
         self.reset_tasks(cx);
         self.reset_testing(cx);
         self.lsp_restart(window, cx);
-        // A mistake in this folder's file must not keep the last folder's settings.
-        layers::clear_folder(cx);
         self.reload_folder_settings(false, window, cx);
         self.save_session(cx);
         self.sync_window_title(window, cx);

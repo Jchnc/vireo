@@ -19,7 +19,6 @@ use self::resolve::{Resolver, Step, additional_edits};
 use super::Workspace;
 use super::lsp::lsp_range_to_offsets;
 use super::snippets::{arrange, word_start};
-use crate::settings;
 
 /// How long an item stays selected before the server is asked about it, so
 /// that moving through the list asks about the item it stops on only.
@@ -189,7 +188,7 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        let order = settings::settings(cx).editor.snippet_suggestions;
+        let order = self.window_settings.editor.snippet_suggestions;
         let Some((path, server)) = self.document_server(editor) else {
             if !snippets.is_empty() {
                 let items = arrange(Vec::new(), snippets, order);

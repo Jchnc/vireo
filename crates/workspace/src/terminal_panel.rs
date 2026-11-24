@@ -27,7 +27,7 @@ use vireo_ui::menu::ContextMenuExt as _;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::bottom_tabs;
-use crate::settings;
+use crate::settings::TerminalSettings;
 
 mod clipboard;
 mod find;
@@ -125,6 +125,8 @@ pub(crate) struct TerminalPanel {
     active: usize,
     next_id: u64,
     options: TerminalOptions,
+    /// The settings of the window the panel is in.
+    settings: TerminalSettings,
     focus_handle: FocusHandle,
     /// Where the cell grid was drawn last frame, for mouse input and sizing.
     grid_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -153,10 +155,11 @@ impl Focusable for TerminalPanel {
 impl TerminalPanel {
     pub(crate) fn new(
         working_dir: Option<PathBuf>,
+        settings: TerminalSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (family, font_size) = Metrics::wanted(cx);
+        let (family, font_size) = Metrics::wanted(settings.font_size, cx);
         let mut this = Self {
             sessions: Vec::new(),
             active: 0,
@@ -165,6 +168,7 @@ impl TerminalPanel {
                 working_dir,
                 ..TerminalOptions::default()
             },
+            settings,
             focus_handle: cx.focus_handle(),
             grid_bounds: Rc::new(Cell::new(None)),
             metrics: Metrics::measure(family, font_size, window),
@@ -232,7 +236,7 @@ impl TerminalPanel {
     pub(crate) fn add_session_in(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         let options = TerminalOptions {
             working_dir: Some(dir),
-            ..self.session_options(cx)
+            ..self.session_options()
         };
         let session = self.spawn_with(&options, cx);
         self.sessions.push(session);
@@ -273,8 +277,8 @@ impl TerminalPanel {
     }
 
     /// How a new shell is started: the panel's folder and the settings.
-    fn session_options(&self, cx: &App) -> TerminalOptions {
-        let config = settings::terminal_settings(cx);
+    fn session_options(&self) -> TerminalOptions {
+        let config = self.settings.clone();
         let shell = config.shell.trim();
         TerminalOptions {
             shell: (!shell.is_empty()).then(|| PathBuf::from(shell)),
@@ -287,8 +291,9 @@ impl TerminalPanel {
 
     /// Applies the settings running shells follow; the font is read as the
     /// panel is drawn.
-    pub(crate) fn apply_settings(&mut self, cx: &mut Context<Self>) {
-        let shape = settings::terminal_settings(cx).cursor_style.shape();
+    pub(crate) fn apply_settings(&mut self, settings: TerminalSettings, cx: &mut Context<Self>) {
+        self.settings = settings;
+        let shape = self.settings.cursor_style.shape();
         for session in &self.sessions {
             if let Some(terminal) = &session.terminal {
                 terminal.set_cursor_shape(shape);
@@ -299,7 +304,7 @@ impl TerminalPanel {
 
     /// Starts a shell in the panel's folder.
     fn spawn(&mut self, cx: &mut Context<Self>) -> Session {
-        let options = self.session_options(cx);
+        let options = self.session_options();
         self.spawn_with(&options, cx)
     }
 
@@ -551,7 +556,7 @@ impl TerminalPanel {
     /// Ends a selection, copying it when the settings ask for that.
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let was_selecting = std::mem::take(&mut self.selecting);
-        if was_selecting && settings::terminal_settings(cx).copy_on_select {
+        if was_selecting && self.settings.copy_on_select {
             let text = self.active_terminal().and_then(Terminal::selected_text);
             if let Some(text) = text {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -883,7 +888,7 @@ fn text_lines(
 impl TerminalPanel {
     /// Measures the cells again when the font or its size changed.
     fn sync_metrics(&mut self, window: &Window, cx: &App) {
-        let (family, font_size) = Metrics::wanted(cx);
+        let (family, font_size) = Metrics::wanted(self.settings.font_size, cx);
         if !self.metrics.is_for(&family, font_size) {
             self.metrics = Metrics::measure(family, font_size, window);
             // Every shell is told the new cell size when it is next fitted.

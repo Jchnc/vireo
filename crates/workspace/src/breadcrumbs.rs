@@ -25,7 +25,6 @@ use vireo_ui::tip::{Tip, Tipped};
 pub(crate) use self::trail::{Entry, Outline};
 use crate::actions::{BREADCRUMBS_CONTEXT, BreadcrumbNext, BreadcrumbOpen, BreadcrumbPrevious};
 use crate::file_icons;
-use crate::settings::settings;
 use crate::workspace::{Workspace, file_name};
 use vireo_ui::zoom::zoomed;
 
@@ -220,7 +219,7 @@ pub(crate) fn render(
     trailing: Option<Trailing>,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let segments = if settings(cx).editor.breadcrumbs {
+    let segments = if workspace.window_settings().editor.breadcrumbs {
         segments(workspace, editor, cx)
     } else {
         Vec::new()

@@ -10,7 +10,6 @@ use super::Workspace;
 use crate::actions::ToggleEnvValues;
 use crate::breadcrumbs::trailing_button;
 use crate::keybindings::with_shortcut;
-use crate::settings;
 
 /// Width of the button, which the breadcrumbs that share its row leave free.
 pub(super) const WIDTH: f32 = 100.0;
@@ -24,10 +23,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut settings = settings::settings(cx);
-        settings.files.env_censor = !settings.files.env_censor;
-        let hide = settings.files.env_censor;
-        cx.set_global(settings);
+        let hide = !self.window_settings.files.env_censor;
+        self.window_settings.files.env_censor = hide;
         self.apply_view_settings(window, cx);
         Self::save_flag("files.env_censor", hide, window, cx);
     }
@@ -37,11 +34,15 @@ impl Workspace {
 /// `editor`, or `None` for any other file. It sits at the end of the bar
 /// above the text, like the button of the Markdown preview, and is tinted
 /// in the warning color while the values show.
-pub(super) fn pill(editor: &Entity<EditorView>, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+pub(super) fn pill(
+    workspace: &Workspace,
+    editor: &Entity<EditorView>,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
     if !editor.read(cx).holds_secrets() {
         return None;
     }
-    let hidden = settings::settings(cx).files.env_censor;
+    let hidden = workspace.window_settings().files.env_censor;
     let (icon, label, tip) = if hidden {
         (Lucide::Eye, "Show values", "Show Values")
     } else {

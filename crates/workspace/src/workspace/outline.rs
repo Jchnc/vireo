@@ -21,7 +21,6 @@ use super::lsp::lsp_range_to_offsets;
 use super::symbols::offered;
 use crate::breadcrumbs::{Entry, Outline};
 use crate::quick_input::{QuickInputOptions, QuickItem};
-use crate::settings;
 
 /// How long edits must pause before the symbols are asked for again.
 const SETTLE: Duration = Duration::from_millis(300);
@@ -80,7 +79,7 @@ impl Workspace {
     ) {
         let id = self.doc_id(editor);
         // Only files a language server has been told about have symbols.
-        if !settings::settings(cx).editor.breadcrumbs || self.document_server(editor).is_none() {
+        if !self.window_settings.editor.breadcrumbs || self.document_server(editor).is_none() {
             self.outlines.forget(id);
             return;
         }
@@ -122,7 +121,7 @@ impl Workspace {
     /// Brings the symbols in line with the setting: asks for the missing
     /// ones when breadcrumbs are on, drops them when off.
     pub(super) fn sync_outlines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !settings::settings(cx).editor.breadcrumbs {
+        if !self.window_settings.editor.breadcrumbs {
             self.outlines.clear();
             return;
         }

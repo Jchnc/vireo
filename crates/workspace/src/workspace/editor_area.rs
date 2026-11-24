@@ -380,7 +380,7 @@ fn render_editor(
                 width: markdown_preview::toggle::WIDTH,
             })
         } else {
-            env_values::pill(editor, cx).map(|element| Trailing {
+            env_values::pill(workspace, editor, cx).map(|element| Trailing {
                 element,
                 width: env_values::WIDTH,
             })

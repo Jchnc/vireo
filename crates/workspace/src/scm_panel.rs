@@ -123,6 +123,9 @@ enum Load {
 
 pub(crate) struct ScmPanel {
     root: Option<PathBuf>,
+    /// How much of what a discard throws away is kept, as the window's
+    /// settings say; `None` while local history is off.
+    history: Option<local_history::Limits>,
     /// The changes to tracked files; the untracked ones are in [`Self::untracked`].
     changes: Changes,
     untracked: Vec<Change>,
@@ -179,6 +182,7 @@ impl ScmPanel {
         );
         Self {
             root: None,
+            history: local_history::limits(&settings::settings(cx).local_history),
             changes: Changes::default(),
             untracked: Vec::new(),
             load: Load::Pending,
@@ -198,6 +202,11 @@ impl ScmPanel {
             operation: Task::ready(()),
             _subscription: subscription,
         }
+    }
+
+    /// Keeps what a discard throws away within `limits`.
+    pub(crate) fn set_history(&mut self, limits: Option<local_history::Limits>) {
+        self.history = limits;
     }
 
     /// Shows the repository of `root`, or nothing for `None`.
@@ -380,7 +389,7 @@ impl ScmPanel {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await.accepted() {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let limits = local_history::limits(&settings::local_history_settings(cx));
+                    let limits = this.history;
                     this.run(
                         move |repo| {
                             // What is discarded is on no branch, so it is kept first.

@@ -15,7 +15,6 @@ use vireo_lsp::{PositionEncoding, offset_from_lsp};
 use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
-use crate::settings;
 
 /// Pause after the last edit or scroll before hints are asked for again.
 pub(super) const SETTLE_DELAY: Duration = Duration::from_millis(250);
@@ -76,7 +75,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = self.doc_id(editor);
-        if !settings::settings(cx).editor.inlay_hints.is_on()
+        if !self.window_settings.editor.inlay_hints.is_on()
             || self.document_language(editor).is_none()
         {
             self.inlay_tasks.remove(&id);
@@ -147,7 +146,7 @@ impl Workspace {
     /// Shows the hints or takes them off, as the setting says.
     pub(super) fn apply_inlay_hints(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editors: Vec<_> = self.hosts().cloned().collect();
-        let on = settings::settings(cx).editor.inlay_hints.is_on();
+        let on = self.window_settings.editor.inlay_hints.is_on();
         for editor in &editors {
             if on {
                 self.schedule_inlay_hints(editor, Duration::ZERO, window, cx);

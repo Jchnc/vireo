@@ -93,7 +93,7 @@ impl Workspace {
             window.push_notification(Toast::info("Save the file to start its local history."), cx);
             return;
         };
-        if self.history_limits(&path, cx).is_none() {
+        if self.history_limits(&path).is_none() {
             let reason = if self.remote_fs(&path).is_some() || Self::is_remote_file(&path) {
                 "Local history is not kept for files on remote hosts."
             } else {

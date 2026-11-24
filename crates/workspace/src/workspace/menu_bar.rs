@@ -17,7 +17,7 @@ use super::sidebar::SidebarView;
 use crate::actions::{Exit, SaveAll, ShowAbout, ToggleAutoSave, ToggleMinimap, ToggleStickyScroll};
 use crate::bottom_tabs::Tab;
 use crate::menus::{self, Facts, Mark, Recent, When};
-use crate::settings::{self, AutoSave};
+use crate::settings::AutoSave;
 use vireo_ui::zoom::zoomed;
 
 /// Side of the logo in the title bar.
@@ -79,7 +79,7 @@ impl Workspace {
         .collect();
         Facts {
             holding,
-            settings: settings::settings(cx),
+            settings: self.window_settings.clone(),
             sidebar,
             panel,
             recent: self
@@ -126,20 +126,18 @@ impl Workspace {
         self.save_all_then(dirty, window, cx, Box::new(|_, _, _| {}));
     }
 
-    #[expect(clippy::unused_self, reason = "action handlers take the view")]
     pub(super) fn toggle_auto_save(
         &mut self,
         _: &ToggleAutoSave,
         _: &mut Window,
-        cx: &mut Context<Self>,
+        _: &mut Context<Self>,
     ) {
-        let mut settings = settings::settings(cx);
-        settings.files.auto_save = if settings.files.auto_save == AutoSave::Off {
+        let auto_save = &mut self.window_settings.files.auto_save;
+        *auto_save = if *auto_save == AutoSave::Off {
             AutoSave::AfterDelay
         } else {
             AutoSave::Off
         };
-        cx.set_global(settings);
     }
 
     pub(super) fn toggle_minimap(
@@ -148,9 +146,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut settings = settings::settings(cx);
-        settings.editor.minimap = !settings.editor.minimap;
-        cx.set_global(settings);
+        self.window_settings.editor.minimap = !self.window_settings.editor.minimap;
         self.apply_view_settings(window, cx);
     }
 
@@ -160,9 +156,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut settings = settings::settings(cx);
-        settings.editor.sticky_scroll = !settings.editor.sticky_scroll;
-        cx.set_global(settings);
+        self.window_settings.editor.sticky_scroll = !self.window_settings.editor.sticky_scroll;
         self.apply_view_settings(window, cx);
     }
 

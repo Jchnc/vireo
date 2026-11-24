@@ -215,17 +215,4 @@ impl Workspace {
             }
         });
     }
-
-    /// Applies what another window changed in the settings, which every
-    /// window shares: the one that changed them has applied them already.
-    pub(super) fn settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.is_window_active() {
-            return;
-        }
-        self.apply_view_settings(window, cx);
-        self.apply_terminal_settings(cx);
-        self.apply_inlay_hints(window, cx);
-        window.refresh();
-        cx.notify();
-    }
 }

@@ -16,10 +16,10 @@ use serde_json::{Map, Value, json};
 use vireo_editor_core::LineEnding;
 use vireo_ui::gpui::{App, Global};
 
+use super::Settings;
 use super::catalogue::{Scope, scope_of};
 use super::document::{default_of, defaults};
 use super::editorconfig::{self, Charset, EndOfLine, Properties};
-use super::{Settings, settings};
 
 /// The folder of a project that holds its own files.
 pub const FOLDER_DIR: &str = ".vireo";
@@ -74,6 +74,7 @@ pub struct Layer {
 
 impl Layer {
     /// Whether the file sets nothing.
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.base.is_empty() && self.languages.is_empty()
     }
@@ -569,19 +570,32 @@ pub struct Resolved {
     pub byte_order_mark: Option<bool>,
 }
 
-/// The settings files, by layer.
+/// The settings file of one open folder.
+#[derive(Debug, Clone, Default)]
+struct FolderLayer {
+    layer: Layer,
+    /// The text of the folder's file as last applied, good or not.
+    text: Option<String>,
+    /// How many windows have the folder open.
+    holders: usize,
+    /// What the user's file and this one make of a window's settings, to
+    /// tell what has been changed since from a menu or a button.
+    base: Value,
+}
+
+/// The settings files, by layer: the user's, and one for every folder that
+/// a window has open, so that each window sees its own folder's.
 #[derive(Debug, Clone, Default)]
 pub struct Layers {
     user: Layer,
     /// The text of the user's file as last applied, good or not.
     user_text: Option<String>,
-    folder: Layer,
-    /// The text of the folder's file as last applied, good or not.
-    folder_text: Option<String>,
+    /// The folders' files, by the root of the folder.
+    folders: BTreeMap<PathBuf, FolderLayer>,
     editorconfig: Arc<editorconfig::Cache>,
-    /// What the layers make of the window's settings, to tell what has been
-    /// changed since from a menu or a button.
-    base: Value,
+    /// What the user's layer makes of the settings of a window without a
+    /// folder, or whose folder sets nothing.
+    user_base: Value,
 }
 
 impl Global for Layers {}
@@ -606,51 +620,106 @@ fn editorconfig_layer(properties: &Properties) -> Value {
 }
 
 impl Layers {
+    /// Works out again what the user's layer and each folder's make of a
+    /// window's settings.
     fn refreshed(mut self) -> Self {
-        self.base = self.stacked(None, &Value::Object(Map::new()));
+        self.user_base = self.stacked(None, None, &Value::Object(Map::new()));
+        let bases: Vec<(PathBuf, Value)> = self
+            .folders
+            .iter()
+            .map(|(root, folder)| {
+                let base = self.stacked(Some(folder), None, &Value::Object(Map::new()));
+                (root.clone(), base)
+            })
+            .collect();
+        for (root, base) in bases {
+            if let Some(folder) = self.folders.get_mut(&root) {
+                folder.base = base;
+            }
+        }
         self
     }
 
     /// The layers over one another, weakest first: the defaults, the user's
-    /// file and its block for `language`, `editorconfig`, the folder's file
-    /// and its block.
-    fn stacked(&self, language: Option<&str>, editorconfig: &Value) -> Value {
+    /// file and its block for `language`, `editorconfig`, the file of
+    /// `folder` and its block.
+    fn stacked(
+        &self,
+        folder: Option<&FolderLayer>,
+        language: Option<&str>,
+        editorconfig: &Value,
+    ) -> Value {
         let mut value = defaults().clone();
         merge(&mut value, &Value::Object(self.user.base.clone()));
         if let Some(block) = self.user.language(language) {
             merge(&mut value, &Value::Object(block.clone()));
         }
         merge(&mut value, editorconfig);
-        merge(&mut value, &Value::Object(self.folder.base.clone()));
-        if let Some(block) = self.folder.language(language) {
-            merge(&mut value, &Value::Object(block.clone()));
+        if let Some(folder) = folder {
+            merge(&mut value, &Value::Object(folder.layer.base.clone()));
+            if let Some(block) = folder.layer.language(language) {
+                merge(&mut value, &Value::Object(block.clone()));
+            }
         }
         value
     }
 
-    /// The window's settings: the user's file with the folder's over it.
-    pub fn base_settings(&self) -> Settings {
-        serde_json::from_value(self.base.clone()).unwrap_or_default()
+    /// The layer of the folder `root`, when a window has it open.
+    fn folder(&self, root: Option<&Path>) -> Option<&FolderLayer> {
+        self.folders.get(root?)
     }
 
-    /// The settings of the file at `path` of `language`, when the window's
-    /// settings are `current`: whatever a menu or a button changed since the
-    /// files were read stays changed.
+    /// The layer that holds for the file at `path` in a window whose folder
+    /// is `root`: that of the innermost open folder the file is in, else the
+    /// window's own.
+    fn folder_of(&self, root: Option<&Path>, path: Option<&Path>) -> Option<&FolderLayer> {
+        let inside = path.and_then(|path| {
+            self.folders
+                .iter()
+                .filter(|(folder, _)| path.starts_with(folder))
+                .max_by_key(|(folder, _)| folder.components().count())
+                .map(|(_, layer)| layer)
+        });
+        inside.or_else(|| self.folder(root))
+    }
+
+    /// The user's settings: the file alone over the defaults.
+    pub fn user_settings(&self) -> Settings {
+        serde_json::from_value(self.user_base.clone()).unwrap_or_default()
+    }
+
+    /// The settings of a window whose folder is `root`: the user's file
+    /// with the folder's over it.
+    pub fn window_settings(&self, root: Option<&Path>) -> Settings {
+        let base = self
+            .folder(root)
+            .map_or(&self.user_base, |folder| &folder.base);
+        serde_json::from_value(base.clone()).unwrap_or_default()
+    }
+
+    /// The settings of the file at `path` of `language`, in a window whose
+    /// folder is `root` and whose settings are `current`: whatever a menu or
+    /// a button changed since the files were read stays changed.
     pub fn resolve(
         &self,
+        root: Option<&Path>,
         current: &Settings,
         language: Option<&str>,
         path: Option<&Path>,
     ) -> Resolved {
         let properties = path.map(|path| self.editorconfig.properties(path));
         let properties = properties.unwrap_or_default();
-        let mut value = self.stacked(language, &editorconfig_layer(&properties));
+        let folder = self.folder_of(root, path);
+        let mut value = self.stacked(folder, language, &editorconfig_layer(&properties));
         if let Ok(now) = serde_json::to_value(current) {
-            merge(&mut value, &difference(&self.base, &now));
+            let base = self.folder(root).map_or(&self.user_base, |own| &own.base);
+            merge(&mut value, &difference(base, &now));
         }
-        let folder_indents = ["editor.tab_size", "editor.insert_spaces"]
-            .into_iter()
-            .any(|key| self.folder.sets(key, language));
+        let folder_indents = folder.is_some_and(|folder| {
+            ["editor.tab_size", "editor.insert_spaces"]
+                .into_iter()
+                .any(|key| folder.layer.sets(key, language))
+        });
         Resolved {
             settings: serde_json::from_value(value).unwrap_or_else(|_| current.clone()),
             indentation_set: folder_indents || properties.sets_indentation(),
@@ -665,14 +734,67 @@ impl Layers {
     }
 }
 
-/// The settings of the file at `path` of `language`; see
+impl Layers {
+    /// Takes in the text of the user's file, `None` when there is no file;
+    /// a file with a mistake in it changes nothing but the text.
+    fn set_user_file(&mut self, text: Option<&str>) -> Result<Analysis, String> {
+        let body = text.unwrap_or_default();
+        let analysis = analyze(body, Origin::User);
+        let error = analysis.error(body);
+        self.user_text = text.map(str::to_owned);
+        if error.is_none() {
+            self.user = analysis.layer.clone();
+        }
+        error.map_or(Ok(analysis), Err)
+    }
+
+    /// Takes in the text of the settings file of the folder `root`, as
+    /// [`Self::set_user_file`] does for the user's. Nothing happens for a
+    /// folder no window holds.
+    fn set_folder_file(&mut self, root: &Path, text: Option<&str>) -> Result<Analysis, String> {
+        let body = text.unwrap_or_default();
+        let analysis = analyze(body, Origin::Folder);
+        let error = analysis.error(body);
+        if let Some(folder) = self.folders.get_mut(root) {
+            folder.text = text.map(str::to_owned);
+            if error.is_none() {
+                folder.layer = analysis.layer.clone();
+            }
+        }
+        error.map_or(Ok(analysis), Err)
+    }
+
+    /// Notes that a window has the folder `root` open.
+    fn hold(&mut self, root: &Path) {
+        self.folders.entry(root.to_owned()).or_default().holders += 1;
+    }
+
+    /// Notes that a window let go of the folder `root`; the folder's layer
+    /// goes with the last one.
+    fn release(&mut self, root: &Path) {
+        if let Some(folder) = self.folders.get_mut(root) {
+            folder.holders = folder.holders.saturating_sub(1);
+            if folder.holders == 0 {
+                self.folders.remove(root);
+            }
+        }
+    }
+}
+
+/// The settings of the file at `path` of `language` in a window whose
+/// folder is `root` and whose settings are `current`; see
 /// [`Layers::resolve`].
-pub fn resolve(cx: &App, language: Option<&str>, path: Option<&Path>) -> Resolved {
-    let current = settings(cx);
+pub fn resolve(
+    cx: &App,
+    root: Option<&Path>,
+    current: &Settings,
+    language: Option<&str>,
+    path: Option<&Path>,
+) -> Resolved {
     match cx.try_global::<Layers>() {
-        Some(layers) => layers.resolve(&current, language, path),
+        Some(layers) => layers.resolve(root, current, language, path),
         None => Resolved {
-            settings: current,
+            settings: current.clone(),
             indentation_set: false,
             line_ending: None,
             byte_order_mark: None,
@@ -680,21 +802,20 @@ pub fn resolve(cx: &App, language: Option<&str>, path: Option<&Path>) -> Resolve
     }
 }
 
+/// The settings of a window whose folder is `root`, as the files make them.
+pub fn window_settings(cx: &App, root: Option<&Path>) -> Settings {
+    cx.try_global::<Layers>()
+        .map_or_else(Settings::default, |layers| layers.window_settings(root))
+}
+
 /// Applies the text of the user's settings file, which is `None` when
 /// there is no file. A file that has a mistake changes nothing: the settings
 /// last applied stay in effect, and the error says where the mistake is.
 /// Otherwise the problems left are keys that are ignored.
 pub fn apply_user_file(text: Option<&str>, cx: &mut App) -> Result<Analysis, String> {
-    let body = text.unwrap_or_default();
-    let analysis = analyze(body, Origin::User);
-    let error = analysis.error(body);
-    update(cx, |layers| {
-        layers.user_text = text.map(str::to_owned);
-        if error.is_none() {
-            layers.user = analysis.layer.clone();
-        }
-    });
-    error.map_or(Ok(analysis), Err)
+    let mut result = None;
+    update(cx, true, |layers| result = Some(layers.set_user_file(text)));
+    result.unwrap_or_else(|| Ok(Analysis::default()))
 }
 
 /// Whether the user's settings file reads differently from when it was last
@@ -704,54 +825,63 @@ pub fn user_file_changed(text: Option<&str>, cx: &App) -> bool {
         .is_none_or(|layers| layers.user_text.as_deref() != text)
 }
 
-/// Applies the text of the open folder's settings file, which is `None` when
-/// there is no file, as [`apply_user_file`] does for the user's. Keys the
-/// folder may not set are left out and come back as problems.
-pub fn apply_folder_file(text: Option<&str>, cx: &mut App) -> Result<Analysis, String> {
-    let body = text.unwrap_or_default();
-    let analysis = analyze(body, Origin::Folder);
-    let error = analysis.error(body);
-    update(cx, |layers| {
-        layers.folder_text = text.map(str::to_owned);
-        if error.is_none() {
-            layers.folder = analysis.layer.clone();
-        }
+/// Applies the text of the settings file of the folder `root`, which is
+/// `None` when there is no file, as [`apply_user_file`] does for the
+/// user's. Keys the folder may not set are left out and come back as
+/// problems. Only the windows that have the folder open see it.
+pub fn apply_folder_file(
+    root: &Path,
+    text: Option<&str>,
+    cx: &mut App,
+) -> Result<Analysis, String> {
+    let mut result = None;
+    update(cx, false, |layers| {
+        result = Some(layers.set_folder_file(root, text));
     });
-    error.map_or(Ok(analysis), Err)
+    result.unwrap_or_else(|| Ok(Analysis::default()))
 }
 
-/// Whether the folder's settings file reads differently from when it was
-/// last applied.
-pub fn folder_file_changed(text: Option<&str>, cx: &App) -> bool {
-    cx.try_global::<Layers>()
-        .is_none_or(|layers| layers.folder_text.as_deref() != text)
+/// Whether the settings file of the folder `root` reads differently from
+/// when it was last applied.
+pub fn folder_file_changed(root: &Path, text: Option<&str>, cx: &App) -> bool {
+    cx.try_global::<Layers>().is_none_or(|layers| {
+        layers
+            .folders
+            .get(root)
+            .is_none_or(|folder| folder.text.as_deref() != text)
+    })
 }
 
-/// Lets go of the settings of a folder, as when it is closed.
-pub fn clear_folder(cx: &mut App) {
-    if cx
-        .try_global::<Layers>()
-        .is_some_and(|layers| !layers.folder.is_empty() || layers.folder_text.is_some())
-    {
-        update(cx, |layers| {
-            layers.folder = Layer::default();
-            layers.folder_text = None;
-        });
-    }
+/// Notes that a window has the folder `root` open, which gives it a layer of
+/// its own for the settings file to be applied to.
+pub fn hold_folder(root: &Path, cx: &mut App) {
+    update(cx, false, |layers| layers.hold(root));
+}
+
+/// Notes that a window let go of the folder `root`, as when it is closed or
+/// the window is. The folder's settings are dropped when no window has it
+/// open any more; the other folders' stay as they are.
+pub fn release_folder(root: &Path, cx: &mut App) {
+    update(cx, false, |layers| layers.release(root));
 }
 
 /// Has the `.editorconfig` files read again, and the settings applied.
 pub fn reload_editorconfig(cx: &mut App) {
-    update(cx, |layers| layers.editorconfig.clear());
+    update(cx, false, |layers| layers.editorconfig.clear());
 }
 
-fn update(cx: &mut App, change: impl FnOnce(&mut Layers)) {
+/// Changes the layers and applies what follows from it. The user's own
+/// settings, which are the application's, are applied when `user` says that
+/// layer changed.
+fn update(cx: &mut App, user: bool, change: impl FnOnce(&mut Layers)) {
     let mut layers = cx.try_global::<Layers>().cloned().unwrap_or_default();
     change(&mut layers);
     let layers = layers.refreshed();
-    let window = layers.base_settings();
+    let settings = user.then(|| layers.user_settings());
     cx.set_global(layers);
-    window.apply(cx);
+    if let Some(settings) = settings {
+        settings.apply(cx);
+    }
 }
 
 #[cfg(test)]
@@ -768,17 +898,33 @@ mod tests {
         analyze(text, Origin::Folder).layer
     }
 
+    /// The folder of the window the tests look from.
+    fn root() -> PathBuf {
+        PathBuf::from("project")
+    }
+
+    /// Layers with `folder` held for [`root`].
     fn layers(user: Layer, folder: Layer) -> Layers {
-        Layers {
+        let mut layers = Layers {
             user,
-            folder,
             ..Layers::default()
-        }
-        .refreshed()
+        };
+        open(&mut layers, &root(), folder);
+        layers.refreshed()
+    }
+
+    /// Has a window open the folder `root`, whose settings file is `layer`.
+    fn open(layers: &mut Layers, root: &Path, layer: Layer) {
+        layers.hold(root);
+        layers.folders.get_mut(root).expect("held").layer = layer;
+    }
+
+    fn base_settings(layers: &Layers) -> Settings {
+        layers.window_settings(Some(&root()))
     }
 
     fn resolve_in(layers: &Layers, language: Option<&str>, path: Option<&Path>) -> Resolved {
-        layers.resolve(&layers.base_settings(), language, path)
+        layers.resolve(Some(&root()), &base_settings(layers), language, path)
     }
 
     #[test]
@@ -799,8 +945,7 @@ mod tests {
         };
         // The defaults are 4; .editorconfig beats them.
         assert_eq!(
-            layers(Layer::default(), Layer::default())
-                .base_settings()
+            base_settings(&layers(Layer::default(), Layer::default()))
                 .editor
                 .tab_size,
             4
@@ -1075,10 +1220,12 @@ mod tests {
             user(r#"{ "[rust]": { "editor": { "word_wrap": "off" } } }"#),
             Layer::default(),
         );
-        let mut current = layers.base_settings();
+        let mut current = base_settings(&layers);
         current.editor.word_wrap = super::super::WordWrap::On;
         current.editor.breadcrumbs = false;
-        let resolved = layers.resolve(&current, Some("Rust"), None).settings;
+        let resolved = layers
+            .resolve(Some(&root()), &current, Some("Rust"), None)
+            .settings;
         assert!(resolved.editor.word_wrap.is_on());
         assert!(!resolved.editor.breadcrumbs);
         assert_eq!(resolved.editor.tab_size, 4);
@@ -1090,9 +1237,189 @@ mod tests {
             user(r#"{ "editor": { "tab_size": 8 }, "[rust]": { "editor": { "tab_size": 2 } } }"#),
             folder(r#"{ "editor": { "word_wrap": "on" } }"#),
         );
-        let base = layers.base_settings();
+        let base = base_settings(&layers);
         assert_eq!(base.editor.tab_size, 8);
         assert!(base.editor.word_wrap.is_on());
+    }
+
+    /// Two folders, a window each: `a` has tabs of 2 and the minimap on, `b`
+    /// has tabs of 8, and the user's file wants 3.
+    fn two_folders() -> (Layers, PathBuf, PathBuf) {
+        let (a, b) = (PathBuf::from("alpha"), PathBuf::from("beta"));
+        let mut layers = Layers {
+            user: user(r#"{ "editor": { "tab_size": 3 } }"#),
+            ..Layers::default()
+        };
+        open(
+            &mut layers,
+            &a,
+            folder(r#"{ "editor": { "tab_size": 2, "minimap": true } }"#),
+        );
+        open(
+            &mut layers,
+            &b,
+            folder(r#"{ "editor": { "tab_size": 8 } }"#),
+        );
+        (layers.refreshed(), a, b)
+    }
+
+    #[test]
+    fn each_window_sees_the_settings_of_its_own_folder() {
+        let (layers, a, b) = two_folders();
+        let (in_a, in_b) = (
+            layers.window_settings(Some(&a)),
+            layers.window_settings(Some(&b)),
+        );
+        assert_eq!(in_a.editor.tab_size, 2);
+        assert!(in_a.editor.minimap);
+        assert_eq!(in_b.editor.tab_size, 8);
+        assert!(!in_b.editor.minimap);
+        // A window without a folder, or with one that sets nothing, has the
+        // user's alone.
+        assert_eq!(layers.window_settings(None).editor.tab_size, 3);
+        assert_eq!(layers.user_settings().editor.tab_size, 3);
+        assert_eq!(
+            layers
+                .window_settings(Some(Path::new("elsewhere")))
+                .editor
+                .tab_size,
+            3
+        );
+    }
+
+    #[test]
+    fn a_file_takes_the_layer_of_the_folder_it_is_in() {
+        let (layers, a, b) = two_folders();
+        let tab_size = |root: &Path, path: &str| {
+            let current = layers.window_settings(Some(root));
+            layers
+                .resolve(Some(root), &current, None, Some(Path::new(path)))
+                .settings
+                .editor
+                .tab_size
+        };
+        assert_eq!(tab_size(&a, "alpha/src/lib.rs"), 2);
+        assert_eq!(tab_size(&b, "beta/src/lib.rs"), 8);
+        // A file of the other folder, opened in this window, follows its
+        // own folder; one that is in neither follows the window's.
+        assert_eq!(tab_size(&b, "alpha/src/lib.rs"), 2);
+        assert_eq!(tab_size(&a, "elsewhere/notes.txt"), 2);
+        assert_eq!(tab_size(&b, "elsewhere/notes.txt"), 8);
+    }
+
+    #[test]
+    fn the_innermost_open_folder_decides_for_a_file() {
+        let (mut layers, a, _) = two_folders();
+        let inner = a.join("nested");
+        open(
+            &mut layers,
+            &inner,
+            folder(r#"{ "editor": { "tab_size": 5 } }"#),
+        );
+        let layers = layers.refreshed();
+        let current = layers.window_settings(Some(&a));
+        let size = |path: &Path| {
+            layers
+                .resolve(Some(&a), &current, None, Some(path))
+                .settings
+                .editor
+                .tab_size
+        };
+        assert_eq!(size(&inner.join("x.rs")), 5);
+        assert_eq!(size(&a.join("x.rs")), 2);
+    }
+
+    #[test]
+    fn changes_from_a_menu_follow_their_window_only() {
+        let (layers, a, b) = two_folders();
+        let mut current = layers.window_settings(Some(&a));
+        current.editor.word_wrap = super::super::WordWrap::On;
+        let wrapped = |root: &Path, current: &Settings| {
+            layers
+                .resolve(Some(root), current, None, Some(&root.join("x.rs")))
+                .settings
+                .editor
+                .word_wrap
+                .is_on()
+        };
+        assert!(wrapped(&a, &current));
+        assert!(!wrapped(&b, &layers.window_settings(Some(&b))));
+    }
+
+    #[test]
+    fn closing_a_folder_leaves_the_others_alone() {
+        let (mut layers, a, b) = two_folders();
+        layers.release(&a);
+        assert!(layers.folder(Some(&a)).is_none());
+        assert_eq!(layers.window_settings(Some(&a)).editor.tab_size, 3);
+        assert_eq!(layers.window_settings(Some(&b)).editor.tab_size, 8);
+    }
+
+    #[test]
+    fn a_folder_two_windows_have_open_stays_until_both_close() {
+        let (mut layers, a, _) = two_folders();
+        layers.hold(&a);
+        layers.release(&a);
+        assert_eq!(layers.window_settings(Some(&a)).editor.tab_size, 2);
+        layers.release(&a);
+        assert!(layers.folder(Some(&a)).is_none());
+        // Letting go once more changes nothing.
+        layers.release(&a);
+    }
+
+    #[test]
+    fn reading_one_folders_file_again_does_not_touch_the_others() {
+        let (layers, a, b) = two_folders();
+        let mut layers = layers;
+        let before = layers.window_settings(Some(&b));
+        let text = r#"{ "editor": { "tab_size": 6 } }"#;
+        layers.set_folder_file(&a, Some(text)).expect("applied");
+        let layers = layers.refreshed();
+        assert_eq!(layers.window_settings(Some(&a)).editor.tab_size, 6);
+        assert_eq!(layers.window_settings(Some(&b)), before);
+        assert_eq!(
+            layers.folder(Some(&a)).and_then(|f| f.text.as_deref()),
+            Some(text)
+        );
+        assert_eq!(
+            layers.folder(Some(&b)).and_then(|f| f.text.as_deref()),
+            None
+        );
+        // The folder's file is gone: its layer is empty, and only its own.
+        let mut layers = layers;
+        layers.set_folder_file(&a, None).expect("applied");
+        let layers = layers.refreshed();
+        assert_eq!(layers.window_settings(Some(&a)).editor.tab_size, 3);
+        assert_eq!(layers.window_settings(Some(&b)), before);
+    }
+
+    #[test]
+    fn a_mistake_in_one_folders_file_keeps_that_folders_last_settings() {
+        let (mut layers, a, b) = two_folders();
+        let error = layers
+            .set_folder_file(&a, Some("{ \"editor\": "))
+            .expect_err("broken");
+        assert!(error.contains("line 1"), "{error}");
+        let layers = layers.refreshed();
+        assert_eq!(layers.window_settings(Some(&a)).editor.tab_size, 2);
+        assert_eq!(layers.window_settings(Some(&b)).editor.tab_size, 8);
+    }
+
+    #[test]
+    fn the_users_file_reaches_every_folder() {
+        let (mut layers, a, b) = two_folders();
+        layers
+            .set_user_file(Some(
+                r#"{ "editor": { "tab_size": 4, "word_wrap": "on" } }"#,
+            ))
+            .expect("applied");
+        let layers = layers.refreshed();
+        // What a folder sets wins; what it leaves alone comes from the user.
+        assert_eq!(layers.window_settings(Some(&a)).editor.tab_size, 2);
+        assert!(layers.window_settings(Some(&a)).editor.word_wrap.is_on());
+        assert_eq!(layers.window_settings(Some(&b)).editor.tab_size, 8);
+        assert!(layers.window_settings(Some(&b)).editor.word_wrap.is_on());
+        assert_eq!(layers.user_settings().editor.tab_size, 4);
     }
 
     #[test]

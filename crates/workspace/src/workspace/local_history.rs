@@ -7,17 +7,16 @@ use vireo_ui::gpui::{App, Entity};
 
 use super::Workspace;
 use crate::local_history::{self, Limits, Reason, Taken};
-use crate::settings;
 
 impl Workspace {
     /// The limits of the copies kept of the file at `path`, or `None` when
     /// history is turned off or the file is on a remote host, whose saves
     /// run over the network and do not go through here.
-    pub(super) fn history_limits(&self, path: &Path, cx: &App) -> Option<Limits> {
+    pub(super) fn history_limits(&self, path: &Path) -> Option<Limits> {
         if self.remote_fs(path).is_some() || Self::is_remote_file(path) {
             return None;
         }
-        local_history::limits(&settings::local_history_settings(cx))
+        local_history::limits(&self.window_settings.local_history)
     }
 
     /// Keeps the file of `editor` as it is on disk, which a save is about to
@@ -26,7 +25,7 @@ impl Workspace {
         let Some(path) = editor.read(cx).path() else {
             return;
         };
-        if let Some(limits) = self.history_limits(path, cx) {
+        if let Some(limits) = self.history_limits(path) {
             local_history::keep_file(path, Reason::Saved, limits);
         }
     }
@@ -37,7 +36,7 @@ impl Workspace {
     pub(super) fn take_text(&self, editor: &Entity<EditorView>, cx: &App) -> Option<Taken> {
         let view = editor.read(cx);
         let path = view.path()?;
-        let limits = self.history_limits(path, cx)?;
+        let limits = self.history_limits(path)?;
         let editor = view.editor();
         let len = u64::try_from(editor.buffer().len()).unwrap_or(u64::MAX);
         local_history::fits(len, &limits)

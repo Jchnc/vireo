@@ -690,10 +690,18 @@ impl Settings {
         serde_json::to_string_pretty(&Self::default()).unwrap_or_default() + "\n"
     }
 
-    /// Applies what takes effect application-wide: fonts and the zoom.
+    /// Makes these the user's settings, which every window starts from, and
+    /// applies what takes effect application-wide.
     pub fn apply(&self, cx: &mut App) {
-        let editor = &self.editor;
         vireo_ui::zoom::set(self.window.zoom);
+        self.apply_fonts(cx);
+        cx.set_global(self.clone());
+    }
+
+    /// Applies the editor's fonts, which belong to the theme that every
+    /// window shares: a window applies its own when it is the one in use.
+    pub fn apply_fonts(&self, cx: &mut App) {
+        let editor = &self.editor;
         let overrides = vireo_ui::FontOverrides {
             // Zooming the text with the wheel outlasts a change of the settings.
             editor_size_offset: vireo_ui::editor_font_offset(cx),
@@ -703,31 +711,20 @@ impl Settings {
             editor_line_height: (editor.line_height > 0.0).then_some(editor.line_height),
             ui_size: None,
         };
-        vireo_ui::set_font_overrides(overrides, cx);
-        cx.set_global(self.clone());
+        if cx.try_global::<vireo_ui::FontOverrides>() != Some(&overrides) {
+            vireo_ui::set_font_overrides(overrides, cx);
+        }
     }
 }
 
-/// The settings in effect.
+/// The user's settings in effect: the application's own and what every
+/// window starts from. A window's settings are those of its workspace,
+/// which a folder may change.
 pub fn settings(cx: &App) -> Settings {
     cx.try_global::<Settings>().cloned().unwrap_or_default()
 }
 
-/// The local history settings in effect.
-pub fn local_history_settings(cx: &App) -> LocalHistorySettings {
-    cx.try_global::<Settings>()
-        .map(|settings| settings.local_history.clone())
-        .unwrap_or_default()
-}
-
-/// The search settings in effect.
-pub fn search_settings(cx: &App) -> SearchSettings {
-    cx.try_global::<Settings>()
-        .map(|settings| settings.search.clone())
-        .unwrap_or_default()
-}
-
-/// The terminal settings in effect.
+/// The terminal settings of the user's, which name the shell.
 pub fn terminal_settings(cx: &App) -> TerminalSettings {
     cx.try_global::<Settings>()
         .map(|settings| settings.terminal.clone())

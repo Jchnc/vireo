@@ -26,7 +26,6 @@ use crate::actions::{
 use crate::bottom_tabs::Tab;
 use crate::problems_panel::{Level, Problem};
 use crate::quick_input::{QuickInputOptions, QuickItem};
-use crate::settings::settings;
 use crate::tasks::cargo_task::{self, Sidecar};
 use crate::tasks::config;
 use crate::tasks::detect::{self, CrateTarget, Detected};
@@ -403,7 +402,7 @@ impl Workspace {
         let Some(root) = self.task_root(window, cx) else {
             return;
         };
-        let auto = settings(cx).tasks.auto_detect;
+        let auto = self.window_settings.tasks.auto_detect;
         let current = self
             .tasks
             .found
@@ -642,7 +641,7 @@ impl Workspace {
                 test: runner.and_then(test_runs::TestRun::new),
             },
         );
-        let clear = settings(cx).tasks.clear_terminal;
+        let clear = self.window_settings.tasks.clear_terminal;
         if let Some((terminal, _)) = &self.terminal {
             terminal.update(cx, |panel, cx| panel.run_task(launched, &cwd, clear, cx));
         }
