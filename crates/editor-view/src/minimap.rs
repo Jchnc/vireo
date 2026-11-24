@@ -5,8 +5,11 @@
 //! them show, where the slider is and which row a click means. It works on numbers alone, so
 //! nothing here depends on the size of the file but the count of rows it is given.
 
+use std::ops::Range;
+
 use crate::geometry::{count_f32, floor_index, scroll_for_thumb};
 
+mod marks;
 mod tiles;
 mod view;
 
@@ -138,13 +141,44 @@ impl Metrics {
         (cell_row * self.stride + self.stride / 2).min(self.rows.saturating_sub(1))
     }
 
+    /// The minimap row that shows display row `row`, if it is in view.
+    pub(crate) fn cell_row_of(&self, row: usize) -> Option<usize> {
+        let cell_row = row / self.stride;
+        (self.top..self.top + self.capacity)
+            .contains(&cell_row)
+            .then_some(cell_row)
+    }
+
+    /// The display rows the minimap shows, as a whole or sampled.
+    pub(crate) fn window(&self) -> Range<usize> {
+        let end = ((self.top + self.capacity) * self.stride).min(self.rows);
+        (self.top * self.stride).min(end)..end
+    }
+
+    /// Where the display rows `rows` are in the minimap, as the pixel they start at from its top
+    /// and the height they cover, never less than a row's blocks; none when out of view.
+    pub(crate) fn span_of(&self, rows: Range<usize>) -> Option<(f32, f32)> {
+        let first = (rows.start / self.stride).max(self.top);
+        let last = rows
+            .end
+            .max(rows.start + 1)
+            .div_ceil(self.stride)
+            .min(self.top + self.capacity);
+        (first < last).then(|| {
+            (
+                self.y_of(first),
+                count_f32(last - first) * self.pitch - self.cell,
+            )
+        })
+    }
+
     /// Pixels from the top of the minimap to the top of minimap row `cell_row`.
     pub(crate) fn y_of(&self, cell_row: usize) -> f32 {
         count_f32(cell_row.saturating_sub(self.top)) * self.pitch
     }
 
     /// The minimap rows in view, from the top.
-    pub(crate) fn visible(&self) -> std::ops::Range<usize> {
+    pub(crate) fn visible(&self) -> Range<usize> {
         let end = self
             .rows
             .div_ceil(self.stride)
@@ -249,6 +283,39 @@ mod tests {
         assert!(far.top > 0);
         assert_eq!(far.row_at(0.0), far.top);
         assert!((far.y_of(far.top + 10) - 30.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn rows_have_a_place_in_the_minimap_only_while_in_view() {
+        let metrics = Metrics::new(input(1000, 0.0));
+        assert_eq!(metrics.cell_row_of(99), Some(99));
+        assert_eq!(metrics.cell_row_of(500), None);
+        assert_eq!(metrics.window(), 0..200);
+        // Two rows are 5 pixels of blocks and a gap, the same as two minimap rows less one cell.
+        let (y, height) = metrics.span_of(10..12).expect("in view");
+        assert!((y - 30.0).abs() < f32::EPSILON && (height - 5.0).abs() < f32::EPSILON);
+        // An empty range, such as removed lines, still shows one row.
+        assert!((metrics.span_of(4..4).expect("in view").1 - 2.0).abs() < f32::EPSILON);
+        assert_eq!(metrics.span_of(300..310), None);
+        // A range that starts above the view is cut at its top.
+        let far = Metrics::new(input(10_000, 5_000.0 * LINE));
+        let (y, _) = far.span_of(0..far.top + 3).expect("its end is in view");
+        assert!(y.abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_sampled_minimap_groups_rows_into_its_own() {
+        let rows = 1_000_000;
+        let metrics = Metrics::new(input(rows, 0.0));
+        assert!(metrics.stride > 1);
+        assert_eq!(metrics.window().end, rows);
+        // Rows of one group share a place; the next group is a minimap row below.
+        let stride = metrics.stride;
+        assert_eq!(metrics.cell_row_of(0), metrics.cell_row_of(stride - 1));
+        assert_eq!(metrics.cell_row_of(stride), Some(1));
+        let (y, height) = metrics.span_of(0..2 * stride).expect("in view");
+        assert!(y.abs() < f32::EPSILON && (height - 5.0).abs() < f32::EPSILON);
+        assert!(metrics.cell_row_of(rows - 1).is_some());
     }
 
     #[test]

@@ -72,6 +72,9 @@ impl EditorView {
     pub(crate) fn minimap_frame(&mut self, cx: &Context<Self>) -> Option<Minimap> {
         let (metrics, bounds) = self.minimap_metrics()?;
         let rows = self.minimap_rows(&metrics);
+        let width = bounds.size.width.as_f32();
+        let columns = columns_shown(width, metrics.cell);
+        let marks = self.minimap_marks(&metrics, (width, columns), cx);
         let to_hsla = |value| Hsla::from(color(value));
         let colors = &cx.vireo_theme().colors;
         let ink = to_hsla(colors.text);
@@ -92,7 +95,9 @@ impl EditorView {
             rows,
             palette: self.minimap_palette(),
             cell: metrics.cell,
-            columns: columns_shown(bounds.size.width.as_f32(), metrics.cell),
+            columns,
+            under: marks.under,
+            over: marks.over,
         })
     }
 

@@ -4,6 +4,8 @@ use vireo_ui::gpui::{Bounds, ContentMask, Hsla, Pixels, Window, fill, point, px,
 
 use crate::minimap::{Block, LineBlocks, PADDING, PLAIN};
 
+/// Corners of the marks.
+const MARK_RADIUS: f32 = 1.0;
 /// Corners of the slider.
 const SLIDER_RADIUS: f32 = 3.0;
 /// How far the slider keeps from the edges of the minimap.
@@ -37,6 +39,27 @@ pub(crate) struct Row {
     pub blocks: LineBlocks,
 }
 
+/// A small colored area of the minimap, in pixels from its top left corner.
+pub(crate) struct Mark {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    color: Hsla,
+}
+
+impl Mark {
+    pub(crate) fn new(x: f32, y: f32, width: f32, height: f32, color: Hsla) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+            color,
+        }
+    }
+}
+
 /// What a frame draws of the minimap.
 pub(crate) struct Minimap {
     pub bounds: Bounds<Pixels>,
@@ -55,6 +78,9 @@ pub(crate) struct Minimap {
     /// Pixels for each column of text, and how many columns fit.
     pub cell: f32,
     pub columns: usize,
+    /// Marks drawn behind the text, and in front of it.
+    pub under: Vec<Mark>,
+    pub over: Vec<Mark>,
 }
 
 impl Minimap {
@@ -66,7 +92,9 @@ impl Minimap {
                 Bounds::new(bounds.origin, size(px(1.0), bounds.size.height)),
                 self.edge,
             ));
+            self.paint_marks(&self.under, window);
             self.paint_text(window);
+            self.paint_marks(&self.over, window);
             let (fill_opacity, edge_opacity) = self.grip.opacities();
             let slider = Bounds::new(
                 point(
@@ -85,6 +113,23 @@ impl Minimap {
                     .border_color(self.ink.opacity(edge_opacity)),
             );
         });
+    }
+
+    /// `marks`, snapped to device pixels like the text.
+    fn paint_marks(&self, marks: &[Mark], window: &mut Window) {
+        let scale = window.scale_factor();
+        let snap = |value: f32| (value * scale).round() / scale;
+        let origin = self.bounds.origin;
+        for mark in marks {
+            let area = Bounds::new(
+                point(origin.x + px(snap(mark.x)), origin.y + px(snap(mark.y))),
+                size(
+                    px(snap(mark.width).max(1.0 / scale)),
+                    px(snap(mark.height).max(1.0 / scale)),
+                ),
+            );
+            window.paint_quad(fill(area, mark.color).corner_radii(px(MARK_RADIUS)));
+        }
     }
 
     /// The blocks of text, snapped to device pixels so they stay crisp.
