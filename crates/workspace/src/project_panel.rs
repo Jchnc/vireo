@@ -33,7 +33,7 @@ use vireo_fs::{FileKind, Fs};
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list_dir_with};
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::confirm::{Choice, Kind, Prompt, alert, confirm};
-use vireo_ui::form::{FieldSize, IconButton, TextField};
+use vireo_ui::form::{FieldSize, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
@@ -51,9 +51,12 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 use vireo_ui::toast::Toast;
+use vireo_ui::tool_strip::Tool;
 
+use crate::actions::{CollapseAllFolders, RefreshExplorer, RevealActiveFile};
 use crate::drag::{DragChip, DraggedFile};
 use crate::file_icons;
+use crate::keybindings::shortcut;
 
 use self::expand::Opened;
 use self::names::{
@@ -1961,64 +1964,49 @@ fn reveal_label() -> &'static str {
     }
 }
 
-/// The tools over the tree, for the sidebar's header: new items, refreshing,
-/// closing and opening folders, and finding the open file.
-pub(crate) fn tools(panel: &Entity<ProjectPanel>, cx: &App) -> impl IntoElement + use<> {
+/// The tools over the tree, for the sidebar's header, the most used first:
+/// new items, closing and opening folders, refreshing, and finding the open
+/// file.
+pub(crate) fn tools(panel: &Entity<ProjectPanel>, cx: &App) -> Vec<Tool> {
     let has_active_file = panel.read(cx).has_active_file();
-    let button =
-        |id: &'static str,
-         icon: Lucide,
-         tip: &'static str,
-         run: fn(&mut ProjectPanel, &mut Window, &mut Context<ProjectPanel>)| {
-            let panel = panel.clone();
-            IconButton::new(id, icon)
-                .size(FieldSize::Small)
-                .tooltip(tip)
-                .on_click(move |_, window, cx| {
-                    panel.update(cx, |this, cx| run(this, window, cx));
-                })
-        };
-    h_flex()
-        .gap_0p5()
-        .child(button(
-            "explorer-new-file",
-            Lucide::FilePlus,
-            "New File…",
-            |this, window, cx| this.start_new_here(NewKind::File, window, cx),
-        ))
-        .child(button(
-            "explorer-new-folder",
-            Lucide::FolderPlus,
-            "New Folder…",
-            |this, window, cx| this.start_new_here(NewKind::Folder, window, cx),
-        ))
-        .child(button(
-            "explorer-refresh",
-            Lucide::RefreshCw,
-            "Refresh Explorer",
-            |this, _, cx| this.refresh(cx),
-        ))
-        .child(button(
+    vec![
+        Tool::new("explorer-new-file", Lucide::FilePlus, "New File…").on_view(
+            panel,
+            |this, window, cx| {
+                this.start_new_here(NewKind::File, window, cx);
+            },
+        ),
+        Tool::new("explorer-new-folder", Lucide::FolderPlus, "New Folder…").on_view(
+            panel,
+            |this, window, cx| {
+                this.start_new_here(NewKind::Folder, window, cx);
+            },
+        ),
+        Tool::new(
             "explorer-collapse-all",
             Lucide::ChevronsDownUp,
             "Collapse All Folders",
-            |this, _, cx| this.collapse_all(cx),
-        ))
-        .child(button(
+        )
+        .keys(shortcut(&CollapseAllFolders, cx))
+        .on_view(panel, |this, _, cx| this.collapse_all(cx)),
+        Tool::new("explorer-refresh", Lucide::RefreshCw, "Refresh Explorer")
+            .keys(shortcut(&RefreshExplorer, cx))
+            .on_view(panel, |this, _, cx| this.refresh(cx)),
+        Tool::new(
             "explorer-expand-all",
             Lucide::ChevronsUpDown,
             "Expand All Folders",
-            ProjectPanel::expand_all,
-        ))
-        .child(
-            button(
-                "explorer-reveal-active",
-                Lucide::LocateFixed,
-                "Reveal Active File",
-                |this, _, cx| this.reveal_active_file(cx),
-            )
-            .disabled(!has_active_file),
         )
+        .on_view(panel, ProjectPanel::expand_all),
+        Tool::new(
+            "explorer-reveal-active",
+            Lucide::LocateFixed,
+            "Reveal Active File",
+        )
+        .keys(shortcut(&RevealActiveFile, cx))
+        .disabled(!has_active_file)
+        .on_view(panel, |this, _, cx| this.reveal_active_file(cx)),
+    ]
 }
 
 /// An item that runs `run` on the tree with the path the menu was opened on.
@@ -2180,7 +2168,7 @@ fn quick_actions(
     .danger()
     .hint(Delete)
     .keys("Delete");
-    [cut, copy, paste_item(panel, target, state), rename, delete]
+    [copy, cut, paste_item(panel, target, state), rename, delete]
 }
 
 /// Making a copy of the file or folder beside it, and picking files to be

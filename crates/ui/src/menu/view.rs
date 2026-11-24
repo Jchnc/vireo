@@ -40,8 +40,8 @@ const TEXT_SIZE: f32 = 13.0;
 const SWATCH_SIZE: f32 = 18.0;
 const DOT_SIZE: f32 = 10.0;
 /// The height of a quick row's buttons, which divide its width evenly.
-const QUICK_HEIGHT: f32 = 36.0;
-const QUICK_ICON_SIZE: f32 = 16.0;
+const QUICK_HEIGHT: f32 = 28.0;
+const QUICK_ICON_SIZE: f32 = 15.0;
 /// How much of the text color tints a quick button at rest, and pressed.
 const QUICK_REST: f32 = 0.05;
 const QUICK_PRESSED: f32 = 0.22;

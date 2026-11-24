@@ -1,33 +1,28 @@
 //! The left sidebar: the file tree and project search, one at a time.
 
-use vireo_ui::gpui::component::{ActiveTheme as _, IconName, Theme, h_flex, v_flex};
-use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::component::{ActiveTheme as _, Theme, v_flex};
 use vireo_ui::gpui::{
-    Action, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Pixels,
-    SharedString, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Pixels, SharedString,
+    Styled, Subscription, Window, div, px,
 };
 
-use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
+use vireo_ui::form::{Button, ButtonKind};
 use vireo_ui::{Edge, Press, ResizeHandle};
 
 use super::Workspace;
 use crate::actions::{
     CollapseAllFolders, OpenFolder, RefreshExplorer, RevealActiveFile, ShowExplorer, ShowReplace,
-    ShowSearch, ShowSourceControl, ShowTesting, ToggleSidebar,
+    ShowSearch, ShowSourceControl, ToggleSidebar,
 };
-use crate::keybindings::with_shortcut;
 use crate::project_panel::{self, ProjectPanel};
-use crate::scm_panel::{ScmEvent, ScmPanel};
-use crate::search_panel::SearchPanel;
-use crate::tab_bar;
+use crate::scm_panel::{self, ScmEvent, ScmPanel};
+use crate::search_panel::{self, SearchPanel};
 use crate::testing_panel;
 use crate::view_state::{SIDEBAR_WIDTH, SIDEBAR_WIDTH_DEFAULT};
-use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::zoom::{self, zoomed};
 
-/// The group of the header, whose hover shows the explorer's tools.
-const HEADER: &str = "sidebar-header";
+mod header;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SidebarView {
@@ -256,62 +251,14 @@ impl Workspace {
         let view = self.sidebar.view;
         let title = self.sidebar_title();
 
-        // The explorer's tools lie over the title while the pointer is on
-        // the header, so they cost no room when it is not.
         let tools = match (view, &self.project) {
-            (SidebarView::Explorer, Some(project)) => {
-                Some(project_panel::tools(&project.panel, cx).into_any_element())
-            }
-            (SidebarView::Testing, Some(_)) => {
-                Some(testing_panel::tools(&self.testing.panel).into_any_element())
-            }
-            _ => None,
+            (SidebarView::Explorer, Some(project)) => project_panel::tools(&project.panel, cx),
+            (SidebarView::Search, _) => search_panel::tools(&self.search_panel),
+            (SidebarView::SourceControl, _) => scm_panel::tools(&self.scm.0),
+            (SidebarView::Testing, Some(_)) => testing_panel::tools(&self.testing.panel),
+            _ => Vec::new(),
         };
-        let has_tools = tools.is_some();
-        let header = h_flex()
-            .group(HEADER)
-            .h(zoomed(tab_bar::height(cx)))
-            .flex_none()
-            .pl_3()
-            .pr_1p5()
-            .gap_0p5()
-            .border_b_1()
-            .border_color(theme.sidebar_border)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(zoomed(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .when(has_tools, |el| el.group_hover(HEADER, Styled::invisible))
-                            .child(title),
-                    )
-                    .when_some(tools, |el, tools| {
-                        el.child(
-                            h_flex()
-                                .absolute()
-                                .inset_0()
-                                .justify_end()
-                                .invisible()
-                                .group_hover(HEADER, Styled::visible)
-                                .child(tools),
-                        )
-                    }),
-            )
-            .child(switchers(view, cx));
+        let header = self.render_sidebar_header(title, tools, cx);
 
         let body: AnyElement = match (view, &self.project) {
             (SidebarView::Explorer, Some(project)) => project.panel.clone().into_any_element(),
@@ -350,34 +297,6 @@ impl Workspace {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Switch {
-    id: &'static str,
-    icon: Lucide,
-    target: SidebarView,
-    tip: &'static str,
-    action: fn() -> Box<dyn Action>,
-}
-
-fn switcher(
-    switch: Switch,
-    current: SidebarView,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement + use<> {
-    let Switch {
-        id,
-        icon,
-        target,
-        tip,
-        action,
-    } = switch;
-    IconButton::new(id, icon)
-        .size(FieldSize::Small)
-        .toggled(current == target)
-        .tooltip(with_shortcut(tip, &*action(), cx))
-        .on_click(cx.listener(move |this, _, window, cx| this.show_view(target, window, cx)))
-}
-
 fn no_folder(theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
     v_flex()
         .p_3()
@@ -396,54 +315,4 @@ fn no_folder(theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement + u
                     this.open_folder(&OpenFolder, window, cx);
                 })),
         )
-}
-
-/// The buttons that switch the sidebar between its views.
-fn switchers(view: SidebarView, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
-    h_flex()
-        .gap_0p5()
-        .child(switcher(
-            Switch {
-                id: "show-explorer",
-                icon: IconName::FolderClosed.into(),
-                target: SidebarView::Explorer,
-                tip: "Explorer",
-                action: || Box::new(ShowExplorer),
-            },
-            view,
-            cx,
-        ))
-        .child(switcher(
-            Switch {
-                id: "show-search",
-                icon: IconName::Search.into(),
-                target: SidebarView::Search,
-                tip: "Search",
-                action: || Box::new(ShowSearch),
-            },
-            view,
-            cx,
-        ))
-        .child(switcher(
-            Switch {
-                id: "show-source-control",
-                icon: Lucide::GitBranch,
-                target: SidebarView::SourceControl,
-                tip: "Source Control",
-                action: || Box::new(ShowSourceControl),
-            },
-            view,
-            cx,
-        ))
-        .child(switcher(
-            Switch {
-                id: "show-testing",
-                icon: Lucide::FlaskConical,
-                target: SidebarView::Testing,
-                tip: "Testing",
-                action: || Box::new(ShowTesting),
-            },
-            view,
-            cx,
-        ))
 }

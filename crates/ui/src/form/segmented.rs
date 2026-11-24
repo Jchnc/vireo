@@ -13,6 +13,7 @@ use super::frame::DISABLED_OPACITY;
 use super::size::FieldSize;
 use crate::focus::FocusRing as _;
 use crate::tip::{self, Tip};
+use crate::zoom::zoomed;
 
 /// Space between the track and its segments, and between two segments.
 const INSET: f32 = 2.0;
@@ -33,6 +34,16 @@ impl Segment {
             label: label.into(),
             icon: None,
             tooltip: None,
+            disabled: false,
+        }
+    }
+
+    /// A choice drawn as an icon alone, called `label` in its tip.
+    pub fn icon_only(icon: impl Into<Icon>, label: impl Into<Tip>) -> Self {
+        Self {
+            label: SharedString::default(),
+            icon: Some(icon.into()),
+            tooltip: Some(label.into()),
             disabled: false,
         }
     }
@@ -76,6 +87,7 @@ pub struct SegmentedControl {
     segments: Vec<Segment>,
     selected: usize,
     size: FieldSize,
+    fill: bool,
     on_select: Option<Selected>,
     style: StyleRefinement,
 }
@@ -88,6 +100,7 @@ impl SegmentedControl {
             segments: segments.into_iter().collect(),
             selected: 0,
             size: FieldSize::default(),
+            fill: false,
             on_select: None,
             style: StyleRefinement::default(),
         }
@@ -104,6 +117,13 @@ impl SegmentedControl {
     #[must_use]
     pub fn size(mut self, size: FieldSize) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Stretches the control over the width it is given, the segments sharing it evenly.
+    #[must_use]
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
         self
     }
 
@@ -132,16 +152,17 @@ impl RenderOnce for SegmentedControl {
         let mut track = div()
             .id(self.id.clone())
             .flex()
-            .flex_none()
             .items_center()
-            .gap(px(INSET))
-            .p(px(INSET))
-            .h(px(size.height()))
+            .gap(zoomed(INSET))
+            .p(zoomed(INSET))
+            .h(zoomed(size.height()))
             .rounded(radius)
             .border_1()
             .border_color(theme.border)
             .bg(theme.secondary)
-            .text_size(px(size.text()));
+            .text_size(zoomed(size.text()))
+            .when(self.fill, Styled::w_full)
+            .when(!self.fill, Styled::flex_none);
         for (index, segment) in self.segments.into_iter().enumerate() {
             let chosen = index == self.selected;
             let disabled = segment.disabled;
@@ -151,12 +172,13 @@ impl RenderOnce for SegmentedControl {
             let mut button = div()
                 .id(id.clone())
                 .flex()
-                .flex_none()
                 .items_center()
                 .justify_center()
-                .gap(px(size.gap()))
+                .gap(zoomed(size.gap()))
                 .h_full()
-                .px(px(size.inset() + 2.0))
+                .when(self.fill, |el| el.flex_1().min_w_0())
+                .when(!self.fill, Styled::flex_none)
+                .px(zoomed(size.inset() + 2.0))
                 .rounded(inner_radius)
                 .border_1()
                 .when(chosen, |el| {
@@ -177,9 +199,9 @@ impl RenderOnce for SegmentedControl {
                 })
                 .when(!disabled, |el| el.tab_index(0).focus_ring(theme.ring))
                 .when_some(segment.icon, |el, icon| {
-                    el.child(Icon::new(icon).with_size(px(size.icon() - 1.0)))
+                    el.child(Icon::new(icon).with_size(zoomed(size.icon() - 1.0)))
                 })
-                .child(segment.label);
+                .when(!segment.label.is_empty(), |el| el.child(segment.label));
             if let Some(tip) = segment.tooltip {
                 button = tip::attach(button, &gpui_kit::ElementId::from(id), tip, window, cx);
             }

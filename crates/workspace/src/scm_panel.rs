@@ -23,6 +23,7 @@ use vireo_ui::gpui::{
     Window, div, px, uniform_list,
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::tool_strip::Tool;
 
 use crate::actions::{GitPush, GitSync};
 use crate::branch_summary::BranchSummary;
@@ -154,6 +155,17 @@ pub(crate) struct ScmPanel {
 }
 
 impl EventEmitter<ScmEvent> for ScmPanel {}
+
+/// The tools over the changes, for the sidebar's header: reading them again
+/// and opening the history of the repository.
+pub(crate) fn tools(panel: &Entity<ScmPanel>) -> Vec<Tool> {
+    vec![
+        Tool::new("scm-refresh", IconName::RefreshCw, "Refresh Changes")
+            .on_view(panel, |this, _, cx| this.refresh(cx)),
+        Tool::new("scm-graph", IconName::GitGraph, "Show Commit Graph")
+            .on_view(panel, |_, _, cx| cx.emit(ScmEvent::ShowCommitGraph)),
+    ]
+}
 
 impl Focusable for ScmPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {

@@ -54,17 +54,12 @@ impl TerminalPanel {
                 item("Paste", Lucide::ClipboardPaste, PASTE)
                     .disabled(!can_paste)
                     .on_view(panel, then_focus(|this, _, cx| this.paste_clipboard(cx))),
-            ])
-            .item(
                 item("Select All", Lucide::ScanText, SELECT_ALL)
                     .on_view(panel, then_focus(|this, _, cx| this.select_all(cx))),
-            )
-            .separator()
-            .item(
                 MenuItem::new("Clear")
                     .icon(Lucide::Eraser)
                     .on_view(panel, then_focus(|this, _, cx| this.clear_buffer(cx))),
-            )
+            ])
             .item(
                 item("Find…", Lucide::Search, FIND).on_view(panel, |this, window, cx| {
                     this.open_find(window, cx);
