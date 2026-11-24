@@ -3,15 +3,22 @@
 //! file. It can be skipped, is never shown by itself again once it was
 //! finished or skipped, and "Help: Show Welcome / Onboarding" brings it back.
 //!
+//! The card is one calm column: a line of progress, a large title, and then
+//! the choices of the step, which fade in as the step changes. A theme is
+//! chosen from a picture of it, the preferences are pills that light up when
+//! on, and the choices that exclude each other are segmented controls.
+//!
 //! There is one step for each kind of choice that exists. Key bindings come
 //! in one flavor only, so they are not asked about.
 
 mod preview;
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{Value, json};
-use vireo_ui::form::{Button, ButtonKind, SwitchField};
+use vireo_ui::focus::FocusRing as _;
+use vireo_ui::form::{Button, ButtonKind, FieldSize, Segment, SegmentedControl};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::dialog::DialogEntrance;
 use vireo_ui::gpui::component::{
@@ -19,30 +26,35 @@ use vireo_ui::gpui::component::{
 };
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    App, AppContext as _, Context, Div, ElementId, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, Stateful,
-    StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
+    Animation, AnimationExt as _, App, AppContext as _, Context, Div, ElementId, Entity,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
+    Stateful, StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, ease_out_quint,
+    linear_color_stop, linear_gradient, px,
 };
+use vireo_ui::zoom::zoomed;
 
 use super::Workspace;
 use crate::actions::ShowOnboarding;
 use crate::file_icons;
 use crate::persist;
 use crate::settings::{self, AutoSave, Settings, TabPosition};
-use vireo_ui::zoom::zoomed;
 
 /// Width of the card.
-const WIDTH: f32 = 600.0;
+const WIDTH: f32 = 580.0;
 /// Padding between the card's edge and what it holds.
-const INSET: f32 = 24.0;
+const INSET: f32 = 40.0;
 /// The file that says the setup was shown and finished or skipped.
 const DONE_FILE: &str = "onboarding.json";
 /// Files an earlier run leaves in the configuration folder.
 const EARLIER_FILES: [&str; 3] = ["settings.json", "theme.json", "recent-folders.json"];
 /// The most the choices of a step take before they scroll.
-const BODY_HEIGHT: f32 = 540.0;
+const BODY_HEIGHT: f32 = 520.0;
 /// What the card needs besides the choices: its header, footer and the window's margin.
-const CHROME_HEIGHT: f32 = 260.0;
+const CHROME_HEIGHT: f32 = 340.0;
+/// How long the choices of a step take to fade in.
+const STEP_FADE: Duration = Duration::from_millis(280);
+/// What the line under the pills says while none is pointed at.
+const DEFAULT_HINT: &str = "Switch on what you want. Each is a setting you can change later.";
 
 /// Whether `config` is the folder of a Vireo that never ran: the setup was
 /// not shown yet, and nothing an earlier version keeps is there either.
@@ -161,18 +173,26 @@ impl Step {
         self.index().checked_sub(1).map(|at| Self::ALL[at])
     }
 
-    fn title(self) -> &'static str {
+    /// The small line over the title.
+    fn eyebrow(self) -> &'static str {
         match self {
             Self::Theme => "Welcome to Vireo",
+            Self::Preferences => "Almost there",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Theme => "Choose your look",
             Self::Preferences => "Make it yours",
         }
     }
 
     fn subtitle(self) -> &'static str {
         match self {
-            Self::Theme => "Pick a look. It applies as you choose, and you can change it any time.",
+            Self::Theme => "It applies as you choose, and you can change it any time.",
             Self::Preferences => {
-                "A few choices to start with. Each is a setting you can change later."
+                "A few choices to start with, all of them settings you can change later."
             }
         }
     }
@@ -183,6 +203,9 @@ pub(super) struct Onboarding {
     workspace: WeakEntity<Workspace>,
     step: Step,
     scroll: ScrollHandle,
+    /// The preference the pointer is on, or was last switched, whose
+    /// description shows under the pills.
+    hint: Option<usize>,
 }
 
 impl Onboarding {
@@ -191,14 +214,14 @@ impl Onboarding {
             workspace,
             step: Step::Theme,
             scroll: ScrollHandle::new(),
+            hint: None,
         }
     }
 
     /// Goes to the next step; at the last one, ends the setup. Returns whether it ended.
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(next) = self.step.next() {
-            self.step = next;
-            cx.notify();
+            self.go_to(next, cx);
             return false;
         }
         mark_done();
@@ -208,9 +231,17 @@ impl Onboarding {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         if let Some(previous) = self.step.previous() {
-            self.step = previous;
-            cx.notify();
+            self.go_to(previous, cx);
         }
+    }
+
+    /// Shows `step`, from the top of its choices.
+    fn go_to(&mut self, step: Step, cx: &mut Context<Self>) {
+        self.step = step;
+        self.hint = None;
+        self.scroll
+            .set_offset(vireo_ui::gpui::point(px(0.0), px(0.0)));
+        cx.notify();
     }
 
     /// Ends the setup with what was chosen so far.
@@ -243,6 +274,16 @@ impl Onboarding {
             );
         });
         cx.notify();
+    }
+
+    /// Points the line under the pills at preference `index` while the
+    /// pointer is `over` it.
+    fn point_at(&mut self, index: usize, over: bool, cx: &mut Context<Self>) {
+        let hint = over.then_some(index);
+        if self.hint != hint {
+            self.hint = hint;
+            cx.notify();
+        }
     }
 
     fn set_position(&mut self, position: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -279,60 +320,74 @@ impl Onboarding {
         file_icons::choose_theme(name, cx);
         cx.notify();
     }
+}
 
-    /// A choice of icon theme for each installed one: a few of its icons
-    /// above its name.
-    fn render_icon_themes(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (muted, primary) = (theme.muted_foreground, theme.primary);
-        let active = vireo_ui::active_icon_theme_name(cx);
-        let choices =
-            vireo_ui::icon_theme_names(cx)
-                .into_iter()
-                .enumerate()
-                .map(|(index, name)| {
-                    let chosen = active.as_deref() == Some(name.as_str());
-                    let icons = vireo_ui::icon_theme_samples(&name, cx)
-                        .into_iter()
-                        .map(|icon| {
-                            icon.glyph()
-                                .with_size(px(16.0))
-                                .text_color(icon.color(cx).unwrap_or(muted))
-                        });
-                    let picked = name.clone();
-                    Self::choice_card(("icon-theme", index), chosen, cx)
-                        .flex_col()
-                        .gap_2()
-                        .px_3()
-                        .py_2p5()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.set_icon_theme(&picked, window, cx);
-                        }))
-                        .child(h_flex().gap_1p5().children(icons))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if chosen { primary } else { muted })
-                                .child(name),
-                        )
-                });
-        v_flex()
-            .gap_2()
-            .pt_3()
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("File icon theme"),
-            )
-            .child(h_flex().flex_wrap().gap_2().children(choices))
-    }
+/// A pill that switches one preference: ringed and tinted with a check when
+/// on, plain with the preference's icon when off.
+fn pill(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: &'static str,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (primary, muted, foreground) = (theme.primary, theme.muted_foreground, theme.foreground);
+    let (border, hover, ring) = (theme.border, theme.foreground.opacity(0.05), theme.ring);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(zoomed(36.0))
+        .pl(zoomed(13.0))
+        .pr(zoomed(16.0))
+        .rounded_full()
+        .border_1()
+        .text_size(zoomed(13.5))
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_ring(ring)
+        .when(on, |el| {
+            el.border_color(primary.opacity(0.65))
+                .bg(primary.opacity(0.14))
+                .text_color(foreground)
+                .font_weight(FontWeight::MEDIUM)
+        })
+        .when(!on, |el| {
+            el.border_color(border)
+                .text_color(muted)
+                .hover(move |style| style.bg(hover).text_color(foreground))
+        })
+        .child(
+            div()
+                .flex_none()
+                .text_color(if on { primary } else { muted })
+                .child(Icon::new(if on { IconName::Check } else { icon }).with_size(zoomed(15.0))),
+        )
+        .child(label)
+}
 
+/// A name on the left and, on the right, the control that sets it.
+fn setting_row(label: &'static str, control: impl IntoElement) -> Div {
+    h_flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .text_size(zoomed(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label),
+        )
+        .child(control)
+}
+
+impl Onboarding {
+    /// A picture of each theme, to choose by.
     fn render_themes(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let active = vireo_ui::active_theme_name(cx);
-        let names = vireo_ui::theme_names(cx);
-        let cards: Vec<_> = names
+        let cards: Vec<_> = vireo_ui::theme_names(cx)
             .into_iter()
             .enumerate()
             .filter_map(|(index, (name, _))| {
@@ -349,7 +404,7 @@ impl Onboarding {
         while let Some(first) = cards.next() {
             rows.push(
                 h_flex()
-                    .gap_2()
+                    .gap_3()
                     .child(first)
                     .child(cards.next().map_or_else(
                         || div().flex_1().into_any_element(),
@@ -357,242 +412,222 @@ impl Onboarding {
                     )),
             );
         }
-        v_flex().gap_2().children(rows)
+        v_flex().gap_3().children(rows)
     }
 
-    fn render_preferences(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let settings = settings::settings(cx);
-        let theme = cx.theme();
-        let (muted, primary, border) = (theme.muted_foreground, theme.primary, theme.border);
-        let rows = TOGGLES.iter().enumerate().map(|(index, toggle)| {
-            h_flex()
-                .items_center()
-                .gap_3()
-                .py_2()
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(zoomed(30.0))
-                        .rounded(theme.radius)
-                        .bg(primary.opacity(0.12))
-                        .text_color(primary)
-                        .child(Icon::new(toggle.icon).with_size(zoomed(15.0))),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(zoomed(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(toggle.title),
-                        )
-                        .child(
-                            div()
-                                .text_size(zoomed(11.5))
-                                .text_color(muted)
-                                .child(toggle.hint),
-                        ),
-                )
-                .child(
-                    SwitchField::new(("preference", index), (toggle.get)(&settings))
-                        .name(toggle.title)
-                        .on_change(cx.listener(move |this, on: &bool, window, cx| {
-                            this.set_toggle(index, *on, window, cx);
-                        })),
-                )
-                .when(index + 1 < TOGGLES.len(), |el| {
-                    el.border_b_1().border_color(border.opacity(0.5))
-                })
+    /// The preferences as pills, with what the one in view does under them.
+    fn render_pills(&self, settings: &Settings, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let pills = TOGGLES.iter().enumerate().map(|(index, toggle)| {
+            let on = (toggle.get)(settings);
+            pill(("preference", index), toggle.icon, toggle.title, on, cx)
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    this.point_at(index, *over, cx);
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.hint = Some(index);
+                    this.set_toggle(index, !on, window, cx);
+                }))
         });
+        let hint = self.hint.map_or(DEFAULT_HINT, |index| TOGGLES[index].hint);
         v_flex()
-            .child(v_flex().children(rows))
-            .child(Self::render_positions(settings.workbench.tab_position, cx))
-            .child(Self::render_icon_themes(cx))
-    }
-
-    /// A card that offers one choice among several, outlined in the accent
-    /// when it is the one in effect.
-    fn choice_card(id: impl Into<ElementId>, chosen: bool, cx: &Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme();
-        let (primary, border) = (theme.primary, theme.border);
-        div()
-            .id(id)
-            .flex()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(if chosen { primary } else { border })
-            .bg(if chosen {
-                primary.opacity(0.09)
-            } else {
-                theme.foreground.opacity(0.02)
-            })
-            .cursor_pointer()
-            .tab_index(0)
-            .focus_visible(move |style| style.border_color(primary.opacity(0.6)))
-    }
-
-    /// Where the tabs go: along the top or down the side.
-    fn render_positions(position: TabPosition, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (muted, primary) = (theme.muted_foreground, theme.primary);
-        let choices = POSITIONS
-            .iter()
-            .enumerate()
-            .map(|(index, (value, _, label, icon))| {
-                let chosen = *value == position;
-                Self::choice_card(("position", index), chosen, cx)
-                    .flex_1()
-                    .items_center()
-                    .gap_2p5()
-                    .px_3()
-                    .py_2p5()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_position(index, window, cx);
-                    }))
-                    .child(
-                        div()
-                            .text_color(if chosen { primary } else { muted })
-                            .child(Icon::new(*icon).with_size(zoomed(16.0))),
-                    )
-                    .child(
-                        div()
-                            .text_size(zoomed(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(*label),
-                    )
-            });
-        v_flex()
-            .gap_2()
-            .pt_3()
+            .gap_3()
+            .child(h_flex().flex_wrap().gap_2().children(pills))
             .child(
                 div()
-                    .text_size(zoomed(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Where the tabs go"),
+                    .min_h(zoomed(20.0))
+                    .text_size(zoomed(12.5))
+                    .text_color(muted)
+                    .child(hint),
             )
-            .child(h_flex().gap_2().children(choices))
     }
-}
 
-impl Onboarding {
-    /// The step's number and name, with a dot for each step.
+    /// Where the tabs go, and which icon theme to use when there is a choice.
+    fn render_exclusive(position: TabPosition, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = cx.theme().border.opacity(0.6);
+        let positions = SegmentedControl::new(
+            "onboarding-tabs",
+            POSITIONS
+                .iter()
+                .map(|(_, _, label, icon)| Segment::new(*label).icon(*icon)),
+        )
+        .size(FieldSize::Large)
+        .selected(
+            POSITIONS
+                .iter()
+                .position(|(value, ..)| *value == position)
+                .unwrap_or(0),
+        )
+        .on_select(cx.listener(|this, index: &usize, window, cx| {
+            this.set_position(*index, window, cx);
+        }));
+        let icon_themes = vireo_ui::icon_theme_names(cx);
+        let active = vireo_ui::active_icon_theme_name(cx);
+        let selected = icon_themes
+            .iter()
+            .position(|name| active.as_deref() == Some(name.as_str()))
+            .unwrap_or(0);
+        let picked = icon_themes.clone();
+        let icons = (icon_themes.len() > 1).then(|| {
+            setting_row(
+                "Icon theme",
+                SegmentedControl::new(
+                    "onboarding-icon-theme",
+                    icon_themes.into_iter().map(Segment::new),
+                )
+                .size(FieldSize::Large)
+                .selected(selected)
+                .on_select(cx.listener(move |this, index: &usize, window, cx| {
+                    this.set_icon_theme(&picked[*index], window, cx);
+                })),
+            )
+        });
+        v_flex()
+            .gap_4()
+            .pt_5()
+            .border_t_1()
+            .border_color(border)
+            .child(setting_row("Tabs", positions))
+            .children(icons)
+    }
+
+    fn render_preferences(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = settings::settings(cx);
+        v_flex()
+            .gap_5()
+            .child(self.render_pills(&settings, cx))
+            .child(Self::render_exclusive(settings.workbench.tab_position, cx))
+    }
+
+    /// One line of progress for each step, the Skip button, and the title.
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let step = self.step;
         let theme = cx.theme();
         let (muted, primary) = (theme.muted_foreground, theme.primary);
-        let dots = h_flex().gap_1p5().children(Step::ALL.iter().map(|other| {
-            div()
-                .h(zoomed(6.0))
-                .w(zoomed(if *other == step { 18.0 } else { 6.0 }))
-                .rounded_full()
-                .bg(if *other == step {
+        let progress = h_flex().gap_1p5().children(Step::ALL.iter().map(|other| {
+            div().h(zoomed(3.0)).w(zoomed(28.0)).rounded_full().bg(
+                if other.index() <= step.index() {
                     primary
                 } else {
-                    muted.opacity(0.4)
-                })
+                    muted.opacity(0.25)
+                },
+            )
         }));
-        h_flex()
-            .items_start()
-            .justify_between()
-            .gap_4()
+        v_flex()
             .px(px(INSET))
-            .pt(px(INSET))
-            .pb_4()
+            .pt(px(INSET - 8.0))
+            .gap_1()
             .child(
-                v_flex()
-                    .gap_1()
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .mb(zoomed(26.0))
+                    .child(progress)
                     .child(
-                        div()
-                            .text_size(zoomed(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(primary)
-                            .child(format!("STEP {} OF {}", step.index() + 1, Step::ALL.len())),
-                    )
-                    .child(
-                        div()
-                            .text_size(zoomed(21.0))
-                            .line_height(zoomed(26.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(step.title()),
-                    )
-                    .child(
-                        div()
-                            .text_size(zoomed(12.5))
-                            .text_color(muted)
-                            .child(step.subtitle()),
+                        Button::new("onboarding-skip", "Skip")
+                            .kind(ButtonKind::Ghost)
+                            .tooltip("Use the defaults; ask again from the Help menu")
+                            .on_click(|_, window, cx| Self::skip(window, cx)),
                     ),
             )
-            .child(div().pt_1p5().child(dots))
+            .child(
+                div()
+                    .text_size(zoomed(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(primary)
+                    .child(step.eyebrow()),
+            )
+            .child(
+                div()
+                    .text_size(zoomed(30.0))
+                    .line_height(zoomed(36.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(step.title()),
+            )
+            .child(
+                div()
+                    .text_size(zoomed(14.0))
+                    .text_color(muted)
+                    .child(step.subtitle()),
+            )
     }
 
-    /// Skip on the left, Back and Continue on the right.
+    /// Back on the left, Continue on the right.
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let step = self.step;
-        let theme = cx.theme();
-        let (border, tint, radius) = (
-            theme.border,
-            theme.foreground.opacity(0.03),
-            theme.radius_lg,
-        );
         h_flex()
             .items_center()
             .justify_between()
             .px(px(INSET))
-            .py_3p5()
-            .border_t_1()
-            .border_color(border)
-            .bg(tint)
-            .rounded_b(radius)
+            .pt_6()
+            .pb(px(INSET - 8.0))
+            .child(div().when(step.previous().is_some(), |el| {
+                el.child(
+                    Button::new("onboarding-back", "Back")
+                        .kind(ButtonKind::Ghost)
+                        .size(FieldSize::Large)
+                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                )
+            }))
             .child(
-                Button::new("onboarding-skip", "Skip")
-                    .kind(ButtonKind::Ghost)
-                    .tooltip("Use the defaults; ask again from the Help menu")
-                    .on_click(|_, window, cx| Self::skip(window, cx)),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .when(step.previous().is_some(), |el| {
-                        el.child(
-                            Button::new("onboarding-back", "Back")
-                                .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
-                        )
-                    })
-                    .child(
-                        Button::new(
-                            "onboarding-next",
-                            if step.next().is_none() {
-                                "Get started"
-                            } else {
-                                "Continue"
-                            },
-                        )
-                        .kind(ButtonKind::Primary)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.advance(window, cx);
-                        })),
-                    ),
+                Button::new(
+                    "onboarding-next",
+                    if step.next().is_none() {
+                        "Get started"
+                    } else {
+                        "Continue"
+                    },
+                )
+                .kind(ButtonKind::Primary)
+                .size(FieldSize::Large)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.advance(window, cx);
+                })),
             )
     }
 }
 
 impl Render for Onboarding {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match self.step {
+        let theme = cx.theme();
+        let (primary, radius) = (theme.primary, theme.radius_lg);
+        let step = self.step;
+        let body = match step {
             Step::Theme => Self::render_themes(cx).into_any_element(),
-            Step::Preferences => Self::render_preferences(cx).into_any_element(),
+            Step::Preferences => self.render_preferences(cx).into_any_element(),
         };
+        // The choices fade in and rise a little as the step changes.
+        let body = div().child(body).with_animation(
+            ("onboarding-step", step.index()),
+            Animation::new(STEP_FADE).with_easing(ease_out_quint()),
+            |el, progress| {
+                el.relative()
+                    .top(zoomed(10.0 * (1.0 - progress)))
+                    .opacity(progress)
+            },
+        );
         // A short window scrolls the choices rather than cutting the card off.
         let room = (window.viewport_size().height.as_f32() / vireo_ui::zoom::factor()
             - CHROME_HEIGHT)
             .clamp(120.0, BODY_HEIGHT);
         v_flex()
+            .relative()
             .w_full()
+            .overflow_hidden()
+            .rounded(radius)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(zoomed(200.0))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(primary.opacity(0.11), 0.0),
+                        linear_color_stop(primary.opacity(0.0), 1.0),
+                    )),
+            )
             .child(self.render_header(cx))
             .child(
                 div()
@@ -601,7 +636,7 @@ impl Render for Onboarding {
                     .overflow_y_scroll()
                     .max_h(zoomed(room))
                     .mx(px(INSET))
-                    .mb(px(INSET))
+                    .mt(zoomed(24.0))
                     .child(body),
             )
             .child(self.render_footer(cx))
@@ -717,6 +752,15 @@ mod tests {
     }
 
     #[test]
+    fn every_step_says_what_it_asks() {
+        for step in Step::ALL {
+            assert_ne!(step.eyebrow(), "");
+            assert_ne!(step.title(), "");
+            assert!(step.subtitle().ends_with('.'), "{}", step.subtitle());
+        }
+    }
+
+    #[test]
     fn every_preference_is_a_listed_setting_that_the_file_accepts() {
         for toggle in &TOGGLES {
             assert!(catalogue::spec(toggle.key).is_some(), "{}", toggle.key);
@@ -734,6 +778,14 @@ mod tests {
                 assert_eq!((toggle.get)(&read), on, "{}", toggle.key);
             }
         }
+    }
+
+    #[test]
+    fn every_preference_has_a_description_that_reads_as_a_sentence() {
+        for toggle in &TOGGLES {
+            assert!(toggle.hint.ends_with('.'), "{}", toggle.title);
+        }
+        assert!(DEFAULT_HINT.ends_with('.'));
     }
 
     #[test]

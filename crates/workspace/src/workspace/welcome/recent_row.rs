@@ -1,6 +1,8 @@
-//! A folder of the recent list as the welcome page draws it: its icon, name
-//! and branch, the shortened path below, and at the end when it was opened,
-//! which gives way to a pin and a remove button under the pointer.
+//! A folder of the recent list as the welcome page draws it: its initial in
+//! a soft square, its name and branch, the shortened path below, and at the
+//! end when it was opened, which gives way to a pin and a remove button under
+//! the pointer. A thin bar of the accent marks the row the pointer or the
+//! keyboard is on.
 
 use std::path::PathBuf;
 
@@ -13,14 +15,14 @@ use vireo_ui::gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, div, px,
 };
 
-use super::tile;
-use crate::file_icons;
 use crate::workspace::Workspace;
 use crate::workspace::recent::Folder;
 use vireo_ui::zoom::zoomed;
 
 /// Height of a row.
-const HEIGHT: f32 = 52.0;
+const HEIGHT: f32 = 54.0;
+/// Side of the square that carries the initial.
+const MONOGRAM: f32 = 32.0;
 
 /// The texts of a row that depend on the clock and the home folder.
 pub(super) struct Words {
@@ -36,6 +38,24 @@ pub(super) struct Place {
     pub compact: bool,
 }
 
+/// The name of the folder, or its whole path when it has none, as in `C:\`.
+fn name_of(folder: &Folder) -> String {
+    folder.path.file_name().map_or_else(
+        || folder.path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// The letter a folder is known by: the first of its name, in capitals.
+fn initial(name: &str) -> String {
+    name.chars()
+        .find(|letter| letter.is_alphanumeric())
+        .map_or_else(
+            || "·".to_owned(),
+            |letter| letter.to_uppercase().to_string(),
+        )
+}
+
 /// The row of `folder`.
 pub(super) fn render(
     place: Place,
@@ -44,20 +64,33 @@ pub(super) fn render(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (hover, active, radius) = (theme.list_hover, theme.list_active, theme.radius);
+    let (hover, active, radius, primary) = (
+        theme.list_hover,
+        theme.list_active,
+        theme.radius,
+        theme.primary,
+    );
     let group = SharedString::from(format!("recent-{}", place.index));
-    // The icon the folder has in the tree, in the accent of the page.
-    let name = folder.path.file_name().and_then(|name| name.to_str());
-    let icon = file_icons::folder(name.unwrap_or_default(), false, cx).glyph();
     let open = folder.path.clone();
+    let marker = div()
+        .absolute()
+        .left_0()
+        .top(zoomed(HEIGHT / 2.0 - 9.0))
+        .h(zoomed(18.0))
+        .w(zoomed(2.0))
+        .rounded_full()
+        .bg(primary)
+        .when(!place.selected, Styled::invisible)
+        .group_hover(group.clone(), Styled::visible);
     div()
         .id(("recent", place.index))
         .group(group.clone())
+        .relative()
         .flex()
         .items_center()
         .gap_3()
         .h(zoomed(HEIGHT))
-        .px_2()
+        .px_3()
         .rounded(radius)
         .cursor_pointer()
         .when(place.selected, |el| el.bg(active))
@@ -66,31 +99,45 @@ pub(super) fn render(
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_chosen_folder(&open, window, cx);
         }))
-        .child(tile(icon, folder.pinned, cx))
+        .child(marker)
+        .child(monogram(folder, cx))
         .child(labels(folder, words, cx))
         .child(end(place, folder, words, &group, cx))
         .into_any_element()
 }
 
+/// The initial of the folder in a soft square, in the accent once pinned.
+fn monogram(folder: &Folder, cx: &Context<Workspace>) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let (fill, ink) = if folder.pinned {
+        (theme.primary.opacity(0.15), theme.primary)
+    } else {
+        (theme.foreground.opacity(0.06), theme.muted_foreground)
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(zoomed(MONOGRAM))
+        .rounded(theme.radius_lg)
+        .bg(fill)
+        .text_color(ink)
+        .text_size(zoomed(14.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(initial(&name_of(folder)))
+}
+
 /// The name with its branch, and the path under it.
 fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    let name = folder.path.file_name().map_or_else(
-        || folder.path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let muted = cx.theme().muted_foreground;
     let branch = folder.branch.clone().map(|branch| {
         h_flex()
             .flex_none()
-            .max_w(zoomed(160.0))
+            .max_w(zoomed(150.0))
             .items_center()
             .gap_1()
-            .px(px(6.0))
-            .py(px(1.0))
-            .rounded_full()
-            .bg(theme.foreground.opacity(0.06))
-            .text_size(zoomed(11.0))
+            .text_size(zoomed(11.5))
             .text_color(muted)
             .child(Icon::new(IconName::GitBranch).with_size(zoomed(11.0)))
             .child(div().truncate().child(branch))
@@ -98,26 +145,26 @@ fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoE
     v_flex()
         .flex_1()
         .min_w_0()
-        .gap(px(1.0))
+        .gap(px(2.0))
         .child(
             h_flex()
                 .items_center()
-                .gap_2()
+                .gap_2p5()
                 .min_w_0()
                 .child(
                     div()
                         .min_w_0()
-                        .text_size(zoomed(13.0))
+                        .text_size(zoomed(14.0))
                         .font_weight(FontWeight::MEDIUM)
                         .truncate()
-                        .child(name),
+                        .child(name_of(folder)),
                 )
                 .children(branch),
         )
         .child(
             div()
-                .text_size(zoomed(11.5))
-                .text_color(muted)
+                .text_size(zoomed(12.0))
+                .text_color(muted.opacity(0.85))
                 .truncate()
                 .child(words.path.clone()),
         )
@@ -159,7 +206,12 @@ fn end(
             )
         })
         .when_some(words.when.clone(), |el, when| {
-            el.child(div().text_size(zoomed(11.5)).text_color(muted).child(when))
+            el.child(
+                div()
+                    .text_size(zoomed(11.5))
+                    .text_color(muted.opacity(0.85))
+                    .child(when),
+            )
         });
     let pin = IconButton::new(
         ("recent-pin", place.index),
@@ -196,4 +248,23 @@ fn end(
         .w(zoomed(if place.compact { 72.0 } else { 104.0 }))
         .child(at_rest)
         .child(buttons)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_known_by_the_first_letter_of_its_name() {
+        assert_eq!(initial("vireo"), "V");
+        assert_eq!(initial("Api"), "A");
+        assert_eq!(initial(".config"), "C");
+        assert_eq!(initial("2048"), "2");
+    }
+
+    #[test]
+    fn a_name_without_letters_gets_a_dot() {
+        assert_eq!(initial("__"), "·");
+        assert_eq!(initial(""), "·");
+    }
 }
