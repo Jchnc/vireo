@@ -794,7 +794,7 @@ fn describe_error(error: &SearchError) -> String {
                 .map_or_else(|| message.lines().next().unwrap_or_default(), str::trim);
             format!("Invalid regular expression: {detail}")
         }
-        SearchError::EmptyQuery => error.to_string(),
+        SearchError::EmptyQuery | SearchError::InvalidGlob(_) => error.to_string(),
     }
 }
 
