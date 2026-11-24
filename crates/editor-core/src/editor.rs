@@ -6,6 +6,7 @@ use std::path::Path;
 use ropey::Rope;
 
 use crate::buffer::{Buffer, Edit, Point};
+use crate::column::{BoxCorner, ColumnBox};
 use crate::io::{self, LoadError, SaveError};
 use crate::line_ending::LineEnding;
 use crate::movement::{
@@ -58,6 +59,10 @@ pub struct Editor {
     // Selections from before each undo step, indexed by step, so undo puts
     // the cursors back where they were rather than around restored text.
     undo_selections: Vec<Selections>,
+    // The box the selections were last made from, so the arrow keys can keep
+    // growing it past the end of short lines. Only trusted while the
+    // selections still equal what it produces.
+    column_box: Option<ColumnBox>,
 }
 
 /// How offsets inside `range` move after an edit that rearranges lines.
@@ -84,6 +89,7 @@ impl Editor {
             selections: Selections::single(Selection::cursor(0)),
             settings: EditorSettings::default(),
             undo_selections: Vec::new(),
+            column_box: None,
         }
     }
 
@@ -584,6 +590,46 @@ impl Editor {
     /// Adds a cursor on the line below every selection head.
     pub fn add_cursor_below(&mut self) {
         self.add_cursors_vertically(false);
+    }
+
+    /// Replaces the selections with the box of cells between two corners: one
+    /// selection per line, see [`ColumnBox::selections`]. The line of `head`
+    /// holds the newest. Typing, deleting and pasting then act on every line.
+    pub fn select_box(&mut self, anchor: BoxCorner, head: BoxCorner) {
+        self.buffer.break_undo_group();
+        let column_box = ColumnBox { anchor, head };
+        let selections = column_box.selections(self.buffer.rope(), self.settings.tab_width);
+        self.selections.set(selections);
+        self.column_box = Some(column_box);
+    }
+
+    /// Moves the box's moving corner by `rows` and `columns`, starting a box at
+    /// the newest selection when the selections are not one.
+    ///
+    /// Columns count display cells and may pass the end of a line, so a box
+    /// can be grown over a ragged edge and come back.
+    pub fn extend_box(&mut self, rows: isize, columns: isize) {
+        let rope = self.buffer.rope();
+        let current = self
+            .column_box
+            .filter(|column_box| self.is_box(column_box))
+            .unwrap_or_else(|| {
+                let newest = self.selections.newest();
+                let tab_width = self.settings.tab_width;
+                ColumnBox {
+                    anchor: BoxCorner::at(rope, newest.anchor, tab_width),
+                    head: BoxCorner::at(rope, newest.head, tab_width),
+                }
+            });
+        let moved = current.moved(rope, rows, columns);
+        self.select_box(moved.anchor, moved.head);
+    }
+
+    /// Whether the selections are exactly what `column_box` selects.
+    fn is_box(&self, column_box: &ColumnBox) -> bool {
+        let mut probe = self.selections.clone();
+        probe.set(column_box.selections(self.buffer.rope(), self.settings.tab_width));
+        probe == self.selections
     }
 
     /// Selects the word at an empty newest cursor, otherwise adds the next
@@ -1843,6 +1889,77 @@ mod tests {
         assert_eq!(render(&e), "a|\nb|\nc|\nd|");
         e.add_cursor_below();
         assert_eq!(render(&e), "a|\nb|\nc|\nd|");
+    }
+
+    fn corner(row: usize, column: usize) -> BoxCorner {
+        BoxCorner { row, column }
+    }
+
+    #[test]
+    fn a_box_selects_one_range_per_line() {
+        let mut e = editor("abcd\nefgh\nij\nklmn");
+        e.select_box(corner(0, 1), corner(3, 3));
+        assert_eq!(render(&e), "a{bc}d\ne{fg}h\ni{j}\nk{lm}n");
+        assert_eq!(e.selections().newest().range(), 14..16);
+    }
+
+    #[test]
+    fn typing_deleting_and_pasting_act_on_every_line_of_a_box() {
+        let mut e = editor("abcd\nefgh\nijkl");
+        e.select_box(corner(0, 1), corner(2, 3));
+        e.insert("-");
+        assert_eq!(render(&e), "a-|d\ne-|h\ni-|l");
+        e.backspace();
+        assert_eq!(render(&e), "a|d\ne|h\ni|l");
+        e.paste(&plain("1\n2\n3"));
+        assert_eq!(render(&e), "a1|d\ne2|h\ni3|l");
+        e.undo();
+        assert_eq!(render(&e), "a|d\ne|h\ni|l");
+    }
+
+    #[test]
+    fn a_zero_width_box_pastes_a_column() {
+        let mut e = editor("ab\nc\nde");
+        e.select_box(corner(0, 5), corner(2, 5));
+        assert_eq!(render(&e), "ab|\nc|\nde|");
+        e.paste(&plain("x\ny\nz"));
+        assert_eq!(render(&e), "abx|\ncy|\ndez|");
+    }
+
+    #[test]
+    fn arrow_keys_grow_a_box_past_short_lines_and_back() {
+        let mut e = editor("abcd\nef\ngh|ij");
+        e.extend_box(-1, 0);
+        assert_eq!(render(&e), "abcd\nef|\ngh|ij");
+        e.extend_box(-1, 0);
+        assert_eq!(render(&e), "ab|cd\nef|\ngh|ij");
+        e.extend_box(0, 1);
+        assert_eq!(render(&e), "ab{c}d\nef|\ngh{i}j");
+        e.extend_box(1, -1);
+        assert_eq!(render(&e), "abcd\nef|\ngh|ij");
+        e.extend_box(0, -1);
+        assert_eq!(render(&e), "abcd\ne<f>\ng<h>ij");
+    }
+
+    #[test]
+    fn extending_after_other_selections_starts_a_new_box_at_the_cursor() {
+        let mut e = editor(
+            "abcd
+efgh",
+        );
+        e.extend_box(0, 2);
+        assert_eq!(
+            render(&e),
+            "{ab}cd
+efgh"
+        );
+        e.set_cursor(6, false);
+        e.extend_box(-1, 0);
+        assert_eq!(
+            render(&e),
+            "a|bcd
+e|fgh"
+        );
     }
 
     #[test]

@@ -37,6 +37,16 @@ pub(crate) fn floor_index(value: f32) -> usize {
     value.max(0.0).floor() as usize
 }
 
+/// The column boundary nearest to horizontal position `x` on a grid of
+/// `cell`-wide columns; a click in the left half of a cell is before it.
+pub(crate) fn nearest_column(x: f32, cell: f32) -> usize {
+    if cell > 0.0 {
+        floor_index((x / cell).round())
+    } else {
+        0
+    }
+}
+
 /// A tab replaced by spaces in the displayed line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Tab {
@@ -279,6 +289,16 @@ pub(crate) fn drag_scroll_speed(distance: f32, line_height: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_snaps_to_the_nearest_column_boundary() {
+        assert_eq!(nearest_column(0.0, 8.0), 0);
+        assert_eq!(nearest_column(3.9, 8.0), 0);
+        assert_eq!(nearest_column(4.1, 8.0), 1);
+        assert_eq!(nearest_column(20.0, 8.0), 3);
+        assert_eq!(nearest_column(-12.0, 8.0), 0);
+        assert_eq!(nearest_column(10.0, 0.0), 0);
+    }
 
     #[test]
     fn expands_tabs_to_next_stop() {

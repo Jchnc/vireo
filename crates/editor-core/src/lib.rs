@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod buffer;
+mod column;
 mod editor;
 mod history;
 mod io;
@@ -17,6 +18,7 @@ mod search;
 mod selection;
 
 pub use buffer::{Buffer, Edit, EditError, Point, TextChange};
+pub use column::{BoxCorner, ColumnBox};
 pub use editor::{ClipboardText, Editor, EditorSettings};
 pub use io::{LoadError, LoadedText, SaveError, decode, encode, load, load_preview, save};
 pub use line_ending::LineEnding;

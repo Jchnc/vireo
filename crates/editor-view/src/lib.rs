@@ -11,6 +11,7 @@
 pub mod actions;
 mod appearance;
 mod blame;
+mod box_select;
 mod changes;
 mod display;
 mod edit_map;
