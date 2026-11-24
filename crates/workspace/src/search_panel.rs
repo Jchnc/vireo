@@ -26,6 +26,7 @@ use vireo_ui::gpui::{
     actions, div, uniform_list,
 };
 use vireo_ui::list::{Disclosure, ListRow};
+use vireo_ui::tool_strip::Tool;
 
 use crate::file_icons;
 
@@ -178,6 +179,21 @@ pub(crate) struct SearchPanel {
 
 impl EventEmitter<SearchPanelEvent> for SearchPanel {}
 
+/// The tools over the results, for the sidebar's header: searching again,
+/// emptying the search, and folding the files.
+pub(crate) fn tools(panel: &Entity<SearchPanel>) -> Vec<Tool> {
+    vec![
+        Tool::new("search-again", IconName::RefreshCw, "Search Again")
+            .on_view(panel, |this, _, cx| this.search_again(cx)),
+        Tool::new("search-clear", IconName::ListX, "Clear Search Results")
+            .on_view(panel, SearchPanel::clear_results),
+        Tool::new("search-collapse", IconName::ChevronsDownUp, "Collapse All")
+            .on_view(panel, |this, _, cx| this.fold_all(true, cx)),
+        Tool::new("search-expand", IconName::ChevronsUpDown, "Expand All")
+            .on_view(panel, |this, _, cx| this.fold_all(false, cx)),
+    ]
+}
+
 impl SearchPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
@@ -268,6 +284,25 @@ impl SearchPanel {
         self.query
             .update(cx, |state, cx| state.set_value(line, window, cx));
         self.schedule(true, cx);
+    }
+
+    /// Searches again for the query that is typed.
+    pub(crate) fn search_again(&mut self, cx: &mut Context<Self>) {
+        self.schedule(true, cx);
+    }
+
+    /// Empties the query and drops the results.
+    pub(crate) fn clear_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_query("", window, cx);
+    }
+
+    /// Folds every file to its header, or unfolds them all.
+    pub(crate) fn fold_all(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        for group in &mut self.files {
+            group.collapsed = collapsed;
+        }
+        self.rebuild_rows();
+        cx.notify();
     }
 
     // --- Searching -------------------------------------------------------

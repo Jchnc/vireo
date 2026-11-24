@@ -13,9 +13,10 @@ use vireo_ui::menu::{Menu, MenuItem};
 
 use crate::actions::{
     AcceptBoth, AcceptCurrent, AcceptIncoming, CodeActions, CompareConflict, Copy, Cut,
-    FindReferences, Fold, FoldAll, FoldAllBlockComments, FoldAllExceptCursor, FoldLevel1,
-    FoldLevel2, FoldLevel3, FoldLevel4, FoldLevel5, FoldLevel6, FoldLevel7, FormatDocument,
-    GoToDefinition, Paste, RenameSymbol, RevertHunk, ShowHunk, StageHunk, Unfold, UnfoldAll,
+    DuplicateLines, FindReferences, Fold, FoldAll, FoldAllBlockComments, FoldAllExceptCursor,
+    FoldLevel1, FoldLevel2, FoldLevel3, FoldLevel4, FoldLevel5, FoldLevel6, FoldLevel7,
+    FormatDocument, GoToDefinition, Paste, RenameSymbol, RevertHunk, SelectAll, ShowHunk,
+    StageHunk, ToggleComment, Unfold, UnfoldAll,
 };
 use crate::changes::hunk_at;
 use crate::folding::FoldOptions;
@@ -340,11 +341,14 @@ fn build(view: &Entity<EditorView>, cx: &App) -> Menu {
     Menu::new()
         // Cut and Copy take the line of the cursor when nothing is selected, so they stay on.
         .quick_actions([
-            MenuItem::action("Cut", Cut).icon(Lucide::Scissors),
             MenuItem::action("Copy", Copy).icon(Lucide::Copy),
+            MenuItem::action("Cut", Cut).icon(Lucide::Scissors),
             MenuItem::action("Paste", Paste)
                 .icon(Lucide::ClipboardPaste)
                 .disabled(!enabled.paste),
+            MenuItem::action("Select All", SelectAll).icon(Lucide::ScanText),
+            MenuItem::action("Toggle Comment", ToggleComment).icon(Lucide::MessageSquare),
+            MenuItem::action("Duplicate Lines", DuplicateLines).icon(Lucide::CopyPlus),
         ])
         .when(enabled.conflict, |menu| conflict_items(menu).separator())
         .item(

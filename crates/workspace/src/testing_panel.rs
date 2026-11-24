@@ -13,15 +13,16 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use vireo_editor_view::RunState;
-use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
     UniformListScrollHandle, Window, div,
 };
+
+use vireo_ui::tool_strip::Tool;
 
 use crate::tasks::runnable::resolve::slashed;
 use crate::testing::model::{Counts, Event, Failure, Place, Status, Suite, TestCase};
@@ -370,33 +371,15 @@ impl TestPanel {
     }
 }
 
-/// The tools over the tree, for the sidebar's header: listing the tests
-/// again and folding the groups.
-pub(crate) fn tools(panel: &Entity<TestPanel>) -> impl IntoElement + use<> {
-    let button = |id: &'static str,
-                  icon: IconName,
-                  tip: &'static str,
-                  run: fn(&mut TestPanel, &mut Context<TestPanel>)| {
-        let panel = panel.clone();
-        IconButton::new(id, icon)
-            .size(FieldSize::Small)
-            .tooltip(tip)
-            .on_click(move |_, _, cx| panel.update(cx, run))
-    };
-    h_flex()
-        .gap_0p5()
-        .child(button(
-            "tests-refresh",
-            IconName::RefreshCw,
-            "List the Tests Again",
-            |_, cx| cx.emit(TestEvent::Discover),
-        ))
-        .child(button(
-            "tests-collapse",
-            IconName::ChevronsDownUp,
-            "Collapse All",
-            TestPanel::collapse_all,
-        ))
+/// The tools over the tree, for the sidebar's header: folding the groups
+/// and listing the tests again.
+pub(crate) fn tools(panel: &Entity<TestPanel>) -> Vec<Tool> {
+    vec![
+        Tool::new("tests-collapse", IconName::ChevronsDownUp, "Collapse All")
+            .on_view(panel, |this, _, cx| this.collapse_all(cx)),
+        Tool::new("tests-refresh", IconName::RefreshCw, "List the Tests Again")
+            .on_view(panel, |_, _, cx| cx.emit(TestEvent::Discover)),
+    ]
 }
 
 impl Render for TestPanel {

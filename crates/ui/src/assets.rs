@@ -56,6 +56,7 @@ icon_assets!(
         CopyX,
         Database,
         CornerDownRight,
+        Ellipsis,
         Eraser,
         ExternalLink,
         Eye,

@@ -23,6 +23,7 @@ mod theme;
 mod theme_state;
 pub mod tip;
 pub mod toast;
+pub mod tool_strip;
 pub mod zoom;
 
 pub use assets::Assets;
