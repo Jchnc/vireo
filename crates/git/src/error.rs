@@ -35,6 +35,9 @@ pub enum GitError {
     /// A branch name git does not accept.
     #[error("'{0}' is not a valid branch name")]
     InvalidBranchName(String),
+    /// A tag name git does not accept.
+    #[error("'{0}' is not a valid tag name")]
+    InvalidTagName(String),
     /// A network operation was refused for lack of valid credentials. Carries git's own text.
     #[error("{0}")]
     AuthenticationFailed(String),

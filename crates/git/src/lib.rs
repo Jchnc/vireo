@@ -33,6 +33,9 @@ mod lanes;
 mod lanes_tests;
 mod ops;
 mod repository;
+mod rewrite;
+#[cfg(test)]
+mod rewrite_tests;
 #[cfg(test)]
 mod sandbox;
 mod side_by_side;
@@ -59,6 +62,7 @@ pub use graph_walk::GraphWalk;
 pub use history::FileCommit;
 pub use lanes::{Edge, GraphRow, LaneLayout, PALETTE};
 pub use repository::Repository;
+pub use rewrite::{PickOutcome, ResetMode};
 pub use side_by_side::{DiffRow, RowKind, aligned_rows, changed_span};
 pub use stash::{Stash, StashKind, StashOutcome};
 pub use status::{FileStatus, Status};
