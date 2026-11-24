@@ -33,6 +33,7 @@ icon_assets!(
         CloudUpload,
         Code,
         Columns2,
+        Command,
         Copy,
         CopyX,
         CornerDownRight,

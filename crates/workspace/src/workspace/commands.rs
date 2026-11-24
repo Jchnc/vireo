@@ -24,6 +24,7 @@ use crate::actions::{
     ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
 use crate::go_to::query::parse_jump;
+use crate::go_to::{CommandEntry, CommandId};
 use crate::group_actions::{
     AddTabToNewGroup, CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup,
     FocusPreviousGroup, JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup,
@@ -34,6 +35,15 @@ use crate::quick_input::{QuickInputOptions, QuickItem};
 
 /// Commands remembered as recently used in the palette.
 const RECENT_COMMANDS: usize = 5;
+
+/// Commands offered before anything is typed when too few were run lately.
+const SUGGESTED_COMMANDS: [&str; 5] = [
+    "View: Toggle Terminal",
+    "View: Search in Folder",
+    "Git: Checkout to…",
+    "Tasks: Run Task…",
+    "Preferences: Settings",
+];
 
 struct Command {
     label: &'static str,
@@ -203,77 +213,68 @@ fn editor_commands() -> Vec<Command> {
 }
 
 impl Workspace {
+    /// Opens the go-to picker asking for commands, as the palette did.
     pub(super) fn command_palette(
         &mut self,
         _: &CommandPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Recently run commands come first, most recent on top.
-        let mut commands = commands();
-        let recent = self.recent_commands.clone();
-        commands.sort_by_key(|command| {
-            recent
-                .iter()
-                .position(|label| *label == command.label)
-                .unwrap_or(usize::MAX)
-        });
-        let recent_count = commands
-            .iter()
-            .take_while(|command| recent.contains(&command.label))
-            .count();
-        let extension_commands: Vec<(String, String)> = cx
-            .try_global::<crate::extensions::Extensions>()
-            .map(|extensions| extensions.commands.clone())
-            .unwrap_or_default();
-        let mut items: Vec<QuickItem> = commands
-            .iter()
-            .enumerate()
-            .map(|(index, command)| QuickItem {
+        self.show_go_to(">".to_owned(), window, cx);
+    }
+
+    /// The commands the picker lists, with their keys and how lately each
+    /// was run.
+    pub(super) fn command_entries(&self, cx: &App) -> Vec<CommandEntry> {
+        let recent = |label: &str| self.recent_commands.iter().position(|run| *run == label);
+        let mut entries: Vec<CommandEntry> = commands()
+            .into_iter()
+            .map(|command| CommandEntry {
+                id: CommandId::Builtin(command.label),
                 label: command.label.into(),
-                detail: if index == 0 && recent_count > 0 {
-                    "recently used".into()
-                } else {
-                    "".into()
-                },
                 keys: shortcut(&*(command.action)(), cx).map(Into::into),
-                ..QuickItem::default()
+                recent: recent(command.label),
+                suggested: SUGGESTED_COMMANDS.contains(&command.label),
             })
             .collect();
-        items.extend(extension_commands.iter().map(|(title, _)| QuickItem {
-            label: title.clone().into(),
-            ..QuickItem::default()
-        }));
-        let options = QuickInputOptions {
-            placeholder: "Type a command".into(),
-            items,
-            empty_text: Some("No matching commands".into()),
-            ..QuickInputOptions::default()
-        };
-        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
-            let Some(index) = item else {
-                return;
-            };
-            if let Some((_, id)) = index
-                .checked_sub(commands.len())
-                .and_then(|index| extension_commands.get(index))
-            {
-                this.focus_active(window, cx);
-                this.run_extension_command(id, window, cx);
-                return;
+        if let Some(extensions) = cx.try_global::<crate::extensions::Extensions>() {
+            entries.extend(extensions.commands.iter().map(|(title, id)| CommandEntry {
+                id: CommandId::Extension(id.clone()),
+                label: title.clone().into(),
+                keys: None,
+                recent: None,
+                suggested: false,
+            }));
+        }
+        entries
+    }
+
+    /// Runs the command `id` names, remembering it as used lately.
+    pub(super) fn run_command(
+        &mut self,
+        id: &CommandId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The picker's input had focus; actions go to the editor or the
+        // workspace, so focus returns there first.
+        self.focus_active(window, cx);
+        match id {
+            CommandId::Extension(id) => self.run_extension_command(id, window, cx),
+            CommandId::Builtin(label) => {
+                let Some(command) = commands()
+                    .into_iter()
+                    .find(|command| command.label == *label)
+                else {
+                    return;
+                };
+                self.recent_commands.retain(|run| *run != command.label);
+                self.recent_commands.insert(0, command.label);
+                self.recent_commands.truncate(RECENT_COMMANDS);
+                let action = (command.action)();
+                window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
             }
-            let Some(command) = commands.get(index) else {
-                return;
-            };
-            this.recent_commands.retain(|label| *label != command.label);
-            this.recent_commands.insert(0, command.label);
-            this.recent_commands.truncate(RECENT_COMMANDS);
-            let action = (command.action)();
-            // The palette's input had focus; actions go to the editor or
-            // the workspace, so focus returns there first.
-            this.focus_active(window, cx);
-            window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
-        });
+        }
     }
 
     /// Lists every command with its keys; choosing one starts an entry for

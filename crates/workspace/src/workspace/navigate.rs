@@ -1,21 +1,26 @@
 //! Going to a place the go-to picker or a command names: a file, and a line
 //! in it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ropey::Rope;
 use vireo_editor_core::Point;
 use vireo_editor_view::EditorView;
-use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, Window};
+use vireo_lsp::{PositionEncoding, Symbol};
+use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, WeakEntity, Window};
 
 use super::Workspace;
 use super::groups::TabKey;
+use super::lsp::lsp_range_to_offsets;
+use super::symbols::offered;
 use crate::actions::{GoToFile, Open};
 use crate::go_to::files::recent_hits;
 use crate::go_to::query::Jump;
 use crate::go_to::standing;
-use crate::go_to::{GoTo, GoToEvent, Sources, Target};
+use crate::go_to::{GoTo, GoToEvent, Sources, SymbolEntry, Target};
 use crate::group::{GroupId, Side};
+use crate::workspace::file_name;
 
 /// How many files and places the picker offers before anything is typed.
 const RECENT: usize = 30;
@@ -24,6 +29,11 @@ impl Workspace {
     /// Opens the go-to picker over the files of the folder, as `Ctrl+P`
     /// does.
     pub(super) fn go_to_file(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
+        // With no folder there are no files to list: pick one to open.
+        if self.project.is_none() {
+            self.open(&Open, window, cx);
+            return;
+        }
         self.show_go_to(String::new(), window, cx);
     }
 
@@ -34,34 +44,36 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(project) = &self.project else {
-            self.open(&Open, window, cx);
-            return;
+        let (root, paths): (PathBuf, Arc<[Arc<str>]>) = match &self.project {
+            Some(project) => (
+                project.root.clone(),
+                project
+                    .index
+                    .as_ref()
+                    .map_or_else(|| Arc::from([]), |index| index.paths().into()),
+            ),
+            None => (PathBuf::new(), Arc::from([])),
         };
-        let paths: Arc<[Arc<str>]> = project
-            .index
-            .as_ref()
-            .map_or_else(|| Arc::from([]), |index| index.paths().into());
-        let root = project.root.clone();
         let visits = self.ranked_visits();
         let open = self.open_files(cx);
-        let editing = self.active_editor().and_then(|editor| {
-            let path = editor.read(cx).path()?;
-            Some((
-                self.relative_to_project(path)?,
-                path.file_name()?.to_string_lossy().into_owned(),
-            ))
-        });
+        let editor = self.active_editor().cloned();
+        let path = editor
+            .as_ref()
+            .and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
+        let relative = path
+            .as_deref()
+            .and_then(|path| self.relative_to_project(path));
+        let known = editor
+            .as_ref()
+            .and_then(|editor| self.cached_symbols(editor, cx));
         let sources = Sources {
-            recent: recent_hits(
-                &root,
-                &paths,
-                &visits,
-                editing.as_ref().map(|(relative, _)| relative.as_str()),
-                RECENT,
-            ),
+            recent: recent_hits(&root, &paths, &visits, relative.as_deref(), RECENT),
             boosts: standing::boosts(&paths, &visits, &open).into(),
-            editing: editing.map(|(_, name)| name),
+            editing: editor
+                .is_some()
+                .then(|| file_name(path.as_deref()).to_string()),
+            symbols: known.clone().unwrap_or_default(),
+            commands: self.command_entries(cx),
             root,
             paths,
             query,
@@ -79,8 +91,54 @@ impl Workspace {
         });
         let handle = picker.focus_handle(cx);
         window.focus(&handle, cx);
+        if let (None, Some(editor)) = (known, editor) {
+            self.request_symbols(&editor, picker.downgrade(), window, cx);
+        }
         self.go_to = Some((picker, events));
         cx.notify();
+    }
+
+    /// The symbols of `editor`'s file, as the outline last listed them.
+    fn cached_symbols(
+        &self,
+        editor: &Entity<EditorView>,
+        cx: &Context<Self>,
+    ) -> Option<Vec<SymbolEntry>> {
+        let (symbols, encoding) = self.outlines.symbols_of(editor.entity_id())?;
+        let rope = editor.read(cx).editor().buffer().rope();
+        Some(symbol_entries(&symbols, encoding, rope))
+    }
+
+    /// Asks the language server for the symbols of `editor`'s file, and gives
+    /// them to `picker` when they come, for a file the outline holds none
+    /// of, such as when breadcrumbs are off.
+    fn request_symbols(
+        &mut self,
+        editor: &Entity<EditorView>,
+        picker: WeakEntity<GoTo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lsp_changed(editor, cx);
+        let Some((path, server)) = self.document_server(editor).filter(|(_, server)| {
+            server
+                .capabilities()
+                .is_none_or(|capabilities| offered(capabilities.document_symbol_provider.as_ref()))
+        }) else {
+            return;
+        };
+        let request = server.document_symbols(&path);
+        let encoding = server.position_encoding();
+        let rope = editor.read(cx).editor().buffer().rope().clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let symbols = request.await.unwrap_or_else(|err| {
+                tracing::debug!("document symbols failed: {err}");
+                Vec::new()
+            });
+            let entries = symbol_entries(&symbols, encoding, &rope);
+            let _ = picker.update(cx, |picker, cx| picker.set_symbols(entries, cx));
+        })
+        .detach();
     }
 
     /// Goes where a chosen hit leads.
@@ -102,6 +160,15 @@ impl Workspace {
                 }
                 self.focus_active(window, cx);
             }
+            Target::Symbol(offset) => {
+                if let Some(editor) = self.active_editor().cloned() {
+                    editor.update(cx, |view, cx| {
+                        view.select_range(*offset..*offset, window, cx);
+                    });
+                }
+                self.focus_active(window, cx);
+            }
+            Target::Command(id) => self.run_command(id, window, cx),
         }
     }
 
@@ -179,4 +246,18 @@ impl Workspace {
             .or_else(|| self.area.groups.split(focused, Side::Right))
             .unwrap_or(focused)
     }
+}
+
+/// The symbols as the picker lists them, with where each starts in the text
+/// they were listed for.
+fn symbol_entries(symbols: &[Symbol], encoding: PositionEncoding, rope: &Rope) -> Vec<SymbolEntry> {
+    symbols
+        .iter()
+        .map(|symbol| SymbolEntry {
+            name: symbol.name.clone().into(),
+            container: symbol.container.clone().map(Into::into),
+            kind: symbol.kind,
+            offset: lsp_range_to_offsets(rope, symbol.range, encoding).start,
+        })
+        .collect()
 }

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use vireo_ui::gpui::SharedString;
 use vireo_ui::gpui::assets::IconName;
 
+use super::entries::CommandId;
 use super::query::Jump;
 
 /// A group of hits of one kind, under a header.
@@ -17,6 +18,12 @@ pub(crate) enum Section {
     Recent,
     /// Files matching what is typed.
     Files,
+    /// The symbols of the file being edited.
+    Symbols,
+    /// Commands matching what is typed.
+    Commands,
+    /// Commands to start from, before anything is typed.
+    Suggested,
     /// The line a `:42` names.
     Line,
 }
@@ -27,6 +34,9 @@ impl Section {
         match self {
             Self::Recent => "Recent",
             Self::Files => "Files",
+            Self::Symbols => "Symbols in file",
+            Self::Commands => "Commands",
+            Self::Suggested => "Suggested commands",
             Self::Line => "Go to line",
         }
     }
@@ -35,6 +45,8 @@ impl Section {
         match self {
             Self::Recent => IconName::Clock,
             Self::Files => IconName::File,
+            Self::Symbols => IconName::Braces,
+            Self::Commands | Self::Suggested => IconName::Command,
             Self::Line => IconName::CornerDownRight,
         }
     }
@@ -44,6 +56,7 @@ impl Section {
         match self {
             Self::Recent => 8,
             Self::Files => 6,
+            Self::Symbols | Self::Commands | Self::Suggested => 5,
             Self::Line => 1,
         }
     }
@@ -56,6 +69,10 @@ pub(crate) enum Target {
     File { path: PathBuf, jump: Option<Jump> },
     /// Goes to a line of the file being edited.
     Line(Jump),
+    /// Moves the cursor to a byte offset of the file being edited.
+    Symbol(usize),
+    /// Runs a command.
+    Command(CommandId),
 }
 
 /// One choice in the list.
@@ -71,6 +88,9 @@ pub(crate) struct Hit {
     pub detail_ranges: Vec<Range<usize>>,
     /// Shortcut drawn as key caps at the end.
     pub keys: Option<SharedString>,
+    /// Whether the label starts with a category, as `File: Save` does, which
+    /// is drawn muted.
+    pub category: bool,
 }
 
 impl Hit {
@@ -89,6 +109,7 @@ impl Hit {
             detail: detail.into(),
             detail_ranges: Vec::new(),
             keys: None,
+            category: false,
         }
     }
 }

@@ -63,7 +63,7 @@ struct Segment {
 
 /// The icon of a kind of symbol, and the syntax color it takes from the
 /// theme.
-fn glyph(kind: SymbolKind) -> (Lucide, Option<&'static str>) {
+pub(crate) fn glyph(kind: SymbolKind) -> (Lucide, Option<&'static str>) {
     match kind {
         SymbolKind::MODULE | SymbolKind::NAMESPACE | SymbolKind::PACKAGE => {
             (Lucide::Package, Some("type"))

@@ -21,10 +21,11 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{CountBadge, ListRow};
 
+use super::entries::{CommandEntry, SymbolEntry, command_hits, suggested_hits, symbol_hits};
 use super::files::file_hit;
 use super::list::{self, Group, Hit, Key, Row, Section, Target};
 use super::query::{Jump, Mode, Query, split_jump};
-use crate::quick_input::palette_field;
+use crate::quick_input::{label_text, palette_field};
 
 const KEY_CONTEXT: &str = "GoTo";
 const WIDTH: f32 = 640.0;
@@ -103,6 +104,10 @@ pub(crate) struct Sources {
     pub recent: Vec<Hit>,
     /// The name of the file being edited, which `:line` goes to.
     pub editing: Option<String>,
+    /// The symbols of that file, when already known.
+    pub symbols: Vec<SymbolEntry>,
+    /// The commands that can be run.
+    pub commands: Vec<CommandEntry>,
     /// What the box starts with, such as a prefix.
     pub query: String,
 }
@@ -132,6 +137,9 @@ pub(crate) struct GoTo {
     /// Whether the user moved the selection since the query last changed;
     /// until then it follows the first hit.
     moved: bool,
+    /// Set when Enter came before the files for what was typed did: the
+    /// hit on top is chosen once they are listed. Whether to open it beside.
+    confirm_after: Option<bool>,
     expanded: HashSet<Section>,
     scroll: UniformListScrollHandle,
     // Replacing the task cancels the previous search, so only the latest
@@ -156,7 +164,7 @@ impl GoTo {
     pub(crate) fn new(sources: Sources, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
-                .placeholder("Search files, name:line to jump to a line");
+                .placeholder("Search files, symbols and commands (? lists the prefixes)");
             state.set_value(sources.query.clone(), window, cx);
             state
         });
@@ -179,6 +187,7 @@ impl GoTo {
             selected: 0,
             key: None,
             moved: false,
+            confirm_after: None,
             expanded: HashSet::new(),
             scroll: UniformListScrollHandle::new(),
             ranking: Task::ready(()),
@@ -205,9 +214,10 @@ impl GoTo {
                 self.jump = jump;
                 self.search_files(file.trim().to_owned(), cx);
             }
-            Mode::Line => {
+            Mode::Commands | Mode::Symbols | Mode::Line => {
                 self.ranking = Task::ready(());
                 self.files = Found::default();
+                self.jump = None;
             }
         }
         self.rebuild(cx);
@@ -237,21 +247,40 @@ impl GoTo {
             this.update(cx, |this, cx| {
                 this.files = Found { text, hits, total };
                 this.rebuild(cx);
+                if let Some(beside) = this.confirm_after.take() {
+                    this.confirm_at(this.selected, beside, cx);
+                }
             })
             .ok();
         });
     }
 
-    /// The sections for what is typed now.
-    fn assemble(&self, query: &Query<'_>, cx: &App) -> Vec<Group> {
+    /// Replaces the symbols of the file being edited, as they arrive.
+    pub(crate) fn set_symbols(&mut self, symbols: Vec<SymbolEntry>, cx: &mut Context<Self>) {
+        self.sources.symbols = symbols;
+        self.rebuild(cx);
+    }
+
+    /// The sections for what is typed now, in the order they are listed:
+    /// what answers late goes last, so nothing moves under the selection.
+    fn assemble(&self, query: &Query<'_>) -> Vec<Group> {
+        let text = query.text.trim();
         match query.mode {
-            Mode::Line => parse_line(query.text, self.sources.editing.as_deref())
+            Mode::Line => parse_line(text, self.sources.editing.as_deref())
                 .map(|hit| vec![Group::new(Section::Line, vec![hit])])
                 .unwrap_or_default(),
-            Mode::All if query.text.trim().is_empty() => {
-                let hits = self.sources.recent.clone();
-                vec![Group::new(Section::Recent, hits)]
-            }
+            Mode::Commands => vec![Group::new(
+                Section::Commands,
+                command_hits(&self.sources.commands, text),
+            )],
+            Mode::Symbols => vec![Group::new(
+                Section::Symbols,
+                symbol_hits(&self.sources.symbols, text),
+            )],
+            Mode::All if text.is_empty() => vec![
+                Group::new(Section::Recent, self.sources.recent.clone()),
+                Group::new(Section::Suggested, suggested_hits(&self.sources.commands)),
+            ],
             Mode::All => {
                 let jump = self.jump;
                 let hits = self
@@ -261,10 +290,21 @@ impl GoTo {
                     .cloned()
                     .map(|hit| with_jump(hit, jump))
                     .collect();
-                let mut group = Group::new(Section::Files, hits);
-                group.total = self.files.total;
-                let _ = cx;
-                vec![group]
+                let mut files = Group::new(Section::Files, hits);
+                files.total = self.files.total;
+                let mut groups = vec![files];
+                // A line asked for belongs to a file, not to symbols.
+                if jump.is_none() {
+                    groups.push(Group::new(
+                        Section::Symbols,
+                        symbol_hits(&self.sources.symbols, text),
+                    ));
+                    groups.push(Group::new(
+                        Section::Commands,
+                        command_hits(&self.sources.commands, text),
+                    ));
+                }
+                groups
             }
         }
     }
@@ -274,7 +314,7 @@ impl GoTo {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let typed = self.text(cx);
         let query = Query::parse(&typed);
-        self.groups = self.assemble(&query, cx);
+        self.groups = self.assemble(&query);
         self.rows = list::rows(&self.groups, &self.expanded, query.mode == Mode::All);
         let kept = self
             .key
@@ -307,6 +347,11 @@ impl GoTo {
     /// Chooses the hit on line `at`, or shows the rest of its section.
     fn confirm_at(&mut self, at: usize, beside: bool, cx: &mut Context<Self>) {
         if self.finished {
+            return;
+        }
+        // The hit on top may not be the best one yet: wait for the files.
+        if !self.moved && self.searching(&Query::parse(&self.text(cx))) {
+            self.confirm_after = Some(beside);
             return;
         }
         match self.rows.get(at).copied() {
@@ -423,7 +468,11 @@ impl GoTo {
     fn render_hit(&self, at: usize, hit: &Hit, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let foreground = theme.popover_foreground;
-        let label = highlighted(&hit.label, &hit.label_ranges, cx);
+        let label = if hit.category {
+            label_text(&hit.label, &hit.label_ranges, cx)
+        } else {
+            highlighted(&hit.label, &hit.label_ranges, cx)
+        };
         let mut row = ListRow::new(("go-to-hit", at))
             .size(FieldSize::Medium)
             .w_full()
@@ -471,9 +520,14 @@ impl GoTo {
         match query.mode {
             Mode::Line if self.sources.editing.is_none() => "Open a file to go to a line",
             Mode::Line => "Type a line number, or line:column",
+            Mode::Commands => "No matching commands",
+            Mode::Symbols if self.sources.symbols.is_empty() => "No symbols in this file",
+            Mode::Symbols => "No matching symbols",
             Mode::All if self.searching(query) => "",
-            Mode::All if query.text.trim().is_empty() => "Type to search the files",
-            Mode::All => "No matching files",
+            Mode::All if query.text.trim().is_empty() => {
+                "Type to search files, symbols and commands"
+            }
+            Mode::All => "No matching files, symbols or commands",
         }
     }
 }

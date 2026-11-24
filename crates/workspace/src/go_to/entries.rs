@@ -1,0 +1,309 @@
+//! What the picker's sources hold, and how what is typed turns them into
+//! hits: matched, ranked and ready to draw.
+
+use std::ops::Range;
+
+use vireo_lsp::lsp_types::SymbolKind;
+use vireo_ui::gpui::SharedString;
+use vireo_ui::gpui::assets::IconName;
+
+use super::kinds::describe;
+use super::list::{Hit, Target};
+use crate::breadcrumbs::glyph;
+use crate::quick_input::match_text;
+
+/// The most hits one source gives.
+pub(crate) const HIT_LIMIT: usize = 200;
+
+/// How many commands are offered before anything is typed.
+const SUGGESTED: usize = 5;
+
+/// What a command used lately adds to its score, by how lately: the latest
+/// run is worth a second word-start match.
+const RECENT_BONUS: [i64; 5] = [14, 11, 8, 5, 3];
+
+/// Taken off the score of a command found by its shortcut.
+const KEYS_PENALTY: i64 = 30;
+
+/// A command that can be run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CommandId {
+    /// One of the application's, by its label.
+    Builtin(&'static str),
+    /// One an extension adds, by its id.
+    Extension(String),
+}
+
+/// A command and what is known about it.
+#[derive(Debug, Clone)]
+pub(crate) struct CommandEntry {
+    pub id: CommandId,
+    pub label: SharedString,
+    pub keys: Option<SharedString>,
+    /// How lately it was run, 0 being the latest; `None` when not lately.
+    pub recent: Option<usize>,
+    /// Whether it is offered before anything is typed when too few were run
+    /// lately to fill the list.
+    pub suggested: bool,
+}
+
+/// A symbol of the file being edited.
+#[derive(Debug, Clone)]
+pub(crate) struct SymbolEntry {
+    pub name: SharedString,
+    /// Where it sits, such as the type it belongs to.
+    pub container: Option<SharedString>,
+    pub kind: SymbolKind,
+    /// Where it starts in the text, in bytes.
+    pub offset: usize,
+}
+
+/// The hits of `entries` for `text`, best first, with how many matched.
+fn ranked<T>(
+    entries: &[T],
+    text: &str,
+    score: impl Fn(&T, &str) -> Option<(i64, Vec<Range<usize>>)>,
+    make: impl Fn(&T, Vec<Range<usize>>) -> Hit,
+) -> Vec<Hit> {
+    let mut found: Vec<(i64, usize, Vec<Range<usize>>)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(at, entry)| score(entry, text).map(|(score, ranges)| (score, at, ranges)))
+        .collect();
+    // Equal scores keep the order the source gave.
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    found
+        .into_iter()
+        .take(HIT_LIMIT)
+        .map(|(_, at, ranges)| make(&entries[at], ranges))
+        .collect()
+}
+
+/// The symbols matching `text`, best first; all of them in the order of the
+/// file when nothing is typed.
+pub(crate) fn symbol_hits(symbols: &[SymbolEntry], text: &str) -> Vec<Hit> {
+    ranked(
+        symbols,
+        text,
+        |symbol, text| {
+            if text.trim().is_empty() {
+                return Some((0, Vec::new()));
+            }
+            match_text(text, &symbol.name)
+        },
+        |symbol, ranges| {
+            let (icon, _) = glyph(symbol.kind);
+            Hit {
+                label_ranges: ranges,
+                ..Hit::new(
+                    Target::Symbol(symbol.offset),
+                    icon,
+                    symbol.name.clone(),
+                    describe(symbol.kind, symbol.container.as_deref()),
+                )
+            }
+        },
+    )
+}
+
+/// How much more a command is worth for having been run lately.
+fn recent_bonus(entry: &CommandEntry) -> i64 {
+    entry
+        .recent
+        .and_then(|recent| RECENT_BONUS.get(recent))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The score of `entry` for `text`: its label first, else its shortcut.
+fn command_score(entry: &CommandEntry, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
+    if text.trim().is_empty() {
+        // The commands run lately first, the latest on top.
+        let rank = entry
+            .recent
+            .map_or(0, |recent| i64::try_from(recent).unwrap_or(0) - 1_000);
+        return Some((-rank, Vec::new()));
+    }
+    let found = match_text(text, &entry.label);
+    let (score, ranges) = found.or_else(|| {
+        let keys = entry.keys.as_deref()?;
+        let (score, _) = match_text(text, keys)?;
+        Some((score - KEYS_PENALTY, Vec::new()))
+    })?;
+    Some((score + recent_bonus(entry), ranges))
+}
+
+fn command_hit(entry: &CommandEntry, ranges: Vec<Range<usize>>) -> Hit {
+    Hit {
+        label_ranges: ranges,
+        keys: entry.keys.clone(),
+        category: true,
+        ..Hit::new(
+            Target::Command(entry.id.clone()),
+            IconName::Command,
+            entry.label.clone(),
+            "",
+        )
+    }
+}
+
+/// The commands matching `text`, best first, those run lately ahead of equal
+/// matches; with nothing typed, those run lately and then the rest in order.
+pub(crate) fn command_hits(commands: &[CommandEntry], text: &str) -> Vec<Hit> {
+    ranked(commands, text, command_score, command_hit)
+}
+
+/// The commands offered before anything is typed: those run lately, then
+/// the ones worth knowing about, a few in all.
+pub(crate) fn suggested_hits(commands: &[CommandEntry]) -> Vec<Hit> {
+    let mut chosen: Vec<&CommandEntry> = commands
+        .iter()
+        .filter(|command| command.recent.is_some())
+        .collect();
+    chosen.sort_by_key(|command| command.recent);
+    chosen.extend(
+        commands
+            .iter()
+            .filter(|command| command.recent.is_none() && command.suggested),
+    );
+    chosen
+        .into_iter()
+        .take(SUGGESTED)
+        .map(|command| command_hit(command, Vec::new()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(label: &'static str, recent: Option<usize>) -> CommandEntry {
+        CommandEntry {
+            id: CommandId::Builtin(label),
+            label: label.into(),
+            keys: None,
+            recent,
+            suggested: false,
+        }
+    }
+
+    fn symbol(name: &str, offset: usize) -> SymbolEntry {
+        SymbolEntry {
+            name: name.to_owned().into(),
+            container: None,
+            kind: SymbolKind::FUNCTION,
+            offset,
+        }
+    }
+
+    fn labels(hits: &[Hit]) -> Vec<&str> {
+        hits.iter().map(|hit| hit.label.as_ref()).collect()
+    }
+
+    #[test]
+    fn better_matching_commands_come_first() {
+        let commands = [
+            command("Editor: Select All", None),
+            command("File: Save", None),
+            command("File: Save As…", None),
+            command("Tabs: Close Saved", None),
+        ];
+        let hits = command_hits(&commands, "save");
+        assert_eq!(labels(&hits)[..2], ["File: Save", "File: Save As…"]);
+        assert!(!labels(&hits).contains(&"Editor: Select All"));
+        assert_eq!(hits[0].label_ranges, vec![6..10]);
+        assert!(hits[0].category);
+    }
+
+    #[test]
+    fn a_command_run_lately_wins_a_close_match() {
+        let commands = [
+            command("File: Save As…", None),
+            command("File: Save All", Some(0)),
+        ];
+        assert_eq!(
+            labels(&command_hits(&commands, "file save")),
+            ["File: Save All", "File: Save As…"]
+        );
+    }
+
+    #[test]
+    fn a_bad_match_is_not_rescued_by_having_been_run() {
+        let commands = [
+            command("View: Toggle Sidebar", Some(0)),
+            command("File: Save", None),
+        ];
+        assert_eq!(labels(&command_hits(&commands, "save")), ["File: Save"]);
+    }
+
+    #[test]
+    fn nothing_typed_lists_the_latest_commands_first() {
+        let commands = [
+            command("A", None),
+            command("B", Some(1)),
+            command("C", Some(0)),
+            command("D", None),
+        ];
+        assert_eq!(labels(&command_hits(&commands, "")), ["C", "B", "A", "D"]);
+    }
+
+    #[test]
+    fn a_shortcut_finds_its_command_below_the_name_matches() {
+        let mut duplicate = command("Editor: Duplicate Lines", None);
+        duplicate.keys = Some("Ctrl+Shift+D".into());
+        let commands = [command("Editor: Undo", None), duplicate];
+        let hits = command_hits(&commands, "ctrl+shift+d");
+        assert_eq!(labels(&hits), ["Editor: Duplicate Lines"]);
+        assert_eq!(hits[0].label_ranges, Vec::<Range<usize>>::new());
+        assert_eq!(hits[0].keys.as_deref(), Some("Ctrl+Shift+D"));
+    }
+
+    #[test]
+    fn suggestions_are_the_latest_commands_topped_up_with_the_worth_knowing() {
+        let mut commands = vec![
+            command("Run", Some(1)),
+            command("Save", Some(0)),
+            command("Open", None),
+        ];
+        for label in ["Terminal", "Search", "Settings", "Branch"] {
+            let mut entry = command(label, None);
+            entry.suggested = true;
+            commands.push(entry);
+        }
+        let hits = suggested_hits(&commands);
+        assert_eq!(
+            labels(&hits),
+            ["Save", "Run", "Terminal", "Search", "Settings"]
+        );
+    }
+
+    #[test]
+    fn symbols_keep_the_order_of_the_file_until_something_is_typed() {
+        let symbols = [symbol("run", 90), symbol("parse", 10), symbol("parser", 50)];
+        assert_eq!(
+            labels(&symbol_hits(&symbols, "")),
+            ["run", "parse", "parser"]
+        );
+        let hits = symbol_hits(&symbols, "pars");
+        assert_eq!(labels(&hits), ["parse", "parser"]);
+        assert_eq!(hits[0].target, Target::Symbol(10));
+        assert_eq!(hits[0].label_ranges, vec![0..4]);
+        assert_eq!(hits[0].detail, "function");
+    }
+
+    #[test]
+    fn a_symbol_says_what_it_sits_in() {
+        let mut method = symbol("parse", 0);
+        method.kind = SymbolKind::METHOD;
+        method.container = Some("Parser".into());
+        assert_eq!(symbol_hits(&[method], "")[0].detail, "method · Parser");
+    }
+
+    #[test]
+    fn no_more_than_the_limit_are_kept() {
+        let symbols: Vec<SymbolEntry> = (0..HIT_LIMIT + 50)
+            .map(|at| symbol(&format!("item{at}"), at))
+            .collect();
+        assert_eq!(symbol_hits(&symbols, "item").len(), HIT_LIMIT);
+    }
+}

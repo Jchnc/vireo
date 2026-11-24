@@ -12,6 +12,10 @@ pub(crate) struct Jump {
 pub(crate) enum Mode {
     /// Files, and whatever else matches.
     All,
+    /// Commands only: `>`.
+    Commands,
+    /// Symbols of the file being edited only: `@`.
+    Symbols,
     /// A line of the file being edited: `:42`.
     Line,
 }
@@ -29,15 +33,21 @@ impl<'a> Query<'a> {
     /// hit asked for, the rest is what to look for.
     pub(crate) fn parse(input: &'a str) -> Self {
         let input = input.trim_start();
-        match input.strip_prefix(':') {
-            Some(rest) => Self {
-                mode: Mode::Line,
-                text: rest.trim_start(),
-            },
-            None => Self {
-                mode: Mode::All,
-                text: input,
-            },
+        let mode = match input.chars().next() {
+            Some('>') => Mode::Commands,
+            Some('@') => Mode::Symbols,
+            Some(':') => Mode::Line,
+            _ => {
+                return Self {
+                    mode: Mode::All,
+                    text: input,
+                };
+            }
+        };
+        // Every prefix is one byte long.
+        Self {
+            mode,
+            text: input[1..].trim_start(),
         }
     }
 }
@@ -111,6 +121,10 @@ mod tests {
             }
         );
         assert_eq!(Query::parse(": 7:3").text, "7:3");
+        assert_eq!(Query::parse(">save").mode, Mode::Commands);
+        assert_eq!(Query::parse("> save").text, "save");
+        assert_eq!(Query::parse("@").mode, Mode::Symbols);
+        assert_eq!(Query::parse("@ parse").text, "parse");
         // A colon later on belongs to the file, as in `main.rs:42`.
         assert_eq!(Query::parse("main.rs:42").mode, Mode::All);
         assert_eq!(Query::parse("").mode, Mode::All);

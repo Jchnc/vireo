@@ -1,6 +1,7 @@
 //! One picker for everything the user goes to. Its parts live here, apart
 //! from the view that shows them.
 
+mod entries;
 pub(crate) mod files;
 pub(crate) mod frecency;
 mod kinds;
@@ -9,6 +10,7 @@ mod picker;
 pub(crate) mod query;
 pub(crate) mod standing;
 
+pub(crate) use entries::{CommandEntry, CommandId, SymbolEntry};
 pub(crate) use kinds::{describe, kind_label};
 pub(crate) use list::Target;
 pub(crate) use picker::{GoTo, GoToEvent, Sources, init};

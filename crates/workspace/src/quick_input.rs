@@ -234,7 +234,7 @@ fn fuzzy_match(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
 /// [`fuzzy_match`] of the whole query, or failing that of each of its
 /// words on its own, in any order, so "restart server" also finds
 /// "Server: Restart". Out-of-order matches score lower.
-fn match_text(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
+pub(crate) fn match_text(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
     if let Some(found) = fuzzy_match(query, text) {
         return Some(found);
     }
@@ -533,7 +533,7 @@ fn render_columns(columns: &[QuickColumn], cx: &App) -> impl IntoElement + use<>
 
 /// The label with a muted `Category: ` prefix and the matched characters
 /// emphasized.
-fn label_text(label: &SharedString, matched: &[Range<usize>], cx: &App) -> StyledText {
+pub(crate) fn label_text(label: &SharedString, matched: &[Range<usize>], cx: &App) -> StyledText {
     let theme = cx.theme();
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
     let prefix_end = label.find(": ").map(|at| at + 1);
