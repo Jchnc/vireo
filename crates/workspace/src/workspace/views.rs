@@ -112,7 +112,8 @@ impl Workspace {
         let view = cx.new(|cx| EditorView::peer_of(source, window, cx));
         let events = Self::watch_editor(&view, window, cx);
         Self::install_menu_context(&view, cx);
-        Self::apply_editor_settings(&view, window, cx);
+        // Its settings, the indentation among them, are those of the view it was made from,
+        // which the user may have changed for the document; they are not worked out again.
         let top = source.read(cx).top_line();
         view.update(cx, |view, cx| view.restore_scroll(top, cx));
         self.docs.add_view(host, view.entity_id());
