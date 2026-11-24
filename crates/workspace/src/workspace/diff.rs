@@ -117,17 +117,49 @@ impl Workspace {
         }
     }
 
-    /// Opens `path` in the editor, which the comparison replaces.
+    /// Opens `path` in the editor, which the comparison replaces. A file that was not open
+    /// before is shown in a tab that goes with the comparison.
     fn open_for_diff(
         &mut self,
         path: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<EditorView>> {
+        let was_open = self.open_editor(path, cx).is_some();
         self.open_path(path.to_path_buf(), window, cx);
-        self.active_editor()
+        let editor = self
+            .active_editor()
             .cloned()
-            .filter(|editor| editor.read(cx).path() == Some(path))
+            .filter(|editor| editor.read(cx).path() == Some(path))?;
+        self.retire_diff_tab(&editor, window, cx);
+        if !was_open {
+            self.diff_tab = Some(editor.clone());
+        }
+        Some(editor)
+    }
+
+    /// Closes the tab that was opened for an earlier comparison, unless it is `shown` again.
+    fn retire_diff_tab(
+        &mut self,
+        shown: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(old) = self.diff_tab.take_if(|tab| tab != shown) {
+            self.remove_item(&old, window, cx);
+        }
+    }
+
+    /// Lets the tab opened for a comparison stay when the comparison goes: the user edited the
+    /// file in it.
+    pub(super) fn keep_diff_tab_if_shown(&mut self, editor: &Entity<EditorView>) {
+        self.diff_tab.take_if(|tab| tab == editor);
+    }
+
+    /// Lets the tab opened for a comparison stay, when it is the one of the file at `path`.
+    pub(super) fn keep_diff_tab_of(&mut self, path: &Path, cx: &App) {
+        self.diff_tab
+            .take_if(|tab| tab.read(cx).path() == Some(path));
     }
 
     fn show_diff(
@@ -294,6 +326,7 @@ impl Workspace {
                 cx.notify();
             }
         });
+        self.retire_diff_tab(editor, window, cx);
         self.diff = Some((view.clone(), events));
         self.request_nav_sync(cx);
         view
@@ -309,14 +342,23 @@ impl Workspace {
         let Some((view, _)) = self.diff.take() else {
             return;
         };
+        let source = view.read(cx).source().clone();
+        if line.is_some() {
+            // Going on in the file makes the tab the user's own.
+            self.keep_diff_tab_if_shown(&source);
+        }
         if let Some(line) = line {
-            view.read(cx).source().clone().update(cx, |view, cx| {
+            source.update(cx, |view, cx| {
                 let offset = view.editor().buffer().point_to_offset(Point {
                     row: line as usize,
                     column: 0,
                 });
                 view.select_range(offset..offset, window, cx);
             });
+        }
+        // The file was opened for the comparison only, and nothing was done in it.
+        if let Some(tab) = self.diff_tab.take_if(|tab| *tab == source) {
+            self.remove_item(&tab, window, cx);
         }
         self.focus_active(window, cx);
         self.request_nav_sync(cx);
@@ -341,8 +383,9 @@ impl Workspace {
             .filter(|view| view.read(cx).source() == editor)
     }
 
-    /// Drops the comparison once its tab shows in no group.
-    pub(super) fn sync_diff(&mut self, cx: &App) {
+    /// Drops the comparison once its tab shows in no group, and closes the tab when it was
+    /// opened for the comparison alone.
+    pub(super) fn sync_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((view, _)) = &self.diff else {
             return;
         };
@@ -353,9 +396,20 @@ impl Workspace {
             .groups()
             .iter()
             .any(|group| group.active_tab() == Some(&key));
-        if !showing {
-            self.diff = None;
+        if showing {
+            return;
         }
+        self.diff = None;
+        // A tab that is closing is gone from the groups already.
+        if let Some(tab) = self.diff_tab.take_if(|tab| {
+            self.area
+                .groups
+                .locate(&TabKey::Editor(tab.entity_id()))
+                .is_some()
+        }) {
+            self.remove_item(&tab, window, cx);
+        }
+        self.diff_tab = None;
     }
 
     /// Reads the compared texts again after the repository changed.

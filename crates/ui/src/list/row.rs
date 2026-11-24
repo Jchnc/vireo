@@ -1,11 +1,14 @@
 //! The row of a list.
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    RenderOnce, Stateful, Styled, Window, div, px, relative,
+    AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement, RenderOnce, Stateful, StatefulInteractiveElement as _, Styled, Window, div, px,
+    relative,
 };
 
 use super::delegate_element;
@@ -142,6 +145,7 @@ pub struct ListRow {
     role: Role,
     focusable: bool,
     disclosure: Option<Disclosure>,
+    on_disclose: Option<DiscloseHandler>,
     icon: Option<Icon>,
     icon_color: Option<Hsla>,
     file_icon: Option<FileIcon>,
@@ -169,6 +173,7 @@ impl ListRow {
             role: Role::Item,
             focusable: false,
             disclosure: None,
+            on_disclose: None,
             icon: None,
             icon_color: None,
             file_icon: None,
@@ -242,6 +247,17 @@ impl ListRow {
     #[must_use]
     pub fn disclosure(mut self, disclosure: Disclosure) -> Self {
         self.disclosure = Some(disclosure);
+        self
+    }
+
+    /// Makes the chevron of the row a button of its own, which `handler` answers instead of the
+    /// row's own click, so that a branch can be opened without taking what its row does.
+    #[must_use]
+    pub fn on_disclose(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_disclose = Some(Rc::new(handler));
         self
     }
 
@@ -357,26 +373,7 @@ impl RenderOnce for ListRow {
         let buttons: Vec<_> = self.actions.into_iter().map(IconButton::row).collect();
         // The buttons lie over the trailing part, which would show through them.
         let covered = !passive && !buttons.is_empty();
-        let tray = (!buttons.is_empty()).then(|| {
-            let tray = div()
-                .flex()
-                .items_center()
-                .gap_0p5()
-                .invisible()
-                .group_hover(GROUP, Styled::visible)
-                .children(buttons);
-            if passive {
-                tray.flex_none()
-            } else {
-                tray.absolute()
-                    .top_0()
-                    .right_0()
-                    .h_full()
-                    .px_1()
-                    .rounded(radius)
-                    .bg(hover)
-            }
-        });
+        let tray = (!buttons.is_empty()).then(|| button_tray(buttons, passive, radius, hover));
         let (inline, over) = if passive { (tray, None) } else { (None, tray) };
 
         self.base
@@ -397,7 +394,14 @@ impl RenderOnce for ListRow {
             .when(self.role == Role::Item, Styled::cursor_pointer)
             .when(self.focusable, |el| el.tab_index(0).focus_ring(ring))
             .when_some(self.disclosure, |el, disclosure| {
-                el.child(disclosure_slot(disclosure, icon_side, muted))
+                let slot = Chevron {
+                    disclosure,
+                    side: icon_side,
+                    color: muted,
+                    hover: theme.foreground,
+                    on_click: self.on_disclose,
+                };
+                el.child(disclosure_slot(slot))
             })
             .when_some(self.icon, |el, icon| {
                 el.child(icon.with_size(icon_side).flex_none().text_color(icon_color))
@@ -438,6 +442,35 @@ impl RenderOnce for ListRow {
     }
 }
 
+/// The buttons of a row, which show while the pointer is on it: in line with the row's content
+/// when it is passive, otherwise over its end, on `hover` so that what is under them does not
+/// show through.
+fn button_tray(
+    buttons: Vec<IconButton>,
+    passive: bool,
+    radius: gpui_kit::Pixels,
+    hover: Hsla,
+) -> Div {
+    let tray = div()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .invisible()
+        .group_hover(GROUP, Styled::visible)
+        .children(buttons);
+    if passive {
+        tray.flex_none()
+    } else {
+        tray.absolute()
+            .top_0()
+            .right_0()
+            .h_full()
+            .px_1()
+            .rounded(radius)
+            .bg(hover)
+    }
+}
+
 /// The trailing part of a row, which gives way to the row's buttons when they are shown.
 fn trailing_cell(trailing: AnyElement, covered: bool) -> Div {
     div()
@@ -455,13 +488,45 @@ fn truncated(el: Div) -> Div {
         .whitespace_nowrap()
 }
 
+/// What a row does when its chevron is clicked.
+type DiscloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// The chevron of a row of a tree.
+struct Chevron {
+    disclosure: Disclosure,
+    side: gpui_kit::Pixels,
+    color: Hsla,
+    /// The color under the pointer, for a chevron that is a button.
+    hover: Hsla,
+    on_click: Option<DiscloseHandler>,
+}
+
 /// The chevron of a branch, or the space of one for a leaf.
-fn disclosure_slot(disclosure: Disclosure, side: gpui_kit::Pixels, color: Hsla) -> Div {
+fn disclosure_slot(chevron: Chevron) -> AnyElement {
+    let Chevron {
+        disclosure,
+        side,
+        color,
+        hover,
+        on_click,
+    } = chevron;
     let slot = div().flex_none().size(side).text_color(color);
-    match disclosure {
+    let slot = match disclosure {
         Disclosure::Expanded => slot.child(Icon::new(IconName::ChevronDown).with_size(side)),
         Disclosure::Collapsed => slot.child(Icon::new(IconName::ChevronRight).with_size(side)),
         Disclosure::Leaf => slot,
+    };
+    match on_click.filter(|_| disclosure != Disclosure::Leaf) {
+        Some(handler) => slot
+            .id("disclose")
+            .cursor_pointer()
+            .hover(move |style| style.text_color(hover))
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                handler(event, window, cx);
+            })
+            .into_any_element(),
+        None => slot.into_any_element(),
     }
 }
 

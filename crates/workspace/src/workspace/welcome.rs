@@ -33,6 +33,7 @@ use crate::actions::{
     CloneRepository, CommandPalette, ConnectToHost, GoToFile, NewFile, Open, OpenFolder,
 };
 use crate::keybindings::shortcut;
+use vireo_ui::zoom::zoomed;
 
 /// Widest the page grows, so a wide window keeps readable lines.
 const PAGE_WIDTH: f32 = 700.0;
@@ -147,6 +148,8 @@ impl Workspace {
 
     /// The welcome page for an editor area `width` pixels wide.
     pub(super) fn render_empty(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        // The thresholds are for the page at its usual size: zoomed, it has less room.
+        let width = width / vireo_ui::zoom::factor();
         let compact = width < COMPACT;
         let tip_list = tips::all(cx);
         let recent: Vec<Folder> = self
@@ -159,7 +162,7 @@ impl Workspace {
         let selected = self.welcome.selected.filter(|index| *index < recent.len());
         let content = v_flex()
             .w_full()
-            .max_w(px(PAGE_WIDTH))
+            .max_w(zoomed(PAGE_WIDTH))
             .gap_6()
             .child(Self::render_hero(cx))
             .child(self.render_cards(width, cx))
@@ -198,7 +201,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(56.0))
+            .size(zoomed(56.0))
             .rounded(px(16.0))
             .border_1()
             .border_color(on_primary.opacity(0.18))
@@ -208,14 +211,14 @@ impl Workspace {
                 linear_color_stop(primary.opacity(0.72), 1.0),
             ))
             .text_color(on_primary)
-            .child(Icon::new(IconName::Bird).with_size(px(30.0)));
+            .child(Icon::new(IconName::Bird).with_size(zoomed(30.0)));
         let version = div()
             .px_2()
             .py(px(1.0))
             .rounded_full()
             .border_1()
             .border_color(theme.border)
-            .text_size(px(11.0))
+            .text_size(zoomed(11.0))
             .text_color(theme.muted_foreground)
             .child(version_label(env!("CARGO_PKG_VERSION")));
         h_flex().items_center().gap_4().child(mark).child(
@@ -228,8 +231,8 @@ impl Workspace {
                         .flex_wrap()
                         .child(
                             div()
-                                .text_size(px(30.0))
-                                .line_height(px(34.0))
+                                .text_size(zoomed(30.0))
+                                .line_height(zoomed(34.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Vireo"),
                         )
@@ -237,7 +240,7 @@ impl Workspace {
                 )
                 .child(
                     div()
-                        .text_size(px(13.5))
+                        .text_size(zoomed(13.5))
                         .text_color(theme.muted_foreground)
                         .child("A fast, native code editor."),
                 ),
@@ -291,7 +294,7 @@ impl Workspace {
         let (primary, muted) = (theme.primary, theme.muted_foreground);
         let (name, status, percent) = self.clone_status().unwrap_or_default();
         let bar = div()
-            .h(px(3.0))
+            .h(zoomed(3.0))
             .w_full()
             .rounded_full()
             .bg(theme.foreground.opacity(0.08))
@@ -324,14 +327,14 @@ impl Workspace {
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(zoomed(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
                                     .child(format!("Cloning {name}")),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(zoomed(11.5))
                                     .text_color(muted)
                                     .truncate()
                                     .child(status),
@@ -426,7 +429,7 @@ impl Workspace {
                 div()
                     .flex_none()
                     .text_color(primary)
-                    .child(Icon::new(IconName::Lightbulb).with_size(px(16.0))),
+                    .child(Icon::new(IconName::Lightbulb).with_size(zoomed(16.0))),
             )
             .child(
                 h_flex()
@@ -436,7 +439,7 @@ impl Workspace {
                     .items_center()
                     .gap_x_1p5()
                     .gap_y_1()
-                    .text_size(px(12.5))
+                    .text_size(zoomed(12.5))
                     .text_color(muted)
                     .child(
                         div()
@@ -456,7 +459,7 @@ impl Workspace {
                     .child(
                         div()
                             .px_1()
-                            .text_size(px(11.0))
+                            .text_size(zoomed(11.0))
                             .text_color(muted)
                             .child(format!("{} / {count}", at + 1)),
                     )
@@ -559,7 +562,7 @@ fn path_budget(width: f32) -> usize {
 /// The title of a section of the page.
 fn heading(text: &'static str, cx: &Context<Workspace>) -> Div {
     div()
-        .text_size(px(11.0))
+        .text_size(zoomed(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
         .child(text.to_uppercase())
@@ -579,11 +582,11 @@ pub(super) fn tile(icon: Icon, strong: bool, cx: &Context<Workspace>) -> impl In
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(TILE))
+        .size(zoomed(TILE))
         .rounded(theme.radius_lg)
         .bg(fill)
         .text_color(ink)
-        .child(icon.with_size(px(18.0)))
+        .child(icon.with_size(zoomed(18.0)))
 }
 
 /// A card with an icon, a title, a line about it and the keys that do the same.
@@ -626,14 +629,14 @@ fn action_card(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(zoomed(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .truncate()
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(zoomed(11.5))
                         .text_color(muted)
                         .truncate()
                         .child(hint),

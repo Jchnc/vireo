@@ -130,7 +130,7 @@ pub(super) fn popup(
                     .whitespace_normal()
                     .font_weight(FontWeight::NORMAL)
                     .text_size(zoomed(12.0))
-                    .line_height(px(17.0))
+                    .line_height(zoomed(17.0))
                     .child(probe)
                     .child(popup_scrollbar("tip-bar", scroll))
                     .child(

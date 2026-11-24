@@ -20,12 +20,13 @@ use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    UniformListScrollHandle, Window, div, px,
+    UniformListScrollHandle, Window, div,
 };
 
 use crate::tasks::runnable::resolve::slashed;
 use crate::testing::model::{Counts, Event, Failure, Place, Status, Suite, TestCase};
 use crate::testing::tree::{Keep, Tree};
+use vireo_ui::zoom::zoomed;
 
 mod detail;
 mod rows;
@@ -409,7 +410,7 @@ impl Render for TestPanel {
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
-            .text_size(px(13.0))
+            .text_size(zoomed(13.0))
             .text_color(theme.sidebar_foreground)
             .child(self.render_summary(cx))
             .child(self.render_filter(cx))

@@ -5,6 +5,7 @@
 mod insert;
 mod layout;
 mod panel;
+mod rank;
 mod resolve;
 mod snippet;
 
@@ -23,6 +24,7 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 
 use self::insert::plan;
 use self::layout::{Line, Viewport, place_menu, place_panel};
+use self::rank::rank;
 pub use self::resolve::ResolvedCompletion;
 pub(super) use self::snippet::Snippet;
 use super::word_at;
@@ -104,6 +106,9 @@ pub struct Completion {
     /// Tells the item to the window that resolves it, when the server can
     /// fill in more of it once it is selected.
     pub resolve: Option<u64>,
+    /// Whether the server wants the entry selected first when it matches, as for the item
+    /// that most likely fits.
+    pub preselect: bool,
 }
 
 pub(super) struct CompletionMenu {
@@ -146,36 +151,6 @@ impl CompletionMenu {
         self.scroll.scroll_to_item(row, strategy);
         self.panel_scroll.set_offset(point(px(0.0), px(0.0)));
     }
-}
-
-/// Indices of `items` matching `typed`: prefix matches first, then
-/// subsequence matches, each keeping the provider's order.
-fn filter(items: &[Completion], typed: &str) -> Vec<usize> {
-    if typed.is_empty() {
-        return (0..items.len()).collect();
-    }
-    let typed = typed.to_lowercase();
-    // What was typed in full first, then what starts with it, then what
-    // holds its letters in order; the server's order within each.
-    let mut exact = Vec::new();
-    let mut prefix = Vec::new();
-    let mut fuzzy = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let text = item.filter_text.to_lowercase();
-        if text == typed {
-            exact.push(index);
-        } else if text.starts_with(&typed) {
-            prefix.push(index);
-        } else {
-            let mut chars = text.chars();
-            if typed.chars().all(|c| chars.any(|t| t == c)) {
-                fuzzy.push(index);
-            }
-        }
-    }
-    exact.extend(prefix);
-    exact.extend(fuzzy);
-    exact
 }
 
 impl EditorView {
@@ -261,7 +236,7 @@ impl EditorView {
             .clamp(start, head);
         let typed = self.editor().buffer().slice(start..end).to_string();
         if let Some(menu) = self.features.menu.as_mut() {
-            menu.visible = filter(&menu.items, &typed);
+            menu.visible = rank(&menu.items, &typed);
             menu.select(0, ScrollStrategy::Top);
             if menu.visible.is_empty() {
                 self.features.menu = None;
@@ -512,50 +487,5 @@ fn kind_colors(cx: &Context<EditorView>) -> impl Fn(CompletionKind) -> Option<Hs
             .get(key)
             .and_then(|style| style.color)
             .map(|value| color(value).into())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn item(label: &str) -> Completion {
-        Completion {
-            label: label.to_owned(),
-            detail: None,
-            documentation: None,
-            kind: CompletionKind::Other,
-            filter_text: label.to_owned(),
-            insert_text: label.to_owned(),
-            replace: 0..0,
-            stops: Vec::new(),
-            additional_edits: Vec::new(),
-            resolve: None,
-        }
-    }
-
-    #[test]
-    fn prefix_matches_come_before_fuzzy_ones() {
-        let items = [
-            item("unwrap_or"),
-            item("map"),
-            item("as_mut"),
-            item("Unwrap"),
-        ];
-        assert_eq!(filter(&items, "un"), [0, 3]);
-        assert_eq!(filter(&items, "mu"), [2]);
-        assert_eq!(filter(&items, ""), [0, 1, 2, 3]);
-        assert_eq!(filter(&items, "zz"), Vec::<usize>::new());
-    }
-
-    #[test]
-    fn exact_matches_come_first() {
-        let items = [
-            item("format!"),
-            item("format_args!"),
-            item("for"),
-            item("FromIterator"),
-        ];
-        assert_eq!(filter(&items, "for"), [2, 0, 1, 3]);
     }
 }

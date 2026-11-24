@@ -19,6 +19,7 @@ use crate::file_icons;
 use crate::tasks::status::duration_text;
 use crate::testing::model::{Counts, GroupKind, Status};
 use crate::testing::tree::{Node, NodeKind};
+use vireo_ui::zoom::zoomed;
 
 /// How far each level of the tree is set in.
 const INDENT: f32 = 12.0;
@@ -111,7 +112,7 @@ impl TestPanel {
             row.disclosure(Disclosure::Leaf).field(
                 div()
                     .flex_none()
-                    .child(Spinner::new().with_size(px(14.0)).color(color)),
+                    .child(Spinner::new().with_size(zoomed(14.0)).color(color)),
             )
         } else {
             row.disclosure(Disclosure::Leaf)
@@ -193,14 +194,14 @@ fn group_tally(counts: &Counts, theme: &Theme) -> impl IntoElement + use<> {
     let muted = theme.muted_foreground;
     let text = |color: Hsla, text: String| {
         div()
-            .text_size(px(11.0))
+            .text_size(zoomed(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(color)
             .child(text)
     };
     let line = h_flex().gap_1p5().items_center();
     if counts.running > 0 {
-        return line.child(Spinner::new().with_size(px(12.0)).color(theme.primary));
+        return line.child(Spinner::new().with_size(zoomed(12.0)).color(theme.primary));
     }
     if counts.failed > 0 {
         return line
@@ -221,7 +222,7 @@ fn group_tally(counts: &Counts, theme: &Theme) -> impl IntoElement + use<> {
             .child(text(theme.success, counts.total.to_string()))
             .child(
                 Icon::new(IconName::Check)
-                    .with_size(px(12.0))
+                    .with_size(zoomed(12.0))
                     .text_color(theme.success),
             );
     }

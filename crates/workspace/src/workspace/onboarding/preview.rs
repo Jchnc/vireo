@@ -9,8 +9,9 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     App, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Stateful,
-    Styled as _, div, px, transparent_black,
+    Styled as _, div, transparent_black,
 };
+use vireo_ui::zoom::zoomed;
 
 /// Height of the picture.
 const HEIGHT: f32 = 92.0;
@@ -27,12 +28,12 @@ fn syntax(theme: &Theme, key: &str, fallback: Color) -> Color {
 /// A line of code: a bar for each word, in the color of what it is.
 fn line(indent: f32, words: &[(f32, Color)]) -> Div {
     h_flex()
-        .gap(px(4.0))
-        .pl(px(indent))
+        .gap(zoomed(4.0))
+        .pl(zoomed(indent))
         .children(words.iter().map(|(width, ink)| {
             div()
-                .h(px(4.0))
-                .w(px(*width))
+                .h(zoomed(4.0))
+                .w(zoomed(*width))
                 .rounded_full()
                 .bg(color(*ink))
         }))
@@ -48,39 +49,39 @@ fn picture(theme: &Theme) -> Div {
     let kind = syntax(theme, "type", text);
     let comment = syntax(theme, "comment", ui.text_muted);
     let sidebar = v_flex()
-        .w(px(34.0))
+        .w(zoomed(34.0))
         .h_full()
-        .gap(px(4.0))
-        .p(px(6.0))
+        .gap(zoomed(4.0))
+        .p(zoomed(6.0))
         .bg(color(ui.sidebar_background))
         .children([22.0, 16.0, 19.0].map(|width| {
             div()
-                .h(px(3.0))
-                .w(px(width))
+                .h(zoomed(3.0))
+                .w(zoomed(width))
                 .rounded_full()
                 .bg(color(ui.text_muted))
         }));
     let tabs = h_flex()
-        .h(px(14.0))
+        .h(zoomed(14.0))
         .bg(color(ui.tab_inactive_background))
         .child(
             div()
                 .flex()
                 .items_center()
-                .px(px(6.0))
+                .px(zoomed(6.0))
                 .h_full()
                 .bg(color(ui.tab_active_background))
                 .child(
                     div()
-                        .h(px(3.0))
-                        .w(px(26.0))
+                        .h(zoomed(3.0))
+                        .w(zoomed(26.0))
                         .rounded_full()
                         .bg(color(ui.text)),
                 ),
         );
     let code = v_flex()
-        .gap(px(5.0))
-        .p(px(8.0))
+        .gap(zoomed(5.0))
+        .p(zoomed(8.0))
         .child(line(
             0.0,
             &[(16.0, keyword), (24.0, function), (10.0, text)],
@@ -90,14 +91,14 @@ fn picture(theme: &Theme) -> Div {
         .child(line(0.0, &[(34.0, comment)]))
         .child(line(0.0, &[(12.0, keyword), (20.0, kind)]));
     let status = h_flex()
-        .h(px(8.0))
+        .h(zoomed(8.0))
         .bg(color(ui.statusbar_background))
-        .child(div().h_full().w(px(28.0)).bg(color(ui.accent)));
+        .child(div().h_full().w(zoomed(28.0)).bg(color(ui.accent)));
     v_flex()
-        .h(px(HEIGHT))
+        .h(zoomed(HEIGHT))
         .w_full()
         .overflow_hidden()
-        .rounded(px(8.0))
+        .rounded(zoomed(8.0))
         .border_1()
         .border_color(color(ui.border))
         .bg(color(ui.editor_background))
@@ -129,7 +130,7 @@ pub(super) fn card(
         .id(id)
         .flex_1()
         .min_w_0()
-        .p(px(5.0))
+        .p(zoomed(5.0))
         .rounded(radius)
         .border_2()
         .border_color(if active { primary } else { transparent_black() })
@@ -143,20 +144,20 @@ pub(super) fn card(
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .px(px(3.0))
-                .pt(px(7.0))
-                .pb(px(2.0))
+                .px(zoomed(3.0))
+                .pt(zoomed(7.0))
+                .pb(zoomed(2.0))
                 .child(
                     v_flex()
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zoomed(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
                                 .child(theme.name.clone()),
                         )
-                        .child(div().text_size(px(11.0)).text_color(muted).child(kind)),
+                        .child(div().text_size(zoomed(11.0)).text_color(muted).child(kind)),
                 )
                 .when(active, |el| {
                     el.child(
@@ -165,11 +166,11 @@ pub(super) fn card(
                             .flex_none()
                             .items_center()
                             .justify_center()
-                            .size(px(18.0))
+                            .size(zoomed(18.0))
                             .rounded_full()
                             .bg(primary)
                             .text_color(chrome.primary_foreground)
-                            .child(Icon::new(IconName::Check).with_size(px(11.0))),
+                            .child(Icon::new(IconName::Check).with_size(zoomed(11.0))),
                     )
                 }),
         )

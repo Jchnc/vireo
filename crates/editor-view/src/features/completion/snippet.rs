@@ -163,6 +163,7 @@ impl EditorView {
             stops: expansion.stops,
             additional_edits: Vec::new(),
             resolve: None,
+            preselect: false,
         };
         self.insert_item(&item, replaced, window, cx);
     }
@@ -278,6 +279,7 @@ impl EditorView {
                 stops: Vec::new(),
                 additional_edits: Vec::new(),
                 resolve: None,
+                preselect: false,
             })
             .collect();
         self.show_menu(items, place.start, false, cx);

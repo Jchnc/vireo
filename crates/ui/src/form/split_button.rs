@@ -157,7 +157,7 @@ impl RenderOnce for SplitButton {
                     .hover(move |style| style.bg(lighten))
             })
             .when_some(self.icon, |el, icon| {
-                el.child(icon.with_size(px(size.icon())).flex_none())
+                el.child(icon.with_size(zoomed(size.icon())).flex_none())
             })
             .child(self.label);
         if let Some(handler) = self.on_click.filter(|_| !inert) {
@@ -183,7 +183,7 @@ impl RenderOnce for SplitButton {
                     .focus_ring(text)
                     .hover(move |style| style.bg(lighten))
             })
-            .child(Icon::new(IconName::ChevronDown).with_size(px(size.icon())));
+            .child(Icon::new(IconName::ChevronDown).with_size(zoomed(size.icon())));
         let arrow = tip::attach(arrow, &arrow_id, self.menu_tooltip, window, cx);
         let arrow = match self.menu.filter(|_| !self.busy) {
             Some(build) => arrow

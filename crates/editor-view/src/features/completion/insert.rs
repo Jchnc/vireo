@@ -132,6 +132,7 @@ mod tests {
             stops: Vec::new(),
             additional_edits: extra,
             resolve: None,
+            preselect: false,
         }
     }
 

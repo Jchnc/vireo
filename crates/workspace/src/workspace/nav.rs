@@ -7,6 +7,8 @@
 //! during it, so that opening a file and then jumping to a line in it is one place, and a
 //! comparison opened from the Commits tab does not leave the file behind it as a place.
 
+use std::path::{Path, PathBuf};
+
 use vireo_editor_view::EditorView;
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
@@ -23,6 +25,8 @@ use crate::go_to::query::Jump;
 use crate::keybindings::with_shortcut;
 use crate::nav_history::{Location, NavHistory};
 
+use super::is_large;
+
 /// How many places the menu of a button lists.
 const MENU_PLACES: usize = 14;
 
@@ -35,6 +39,31 @@ pub(super) struct NavState {
     /// Whether the next note is where Back or Forward led, which is the place that was
     /// asked for however near it landed.
     settling: bool,
+    /// The file that Back or Forward asked for while it is read in the background.
+    arrival: Option<Arrival>,
+}
+
+/// A file that a navigation opens in the background, and where to land in it once it is open.
+struct Arrival {
+    path: PathBuf,
+    jump: Jump,
+}
+
+impl NavState {
+    /// Whether a navigation still waits for its file. Where the user is meanwhile is the file
+    /// that was open before, which is no place to note: it would take the place of the one
+    /// that was asked for, and the file arriving would then count as a new place.
+    fn awaits_file(&self) -> bool {
+        self.arrival.is_some()
+    }
+
+    /// Takes the wait for `path`, which was opened or could not be: where to land in it, when it
+    /// is the file that was asked for.
+    fn arrived(&mut self, path: &Path) -> Option<Jump> {
+        self.arrival
+            .take_if(|arrival| arrival.path == path)
+            .map(|arrival| arrival.jump)
+    }
 }
 
 /// Where Back and Forward move to.
@@ -66,7 +95,7 @@ impl Workspace {
     fn sync_nav(&mut self, cx: &mut Context<Self>) {
         // A picker moves the cursor to show what it would go to: the user is still where they
         // were. The session being reopened is not the user going anywhere either.
-        if self.restoring || self.go_to_preview.is_some() {
+        if self.restoring || self.go_to_preview.is_some() || self.nav.awaits_file() {
             return;
         }
         let Some(here) = self.current_location(cx) else {
@@ -90,8 +119,51 @@ impl Workspace {
             self.nav.history.visit(here)
         };
         if changed {
+            self.remember_soon(cx);
             cx.notify();
         }
+    }
+
+    /// Takes the history of the folder that was open as it leaves, to be written soon, and
+    /// brings back the one of `next`, the folder that opens, when there is one.
+    pub(super) fn change_nav_folder(&mut self, next: Option<&Path>, cx: &mut Context<Self>) {
+        self.store_nav();
+        self.remember_soon(cx);
+        self.nav.arrival = None;
+        self.nav.history = next.map_or_else(NavHistory::default, |folder| {
+            self.remembered_state().navs.get(folder)
+        });
+    }
+
+    /// Takes the history of the open folder into what is remembered.
+    pub(super) fn store_nav(&mut self) {
+        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+            return;
+        };
+        let history = std::mem::take(&mut self.nav.history);
+        self.remember_nav(&root, &history);
+        self.nav.history = history;
+    }
+
+    /// Lands in the file that Back or Forward asked for, which has been read now, or could not
+    /// be.
+    pub(super) fn file_arrived(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(jump) = self.nav.arrived(path) else {
+            return;
+        };
+        if let Some(editor) = self
+            .active_editor()
+            .filter(|editor| editor.read(cx).path() == Some(path))
+            .cloned()
+        {
+            Self::jump_in(&editor, jump, window, cx);
+        }
+        self.request_nav_sync(cx);
     }
 
     /// Where the user is, when the window shows a place the history keeps.
@@ -125,7 +197,7 @@ impl Workspace {
         }
     }
 
-    fn file_is_there(&self, path: &std::path::Path, cx: &Context<Self>) -> bool {
+    fn file_is_there(&self, path: &Path, cx: &Context<Self>) -> bool {
         // Files on a remote host are not looked up from here; opening them says if they are gone.
         Self::is_remote_file(path) || self.open_editor(path, cx).is_some() || path.exists()
     }
@@ -151,18 +223,29 @@ impl Workspace {
     /// Shows `location` as the user left it.
     fn show_location(&mut self, location: Location, window: &mut Window, cx: &mut Context<Self>) {
         self.nav.settling = true;
+        self.nav.arrival = None;
         match location {
             Location::File { path, line, column } => {
-                // A comparison stands in for its file: going to the file leaves it.
+                // A comparison stands in for its file: going to the file leaves it, and the file
+                // stays when it was opened for the comparison.
+                self.keep_diff_tab_of(&path, cx);
                 self.close_diff(None, window, cx);
                 let jump = Jump {
                     line: line as usize,
                     column: column as usize,
                 };
                 self.open_jump(&path, Some(jump), window, cx);
+                // A large or remote file is read in the background: it is not the place the user
+                // is at before it arrives, and the line is for it to take then.
+                if self.open_editor(&path, cx).is_none()
+                    && (self.remote_fs(&path).is_some() || is_large(&path))
+                {
+                    self.nav.arrival = Some(Arrival { path, jump });
+                }
             }
             Location::Diff(spot) => self.open_diff_spot(&spot, window, cx),
             Location::Commits { place, filter } => {
+                self.close_diff(None, window, cx);
                 self.show_commits_at(&place, &filter, window, cx);
             }
         }
@@ -285,4 +368,65 @@ fn file_location(editor: &Entity<EditorView>, cx: &App) -> Option<Location> {
         line: u32::try_from(point.row).unwrap_or(u32::MAX),
         column: u32::try_from(point.column).unwrap_or(u32::MAX),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn awaiting(path: &str) -> NavState {
+        NavState {
+            arrival: Some(Arrival {
+                path: PathBuf::from(path),
+                jump: Jump {
+                    line: 40,
+                    column: 2,
+                },
+            }),
+            ..NavState::default()
+        }
+    }
+
+    #[test]
+    fn nothing_is_noted_while_the_file_asked_for_is_read() {
+        let mut nav = awaiting("big.log");
+        assert!(nav.awaits_file());
+        // Another file opening does not end the wait.
+        assert_eq!(nav.arrived(Path::new("other.rs")), None);
+        assert!(nav.awaits_file());
+        assert_eq!(
+            nav.arrived(Path::new("big.log")),
+            Some(Jump {
+                line: 40,
+                column: 2
+            })
+        );
+        assert!(!nav.awaits_file());
+        assert_eq!(nav.arrived(Path::new("big.log")), None);
+    }
+
+    /// The history of the bug: the place went back to was a large file, the file before it was
+    /// noted in its stead, and the file arriving then cut what lay ahead.
+    #[test]
+    fn a_place_that_is_read_in_the_background_is_not_replaced_before_it_arrives() {
+        let place = |name: &str, line| Location::File {
+            path: PathBuf::from(name),
+            line,
+            column: 0,
+        };
+        let mut history = NavHistory::default();
+        for (name, line) in [("big.log", 400), ("a.rs", 1), ("b.rs", 1)] {
+            history.visit(place(name, line));
+        }
+        history.step(false, true, |_| true);
+        let to = history.step(false, true, |_| true);
+        assert_eq!(to, Some(place("big.log", 400)));
+        // The file is not open yet, and b.rs is still the one shown: waiting, nothing is noted.
+        let nav = awaiting("big.log");
+        assert!(nav.awaits_file());
+        // Once it is open, the place it landed on settles the current one and cuts nothing.
+        history.settle(place("big.log", 400));
+        assert!(history.can_go_forward());
+        assert_eq!(history.ahead().count(), 2);
+    }
 }

@@ -16,6 +16,7 @@ use vireo_editor_core::{Buffer, Point, Selections};
 
 use crate::go_to::frecency::Frecency;
 use crate::group::SavedGroups;
+use crate::nav_history::NavHistories;
 use crate::persist;
 
 const STATE_FILE: &str = "state.json";
@@ -598,6 +599,8 @@ pub(crate) struct State {
     pub saved_groups: SavedGroups,
     /// How often and how lately files were visited, for ranking them.
     pub frecency: Frecency,
+    /// The places Back and Forward lead to in each folder.
+    pub navs: NavHistories,
 }
 
 #[derive(Deserialize)]
@@ -617,6 +620,8 @@ struct Document {
     saved_groups: SavedGroups,
     #[serde(default)]
     frecency: Frecency,
+    #[serde(default)]
+    navs: NavHistories,
 }
 
 #[derive(Serialize)]
@@ -630,6 +635,8 @@ struct DocumentRef<'a> {
     saved_groups: &'a SavedGroups,
     #[serde(skip_serializing_if = "Frecency::is_empty")]
     frecency: &'a Frecency,
+    #[serde(skip_serializing_if = "NavHistories::is_empty")]
+    navs: &'a NavHistories,
     files: &'a Files,
 }
 
@@ -673,12 +680,14 @@ impl State {
         document.tasks.truncate();
         document.saved_groups.truncate();
         document.frecency.truncate();
+        document.navs.truncate();
         Ok(Self {
             files: document.files,
             layout: document.layout.map(Layout::sanitized),
             tasks: document.tasks,
             saved_groups: document.saved_groups,
             frecency: document.frecency,
+            navs: document.navs,
         })
     }
 
@@ -689,6 +698,7 @@ impl State {
             tasks: &self.tasks,
             saved_groups: &self.saved_groups,
             frecency: &self.frecency,
+            navs: &self.navs,
             files: &self.files,
         })
     }
@@ -826,6 +836,25 @@ mod tests {
         assert_eq!(State::parse(&json), Ok(remembered));
         let none = State::default().to_json().expect("serializes");
         assert!(!none.contains("frecency"), "{none}");
+    }
+
+    #[test]
+    fn navigation_histories_are_saved_and_older_files_still_load() {
+        use crate::nav_history::{Location, NavHistory};
+
+        let mut history = NavHistory::default();
+        history.visit(Location::File {
+            path: PathBuf::from("/work/a/src/lib.rs"),
+            line: 3,
+            column: 0,
+        });
+        let mut remembered = State::default();
+        assert!(remembered.navs.record(Path::new("/work/a"), &history));
+        let json = remembered.to_json().expect("serializes");
+        assert!(json.contains(r#""navs":[{"folder":"/work/a""#), "{json}");
+        assert_eq!(State::parse(&json), Ok(remembered));
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("navs"), "{none}");
     }
 
     #[test]

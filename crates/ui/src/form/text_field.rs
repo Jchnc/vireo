@@ -152,7 +152,7 @@ pub(super) fn bare_input(
         .px(px(0.0))
         .py(px(0.0))
         .size_full()
-        .text_size(text_size.unwrap_or(px(size.text())))
+        .text_size(text_size.unwrap_or(zoomed(size.text())))
 }
 
 impl RenderOnce for TextField {
@@ -189,7 +189,7 @@ impl RenderOnce for TextField {
                     .items_center()
                     .pl(inset)
                     .text_color(muted)
-                    .child(icon.with_size(px(size.icon())))
+                    .child(icon.with_size(zoomed(size.icon())))
             }))
             .child(
                 div()
@@ -219,7 +219,7 @@ impl RenderOnce for TextField {
                 .child(
                     div()
                         .text_size(zoomed(12.0))
-                        .line_height(px(16.0))
+                        .line_height(zoomed(16.0))
                         .text_color(danger)
                         .child(message),
                 )

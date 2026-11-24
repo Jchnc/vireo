@@ -11,7 +11,7 @@ use vireo_ui::{Edge, Press, ResizeHandle};
 use super::{TITLE_BAR_HEIGHT, Workspace};
 use crate::status_bar;
 use crate::view_state::{BOTTOM_HEIGHT, BOTTOM_HEIGHT_DEFAULT};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{self, zoomed};
 
 /// The height the editor area keeps while the panel is dragged taller.
 const MIN_EDITOR_HEIGHT: f32 = 120.0;
@@ -130,7 +130,7 @@ impl Workspace {
     }
 
     /// The bottom panel around `view`, with the handle on its top edge.
-    /// `body` is the height between the bars.
+    /// `body` is the height between the bars, in pixels of the window.
     pub(super) fn render_panel(
         &self,
         view: AnyElement,
@@ -141,7 +141,9 @@ impl Workspace {
             .relative()
             .when(self.panel.maximized, |panel| panel.flex_1().min_h_0())
             .when(!self.panel.maximized, |panel| {
-                panel.flex_none().h(zoomed(self.panel.shown(body)))
+                panel
+                    .flex_none()
+                    .h(zoomed(self.panel.shown(body / zoom::factor())))
             })
             .child(view)
             .child(
@@ -201,8 +203,11 @@ impl Workspace {
             return;
         }
         if event.dragging() {
+            // The panel keeps its height at a zoom of one: the pointer and the window are not.
+            let zoom = zoom::factor();
             let (body, bottom) = body_of(window.viewport_size().height.as_f32());
-            self.panel.drag_to(event.position.y.as_f32(), bottom, body);
+            self.panel
+                .drag_to(event.position.y.as_f32() / zoom, bottom / zoom, body / zoom);
         } else {
             self.panel.resizing = false;
         }

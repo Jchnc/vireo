@@ -152,7 +152,7 @@ impl RenderOnce for Shortcut {
                             .border_color(edge)
                             .bg(face)
                             .text_size(zoomed(text))
-                            .line_height(px(height - 4.0))
+                            .line_height(zoomed(height - 4.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(label)
                             .child(key);

@@ -211,6 +211,9 @@ pub struct Workspace {
     diff_share: f32,
     /// The open comparison, shown while its tab is active.
     diff: Option<(Entity<crate::diff_view::DiffView>, Subscription)>,
+    /// The editor that was opened only to show the comparison: it closes with the comparison,
+    /// unless the file is edited or the user goes on in it.
+    diff_tab: Option<Entity<EditorView>>,
     /// The file the go-to picker is choosing the other side of a comparison for.
     comparing: Option<PathBuf>,
     /// The settings tab, after the files' tabs, while it is open.
@@ -301,6 +304,7 @@ impl Workspace {
             preview_resizing: false,
             diff_share: DIFF_SHARE_DEFAULT,
             diff: None,
+            diff_tab: None,
             comparing: None,
             settings: None,
             commit_graph: None,
@@ -395,6 +399,7 @@ impl Workspace {
     ) {
         match event {
             EditorEvent::Changed => {
+                self.keep_diff_tab_if_shown(editor);
                 self.sync_settings_guard(cx);
                 self.sync_settings_diagnostics(editor, cx);
                 self.schedule_auto_save(editor, window, cx);
@@ -626,12 +631,15 @@ impl Workspace {
                 // Opened twice while the first read was in flight.
                 if let Some(editor) = this.open_editor(&path, cx) {
                     this.activate_editor(&editor, window, cx);
-                    return;
+                } else {
+                    match loaded.map(Editor::new) {
+                        Ok(editor) => this.add_item(editor, Some(path.clone()), true, window, cx),
+                        Err(message) => {
+                            alert(window, cx, "The file could not be opened.", &message);
+                        }
+                    }
                 }
-                match loaded.map(Editor::new) {
-                    Ok(editor) => this.add_item(editor, Some(path), true, window, cx),
-                    Err(message) => alert(window, cx, "The file could not be opened.", &message),
-                }
+                this.file_arrived(&path, window, cx);
             });
         })
         .detach();
@@ -646,22 +654,25 @@ impl Workspace {
                 // Opened twice while the first read was in flight.
                 if let Some(editor) = this.open_editor(&path, cx) {
                     this.activate_editor(&editor, window, cx);
-                    return;
-                }
-                let editor = match bytes {
-                    Ok(bytes) => Editor::from_bytes(&bytes, &path).map_err(|err| err.to_string()),
-                    // A new file in a remote folder starts empty, like locally.
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        Ok(Editor::new(Buffer::default()))
+                } else {
+                    let editor = match bytes {
+                        Ok(bytes) => {
+                            Editor::from_bytes(&bytes, &path).map_err(|err| err.to_string())
+                        }
+                        // A new file in a remote folder starts empty, like locally.
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            Ok(Editor::new(Buffer::default()))
+                        }
+                        Err(err) => Err(err.to_string()),
+                    };
+                    match editor {
+                        Ok(editor) => this.add_item(editor, Some(path.clone()), true, window, cx),
+                        Err(message) => {
+                            alert(window, cx, "The file could not be opened.", &message);
+                        }
                     }
-                    Err(err) => Err(err.to_string()),
-                };
-                match editor {
-                    Ok(editor) => this.add_item(editor, Some(path), true, window, cx),
-                    Err(message) => {
-                        alert(window, cx, "The file could not be opened.", &message);
-                    }
                 }
+                this.file_arrived(&path, window, cx);
             });
         })
         .detach();
@@ -713,7 +724,7 @@ impl Workspace {
         {
             self.preview = None;
         }
-        self.sync_diff(cx);
+        self.sync_diff(window, cx);
         self.sync_settings_guard(cx);
         self.save_session(cx);
         self.sync_preview(window, cx);
@@ -998,7 +1009,7 @@ impl Workspace {
 
     /// Points the preview at the active tab when that is Markdown too.
     fn sync_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_diff(cx);
+        self.sync_diff(window, cx);
         let Some(preview) = self.preview.clone() else {
             return;
         };
@@ -1437,7 +1448,7 @@ impl Workspace {
     fn render_main(&mut self, width: Pixels, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
         let editor_area = width.as_f32()
             - if self.sidebar.visible {
-                self.sidebar.width.as_f32()
+                vireo_ui::zoom::scale(self.sidebar.width.as_f32())
             } else {
                 0.0
             };

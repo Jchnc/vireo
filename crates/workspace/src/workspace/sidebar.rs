@@ -24,7 +24,7 @@ use crate::tab_bar;
 use crate::testing_panel;
 use crate::view_state::{SIDEBAR_WIDTH, SIDEBAR_WIDTH_DEFAULT};
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{self, zoomed};
 
 /// The group of the header, whose hover shows the explorer's tools.
 const HEADER: &str = "sidebar-header";
@@ -223,9 +223,8 @@ impl Workspace {
             return;
         }
         if event.dragging() {
-            self.sidebar.width = event
-                .position
-                .x
+            // The width is kept as it is at a zoom of one, which the pointer is not.
+            self.sidebar.width = (event.position.x / zoom::factor())
                 .clamp(px(*SIDEBAR_WIDTH.start()), px(*SIDEBAR_WIDTH.end()));
         } else {
             self.sidebar.resizing = false;
@@ -329,7 +328,7 @@ impl Workspace {
             .track_focus(&self.sidebar.focus)
             .flex_none()
             .h_full()
-            .w(self.sidebar.width)
+            .w(zoomed(self.sidebar.width.as_f32()))
             .child(
                 v_flex()
                     .size_full()

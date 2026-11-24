@@ -141,6 +141,7 @@ fn completion(
         stops: expansion.stops.clone(),
         additional_edits: Vec::new(),
         resolve: None,
+        preselect: false,
     }
 }
 
@@ -465,6 +466,7 @@ mod tests {
             stops: Vec::new(),
             additional_edits: Vec::new(),
             resolve: None,
+            preselect: false,
         }
     }
 

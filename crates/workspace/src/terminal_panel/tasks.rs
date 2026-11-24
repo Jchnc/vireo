@@ -163,6 +163,22 @@ impl TerminalPanel {
         }
     }
 
+    /// Closes the sessions that run tasks, ending the processes still going in them. The
+    /// shells the user started stay.
+    pub(crate) fn close_task_sessions(&mut self, cx: &mut Context<Self>) {
+        let tasks: Vec<usize> = self
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| session.task.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        // From the last, so that each index still stands for its session.
+        for index in tasks.into_iter().rev() {
+            self.close_session(index, cx);
+        }
+    }
+
     /// Ends the process of the task `key`; whether one was running.
     pub(crate) fn terminate_task(&mut self, key: &str) -> bool {
         let Some(session) = self.sessions.iter_mut().find(|session| {

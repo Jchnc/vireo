@@ -13,6 +13,7 @@ use gpui_kit::{
 use super::frame::FieldFrame;
 use super::size::FieldSize;
 use super::text_field::bare_input;
+use crate::zoom::zoomed;
 
 /// A field for a number: the value at the end, with small steppers in the
 /// frame. The arrow keys step it too; the caller subscribes to the state's
@@ -87,8 +88,8 @@ impl RenderOnce for NumberField {
         let corner = (theme.radius - px(1.0)).max(px(0.0));
         let size = self.size;
         let (width, glyph) = (
-            px(size.stepper()),
-            px(if size == FieldSize::Small { 8.0 } else { 10.0 }),
+            zoomed(size.stepper()),
+            zoomed(if size == FieldSize::Small { 8.0 } else { 10.0 }),
         );
         let input = bare_input(&self.input, size, None, self.disabled)
             .px(px(size.inset()))

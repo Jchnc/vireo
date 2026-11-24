@@ -10,10 +10,11 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use vireo_git::FileCommit;
 
 use crate::diff_view::{DiffBase, DiffTarget};
-use crate::view_state::CommitPlace;
+use crate::view_state::{CommitPlace, same_path};
 
 /// How far the cursor of a file may move, in lines, before it counts as another place. Smaller
 /// moves, such as a few lines down with the arrow keys, only move the place the user is at.
@@ -21,6 +22,9 @@ pub(crate) const NEAR_LINES: u32 = 10;
 
 /// How many places are kept; the oldest give way.
 pub(crate) const MAX_PLACES: usize = 100;
+
+/// How many folders keep their history between runs; the least recently used go first.
+pub(crate) const MAX_FOLDERS: usize = 30;
 
 /// The comparison of a file that can be shown again.
 #[derive(Debug, Clone, PartialEq)]
@@ -154,6 +158,27 @@ impl NavHistory {
         }
     }
 
+    /// The history of `folder` as it is written, when there is anything to write. The mark stays
+    /// on the place the user is at, or the one before it when that is a comparison.
+    fn saved(&self, folder: &str) -> Option<FolderHistory> {
+        let mut places = Vec::new();
+        let mut at = 0;
+        for (index, place) in self.places.iter().enumerate() {
+            let Some(saved) = SavedPlace::of(place) else {
+                continue;
+            };
+            if index <= self.at {
+                at = places.len();
+            }
+            places.push(saved);
+        }
+        (!places.is_empty()).then(|| FolderHistory {
+            folder: folder.to_owned(),
+            at,
+            places,
+        })
+    }
+
     pub(crate) fn can_go_back(&self) -> bool {
         self.at > 0
     }
@@ -232,6 +257,149 @@ impl NavHistory {
         }
         self.at = self.at.min(self.places.len().saturating_sub(1));
         None
+    }
+}
+
+/// A place as it is written to the state file. Comparisons are not written: they are views of
+/// what git or the local history can say, which may be gone by the next run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SavedPlace {
+    File {
+        path: String,
+        line: u32,
+        column: u32,
+    },
+    Commits {
+        #[serde(default)]
+        selected: Option<String>,
+        #[serde(default)]
+        top: usize,
+        #[serde(default)]
+        filter: String,
+    },
+}
+
+impl SavedPlace {
+    /// How `place` is written, when it is a kind that is.
+    fn of(place: &Location) -> Option<Self> {
+        match place {
+            Location::File { path, line, column } => Some(Self::File {
+                path: path.to_str()?.to_owned(),
+                line: *line,
+                column: *column,
+            }),
+            Location::Commits { place, filter } => Some(Self::Commits {
+                selected: place.selected.clone(),
+                top: place.top,
+                filter: filter.clone(),
+            }),
+            Location::Diff(_) => None,
+        }
+    }
+
+    fn place(&self) -> Location {
+        match self {
+            Self::File { path, line, column } => Location::File {
+                path: PathBuf::from(path),
+                line: *line,
+                column: *column,
+            },
+            Self::Commits {
+                selected,
+                top,
+                filter,
+            } => Location::Commits {
+                place: CommitPlace {
+                    selected: selected.clone(),
+                    top: *top,
+                },
+                filter: filter.clone(),
+            },
+        }
+    }
+}
+
+/// The history of one folder as it is written.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct FolderHistory {
+    folder: String,
+    /// Which place the user was at.
+    #[serde(default)]
+    at: usize,
+    places: Vec<SavedPlace>,
+}
+
+impl FolderHistory {
+    /// Keeps what a file edited by hand may have grown past the limit, and the mark inside.
+    fn truncate(&mut self) {
+        let surplus = self.places.len().saturating_sub(MAX_PLACES);
+        self.places.drain(..surplus);
+        self.at = self
+            .at
+            .saturating_sub(surplus)
+            .min(self.places.len().saturating_sub(1));
+    }
+}
+
+/// The history of each folder, to bring back the places Back and Forward lead to after the
+/// window was closed. Folders used last first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct NavHistories {
+    entries: Vec<FolderHistory>,
+}
+
+impl NavHistories {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The history kept for `folder`; empty when there is none.
+    pub(crate) fn get(&self, folder: &Path) -> NavHistory {
+        let Some(folder) = folder.to_str() else {
+            return NavHistory::default();
+        };
+        self.entries
+            .iter()
+            .find(|entry| same_path(&entry.folder, folder))
+            .map_or_else(NavHistory::default, |entry| NavHistory {
+                places: entry.places.iter().map(SavedPlace::place).collect(),
+                at: entry.at.min(entry.places.len().saturating_sub(1)),
+            })
+    }
+
+    /// Keeps `history` for `folder`, which then leads the folders. Returns whether what is
+    /// kept changed; a folder that is not left changes no order.
+    pub(crate) fn record(&mut self, folder: &Path, history: &NavHistory) -> bool {
+        let Some(folder) = folder.to_str() else {
+            return false;
+        };
+        let at = self
+            .entries
+            .iter()
+            .position(|entry| same_path(&entry.folder, folder));
+        let Some(saved) = history.saved(folder) else {
+            return at.is_some_and(|at| {
+                self.entries.remove(at);
+                true
+            });
+        };
+        if let Some(at) = at {
+            if self.entries[at] == saved {
+                return false;
+            }
+            self.entries.remove(at);
+        }
+        self.entries.insert(0, saved);
+        self.entries.truncate(MAX_FOLDERS);
+        true
+    }
+
+    /// Keeps what a file edited by hand may have grown past the limits.
+    pub(crate) fn truncate(&mut self) {
+        self.entries.truncate(MAX_FOLDERS);
+        self.entries.iter_mut().for_each(FolderHistory::truncate);
     }
 }
 
@@ -473,5 +641,102 @@ mod tests {
             revision: None,
         });
         assert_eq!(changes.label(), "main.rs \u{b7} changes");
+    }
+
+    fn spot(path: &str) -> Location {
+        Location::Diff(DiffSpot {
+            path: PathBuf::from(path),
+            sides: (DiffBase::Head, DiffTarget::WorkingTree),
+            revision: None,
+        })
+    }
+
+    #[test]
+    fn a_history_is_kept_per_folder_and_comes_back_as_it_was() {
+        let mut history = NavHistory::default();
+        history.visit(file("a.rs", 1));
+        history.visit(commits(Some("e61962f0a1"), 12));
+        history.visit(file("c.rs", 40));
+        history.step(false, true, always);
+        let mut kept = NavHistories::default();
+        assert!(kept.record(Path::new("/work/a"), &history));
+        // Nothing changed, nothing to write.
+        assert!(!kept.record(Path::new("/work/a"), &history));
+        let back = kept.get(Path::new("/work/a"));
+        assert_eq!(back.current(), Some(&commits(Some("e61962f0a1"), 12)));
+        assert_eq!(labels(back.behind()), ["a.rs:2"]);
+        assert_eq!(labels(back.ahead()), ["c.rs:41"]);
+        assert!(kept.get(Path::new("/work/b")).current().is_none());
+    }
+
+    #[test]
+    fn comparisons_are_not_kept_and_the_mark_stays_on_the_place_before() {
+        let mut history = NavHistory::default();
+        history.visit(file("a.rs", 1));
+        history.visit(spot("b.rs"));
+        history.visit(file("c.rs", 1));
+        history.step(false, true, always);
+        let mut kept = NavHistories::default();
+        kept.record(Path::new("/work"), &history);
+        let back = kept.get(Path::new("/work"));
+        assert_eq!(back.current(), Some(&file("a.rs", 1)));
+        assert_eq!(labels(back.ahead()), ["c.rs:2"]);
+        // A history of nothing but comparisons is nothing to keep.
+        let mut only = NavHistory::default();
+        only.visit(spot("a.rs"));
+        assert!(kept.record(Path::new("/work"), &only));
+        assert!(kept.is_empty());
+        assert!(!kept.record(Path::new("/work"), &only));
+    }
+
+    #[test]
+    fn the_last_folders_used_lead_and_few_are_kept() {
+        let mut history = NavHistory::default();
+        history.visit(file("a.rs", 1));
+        let mut kept = NavHistories::default();
+        for n in 0..MAX_FOLDERS + 3 {
+            kept.record(Path::new(&format!("/work/{n}")), &history);
+        }
+        assert_eq!(kept.entries.len(), MAX_FOLDERS);
+        assert!(kept.get(Path::new("/work/0")).current().is_none());
+        assert!(kept.get(Path::new("/work/32")).current().is_some());
+        assert_eq!(kept.entries[0].folder, "/work/32");
+    }
+
+    #[test]
+    fn a_history_written_by_hand_is_cut_to_the_limit_and_the_mark_kept_inside() {
+        let places: Vec<String> = (0..MAX_PLACES + 20)
+            .map(|n| format!(r#"{{"kind":"file","path":"/{n}.rs","line":0,"column":0}}"#))
+            .collect();
+        let json = format!(
+            r#"[{{"folder":"/work","at":{},"places":[{}]}}]"#,
+            MAX_PLACES + 30,
+            places.join(",")
+        );
+        let mut kept: NavHistories = serde_json::from_str(&json).expect("readable");
+        kept.truncate();
+        let back = kept.get(Path::new("/work"));
+        assert_eq!(back.behind().count() + 1, MAX_PLACES);
+        assert_eq!(
+            back.current().map(Location::label).as_deref(),
+            Some("119.rs:1")
+        );
+        assert!(!back.can_go_forward());
+        let oldest = back.behind().last().map(|(_, place)| place.label());
+        assert_eq!(oldest.as_deref(), Some("20.rs:1"));
+    }
+
+    #[test]
+    fn a_commits_place_needs_nothing_but_its_kind_and_an_unknown_kind_is_refused() {
+        let json = r#"[{"folder":"/w","at":1,"places":[{"kind":"file","path":"/a","line":3,"column":1},
+            {"kind":"commits"}]}]"#;
+        let kept: NavHistories = serde_json::from_str(json).expect("readable");
+        let back = kept.get(Path::new("/w"));
+        assert_eq!(back.current(), Some(&commits(None, 0)));
+        assert_eq!(labels(back.behind()), ["a:4"]);
+        assert!(
+            serde_json::from_str::<NavHistories>(r#"[{"folder":"/w","places":[{"kind":"x"}]}]"#)
+                .is_err()
+        );
     }
 }

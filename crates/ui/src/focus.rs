@@ -16,26 +16,34 @@
 
 use gpui_kit::{BoxShadow, Hsla, InteractiveElement, Styled as _, point, px};
 
-/// How thick the ring is, in pixels.
+use crate::zoom;
+
+/// How thick the ring is, in pixels, at a zoom of one.
 pub const RING_WIDTH: f32 = 2.0;
 
-/// The width of the gap between a filled control and its halo, in pixels.
+/// The width of the gap between a filled control and its halo, in pixels, at a zoom of one.
 pub const HALO_GAP: f32 = 1.0;
 
-/// The ring as a shadow to draw inside a control.
-fn ring_shadow(color: Hsla) -> Vec<BoxShadow> {
+/// A width of the ring at `zoom`: it grows with the controls it is drawn on, and never gets
+/// thinner than a pixel.
+fn ring_size(size: f32, zoom: f32) -> f32 {
+    (size * zoom).max(1.0)
+}
+
+/// The ring as a shadow to draw inside a control, at `zoom`.
+fn ring_shadow(color: Hsla, zoom: f32) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color,
         offset: point(px(0.0), px(0.0)),
         blur_radius: px(0.0),
-        spread_radius: px(RING_WIDTH),
+        spread_radius: px(ring_size(RING_WIDTH, zoom)),
         inset: true,
     }]
 }
 
 /// The halo as shadows to draw around a control with an opaque fill: the
-/// outer band in the ring color, and over it the gap in the surface color.
-fn halo_shadow(color: Hsla, gap: Hsla) -> Vec<BoxShadow> {
+/// outer band in the ring color, and over it the gap in the surface color, at `zoom`.
+fn halo_shadow(color: Hsla, gap: Hsla, zoom: f32) -> Vec<BoxShadow> {
     let outside = |color, spread| BoxShadow {
         color,
         offset: point(px(0.0), px(0.0)),
@@ -43,9 +51,10 @@ fn halo_shadow(color: Hsla, gap: Hsla) -> Vec<BoxShadow> {
         spread_radius: px(spread),
         inset: false,
     };
+    let (gap_width, ring_width) = (ring_size(HALO_GAP, zoom), ring_size(RING_WIDTH, zoom));
     vec![
-        outside(color, HALO_GAP + RING_WIDTH),
-        outside(gap, HALO_GAP),
+        outside(color, gap_width + ring_width),
+        outside(gap, gap_width),
     ]
 }
 
@@ -58,7 +67,7 @@ pub trait FocusRing: InteractiveElement + Sized {
     #[must_use]
     fn focus_ring(self, color: Hsla) -> Self {
         self.focus_visible(move |mut style| {
-            style.box_shadow = Some(ring_shadow(color));
+            style.box_shadow = Some(ring_shadow(color, zoom::factor()));
             style.border_color(color)
         })
     }
@@ -69,7 +78,7 @@ pub trait FocusRing: InteractiveElement + Sized {
     #[must_use]
     fn focus_halo(self, color: Hsla, surface: Hsla) -> Self {
         self.focus_visible(move |mut style| {
-            style.box_shadow = Some(halo_shadow(color, surface));
+            style.box_shadow = Some(halo_shadow(color, surface, zoom::factor()));
             style
         })
     }
@@ -86,7 +95,7 @@ mod tests {
     #[test]
     fn the_ring_is_an_inset_band_in_the_given_color() {
         let color = hsla(0.6, 0.8, 0.5, 1.0);
-        let shadows = ring_shadow(color);
+        let shadows = ring_shadow(color, 1.0);
         assert_eq!(shadows.len(), 1);
         assert!(shadows[0].inset);
         assert_eq!(shadows[0].color, color);
@@ -97,7 +106,7 @@ mod tests {
     #[test]
     fn the_halo_is_a_band_around_a_gap_painted_over_it() {
         let (ring, surface) = (hsla(0.6, 0.8, 0.5, 1.0), hsla(0.0, 0.0, 0.98, 1.0));
-        let shadows = halo_shadow(ring, surface);
+        let shadows = halo_shadow(ring, surface, 1.0);
         assert_eq!(shadows.len(), 2);
         assert!(shadows.iter().all(|shadow| !shadow.inset));
         assert_eq!(shadows[0].color, ring);
@@ -105,5 +114,16 @@ mod tests {
         // The gap comes later, so it covers the inner part of the band.
         assert_eq!(shadows[1].color, surface);
         assert_eq!(shadows[1].spread_radius, px(HALO_GAP));
+    }
+
+    #[test]
+    fn the_ring_grows_with_the_zoom_and_stays_visible_when_small() {
+        let color = hsla(0.6, 0.8, 0.5, 1.0);
+        assert_eq!(ring_shadow(color, 1.5)[0].spread_radius, px(3.0));
+        assert_eq!(ring_shadow(color, 0.5)[0].spread_radius, px(1.0));
+        assert_eq!(ring_shadow(color, 0.25)[0].spread_radius, px(1.0));
+        let halo = halo_shadow(color, color, 2.0);
+        assert_eq!(halo[0].spread_radius, px(6.0));
+        assert_eq!(halo[1].spread_radius, px(2.0));
     }
 }

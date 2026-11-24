@@ -537,7 +537,7 @@ impl MenuView {
                         .justify_center()
                         .size(zoomed(ICON_SIZE))
                         .text_color(icon_tone)
-                        .children(icon.map(|icon| Icon::new(icon).with_size(px(ICON_SIZE))))
+                        .children(icon.map(|icon| Icon::new(icon).with_size(zoomed(ICON_SIZE))))
                         .children(item.swatch.filter(|_| icon.is_none()).map(dot)),
                 )
             })
@@ -546,7 +546,7 @@ impl MenuView {
             .when(opens, |row| {
                 row.child(
                     Icon::new(IconName::ChevronRight)
-                        .with_size(px(ICON_SIZE))
+                        .with_size(zoomed(ICON_SIZE))
                         .text_color(theme.muted_foreground),
                 )
             })
@@ -644,7 +644,7 @@ impl MenuView {
                     .children(
                         button
                             .icon
-                            .map(|icon| Icon::new(icon).with_size(px(QUICK_ICON_SIZE))),
+                            .map(|icon| Icon::new(icon).with_size(zoomed(QUICK_ICON_SIZE))),
                     );
                 tip::attach(face, &id, tip, window, cx)
             })
@@ -743,7 +743,7 @@ fn swatch_row(
                 .when(swatch.checked, |el| {
                     el.child(
                         Icon::new(IconName::Check)
-                            .with_size(px(ICON_SIZE - 3.0))
+                            .with_size(zoomed(ICON_SIZE - 3.0))
                             .text_color(mark),
                     )
                 })

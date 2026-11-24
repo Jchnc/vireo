@@ -300,7 +300,7 @@ impl Render for ExplainPanel {
                             .text_color(theme.foreground)
                             .font_family(theme.font_family.clone())
                             .text_size(zoomed(BODY_SIZE))
-                            .line_height(px(BODY_SIZE * 1.6))
+                            .line_height(zoomed(BODY_SIZE * 1.6))
                             .child(self.render_card(&ctx, cx))
                             .child(self.render_actions(cx))
                             .child(body),

@@ -49,6 +49,7 @@ mod tests {
             code_url: None,
             range: Range::new(Position::new(from.0, from.1), Position::new(to.0, to.1)),
             encoding: PositionEncoding::Utf16,
+            related: Vec::new(),
         }
     }
 

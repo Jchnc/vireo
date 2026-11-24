@@ -53,6 +53,11 @@ pub(crate) struct ClosedTab {
     /// Its place among the tabs of that group when it closed.
     pub index: usize,
     pub membership: Option<Membership>,
+    /// Which editor group it was in, counted from 1 in reading order, when the window had
+    /// several.
+    pub group_number: Option<usize>,
+    /// When it closed, in seconds since the Unix epoch.
+    pub closed_at: u64,
 }
 
 /// Names one closing step while it is under way, so that the tabs it closes
@@ -72,6 +77,44 @@ impl Closure {
     /// their strips when the step closes tabs from left to right.
     pub(crate) fn tabs(&self) -> &[ClosedTab] {
         &self.tabs
+    }
+
+    /// When the step closed its last tab, in seconds since the Unix epoch.
+    pub(crate) fn closed_at(&self) -> u64 {
+        self.tabs.iter().map(|tab| tab.closed_at).max().unwrap_or(0)
+    }
+
+    /// Where the tabs were: the editor groups, when the window had several, and the tab groups
+    /// they were in, as `Group 2 · api`. Empty for tabs that were in neither.
+    pub(crate) fn places(&self) -> String {
+        let mut groups: Vec<usize> = Vec::new();
+        let mut tab_groups: Vec<&str> = Vec::new();
+        for tab in &self.tabs {
+            if let Some(number) = tab.group_number
+                && !groups.contains(&number)
+            {
+                groups.push(number);
+            }
+            if let Some(membership) = &tab.membership {
+                let name = membership.kept.look.name.as_str();
+                let name = if name.is_empty() { "Unnamed" } else { name };
+                if !tab_groups.contains(&name) {
+                    tab_groups.push(name);
+                }
+            }
+        }
+        let mut parts: Vec<String> = Vec::new();
+        match groups.as_slice() {
+            [] => {}
+            [number] => parts.push(format!("Group {number}")),
+            many => parts.push(format!("{} groups", many.len())),
+        }
+        match tab_groups.as_slice() {
+            [] => {}
+            [name] => parts.push((*name).to_owned()),
+            many => parts.push(format!("{} tab groups", many.len())),
+        }
+        parts.join(" \u{b7} ")
     }
 
     /// The tabs in the order to open them again: the last closed first, so
@@ -163,6 +206,8 @@ mod tests {
             group: GroupId(0),
             index,
             membership: None,
+            group_number: None,
+            closed_at: 0,
         }
     }
 
@@ -324,7 +369,7 @@ mod tests {
                     page,
                     group: GroupId(0),
                     index,
-                    membership: None,
+                    ..file("", 0)
                 },
             );
         }
@@ -335,11 +380,72 @@ mod tests {
                 page: Page::Settings,
                 group: GroupId(0),
                 index: 4,
-                membership: None,
+                ..file("", 0)
             },
         );
         let order: Vec<_> = closed.recent().map(pages).collect();
         assert_eq!(order, [vec!["settings"], vec!["commits"]]);
+    }
+
+    #[test]
+    fn a_step_is_as_old_as_its_last_tab() {
+        let mut closed = ClosedTabs::default();
+        let batch = closed.begin();
+        for (name, at) in [("a", 100), ("b", 130), ("c", 120)] {
+            closed.record(
+                batch,
+                ClosedTab {
+                    closed_at: at,
+                    ..file(name, 0)
+                },
+            );
+        }
+        assert_eq!(closed.recent().next().map(Closure::closed_at), Some(130));
+    }
+
+    fn step(tabs: impl IntoIterator<Item = ClosedTab>) -> Closure {
+        let mut closed = ClosedTabs::default();
+        let batch = closed.begin();
+        for tab in tabs {
+            closed.record(batch, tab);
+        }
+        closed.take(0).expect("a step")
+    }
+
+    fn placed(group_number: Option<usize>, tab_group: Option<&str>) -> ClosedTab {
+        let groups = TabGroups::from_shapes(1, &[shape(0, 1)]);
+        let membership = tab_group.map(|name| {
+            let mut membership = Membership::of(&groups, 0).expect("in a group");
+            membership.kept.look.name = name.to_owned();
+            membership
+        });
+        ClosedTab {
+            membership,
+            group_number,
+            ..file("a", 0)
+        }
+    }
+
+    #[test]
+    fn a_step_says_the_groups_its_tabs_were_in() {
+        assert_eq!(step([placed(None, None)]).places(), "");
+        assert_eq!(step([placed(Some(2), None)]).places(), "Group 2");
+        assert_eq!(step([placed(None, Some("api"))]).places(), "api");
+        assert_eq!(
+            step([placed(Some(1), Some("api"))]).places(),
+            "Group 1 \u{b7} api"
+        );
+        assert_eq!(step([placed(None, Some(""))]).places(), "Unnamed");
+    }
+
+    #[test]
+    fn a_step_of_several_tabs_names_each_group_once() {
+        let same = step([placed(Some(1), Some("api")), placed(Some(1), Some("api"))]);
+        assert_eq!(same.places(), "Group 1 \u{b7} api");
+        let groups = step([placed(Some(1), None), placed(Some(2), Some("api"))]);
+        assert_eq!(groups.places(), "2 groups \u{b7} api");
+        let tab_groups = step([placed(None, Some("api")), placed(None, Some("ui"))]);
+        assert_eq!(tab_groups.places(), "2 tab groups");
     }
 
     #[test]

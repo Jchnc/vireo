@@ -513,7 +513,7 @@ impl Render for MarkdownPreview {
             .text_color(ctx.theme.foreground)
             .font_family(ctx.ui_font.clone())
             .text_size(zoomed(BODY_SIZE))
-            .line_height(px(BODY_SIZE * 1.6))
+            .line_height(zoomed(BODY_SIZE * 1.6))
             .children(blocks)
             // Room to scroll the last blocks to the top, as the editor
             // scrolls past its last line; anchors near the end land there.
@@ -664,7 +664,7 @@ pub(crate) fn render_block(block: &Block, ctx: &Ctx, id: &str, cx: &App) -> AnyE
                 .pb(px(if border { 6.0 } else { 0.0 }))
                 .when(border, |el| el.border_b_1().border_color(theme.border))
                 .text_size(zoomed(size))
-                .line_height(px(size * 1.3))
+                .line_height(zoomed(size * 1.3))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(*level >= 6, |el| el.text_color(theme.muted_foreground))
                 .child(render_inline(content, ctx, id, Some(FontWeight::SEMIBOLD)))
@@ -810,7 +810,7 @@ fn render_code(language: Option<&str>, code: &str, ctx: &Ctx, id: &str, cx: &App
         .border_1()
         .border_color(ctx.theme.border)
         .text_size(zoomed(12.5))
-        .line_height(px(19.0))
+        .line_height(zoomed(19.0))
         .child(div().whitespace_nowrap().child(SelectableText::new(
             SharedString::from(format!("{id}-text")),
             ctx.next_order(),

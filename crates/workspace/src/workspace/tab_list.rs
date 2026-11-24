@@ -83,7 +83,9 @@ impl Workspace {
         };
         if event.dragging() {
             if let Some(bounds) = self.area.measured.get(&Spot::TabList(group)) {
-                self.area.list.width = clamp_width((event.position.x - bounds.origin.x).as_f32());
+                // The width is kept as it is at a zoom of one, which the pointer is not.
+                let dragged = (event.position.x - bounds.origin.x).as_f32();
+                self.area.list.width = clamp_width(dragged / vireo_ui::zoom::factor());
             }
         } else {
             self.area.list.resizing = None;

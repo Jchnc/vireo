@@ -19,12 +19,12 @@ use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{AppContext as _, Context, Div, Entity, InteractiveElement as _, Window};
 use vireo_ui::toast::Toast;
 
-use super::Workspace;
+use super::{TerminalPanel, Workspace};
 use crate::actions::{
     ConfigureTasks, RestartTask, RunBuildTask, RunTask, RunTestTask, ShowTaskOutput, TerminateTask,
 };
 use crate::bottom_tabs::Tab;
-use crate::problems_panel::{Level, Problem};
+use crate::problems_panel::{Level, Problem, Related};
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::settings::settings;
 use crate::tasks::cargo_task::{self, Sidecar};
@@ -38,6 +38,19 @@ use crate::tasks::runnable::results;
 use crate::tasks::status::Outcome;
 use crate::tasks::store::{Reported, Store};
 use crate::tasks::{Group, Task};
+
+/// What the question before closing a folder says of the tasks `running` in it.
+pub(super) fn running_tasks_message(running: &[String]) -> String {
+    let (verb, pronoun) = if running.len() == 1 {
+        ("is", "it")
+    } else {
+        ("are", "them")
+    };
+    format!(
+        "{} {verb} still running in this folder. Closing the folder stops {pronoun}.",
+        super::reopen::listing(running)
+    )
+}
 
 /// What tasks reported is kept in the editors under this name, apart from
 /// what language servers report.
@@ -159,8 +172,17 @@ fn level_of(severity: matcher::Severity) -> Level {
     }
 }
 
-/// A problem as the Problems panel lists it.
-fn problem_of(finding: &Finding, source: &str) -> Problem {
+/// `printed`, a path as a tool wrote it, as it is shown: from `root` when it is inside it.
+fn shown_path(printed: &str, root: Option<&Path>) -> String {
+    root.and_then(|root| Path::new(printed).strip_prefix(root).ok())
+        .map_or_else(
+            || printed.to_owned(),
+            |relative| relative.to_string_lossy().into_owned(),
+        )
+}
+
+/// A problem as the Problems panel lists it, its other places shown from `root`.
+fn problem_of(finding: &Finding, source: &str, root: Option<&Path>) -> Problem {
     let place = |column: u32| Position::new(finding.line - 1, column - 1);
     Problem {
         level: level_of(finding.severity),
@@ -173,6 +195,24 @@ fn problem_of(finding: &Finding, source: &str) -> Problem {
             place(finding.end_column.unwrap_or(finding.column)),
         ),
         encoding: PositionEncoding::Utf16,
+        related: finding
+            .related
+            .iter()
+            .map(|related| Related {
+                message: related.message.clone(),
+                path: PathBuf::from(&related.path),
+                position: Position::new(
+                    related.line.saturating_sub(1),
+                    related.column.saturating_sub(1),
+                ),
+                place: format!(
+                    "{}:{}:{}",
+                    shown_path(&related.path, root),
+                    related.line,
+                    related.column
+                ),
+            })
+            .collect(),
     }
 }
 
@@ -185,13 +225,7 @@ fn details_of(
     root: Option<&Path>,
     finding: &Finding,
 ) -> DiagnosticDetails {
-    let shown = |printed: &str| {
-        root.and_then(|root| Path::new(printed).strip_prefix(root).ok())
-            .map_or_else(
-                || printed.to_owned(),
-                |relative| relative.to_string_lossy().into_owned(),
-            )
-    };
+    let shown = |printed: &str| shown_path(printed, root);
     DiagnosticDetails {
         related: finding
             .related
@@ -652,6 +686,41 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What the running tasks are called, the one started first first.
+    pub(super) fn running_task_labels(&self) -> Vec<String> {
+        let mut running: Vec<&Run> = self
+            .tasks
+            .runs
+            .values()
+            .filter(|run| matches!(run.state, RunState::Running { .. }))
+            .collect();
+        running.sort_by_key(|run| run.started);
+        running.into_iter().map(|run| run.task.label()).collect()
+    }
+
+    /// Closes the terminal sessions of the tasks run in the folder that is closing, and forgets
+    /// how those runs went: they were about the folder. Tasks still running end with them.
+    pub(super) fn close_task_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let running: Vec<String> = self
+            .tasks
+            .runs
+            .iter()
+            .filter(|(_, run)| matches!(run.state, RunState::Running { .. }))
+            .map(|(key, _)| key.clone())
+            .collect();
+        // What waits for a run, such as the Test Explorer, is told that it ended.
+        for key in running {
+            self.task_closed(&key, window, cx);
+        }
+        if let Some((terminal, _)) = &self.terminal {
+            terminal.update(cx, TerminalPanel::close_task_sessions);
+        }
+        self.tasks.runs.clear();
+        self.tasks.last = None;
+        self.sync_run_states(cx);
+        cx.notify();
+    }
+
     /// The task of the run `key`, while it runs.
     pub(super) fn running_task(&self, key: &str) -> Option<Task> {
         let run = self.tasks.runs.get(key)?;
@@ -819,7 +888,8 @@ impl Workspace {
     pub(super) fn task_problems(&self) -> BTreeMap<PathBuf, Vec<Problem>> {
         let mut files: BTreeMap<PathBuf, Vec<Problem>> = BTreeMap::new();
         for (key, reported) in self.tasks.store.all() {
-            let problem = problem_of(&reported.finding, &self.source_of(key, &reported.finding));
+            let source = self.source_of(key, &reported.finding);
+            let problem = problem_of(&reported.finding, &source, self.project_root());
             if !merge::is_served(&problem, self.served_problems(&reported.path)) {
                 files
                     .entry(reported.path.clone())
@@ -871,7 +941,7 @@ impl Workspace {
             .in_file(&path)
             .map(|(key, reported)| (reported, self.source_of(key, &reported.finding)))
             .filter(|(reported, source)| {
-                !merge::is_served(&problem_of(&reported.finding, source), served)
+                !merge::is_served(&problem_of(&reported.finding, source, root), served)
             })
             .collect();
         editor.update(cx, |view, cx| {
@@ -911,6 +981,23 @@ impl Workspace {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_question_before_closing_a_folder_names_what_stops() {
+        let names =
+            |count: usize| -> Vec<String> { (1..=count).map(|n| format!("task {n}")).collect() };
+        assert_eq!(
+            running_tasks_message(&names(1)),
+            "task 1 is still running in this folder. Closing the folder stops it."
+        );
+        assert_eq!(
+            running_tasks_message(&names(2)),
+            "task 1, task 2 are still running in this folder. Closing the folder stops them."
+        );
+        assert!(
+            running_tasks_message(&names(5)).starts_with("task 1, task 2, task 3 and 2 more are")
+        );
+    }
+
     fn finding(severity: matcher::Severity, end_column: Option<u32>) -> Finding {
         Finding {
             path: "src/main.rs".to_owned(),
@@ -930,7 +1017,11 @@ mod tests {
 
     #[test]
     fn a_problem_has_the_places_zero_based_and_the_label_it_was_given() {
-        let problem = problem_of(&finding(matcher::Severity::Warning, Some(24)), "cargo");
+        let problem = problem_of(
+            &finding(matcher::Severity::Warning, Some(24)),
+            "cargo",
+            None,
+        );
 
         assert_eq!(problem.level, Level::Warning);
         assert_eq!(problem.source.as_deref(), Some("cargo"));
@@ -942,7 +1033,7 @@ mod tests {
 
     #[test]
     fn without_an_end_the_problem_marks_its_start() {
-        let problem = problem_of(&finding(matcher::Severity::Error, None), "make");
+        let problem = problem_of(&finding(matcher::Severity::Error, None), "make", None);
 
         assert_eq!(problem.level, Level::Error);
         assert_eq!(problem.range.start, problem.range.end);
@@ -954,11 +1045,36 @@ mod tests {
     }
 
     #[test]
+    fn a_problem_lists_its_other_places_from_the_folder_with_where_they_open() {
+        let mut found = finding(matcher::Severity::Error, None);
+        found.related = vec![matcher::Related {
+            path: "/work/app/src/lib.rs".to_owned(),
+            line: 7,
+            column: 3,
+            message: "value moved here".to_owned(),
+        }];
+        let problem = problem_of(&found, "rustc", Some(Path::new("/work/app")));
+        let [place] = problem.related.as_slice() else {
+            panic!("one related place");
+        };
+        assert_eq!(place.message, "value moved here");
+        assert_eq!(
+            place.place,
+            format!("{}:7:3", Path::new("src/lib.rs").display())
+        );
+        assert_eq!(place.path, PathBuf::from("/work/app/src/lib.rs"));
+        // The place a click opens is zero-based.
+        assert_eq!(place.position, Position::new(6, 2));
+        let outside = problem_of(&found, "rustc", None);
+        assert_eq!(outside.related[0].place, "/work/app/src/lib.rs:7:3");
+    }
+
+    #[test]
     fn a_problem_carries_the_page_of_its_code() {
         let mut found = finding(matcher::Severity::Error, None);
         found.code_url = Some("https://doc.rust-lang.org/error_codes/E0308.html".to_owned());
 
-        let problem = problem_of(&found, "rustc");
+        let problem = problem_of(&found, "rustc", None);
 
         assert_eq!(
             problem.code_url.as_deref(),

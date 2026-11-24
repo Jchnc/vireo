@@ -138,7 +138,7 @@ impl Workspace {
             self.area.groups.focus(group);
         }
         self.reveal_editor_area(cx);
-        self.sync_diff(cx);
+        self.sync_diff(window, cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
         self.request_nav_sync(cx);
