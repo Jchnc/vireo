@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use super::super::{Group, MatcherKind, Source, Task};
-use super::task;
+use super::{Folder, task};
 
 /// How long `cargo metadata` may take before the binaries are left out.
 const METADATA_LIMIT: Duration = Duration::from_secs(10);
@@ -69,11 +69,15 @@ pub(crate) struct CrateTarget {
 }
 
 /// The tasks of the Cargo project at `root`; none without a `Cargo.toml`.
-pub(super) fn detect(root: &Path) -> Vec<Task> {
-    if !root.join("Cargo.toml").is_file() {
+pub(super) fn detect(folder: &dyn Folder) -> Vec<Task> {
+    if !folder.is_file("Cargo.toml") {
         return Vec::new();
     }
-    tasks(&read_bins(root))
+    let bins = folder
+        .cargo_metadata()
+        .map(|json| bins_from_metadata(&json))
+        .unwrap_or_default();
+    tasks(&bins)
 }
 
 /// The commands every Cargo project has, and a `run` for each binary.
@@ -180,16 +184,9 @@ pub(crate) fn read_targets(root: &Path) -> Vec<CrateTarget> {
         .unwrap_or_default()
 }
 
-/// Asks cargo for the binaries of the project, offline and without
+/// What `cargo metadata --no-deps` prints for the project at `root`, offline and without
 /// resolving dependencies. Cargo missing, failing or slow gives none.
-fn read_bins(root: &Path) -> Vec<Bin> {
-    read_metadata(root)
-        .map(|json| bins_from_metadata(&json))
-        .unwrap_or_default()
-}
-
-/// What `cargo metadata --no-deps` prints for the project at `root`.
-fn read_metadata(root: &Path) -> Option<String> {
+pub(super) fn read_metadata(root: &Path) -> Option<String> {
     let mut command = Command::new("cargo");
     command
         .args([

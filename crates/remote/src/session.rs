@@ -17,7 +17,7 @@ use crate::auth;
 use crate::config::{Environment, HostConfig, Proxy};
 use crate::credentials::{CredentialStore, KeyringStore};
 use crate::error::RemoteError;
-use crate::exec::{CommandRunner, ExecEvent, ExecStream};
+use crate::exec::{CommandRunner, ExecStream};
 use crate::prompts::Prompts;
 use crate::runtime::{self, Task};
 use crate::transport::{self, DynStream};
@@ -234,68 +234,7 @@ impl Session {
     /// programs that produce results over time or never end. Dropping the
     /// stream closes the command's channel.
     pub fn exec_stream(&self, command: &str) -> ExecStream {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let session = self.clone();
-        let command = command.to_owned();
-        let (abandon, abandoned) = futures::channel::oneshot::channel();
-        // Not cancelled by dropping: the task closes the channel itself when
-        // it is told the stream is gone, so the program on the host does not
-        // sit blocked on a window nobody reads.
-        drop(runtime::spawn(async move {
-            if let Err(error) = session.feed(command, &sender, abandoned).await {
-                let _ = sender.send(ExecEvent::Stderr(error.to_string().into_bytes()));
-                let _ = sender.send(ExecEvent::Exit(None));
-            }
-        }));
-        ExecStream::from_task(receiver, abandon)
-    }
-
-    async fn feed(
-        &self,
-        command: String,
-        sender: &std::sync::mpsc::Sender<ExecEvent>,
-        mut abandoned: futures::channel::oneshot::Receiver<()>,
-    ) -> Result<(), RemoteError> {
-        self.ensure_connected()?;
-        let mut channel = self
-            .inner
-            .handle
-            .channel_open_session()
-            .await
-            .map_err(ssh_error)?;
-        channel.exec(true, command).await.map_err(ssh_error)?;
-        let mut status = None;
-        loop {
-            let message = tokio::select! {
-                message = channel.wait() => message,
-                // The stream was dropped (its sender is gone, which this
-                // receiver reports as cancelled).
-                _ = &mut abandoned => {
-                    let _ = channel.close().await;
-                    return Ok(());
-                }
-            };
-            let Some(message) = message else {
-                break;
-            };
-            let event = match message {
-                ChannelMsg::Data { data } => ExecEvent::Stdout(data.to_vec()),
-                ChannelMsg::ExtendedData { data, ext: 1 } => ExecEvent::Stderr(data.to_vec()),
-                ChannelMsg::ExitStatus { exit_status } => {
-                    status = Some(exit_status);
-                    continue;
-                }
-                ChannelMsg::Failure => return Err(ssh_error("the server refused the command")),
-                _ => continue,
-            };
-            // Nobody is listening any more: close the channel.
-            if sender.send(event).is_err() {
-                let _ = channel.close().await;
-                return Ok(());
-            }
-        }
-        let _ = sender.send(ExecEvent::Exit(status));
-        Ok(())
+        self.spawn(Some(command), None).events
     }
 
     async fn run(&self, command: String, limit: usize) -> Result<ExecOutput, RemoteError> {
@@ -329,6 +268,16 @@ impl Session {
             }
         }
         Ok(output)
+    }
+
+    /// A new channel of the connection, for a program to run on.
+    pub(crate) async fn open_channel(&self) -> Result<russh::Channel<client::Msg>, RemoteError> {
+        self.ensure_connected()?;
+        self.inner
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(ssh_error)
     }
 
     fn ensure_connected(&self) -> Result<(), RemoteError> {

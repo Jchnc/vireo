@@ -1,9 +1,10 @@
-//! Runs the `git` executable for the operations gix does not cover (index and commit writes).
+//! Runs the `git` executable for the operations gix does not cover (index and commit writes), on
+//! this machine or, through a [`Runner`], on another.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 use crate::error::GitError;
 
@@ -25,10 +26,15 @@ pub const REDIRECTING_VARS: &[&str] = &[
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// A finished git process.
-pub(crate) struct Output {
+#[derive(Debug, Clone, Default)]
+pub struct Output {
+    /// What git printed.
     pub stdout: Vec<u8>,
+    /// What git said on its error output.
     pub stderr: Vec<u8>,
+    /// Whether it exited with success.
     pub success: bool,
+    /// Its exit code, when it had one.
     pub code: Option<i32>,
 }
 
@@ -44,6 +50,131 @@ impl Output {
             self.stdout_text()
         } else {
             err
+        }
+    }
+}
+
+/// One git command, as a [`Runner`] is asked to run it.
+#[derive(Debug, Clone, Copy)]
+pub struct Request<'a> {
+    /// The arguments after `git`.
+    pub args: &'a [OsString],
+    /// What git reads on its standard input.
+    pub stdin: Option<&'a [u8]>,
+    /// The command only reads, so it must not take the index lock and fight with a concurrent
+    /// write.
+    pub read_only: bool,
+    /// Paths in the arguments are names of files: `*`, `[` or `:` in them must not act as
+    /// pathspec magic. Off for commands that pass pathspecs of their own to other git commands.
+    pub literal_pathspecs: bool,
+}
+
+/// A git command whose output is read as it is written.
+pub trait Streaming: Send {
+    /// What git prints.
+    fn stdout(&mut self) -> &mut dyn BufRead;
+
+    /// Waits for git to end and reports how, with what it said on its error output.
+    fn finish(&mut self) -> Output;
+
+    /// Ends git, which is blocked writing to a pipe nobody reads any more.
+    fn kill(&mut self);
+}
+
+/// Runs git somewhere: on this machine, or on another that is reached over the network. The
+/// folder it is given is one this machine knows, so a runner for another machine maps it.
+pub trait Runner: Send + Sync + 'static {
+    /// Runs `git` in the folder `workdir` and returns its output whatever the exit status.
+    ///
+    /// # Errors
+    /// Fails when git cannot be started, [`GitError::GitNotFound`] when it is not installed.
+    fn run(&self, workdir: &Path, request: &Request<'_>) -> Result<Output, GitError>;
+
+    /// Starts a read-only git whose output is read as it is written, for a result too long to
+    /// wait for.
+    ///
+    /// # Errors
+    /// Fails when git cannot be started.
+    fn stream(&self, workdir: &Path, args: &[OsString]) -> Result<Box<dyn Streaming>, GitError>;
+}
+
+/// Runs git as a process of this machine.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LocalRunner;
+
+static LOCAL: LocalRunner = LocalRunner;
+
+impl Runner for LocalRunner {
+    fn run(&self, workdir: &Path, request: &Request<'_>) -> Result<Output, GitError> {
+        let mut cmd = command(workdir, request.read_only);
+        if !request.literal_pathspecs {
+            cmd.env_remove("GIT_LITERAL_PATHSPECS");
+        }
+        spawn(cmd, request.args, request.stdin)
+    }
+
+    fn stream(&self, workdir: &Path, args: &[OsString]) -> Result<Box<dyn Streaming>, GitError> {
+        let mut child = command(workdir, true)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| spawn_error(&err))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| GitError::Io("git printed nothing to read".to_owned()))?;
+        Ok(Box::new(LocalStream {
+            child,
+            stdout: BufReader::with_capacity(64 * 1024, stdout),
+        }))
+    }
+}
+
+struct LocalStream {
+    child: Child,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Streaming for LocalStream {
+    fn stdout(&mut self) -> &mut dyn BufRead {
+        &mut self.stdout
+    }
+
+    fn finish(&mut self) -> Output {
+        let mut stderr = Vec::new();
+        if let Some(mut pipe) = self.child.stderr.take() {
+            let _ = pipe.read_to_end(&mut stderr);
+        }
+        let status = self.child.wait();
+        Output {
+            stdout: Vec::new(),
+            stderr,
+            success: status.as_ref().is_ok_and(std::process::ExitStatus::success),
+            code: status.ok().and_then(|status| status.code()),
+        }
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Where a git command runs: the folder of a repository, and what runs git for it.
+#[derive(Clone, Copy)]
+pub(crate) struct Target<'a> {
+    pub workdir: &'a Path,
+    pub runner: &'a dyn Runner,
+}
+
+impl<'a> Target<'a> {
+    /// The folder `workdir` of this machine.
+    pub(crate) fn local(workdir: &'a Path) -> Self {
+        Self {
+            workdir,
+            runner: &LOCAL,
         }
     }
 }
@@ -74,23 +205,40 @@ pub(crate) fn command(workdir: &Path, read_only: bool) -> Command {
 
 /// Runs git and returns its output whatever the exit status.
 pub(crate) fn run<S: AsRef<OsStr>>(
-    workdir: &Path,
+    target: Target<'_>,
     args: &[S],
     stdin: Option<&[u8]>,
     read_only: bool,
 ) -> Result<Output, GitError> {
-    spawn(command(workdir, read_only), args, stdin)
+    request(target, args, stdin, read_only, true)
 }
 
 /// Like [`run`] for commands that pass pathspecs of their own to other git commands, such as
 /// `git stash`, which asks for `:/`: literal pathspecs would make those fail.
 pub(crate) fn run_internal<S: AsRef<OsStr>>(
-    workdir: &Path,
+    target: Target<'_>,
     args: &[S],
 ) -> Result<Output, GitError> {
-    let mut cmd = command(workdir, false);
-    cmd.env_remove("GIT_LITERAL_PATHSPECS");
-    spawn(cmd, args, None)
+    request(target, args, None, false, false)
+}
+
+fn request<S: AsRef<OsStr>>(
+    target: Target<'_>,
+    args: &[S],
+    stdin: Option<&[u8]>,
+    read_only: bool,
+    literal_pathspecs: bool,
+) -> Result<Output, GitError> {
+    let args: Vec<OsString> = args.iter().map(|arg| arg.as_ref().to_owned()).collect();
+    target.runner.run(
+        target.workdir,
+        &Request {
+            args: &args,
+            stdin,
+            read_only,
+            literal_pathspecs,
+        },
+    )
 }
 
 fn spawn<S: AsRef<OsStr>>(
@@ -133,26 +281,21 @@ pub(crate) fn spawn_error(err: &std::io::Error) -> GitError {
 /// Starts a read-only git whose output is read as it is written, for a result too long to wait
 /// for. The caller reads the output and the errors, and kills the process when it is done early.
 pub(crate) fn spawn_streaming<S: AsRef<OsStr>>(
-    workdir: &Path,
+    target: Target<'_>,
     args: &[S],
-) -> Result<Child, GitError> {
-    command(workdir, true)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| spawn_error(&err))
+) -> Result<Box<dyn Streaming>, GitError> {
+    let args: Vec<OsString> = args.iter().map(|arg| arg.as_ref().to_owned()).collect();
+    target.runner.stream(target.workdir, &args)
 }
 
 /// Like [`run`], turning a failing exit status into [`GitError::Command`].
 pub(crate) fn run_checked<S: AsRef<OsStr>>(
-    workdir: &Path,
+    target: Target<'_>,
     args: &[S],
     stdin: Option<&[u8]>,
     read_only: bool,
 ) -> Result<Output, GitError> {
-    let out = run(workdir, args, stdin, read_only)?;
+    let out = run(target, args, stdin, read_only)?;
     if out.success {
         Ok(out)
     } else {

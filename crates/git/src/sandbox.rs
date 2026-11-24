@@ -42,7 +42,7 @@ impl Sandbox {
             ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
         ]);
         let git = |args: &[&str]| {
-            cli::run_checked(&work, args, None, false).expect("git setup");
+            cli::run_checked(cli::Target::local(&work), args, None, false).expect("git setup");
         };
         git(&["init", "-q", "-b", "trunk"]);
         git(&["config", "core.autocrlf", "false"]);
@@ -137,7 +137,7 @@ impl Sandbox {
 pub fn run_in(dir: &Path, args: &[&str]) -> String {
     let mut full = vec!["-c", "user.name=Test", "-c", "user.email=test@example.com"];
     full.extend_from_slice(args);
-    cli::run_checked(dir, &full, None, false)
+    cli::run_checked(cli::Target::local(dir), &full, None, false)
         .expect("git")
         .stdout_text()
 }

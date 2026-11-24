@@ -349,10 +349,16 @@ impl Workspace {
             return;
         };
         let path = root.join(config::DIR).join(config::FILE);
+        let fs = self.remote_fs(&path);
         cx.spawn_in(window, async move |this, cx| {
             let target = path.clone();
             let created = cx
-                .background_spawn(async move { config::create_starter(&target) })
+                .background_spawn(async move {
+                    match fs {
+                        Some(fs) => config::create_starter_on(&*fs, &target).await,
+                        None => config::create_starter(&target),
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match created {
                 Ok(()) => this.open_path(path, window, cx),
@@ -398,23 +404,11 @@ impl Workspace {
     /// The folder tasks run in, or a word to the user about why there is
     /// none.
     pub(super) fn task_root(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<PathBuf> {
-        match &self.project {
-            Some(project) if !vireo_remote::is_remote_path(&project.root) => {
-                Some(project.root.clone())
-            }
-            Some(_) => {
-                notify(
-                    window,
-                    cx,
-                    "Tasks run on this machine; remote folders have none.",
-                );
-                None
-            }
-            None => {
-                notify(window, cx, "Open a folder to run its tasks.");
-                None
-            }
-        }
+        let Some(project) = &self.project else {
+            notify(window, cx, "Open a folder to run its tasks.");
+            return None;
+        };
+        Some(project.root.clone())
     }
 
     pub(super) fn found_tasks(&self) -> Vec<Task> {
@@ -450,10 +444,16 @@ impl Workspace {
             return;
         }
         self.tasks.reading = true;
+        let host = self.remote_mapping(&root);
         cx.spawn_in(window, async move |this, cx| {
             let read_root = root.clone();
             let detected = cx
-                .background_spawn(async move { detect::detect(&read_root, auto) })
+                .background_spawn(async move {
+                    match host {
+                        Some(host) => detect::detect_on_host(&host, &read_root, auto).await,
+                        None => detect::detect(&read_root, auto),
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.tasks.reading = false;
@@ -648,18 +648,40 @@ impl Workspace {
         self.remember_task(&key, cx);
         self.tasks.last = Some(key.clone());
         // A cargo task reports its problems as JSON, in a file of its own,
-        // while its terminal shows what cargo would have printed.
-        let messages = std::env::current_exe().ok().and_then(|exe| {
-            let file = Sidecar::new();
-            cargo_task::json_task(&task, &exe, file.path()).map(|launched| {
-                let parser = CargoJson::new(&cwd);
-                (launched, Messages { file, parser })
-            })
-        });
+        // while its terminal shows what cargo would have printed. On a host
+        // the terminal's own session does what the helper does here, and the
+        // paths cargo prints are the host's.
+        let host_cwd = self
+            .remote_mapping(&cwd)
+            .and_then(|host| host.to_remote(&cwd));
+        let messages = match &host_cwd {
+            Some(host_cwd) => cargo_task::host_json_task(&task).map(|launched| {
+                let parser = CargoJson::new(Path::new(host_cwd));
+                (
+                    launched,
+                    Messages {
+                        file: Sidecar::new(),
+                        parser,
+                    },
+                )
+            }),
+            None => std::env::current_exe().ok().and_then(|exe| {
+                let file = Sidecar::new();
+                cargo_task::json_task(&task, &exe, file.path()).map(|launched| {
+                    let parser = CargoJson::new(&cwd);
+                    (launched, Messages { file, parser })
+                })
+            }),
+        };
         let (launched, messages) = match messages {
             Some((launched, messages)) => (launched, Some(messages)),
             None => (task.clone(), None),
         };
+        // The file a session on a host keeps the messages in.
+        let json = host_cwd
+            .as_ref()
+            .and(messages.as_ref())
+            .map(|messages| messages.file.path().to_path_buf());
         self.tasks.runs.insert(
             key,
             Run {
@@ -677,7 +699,9 @@ impl Workspace {
         );
         let clear = self.window_settings.tasks.clear_terminal;
         if let Some((terminal, _)) = &self.terminal {
-            terminal.update(cx, |panel, cx| panel.run_task(launched, &cwd, clear, cx));
+            terminal.update(cx, |panel, cx| {
+                panel.run_task(launched, &cwd, clear, json, cx);
+            });
         }
         self.bottom = Some(Tab::Terminal);
         self.sync_task_problems(cx);

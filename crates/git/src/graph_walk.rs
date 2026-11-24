@@ -10,10 +10,7 @@
 //! `--grep` and `--author`. A filtered walk reads every commit and keeps those that match the
 //! message, the author, the id or the name of a branch or tag.
 
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, ChildStdout};
-
-use crate::cli::{Output, command_error, spawn_streaming};
+use crate::cli::{Streaming, command_error, spawn_streaming};
 use crate::error::GitError;
 use crate::graph::{
     FILTER_FORMAT, FORMAT, GraphPage, GraphQuery, RECORD, Refs, matches_filter, parse_record,
@@ -23,7 +20,7 @@ use crate::repository::Repository;
 /// A history being read, newest commit first.
 pub struct GraphWalk {
     /// The `git log` reading, and what it prints; `None` for a history without commits.
-    log: Option<(Child, BufReader<ChildStdout>)>,
+    log: Option<Box<dyn Streaming>>,
     args: Vec<String>,
     refs: Refs,
     /// What commits must hold, lowercase; empty for every commit.
@@ -77,12 +74,7 @@ impl Repository {
                 .iter()
                 .map(|name| (*name).to_owned()),
         );
-        let mut child = spawn_streaming(self.workdir(), &walk.args)?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| GitError::Io("git printed nothing to read".to_owned()))?;
-        walk.log = Some((child, BufReader::with_capacity(64 * 1024, stdout)));
+        walk.log = Some(spawn_streaming(self.target(), &walk.args)?);
         Ok(walk)
     }
 }
@@ -112,9 +104,10 @@ impl GraphWalk {
     /// Whether git has more to print, apart from the line break that ends its last record.
     /// Waits for git's next byte.
     fn has_output(&mut self) -> bool {
-        let Some((_, reader)) = self.log.as_mut() else {
+        let Some(log) = self.log.as_mut() else {
             return false;
         };
+        let reader = log.stdout();
         loop {
             let Ok(buffer) = reader.fill_buf() else {
                 return false;
@@ -136,9 +129,10 @@ impl GraphWalk {
 
     /// The next commit git prints, whether it matches or not; `None` at the end.
     fn next_commit(&mut self) -> Result<Option<(crate::GraphCommit, String)>, GitError> {
-        let Some((_, reader)) = self.log.as_mut() else {
+        let Some(log) = self.log.as_mut() else {
             return Ok(None);
         };
+        let reader = log.stdout();
         let mut record = Vec::new();
         loop {
             record.clear();
@@ -159,35 +153,22 @@ impl GraphWalk {
 
     /// Reaps git at the end of its output, and reports why it stopped when it did so in error.
     fn finish(&mut self) -> Result<(), GitError> {
-        let Some((mut child, _)) = self.log.take() else {
+        let Some(mut log) = self.log.take() else {
             return Ok(());
         };
-        let mut stderr = Vec::new();
-        if let Some(mut pipe) = child.stderr.take() {
-            let _ = pipe.read_to_end(&mut stderr);
-        }
-        let status = child.wait().map_err(|err| GitError::Io(err.to_string()))?;
-        if status.success() || self.read_any {
+        let out = log.finish();
+        if out.success || self.read_any {
             return Ok(());
         }
-        Err(command_error(
-            &self.args,
-            &Output {
-                stdout: Vec::new(),
-                stderr,
-                success: false,
-                code: status.code(),
-            },
-        ))
+        Err(command_error(&self.args, &out))
     }
 }
 
 impl Drop for GraphWalk {
     fn drop(&mut self) {
-        if let Some((mut child, _)) = self.log.take() {
+        if let Some(mut log) = self.log.take() {
             // Git is blocked writing to a pipe nobody reads: end it, and reap it.
-            let _ = child.kill();
-            let _ = child.wait();
+            log.kill();
         }
     }
 }

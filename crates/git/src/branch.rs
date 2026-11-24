@@ -69,7 +69,7 @@ impl Repository {
     pub fn branches(&self) -> Result<Vec<Branch>, GitError> {
         let format = format!("--format={FORMAT}");
         let out = run_checked(
-            self.workdir(),
+            self.target(),
             &[
                 "for-each-ref",
                 "--sort=-committerdate",
@@ -90,7 +90,7 @@ impl Repository {
     /// says which.
     pub fn switch_branch(&self, name: &str) -> Result<(), GitError> {
         check_branch_name(self, name)?;
-        run_checked(self.workdir(), &["switch", name], None, false).map(drop)
+        run_checked(self.target(), &["switch", name], None, false).map(drop)
     }
 
     /// Creates the branch `name`, from `start` (a branch, tag or commit) or from `HEAD`, and
@@ -103,7 +103,7 @@ impl Repository {
         check_branch_name(self, name)?;
         let mut args: Vec<OsString> = ["switch", "-c", name].map(OsString::from).into();
         args.extend(start.map(OsString::from));
-        run_checked(self.workdir(), &args, None, false).map(drop)
+        run_checked(self.target(), &args, None, false).map(drop)
     }
 
     /// Switches to the local branch for the remote branch `remote_branch` (`origin/feature`),
@@ -116,7 +116,7 @@ impl Repository {
             .split_once('/')
             .map_or(remote_branch, |(_, rest)| rest);
         let exists = run(
-            self.workdir(),
+            self.target(),
             &[
                 "rev-parse",
                 "--verify",
@@ -131,7 +131,7 @@ impl Repository {
             self.switch_branch(local)
         } else {
             run_checked(
-                self.workdir(),
+                self.target(),
                 &["switch", "--track", remote_branch],
                 None,
                 false,
@@ -146,7 +146,7 @@ pub(crate) fn check_branch_name(repo: &Repository, name: &str) -> Result<(), Git
     let valid = !name.trim().is_empty()
         && !name.starts_with('-')
         && run(
-            repo.workdir(),
+            repo.target(),
             &["check-ref-format", "--branch", name],
             None,
             true,

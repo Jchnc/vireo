@@ -9995,15 +9995,19 @@ version = "0.0.0"
 dependencies = [
  "futures",
  "keyring",
+ "ropey 1.6.1",
  "russh",
  "russh-sftp",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "vireo-editor-core",
  "vireo-fs",
  "vireo-git",
+ "vireo-lsp",
  "vireo-search",
+ "which",
 ]
 
 [[package]]

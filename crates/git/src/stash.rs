@@ -88,7 +88,7 @@ impl Repository {
     /// # Errors
     /// Fails when git cannot run or cannot read the stash list.
     pub fn stashes(&self) -> Result<Vec<Stash>, GitError> {
-        let out = run_checked(self.workdir(), &["stash", "list", FORMAT], None, true)?;
+        let out = run_checked(self.target(), &["stash", "list", FORMAT], None, true)?;
         Ok(parse_stashes(&String::from_utf8_lossy(&out.stdout)))
     }
 
@@ -105,7 +105,7 @@ impl Repository {
         if let Some(message) = message.map(str::trim).filter(|m| !m.is_empty()) {
             args.extend(["-m", message].map(OsString::from));
         }
-        let out = run_internal(self.workdir(), &args)?;
+        let out = run_internal(self.target(), &args)?;
         if !out.success {
             return Err(self.explain_stash_failure(&args, &out));
         }
@@ -143,7 +143,7 @@ impl Repository {
     /// [`GitError::StashGone`] when the stash is not in the list any more.
     pub fn stash_drop(&self, id: &str) -> Result<(), GitError> {
         let name = self.stash_name_of(id)?;
-        let out = run_internal(self.workdir(), &["stash", "drop", &name])?;
+        let out = run_internal(self.target(), &["stash", "drop", &name])?;
         if out.success {
             Ok(())
         } else {
@@ -172,7 +172,7 @@ impl Repository {
     pub fn stash_files(&self, id: &str) -> Result<Vec<Change>, GitError> {
         let (parent, stashed) = (format!("{id}^1"), id.to_owned());
         let out = run_checked(
-            self.workdir(),
+            self.target(),
             &[
                 "diff",
                 "--name-status",
@@ -198,7 +198,7 @@ impl Repository {
     pub fn stash_untracked_revision(&self, id: &str) -> Option<String> {
         let rev = format!("{id}^3");
         run(
-            self.workdir(),
+            self.target(),
             &["rev-parse", "--verify", "--quiet", &rev],
             None,
             true,
@@ -213,7 +213,7 @@ impl Repository {
             return Ok(Vec::new());
         };
         let out = run_checked(
-            self.workdir(),
+            self.target(),
             &["ls-tree", "-r", "--name-only", "-z", &rev],
             None,
             true,
@@ -232,7 +232,7 @@ impl Repository {
     /// The id of the newest stash, to see whether a push made one.
     fn stash_top(&self) -> Option<String> {
         let out = run(
-            self.workdir(),
+            self.target(),
             &["rev-parse", "--verify", "--quiet", "refs/stash"],
             None,
             true,
@@ -254,7 +254,7 @@ impl Repository {
     /// from other failures: conflicts leave files unmerged that were not before.
     fn bring_back(&self, args: &[&str]) -> Result<StashOutcome, GitError> {
         let before = self.unmerged();
-        let out = run_internal(self.workdir(), args)?;
+        let out = run_internal(self.target(), args)?;
         if out.success {
             return Ok(StashOutcome::Applied);
         }
@@ -279,7 +279,7 @@ impl Repository {
 
     fn explain_stash_failure(&self, args: &[OsString], out: &Output) -> GitError {
         for var in ["GIT_COMMITTER_IDENT", "GIT_AUTHOR_IDENT"] {
-            if let Ok(ident) = run(self.workdir(), &["var", var], None, true)
+            if let Ok(ident) = run(self.target(), &["var", var], None, true)
                 && !ident.success
             {
                 return GitError::IdentityMissing(

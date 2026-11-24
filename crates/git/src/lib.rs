@@ -34,6 +34,7 @@ mod lanes;
 #[cfg(test)]
 mod lanes_tests;
 mod ops;
+mod remote;
 mod repository;
 mod rewrite;
 #[cfg(test)]
@@ -56,7 +57,7 @@ mod testutil;
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use branch::{Branch, BranchKind};
 pub use changes::{Change, Changes, FileChange};
-pub use cli::REDIRECTING_VARS;
+pub use cli::{LocalRunner, Output, REDIRECTING_VARS, Request, Runner, Streaming};
 pub use clone::{CloneProgress, clone, repository_name};
 pub use commit_info::{CommitInfo, Person};
 pub use diff::{ChangeKind, Hunk, LineChange, hunks, line_changes};
@@ -67,6 +68,7 @@ pub use head::current_branch;
 pub use history::FileCommit;
 pub use lanes::{Edge, GraphRow, LaneLayout, PALETTE};
 pub use ops::HeadCommit;
+pub use remote::{Overview, Registration, register};
 pub use repository::Repository;
 pub use rewrite::{PickOutcome, ResetMode};
 pub use side_by_side::{DiffRow, RowKind, aligned_rows, changed_span};

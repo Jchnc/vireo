@@ -39,6 +39,35 @@ const GLOBAL_WITH_VALUE: [&str; 4] = ["-Z", "-C", "--config", "--color"];
 /// finds in `sidecar`. `None` when the task is something else, or already
 /// chooses how cargo prints.
 pub(crate) fn json_task(task: &Task, exe: &Path, sidecar: &Path) -> Option<Task> {
+    let cargo = json_arguments(task)?;
+    let mut args = vec![
+        FLAG.to_owned(),
+        sidecar.to_string_lossy().into_owned(),
+        task.command.clone(),
+    ];
+    args.extend(cargo);
+    Some(Task {
+        command: exe.to_string_lossy().into_owned(),
+        args,
+        matcher: MatcherKind::RustcPanics,
+        ..task.clone()
+    })
+}
+
+/// The task as it runs on a host, where there is no helper to run it under: cargo prints JSON,
+/// and what runs it, which is this program, writes what a terminal shows and keeps the
+/// messages. `None` when [`json_task`] would be.
+pub(crate) fn host_json_task(task: &Task) -> Option<Task> {
+    Some(Task {
+        args: json_arguments(task)?,
+        matcher: MatcherKind::RustcPanics,
+        ..task.clone()
+    })
+}
+
+/// The arguments of cargo that make it print its messages as JSON, when `task` is a cargo
+/// command that compiles and leaves it to us how it prints.
+fn json_arguments(task: &Task) -> Option<Vec<String>> {
     let program = Path::new(&task.command);
     let is_cargo = task.matcher == MatcherKind::Rustc
         && !task.command.contains(char::is_whitespace)
@@ -65,18 +94,7 @@ pub(crate) fn json_task(task: &Task, exe: &Path, sidecar: &Path) -> Option<Task>
         }
         cargo.push("--color=always".to_owned());
     }
-    let mut args = vec![
-        FLAG.to_owned(),
-        sidecar.to_string_lossy().into_owned(),
-        task.command.clone(),
-    ];
-    args.extend(cargo);
-    Some(Task {
-        command: exe.to_string_lossy().into_owned(),
-        args,
-        matcher: MatcherKind::RustcPanics,
-        ..task.clone()
-    })
+    Some(cargo)
 }
 
 /// Where the command is among cargo's arguments, when it is one that
@@ -196,7 +214,7 @@ fn execute(program: &OsString, args: &[OsString], sidecar: &Path, out: &mut impl
 }
 
 /// Passes on one line of cargo's output.
-fn show(line: &[u8], kept: Option<&mut File>, out: &mut impl Write) -> io::Result<()> {
+pub(crate) fn show(line: &[u8], kept: Option<&mut File>, out: &mut impl Write) -> io::Result<()> {
     let kind = std::str::from_utf8(line).map_or(Line::Plain, |text| classify(text.trim_end()));
     match kind {
         Line::Plain => out.write_all(line)?,

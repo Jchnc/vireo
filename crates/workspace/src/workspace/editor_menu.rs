@@ -38,13 +38,12 @@ impl Workspace {
 
     /// Lists the commits that changed the file of `editor`.
     pub(super) fn show_history_of(
-        &mut self,
         editor: &Entity<EditorView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
-            self.show_file_history(path, window, cx);
+            Self::show_file_history(path, window, cx);
         }
     }
 

@@ -81,6 +81,12 @@ impl Status {
                 }
             }
         }
+        self.record_path(workdir, &path, status);
+    }
+
+    /// Notes that the file at `path`, below `workdir`, is in `status`, and the folders above it.
+    pub(crate) fn record_path(&mut self, workdir: &Path, path: &Path, status: FileStatus) {
+        let path = path.to_path_buf();
         let slot = self.files.entry(path.clone()).or_insert(status);
         if status.rank() > slot.rank() {
             *slot = status;
@@ -117,8 +123,10 @@ impl Repository {
     /// # Errors
     /// Fails when the index, `HEAD` or the working tree cannot be read.
     pub fn status(&self) -> Result<Status, GitError> {
-        let platform = self
-            .inner()
+        let Some(inner) = self.local() else {
+            return self.remote_status();
+        };
+        let platform = inner
             .status(gix::progress::Discard)
             .map_err(|e| GitError::backend(&e))?
             .untracked_files(UntrackedFiles::Files)

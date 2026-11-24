@@ -41,7 +41,7 @@ impl Repository {
         let rela = self.pathspec_of(path)?;
         let limit = format!("--max-count={limit}");
         let out = run_checked(
-            self.workdir(),
+            self.target(),
             &[
                 // Paths with non-ASCII characters come out as they are, not as octal escapes.
                 "-c",

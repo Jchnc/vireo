@@ -50,7 +50,7 @@ fn stage_each(base: &str, current: &str, eol: &str) {
         sb.git(&["reset", "-q"]);
         let patch = hunk_patch(FILE, base, current, hunk, eol);
         cli::run_checked(
-            &sb.at("."),
+            cli::Target::local(&sb.at(".")),
             &["apply", "--check", "--cached", "-"],
             Some(patch.as_bytes()),
             true,

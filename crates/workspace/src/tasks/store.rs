@@ -78,13 +78,22 @@ impl Store {
 }
 
 /// The file a problem names: `printed` as is when absolute, otherwise
-/// under `cwd`, with `.` and `..` folded away.
+/// under `cwd`, with `.` and `..` folded away. A tool that ran on a host
+/// prints the host's paths, which are mapped to where this machine knows them.
 fn resolve(cwd: &Path, printed: &str) -> PathBuf {
-    let path = Path::new(printed);
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
+    let on_host = vireo_remote::alias_of(cwd).map(vireo_remote::root_for);
+    let joined = match on_host {
+        Some(root) if printed.replace('\\', "/").starts_with('/') => {
+            root.join(printed.replace('\\', "/").trim_start_matches('/'))
+        }
+        _ => {
+            let path = Path::new(printed);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                cwd.join(path)
+            }
+        }
     };
     let mut out = PathBuf::new();
     for component in joined.components() {
@@ -125,6 +134,43 @@ mod tests {
 
     fn root() -> PathBuf {
         std::env::temp_dir().join("vireo-store-test")
+    }
+
+    #[test]
+    fn the_paths_a_tool_printed_on_a_host_are_mapped_to_where_this_machine_knows_them() {
+        let host = vireo_remote::root_for("box");
+        let cwd = host.join("home").join("me").join("proj");
+        let mut store = Store::default();
+
+        store.add(
+            "make:build",
+            &cwd,
+            [
+                // Absolute on the host, with the separators a Windows join leaves.
+                finding("/home/me/proj/src\\a.rs", 1, "absolute"),
+                finding("src/b.rs", 1, "relative"),
+                finding("../shared/c.rs", 1, "above"),
+                finding("/home/me/.cargo/registry/d.rs", 1, "elsewhere"),
+            ],
+        );
+
+        let paths: Vec<PathBuf> = store
+            .all()
+            .map(|(_, reported)| reported.path.clone())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                cwd.join("src").join("a.rs"),
+                cwd.join("src").join("b.rs"),
+                host.join("home").join("me").join("shared").join("c.rs"),
+                host.join("home")
+                    .join("me")
+                    .join(".cargo")
+                    .join("registry")
+                    .join("d.rs"),
+            ]
+        );
     }
 
     #[test]

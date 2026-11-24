@@ -1,12 +1,11 @@
 //! The targets of a Makefile.
 
-use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::super::{Group, MatcherKind, Source, Task};
-use super::{promote, read_first, task};
+use super::{Folder, promote, read_first, task};
 
 const FILES: [&str; 3] = ["Makefile", "makefile", "GNUmakefile"];
 
@@ -18,8 +17,8 @@ static RULE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The tasks of the Makefile in `root`, if it has one.
-pub(super) fn detect(root: &Path) -> Vec<Task> {
-    read_first(root, &FILES).map_or_else(Vec::new, |text| tasks(&text))
+pub(super) fn detect(folder: &dyn Folder) -> Vec<Task> {
+    read_first(folder, &FILES).map_or_else(Vec::new, |text| tasks(&text))
 }
 
 /// A task for each target that is a name: not a pattern, not special.
@@ -46,6 +45,7 @@ pub(super) fn tasks(makefile: &str) -> Vec<Task> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Local;
     use super::*;
 
     const MAKEFILE: &str = "\
@@ -139,7 +139,7 @@ endif
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("GNUmakefile"), "all:\n\techo\n").expect("write");
 
-        assert_eq!(detect(dir.path()).len(), 1);
-        assert_eq!(detect(&dir.path().join("missing")), []);
+        assert_eq!(detect(&Local(dir.path())).len(), 1);
+        assert_eq!(detect(&Local(&dir.path().join("missing"))), []);
     }
 }

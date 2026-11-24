@@ -1,9 +1,7 @@
 //! The scripts of a `package.json`, run with the project's package manager.
 
-use std::path::Path;
-
 use super::super::{MatcherKind, Source, Task};
-use super::task;
+use super::{Folder, task};
 
 /// Lock files, and the manager each one belongs to.
 const LOCK_FILES: [(&str, Source); 4] = [
@@ -14,11 +12,11 @@ const LOCK_FILES: [(&str, Source); 4] = [
 ];
 
 /// The tasks of the `package.json` in `root`, if it has one.
-pub(super) fn detect(root: &Path) -> Vec<Task> {
-    let Ok(text) = std::fs::read_to_string(root.join("package.json")) else {
+pub(super) fn detect(folder: &dyn Folder) -> Vec<Task> {
+    let Some(text) = folder.read("package.json") else {
         return Vec::new();
     };
-    let manager = manager(&text, |name| root.join(name).is_file());
+    let manager = manager(&text, |name| folder.is_file(name));
     tasks(&text, manager)
 }
 
@@ -77,6 +75,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::super::super::Group;
+    use super::super::Local;
     use super::*;
 
     const PACKAGE: &str = r#"{
@@ -165,10 +164,10 @@ mod tests {
         std::fs::write(dir.path().join("package.json"), PACKAGE).expect("write");
         std::fs::write(dir.path().join("yarn.lock"), "").expect("write");
 
-        let tasks = detect(dir.path());
+        let tasks = detect(&Local(dir.path()));
 
         assert_eq!(tasks.len(), 5);
         assert!(tasks.iter().all(|task| task.source == Source::Yarn));
-        assert_eq!(detect(&dir.path().join("missing")), []);
+        assert_eq!(detect(&Local(&dir.path().join("missing"))), []);
     }
 }

@@ -48,7 +48,7 @@ impl Repository {
     /// # Errors
     /// Fails when git refuses.
     pub fn stage_all(&self) -> Result<(), GitError> {
-        run_checked(self.workdir(), &["add", "-A"], None, false).map(drop)
+        run_checked(self.target(), &["add", "-A"], None, false).map(drop)
     }
 
     /// Empties the index back to `HEAD`, keeping the files on disk.
@@ -57,7 +57,7 @@ impl Repository {
     /// Fails when git refuses.
     pub fn unstage_all(&self) -> Result<(), GitError> {
         // A mixed reset also works before the first commit, unlike `restore --staged`.
-        run_checked(self.workdir(), &["reset", "-q"], None, false).map(drop)
+        run_checked(self.target(), &["reset", "-q"], None, false).map(drop)
     }
 
     /// Throws away unstaged changes under `paths`: tracked files are restored from the index and
@@ -75,7 +75,7 @@ impl Repository {
             })
             .collect::<Result<Vec<_>, _>>()?;
         // Acting on what status reports keeps untracked and ignored files apart without guessing.
-        let mut restore = Vec::new();
+        let (mut restore, mut untracked) = (Vec::new(), Vec::new());
         for change in self.changes()?.unstaged {
             let Ok(rela) = change.path.strip_prefix(self.workdir()) else {
                 continue;
@@ -83,25 +83,23 @@ impl Repository {
             if !wanted.iter().any(|w| rela.starts_with(w)) {
                 continue;
             }
-            if change.kind == FileChange::Untracked {
-                match std::fs::remove_file(&change.path) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => {
-                        return Err(GitError::Io(format!("{}: {err}", change.path.display())));
-                    }
-                }
+            let list = if change.kind == FileChange::Untracked {
+                &mut untracked
             } else {
-                restore.push(pathspec(rela, &change.path)?);
-            }
+                &mut restore
+            };
+            list.push(pathspec(rela, &change.path)?);
         }
-        for group in chunks(&restore) {
-            let mut args: Vec<OsString> = ["restore", "--worktree", "--"]
-                .iter()
-                .map(OsString::from)
-                .collect();
-            args.extend(group.iter().cloned());
-            run_checked(self.workdir(), &args, None, false)?;
+        // Git deletes the untracked files, so that the same holds on another machine.
+        for (head, specs) in [
+            (["restore", "--worktree", "--"], &restore),
+            (["clean", "--force", "--"], &untracked),
+        ] {
+            for group in chunks(specs) {
+                let mut args: Vec<OsString> = head.iter().map(OsString::from).collect();
+                args.extend(group.iter().cloned());
+                run_checked(self.target(), &args, None, false)?;
+            }
         }
         Ok(())
     }
@@ -123,23 +121,18 @@ impl Repository {
         if amend {
             args.push("--amend");
         }
-        let out = run(self.workdir(), &args, Some(message.as_bytes()), false)?;
+        let out = run(self.target(), &args, Some(message.as_bytes()), false)?;
         if !out.success {
             return Err(self.explain_commit_failure(&args, &out));
         }
-        let id = run_checked(
-            self.workdir(),
-            &["rev-parse", "--short", "HEAD"],
-            None,
-            true,
-        )?;
+        let id = run_checked(self.target(), &["rev-parse", "--short", "HEAD"], None, true)?;
         Ok(id.stdout_text())
     }
 
     /// Tells the reasons `git commit` fails apart, using git's own words for each.
     fn explain_commit_failure(&self, args: &[&str], out: &cli::Output) -> GitError {
         for var in ["GIT_COMMITTER_IDENT", "GIT_AUTHOR_IDENT"] {
-            if let Ok(ident) = run(self.workdir(), &["var", var], None, true)
+            if let Ok(ident) = run(self.target(), &["var", var], None, true)
                 && !ident.success
             {
                 return GitError::IdentityMissing(
@@ -151,7 +144,7 @@ impl Repository {
         // the same, hence the check that the index really equals HEAD.
         if out.stderr.iter().all(u8::is_ascii_whitespace)
             && out.code == Some(1)
-            && run(self.workdir(), &["diff", "--cached", "--quiet"], None, true)
+            && run(self.target(), &["diff", "--cached", "--quiet"], None, true)
                 .is_ok_and(|d| d.success)
         {
             let text = out.stdout_text();
@@ -197,12 +190,7 @@ impl Repository {
 
     /// Like [`Repository::object_text`], keeping the line endings the object has.
     pub(crate) fn object_raw(&self, object: OsString) -> Result<Option<String>, GitError> {
-        let out = run(
-            self.workdir(),
-            &[OsString::from("show"), object],
-            None,
-            true,
-        )?;
+        let out = run(self.target(), &[OsString::from("show"), object], None, true)?;
         if !out.success {
             return Ok(None);
         }
@@ -215,7 +203,7 @@ impl Repository {
     /// Full message of `HEAD`, for pre-filling an amend. `None` before the first commit.
     #[must_use]
     pub fn last_commit_message(&self) -> Option<String> {
-        let out = run(self.workdir(), &["log", "-1", "--format=%B"], None, true).ok()?;
+        let out = run(self.target(), &["log", "-1", "--format=%B"], None, true).ok()?;
         let text = String::from_utf8_lossy(&out.stdout).trim_end().to_owned();
         (out.success && !text.is_empty()).then_some(text)
     }
@@ -224,7 +212,7 @@ impl Repository {
     #[must_use]
     pub fn head_commit(&self) -> Option<HeadCommit> {
         let out = run(
-            self.workdir(),
+            self.target(),
             &["log", "-1", "--format=%h%x09%ct%x09%s"],
             None,
             true,
@@ -256,13 +244,13 @@ impl Repository {
         }
         args.extend(["--no-color", "--no-ext-diff", "--"].map(OsString::from));
         args.push(pathspec(&rela, path)?);
-        let out = run_checked(self.workdir(), &args, None, true)?;
+        let out = run_checked(self.target(), &args, None, true)?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     pub(crate) fn has_head(&self) -> bool {
         run(
-            self.workdir(),
+            self.target(),
             &["rev-parse", "--verify", "--quiet", "HEAD"],
             None,
             true,
@@ -285,7 +273,7 @@ impl Repository {
             let mut args: Vec<OsString> = head.iter().map(OsString::from).collect();
             args.push("--".into());
             args.extend(group.iter().cloned());
-            run_checked(self.workdir(), &args, None, false)?;
+            run_checked(self.target(), &args, None, false)?;
         }
         Ok(())
     }

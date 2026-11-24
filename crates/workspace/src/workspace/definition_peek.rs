@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use vireo_editor_view::{EditorView, languages};
+use vireo_fs::Fs;
 use vireo_lsp::{path_from_uri, uri_from_path};
 use vireo_ui::gpui::{Context, Entity, Window};
 
@@ -52,13 +53,19 @@ impl Workspace {
                 .ok()
                 .flatten();
             let from = target.clone();
-            let text = match open {
-                Some(text) => Some(text),
-                None => {
+            let fs = this
+                .update(cx, |this, _| {
+                    this.remote_fs(&target).unwrap_or_else(vireo_fs::local)
+                })
+                .ok();
+            let text = match (open, fs) {
+                (Some(text), _) => Some(text),
+                (None, Some(fs)) => {
                     cx.background_executor()
-                        .spawn(async move { read_small(&from) })
+                        .spawn(async move { read_small(&*fs, &from).await })
                         .await
                 }
+                (None, None) => None,
             };
             let Some(text) = text else { return };
             let language = this
@@ -77,11 +84,12 @@ impl Workspace {
 }
 
 /// The text of `path`, unless it is too large or not text.
-fn read_small(path: &Path) -> Option<String> {
-    let size = std::fs::metadata(path).ok()?.len();
-    (size <= MAX_FILE_BYTES)
-        .then(|| std::fs::read_to_string(path).ok())
-        .flatten()
+async fn read_small(fs: &dyn Fs, path: &Path) -> Option<String> {
+    let size = fs.metadata(path).await.ok()?.len;
+    if size > MAX_FILE_BYTES {
+        return None;
+    }
+    String::from_utf8(fs.read(path).await.ok()?).ok()
 }
 
 /// Markdown for the definition that starts on `line` of `text`: a link to it, and its lines as

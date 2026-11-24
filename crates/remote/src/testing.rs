@@ -71,6 +71,9 @@ pub(crate) struct ServerState {
     pub sftp_opened: AtomicUsize,
     /// Destinations the server was asked to forward to, as `host:port`.
     pub forwarded: Mutex<Vec<String>>,
+    /// The window sizes pseudo-terminals were asked for, then resized to,
+    /// as `(columns, rows)`.
+    pub window_sizes: Mutex<Vec<(u32, u32)>>,
     sftp_channels: Mutex<Vec<(server::Handle, ChannelId)>>,
 }
 
@@ -129,6 +132,7 @@ impl TestServer {
             rename_refusals: AtomicUsize::new(0),
             sftp_opened: AtomicUsize::new(0),
             forwarded: Mutex::new(Vec::new()),
+            window_sizes: Mutex::new(Vec::new()),
             sftp_channels: Mutex::new(Vec::new()),
         });
 
@@ -139,6 +143,7 @@ impl TestServer {
                 let handler = SshHandler {
                     state: Arc::clone(&accept_state),
                     channels: HashMap::new(),
+                    programs: HashMap::new(),
                 };
                 let config = Arc::clone(&config);
                 tokio::spawn(async move {
@@ -237,6 +242,16 @@ fn normalize(remote: &str) -> String {
 struct SshHandler {
     state: Arc<ServerState>,
     channels: HashMap<ChannelId, Channel<Msg>>,
+    /// The programs running for channels, which are written to and killed.
+    programs: HashMap<ChannelId, Program>,
+}
+
+/// A program the server runs for a channel.
+struct Program {
+    /// What the client sent; `None` once it ended its input.
+    stdin: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    /// Dropped with the program, which ends it.
+    _kill: tokio::sync::oneshot::Sender<()>,
 }
 
 const KBDINT_PROMPTS: &[(Cow<'static, str>, bool)] = &[(Cow::Borrowed("Password: "), false)];
@@ -367,8 +382,100 @@ impl server::Handler for SshHandler {
         Ok(())
     }
 
-    /// Understands `echo <text>`, `fail`, `flood` and `trickle`; nothing else
-    /// runs.
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        _session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(stdin) = self
+            .programs
+            .get(&channel)
+            .and_then(|program| program.stdin.as_ref())
+        {
+            let _ = stdin.send(data.to_vec());
+        }
+        Ok(())
+    }
+
+    async fn channel_eof(
+        &mut self,
+        channel: ChannelId,
+        _session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(program) = self.programs.get_mut(&channel) {
+            program.stdin = None;
+        }
+        Ok(())
+    }
+
+    async fn channel_close(
+        &mut self,
+        channel: ChannelId,
+        _session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.programs.remove(&channel);
+        Ok(())
+    }
+
+    /// Accepts a pseudo-terminal and notes its size. The commands the server
+    /// runs get no terminal: echo, line editing and signals are not
+    /// emulated.
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        col_width: u32,
+        row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.state
+            .window_sizes
+            .lock()
+            .unwrap()
+            .push((col_width, row_height));
+        session.channel_success(channel)
+    }
+
+    async fn window_change_request(
+        &mut self,
+        _channel: ChannelId,
+        col_width: u32,
+        row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.state
+            .window_sizes
+            .lock()
+            .unwrap()
+            .push((col_width, row_height));
+        Ok(())
+    }
+
+    /// Starts `sh` reading the commands the client sends, when the server
+    /// runs commands for real.
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if !self.state.options.run_shell {
+            return session.channel_failure(channel);
+        }
+        session.channel_success(channel)?;
+        let mut shell = std::process::Command::new("sh");
+        without_repository_variables(&mut shell);
+        self.start(shell, channel, session);
+        Ok(())
+    }
+
+    /// Understands `echo <text>`, `fail`, `flood` and `trickle`, and
+    /// `sh -c` when the server runs commands for real; nothing else runs.
     async fn exec_request(
         &mut self,
         channel: ChannelId,
@@ -385,19 +492,8 @@ impl server::Handler for SshHandler {
             7
         } else if command.starts_with("sh -c ") && self.state.options.run_shell {
             let command = in_sandbox(&command, &self.state.sandbox);
-            let output =
-                tokio::task::spawn_blocking(move || shell(&command).stdin(Stdio::null()).output())
-                    .await;
-            let Ok(Ok(output)) = output else {
-                session.extended_data(channel, 1, b"cannot run sh\n".to_vec())?;
-                session.exit_status_request(channel, 127)?;
-                session.eof(channel)?;
-                session.close(channel)?;
-                return Ok(());
-            };
-            session.data(channel, output.stdout)?;
-            session.extended_data(channel, 1, output.stderr)?;
-            u32::try_from(output.status.code().unwrap_or(-1)).unwrap_or(255)
+            self.start(shell(&command), channel, session);
+            return Ok(());
         } else if command == "trickle" {
             // Output that arrives over time, which a search or a watcher
             // reads while the command still runs. The session only sends
@@ -426,6 +522,101 @@ impl server::Handler for SshHandler {
         session.eof(channel)?;
         session.close(channel)?;
         Ok(())
+    }
+}
+
+impl SshHandler {
+    /// Starts `process` for `channel`: what the client sends goes to its
+    /// input, what it prints to the client, and the channel ends with it.
+    fn start(
+        &mut self,
+        process: std::process::Command,
+        channel: ChannelId,
+        session: &mut server::Session,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let handle = session.handle();
+        let mut process = tokio::process::Command::from(process);
+        process
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let (input, mut typed) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let (kill, killed) = tokio::sync::oneshot::channel::<()>();
+        self.programs.insert(
+            channel,
+            Program {
+                stdin: Some(input),
+                _kill: kill,
+            },
+        );
+        tokio::spawn(async move {
+            let Ok(mut child) = process.spawn() else {
+                let _ = handle
+                    .extended_data(channel, 1, b"cannot run sh\n".to_vec())
+                    .await;
+                let _ = handle.exit_status_request(channel, 127).await;
+                let _ = handle.eof(channel).await;
+                let _ = handle.close(channel).await;
+                return;
+            };
+            let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
+                (child.stdin.take(), child.stdout.take(), child.stderr.take())
+            else {
+                return;
+            };
+            // Dropping the input once the client ended its own is what a
+            // closed pipe looks like to the program.
+            tokio::spawn(async move {
+                while let Some(bytes) = typed.recv().await {
+                    if stdin.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let output = {
+                let handle = handle.clone();
+                async move {
+                    let mut buffer = vec![0; 16 * 1024];
+                    while let Ok(read) = stdout.read(&mut buffer).await {
+                        if read == 0 || handle.data(channel, buffer[..read].to_vec()).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            };
+            let errors = {
+                let handle = handle.clone();
+                async move {
+                    let mut buffer = vec![0; 16 * 1024];
+                    while let Ok(read) = stderr.read(&mut buffer).await {
+                        if read == 0
+                            || handle
+                                .extended_data(channel, 1, buffer[..read].to_vec())
+                                .await
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            };
+            let finished = async {
+                tokio::join!(output, errors);
+                child.wait().await
+            };
+            let status = tokio::select! {
+                status = finished => status.ok().and_then(|status| status.code()),
+                // The client closed the channel, or the connection is gone.
+                _ = killed => None,
+            };
+            let code = u32::try_from(status.unwrap_or(-1)).unwrap_or(255);
+            let _ = handle.exit_status_request(channel, code).await;
+            let _ = handle.eof(channel).await;
+            let _ = handle.close(channel).await;
+        });
     }
 }
 
@@ -907,9 +1098,20 @@ pub(crate) fn shell(command: &str) -> std::process::Command {
 }
 
 /// Makes `command` ignore the variables that would point `git` at another
-/// repository.
+/// repository, and the author a hook is told: a commit made by a test is the
+/// one the repository's own configuration says.
 pub(crate) fn without_repository_variables(command: &mut std::process::Command) {
     for variable in vireo_git::REDIRECTING_VARS {
+        command.env_remove(variable);
+    }
+    for variable in [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_AUTHOR_DATE",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "GIT_COMMITTER_DATE",
+    ] {
         command.env_remove(variable);
     }
 }

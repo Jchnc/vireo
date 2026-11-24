@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::ServerConfig;
@@ -179,6 +179,29 @@ impl Spec {
     }
 }
 
+/// How to install the server called `name`, as a command or a place to read about it; `None` for
+/// a server that is not one of the built-in ones.
+pub fn install_hint(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "rust-analyzer" => "rustup component add rust-analyzer",
+        "typescript-language-server" => "npm install -g typescript-language-server typescript",
+        "basedpyright" => "pip install basedpyright",
+        "pyright" => "npm install -g pyright",
+        "pylsp" => "pip install python-lsp-server",
+        "gopls" => "go install golang.org/x/tools/gopls@latest",
+        "clangd" => "your package manager's clangd package, such as apt install clangd",
+        "lua-language-server" => "the release for the host from luals.github.io",
+        "bash-language-server" => "npm install -g bash-language-server",
+        "vscode-json-language-server"
+        | "vscode-css-language-server"
+        | "vscode-html-language-server" => "npm install -g vscode-langservers-extracted",
+        "yaml-language-server" => "npm install -g yaml-language-server",
+        "taplo" => "cargo install taplo-cli --locked",
+        "marksman" => "the release for the host from github.com/artempyanykh/marksman",
+        _ => return None,
+    })
+}
+
 /// Which language servers exist for each language, and which of them are installed.
 ///
 /// The table is plain data so user settings can replace entries with [`set`](Self::set).
@@ -253,13 +276,31 @@ impl ServerRegistry {
     /// the resolved path. Results are cached; call [`clear_cache`](Self::clear_cache) after
     /// the user installs a server.
     pub fn find(&self, language: &str) -> Option<ServerConfig> {
+        self.find_with(language, |command| self.resolve(command))
+    }
+
+    /// Like [`find`](Self::find), with `resolve` saying where an executable is, or that it is
+    /// nowhere: for servers that run where this machine's `PATH` does not apply. Nothing is
+    /// cached.
+    pub fn find_with(
+        &self,
+        language: &str,
+        mut resolve: impl FnMut(&Path) -> Option<PathBuf>,
+    ) -> Option<ServerConfig> {
         self.entry(language)?.servers.iter().find_map(|server| {
-            let command = self.resolve(&server.command)?;
+            let command = resolve(&server.command)?;
             Some(ServerConfig {
                 command,
                 ..server.clone()
             })
         })
+    }
+
+    /// The servers that can handle `language`, best first, whether or not they are
+    /// installed. Their `command` is the name to look up.
+    pub fn candidates(&self, language: &str) -> &[ServerConfig] {
+        self.entry(language)
+            .map_or(&[], |entry| entry.servers.as_slice())
     }
 
     /// Forgets which executables were found or missing.
@@ -274,10 +315,10 @@ impl ServerRegistry {
         self.entries.iter().find(|entry| entry.language == language)
     }
 
-    fn resolve(&self, command: &PathBuf) -> Option<PathBuf> {
+    fn resolve(&self, command: &Path) -> Option<PathBuf> {
         let mut resolved = self.resolved.lock().unwrap_or_else(PoisonError::into_inner);
         resolved
-            .entry(command.clone())
+            .entry(command.to_path_buf())
             .or_insert_with(|| {
                 match &self.search_path {
                     Some(path) => {
@@ -349,6 +390,16 @@ mod tests {
     }
 
     #[test]
+    fn every_builtin_server_says_how_to_install_it() {
+        for entry in ServerRegistry::builtin().entries() {
+            for server in &entry.servers {
+                assert!(install_hint(&server.name).is_some(), "{}", server.name);
+            }
+        }
+        assert_eq!(install_hint("my-own-server"), None);
+    }
+
+    #[test]
     fn candidates_are_in_priority_order() {
         let registry = ServerRegistry::builtin();
         let python: Vec<&str> = registry
@@ -384,6 +435,26 @@ mod tests {
         let registry = registry_with(dir.path());
         assert_eq!(registry.find("Rust"), None);
         assert_eq!(registry.find("Unknown"), None);
+    }
+
+    #[test]
+    fn a_resolver_of_ones_own_decides_what_is_installed() {
+        let registry = ServerRegistry::builtin();
+        let found = registry
+            .find_with("Python", |command| {
+                (command == Path::new("pylsp")).then(|| PathBuf::from("/usr/bin/pylsp"))
+            })
+            .expect("pylsp");
+        assert_eq!(found.name, "pylsp");
+        assert_eq!(found.command, Path::new("/usr/bin/pylsp"));
+        assert_eq!(registry.find_with("Python", |_| None), None);
+        let names: Vec<&str> = registry
+            .candidates("Python")
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect();
+        assert_eq!(names, ["basedpyright", "pyright", "pylsp"]);
+        assert_eq!(registry.candidates("Brainfuck"), []);
     }
 
     #[test]

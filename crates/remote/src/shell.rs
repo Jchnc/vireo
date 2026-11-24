@@ -31,6 +31,17 @@ pub(crate) fn posix(script: &str) -> String {
     format!("sh -c {}", quote(script))
 }
 
+/// Where a program is looked for beside the directories the host's own `PATH` names: a
+/// non-interactive connection does not read the files that add the places users install tools
+/// to, such as `~/.cargo/bin`.
+const USUAL_PLACES: &str = "$HOME/.cargo/bin:$HOME/.local/bin:$HOME/go/bin:/usr/local/bin:\
+                            /usr/local/go/bin:/opt/homebrew/bin";
+
+/// A script for the host's shell that finds programs where users usually install them.
+pub(crate) fn with_usual_places(script: &str) -> String {
+    format!("PATH=\"$PATH:{USUAL_PLACES}\"; export PATH; {script}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

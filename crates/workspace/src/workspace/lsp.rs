@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -19,14 +19,16 @@ use ropey::Rope;
 use vireo_editor_view::{Diagnostic, DiagnosticDetails, EditorView, Severity};
 use vireo_lsp::lsp_types::{self, DiagnosticSeverity, NumberOrString};
 use vireo_lsp::{
-    LanguageServer, PositionEncoding, ServerEvent, ServerRegistry, hover_markdown, offset_from_lsp,
-    path_from_uri,
+    LanguageServer, Launcher, LocalLauncher, PositionEncoding, ServerEvent, ServerRegistry,
+    hover_markdown, install_hint, offset_from_lsp, path_from_uri,
 };
+use vireo_remote::{RemoteFs, RemoteLauncher};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{App, Context, Entity, EntityId, Task, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+use super::project::ProjectSource;
 use crate::actions::RestartLanguageServers;
 
 /// Text versions kept per document so late diagnostics can be placed on
@@ -49,7 +51,27 @@ struct Server {
     /// Running operations by token, with their titles: later reports only
     /// send a message, and several operations can overlap.
     tasks: Vec<(String, String)>,
+    /// Whether it runs on a host over SSH.
+    remote: bool,
+    /// When it was started, to tell one that fails at once from one that ran a while.
+    started: Instant,
 }
+
+/// What looking for a language's server on a host found.
+enum RemoteLookup {
+    /// The host is being asked.
+    Pending,
+    /// The server to start, with the path of its executable on the host.
+    Found(vireo_lsp::ServerConfig),
+    /// None of the candidates is installed there.
+    Missing,
+}
+
+/// How many times a server on a host may stop on its own and be started again in a row.
+const MAX_RESTARTS: u32 = 3;
+
+/// How long a server on a host must run for its earlier failures to be forgiven.
+const STABLE_FOR: Duration = Duration::from_secs(60);
 
 /// What the server last saw of one open document.
 struct Document {
@@ -71,6 +93,12 @@ impl Document {
 pub(super) struct Lsp {
     registry: ServerRegistry,
     servers: HashMap<String, Server>,
+    /// What each language's server on the host is, as the host said.
+    remote: HashMap<String, RemoteLookup>,
+    /// Servers on a host that stopped on their own and were started again.
+    restarts: HashMap<String, u32>,
+    /// Whether the user was told that the connection to the host is gone.
+    connection_lost_told: bool,
     documents: HashMap<EntityId, Document>,
     /// Problems reported per file, for the panel and the counts.
     problems: HashMap<PathBuf, Vec<crate::problems_panel::Problem>>,
@@ -99,6 +127,35 @@ pub(crate) struct LspSummary {
     pub branch: Option<crate::branch_summary::BranchSummary>,
     /// The task that ran last.
     pub task: Option<super::tasks::TaskStatus>,
+}
+
+/// What the user is told when none of the servers for a language is installed on the host: which
+/// they are, how to install the best one, and how to look again.
+fn not_installed_message(
+    host: &str,
+    candidates: &[vireo_lsp::ServerConfig],
+    look_again: &str,
+) -> String {
+    let names: Vec<&str> = candidates
+        .iter()
+        .map(|server| server.name.as_str())
+        .collect();
+    let missing = match names.as_slice() {
+        [] => "There is no language server".to_owned(),
+        [only] => format!("{only} is not installed"),
+        [first @ .., last] => format!("None of {} or {last} is installed", first.join(", ")),
+    };
+    let install = candidates
+        .iter()
+        .find_map(|server| install_hint(&server.name).map(|hint| (&server.name, hint)))
+        .map_or_else(String::new, |(name, hint)| {
+            format!(" Install {name} there with `{hint}`, then")
+        });
+    if install.is_empty() {
+        format!("{missing} on {host}. Install one there, then run {look_again}.")
+    } else {
+        format!("{missing} on {host}.{install} run {look_again}.")
+    }
 }
 
 fn severity(severity: Option<DiagnosticSeverity>) -> Severity {
@@ -149,6 +206,9 @@ impl Workspace {
     }
 
     /// The running server for `language`, started on first use.
+    ///
+    /// For a file of a remote folder the server runs on the host, once the lookup of what is
+    /// installed there has answered; until then there is none.
     fn server_for(
         &mut self,
         language: &str,
@@ -160,17 +220,33 @@ impl Workspace {
             return (server.status != ServerStatus::Exited).then(|| Arc::clone(&server.handle));
         }
         self.apply_extension_servers(cx);
-        let config = self.lsp.registry.find(language)?;
         let root = self
             .project
             .as_ref()
             .map(|project| project.root.clone())
             .filter(|root| path.starts_with(root))
             .or_else(|| path.parent().map(Path::to_path_buf))?;
+        if let Some(host) = self.remote_mapping(path) {
+            return self.remote_server_for(language, &root, &host, window, cx);
+        }
+        let config = self.lsp.registry.find(language)?;
+        self.start_server(language, &config, &root, &LocalLauncher, window, cx)
+    }
+
+    /// Starts the server `config` describes with `launcher`, for the folder `root`.
+    fn start_server(
+        &mut self,
+        language: &str,
+        config: &vireo_lsp::ServerConfig,
+        root: &Path,
+        launcher: &dyn Launcher,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<LanguageServer>> {
         let sender = self.lsp_events(window, cx);
         let name = language.to_owned();
         let generation = self.lsp.generation;
-        let started = LanguageServer::start(&config, &root, move |event| {
+        let started = LanguageServer::start_with(launcher, config, root, move |event| {
             let _ = sender.unbounded_send((name.clone(), generation, event));
         });
         match started {
@@ -185,6 +261,8 @@ impl Workspace {
                         failure: None,
                         progress: None,
                         tasks: Vec::new(),
+                        remote: vireo_remote::is_remote_path(root),
+                        started: Instant::now(),
                     },
                 );
                 cx.notify();
@@ -197,12 +275,152 @@ impl Workspace {
         }
     }
 
+    /// The server for `language` on the host of `host`, started when it is known which one is
+    /// installed there. The first call asks the host, which takes a moment, so it starts nothing:
+    /// the documents are opened when the answer is in.
+    fn remote_server_for(
+        &mut self,
+        language: &str,
+        root: &Path,
+        host: &RemoteFs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<LanguageServer>> {
+        match self.lsp.remote.get(language) {
+            Some(RemoteLookup::Found(config)) => {
+                let config = config.clone();
+                let launcher = RemoteLauncher::new(host.session().clone());
+                self.start_server(language, &config, root, &launcher, window, cx)
+            }
+            Some(RemoteLookup::Pending | RemoteLookup::Missing) => None,
+            None => {
+                self.lsp
+                    .remote
+                    .insert(language.to_owned(), RemoteLookup::Pending);
+                self.look_for_remote_server(language, host, window, cx);
+                None
+            }
+        }
+    }
+
+    /// Asks the host which of the servers that handle `language` is installed.
+    fn look_for_remote_server(
+        &mut self,
+        language: &str,
+        host: &RemoteFs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let candidates: Vec<String> = self
+            .lsp
+            .registry
+            .candidates(language)
+            .iter()
+            .map(|server| server.command.to_string_lossy().into_owned())
+            .collect();
+        let names: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        let lookup = host.session().find_programs(&names);
+        let (language, generation) = (language.to_owned(), self.lsp.generation);
+        cx.spawn_in(window, async move |this, cx| {
+            let found = lookup.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if generation == this.lsp.generation {
+                    this.remote_server_found(&language, found, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The host said which servers it has for `language`: they are started for the documents
+    /// that waited, or the user is told how to install one.
+    fn remote_server_found(
+        &mut self,
+        language: &str,
+        found: Result<HashMap<String, String>, vireo_remote::RemoteError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.remote_host_label();
+        let found = match found {
+            Ok(found) => found,
+            Err(err) => {
+                // The host did not answer: asking again is what restarting the servers does.
+                self.lsp.remote.remove(language);
+                window.push_notification(
+                    Toast::warning(err.to_string()).title(format!(
+                        "Could not look for a {language} language server on {host}"
+                    )),
+                    cx,
+                );
+                return;
+            }
+        };
+        let config = self.lsp.registry.find_with(language, |command| {
+            found
+                .get(command.to_string_lossy().as_ref())
+                .map(PathBuf::from)
+        });
+        let Some(config) = config else {
+            self.lsp
+                .remote
+                .insert(language.to_owned(), RemoteLookup::Missing);
+            let message = not_installed_message(
+                &host,
+                self.lsp.registry.candidates(language),
+                "Restart Language Servers",
+            );
+            window.push_notification(
+                Toast::warning(message).title(format!("No {language} language server on {host}")),
+                cx,
+            );
+            return;
+        };
+        self.lsp
+            .remote
+            .insert(language.to_owned(), RemoteLookup::Found(config));
+        self.open_waiting_documents(language, window, cx);
+    }
+
+    /// Opens, for the server of `language`, the documents of that language that have none yet.
+    fn open_waiting_documents(
+        &mut self,
+        language: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting: Vec<_> = self
+            .hosts()
+            .filter(|editor| {
+                let view = editor.read(cx);
+                view.language().is_some_and(|name| name.name() == language)
+                    && !self.lsp.documents.contains_key(&self.doc_id(editor))
+            })
+            .cloned()
+            .collect();
+        for editor in &waiting {
+            self.lsp_open(editor, window, cx);
+        }
+    }
+
+    /// The name of the host of the open folder, for what is said to the user.
+    fn remote_host_label(&self) -> String {
+        match self.project.as_ref().map(|project| &project.source) {
+            Some(ProjectSource::Remote { label, .. }) => label.clone(),
+            _ => "the host".to_owned(),
+        }
+    }
+
     /// Stops every language server and starts the ones the open documents
     /// need again, as after a folder change or when one stopped.
     pub(super) fn lsp_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lsp.servers.is_empty() {
+        if self.lsp.servers.is_empty() && self.lsp.remote.is_empty() {
             return;
         }
+        // What was found on the host is looked for again, as after installing a server there.
+        self.lsp.remote.clear();
+        self.lsp.restarts.clear();
+        self.lsp.connection_lost_told = false;
         self.lsp.generation += 1;
         let servers: Vec<Server> = self.lsp.servers.drain().map(|(_, server)| server).collect();
         // Shutting down waits for each server, so it runs off the UI thread;
@@ -302,10 +520,6 @@ impl Workspace {
         ) else {
             return;
         };
-        // Language servers run locally and cannot read remote files.
-        if self.remote_fs(&path).is_some() {
-            return;
-        }
         let (rope, version) = {
             let buffer = view.editor().buffer();
             (buffer.rope().clone(), buffer.version())
@@ -571,10 +785,20 @@ impl Workspace {
         let (location, fragment) = target.split_once('#').unwrap_or((target, ""));
         // Servers write the line and column of a link as `L12%2C5`.
         let fragment = crate::markdown_preview::percent_decode(fragment);
+        // A server on a host names files by their paths there, which it writes in its markdown too.
+        let host = editor
+            .read(cx)
+            .path()
+            .and_then(|path| self.remote_mapping(path));
         let path = if let Some(rest) = location.strip_prefix("file://") {
-            lsp_types::Uri::from_str(&format!("file://{rest}"))
-                .ok()
-                .and_then(|uri| path_from_uri(&uri))
+            match host {
+                Some(host) if rest.starts_with('/') => {
+                    Some(host.to_local(&crate::markdown_preview::percent_decode(rest)))
+                }
+                _ => lsp_types::Uri::from_str(&format!("file://{rest}"))
+                    .ok()
+                    .and_then(|uri| path_from_uri(&uri)),
+            }
         } else if location.contains("://") {
             None
         } else {
@@ -585,7 +809,8 @@ impl Workspace {
                 .map(Path::to_path_buf);
             base.map(|base| base.join(crate::markdown_preview::percent_decode(location)))
         };
-        let Some(path) = path.filter(|path| path.is_file()) else {
+        // A file on a host is opened to find out whether there is one.
+        let Some(path) = path.filter(|path| Self::is_remote_file(path) || path.is_file()) else {
             return;
         };
         self.open_path(path.clone(), window, cx);
@@ -624,8 +849,19 @@ impl Workspace {
             (_, Some(code)) => format!("It exited with code {code}."),
             _ => "It exited.".to_owned(),
         };
+        let remote = self
+            .lsp
+            .servers
+            .get(language)
+            .filter(|server| server.remote)
+            .map(|server| server.started.elapsed());
+        // One on a host that stopped is started again, or the user is told why it is not.
+        let handled = status != Some(0)
+            && remote
+                .is_some_and(|ran| self.remote_server_stopped(language, status, ran, window, cx));
         // A server that fails says why on its error output.
         if status != Some(0)
+            && !handled
             && let Some(server) = self.lsp.servers.get(language)
         {
             let title = format!("{} stopped", server.handle.name());
@@ -639,6 +875,99 @@ impl Workspace {
         }
         self.clear_inlay_hints_of(language, cx);
         self.clear_fold_ranges_of(language, cx);
+        cx.notify();
+    }
+
+    /// What to do about the server for `language` on a host that stopped after running `ran`:
+    /// start it again unless it keeps failing, and say so when the connection or the server is
+    /// gone for good. Whether the user need not be told that it stopped.
+    fn remote_server_stopped(
+        &mut self,
+        language: &str,
+        status: Option<i32>,
+        ran: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let host = self.remote_host_label();
+        let connected = self
+            .project
+            .as_ref()
+            .and_then(|project| self.remote_mapping(&project.root))
+            .is_some_and(|host| host.session().is_connected());
+        if !connected {
+            // Nothing can be started over a connection that is gone, and one message is
+            // enough for all the servers that went with it.
+            if !std::mem::replace(&mut self.lsp.connection_lost_told, true) {
+                window.push_notification(
+                    Toast::warning(
+                        "The language servers on it stopped. Connect to the host again to bring them back.",
+                    )
+                    .title(format!("The connection to {host} was lost")),
+                    cx,
+                );
+            }
+            return true;
+        }
+        if status == Some(127) {
+            // The shell found no such program: it was removed since it was looked for.
+            self.lsp
+                .remote
+                .insert(language.to_owned(), RemoteLookup::Missing);
+            let message = not_installed_message(
+                &host,
+                self.lsp.registry.candidates(language),
+                "Restart Language Servers",
+            );
+            window.push_notification(
+                Toast::warning(message).title(format!("No {language} language server on {host}")),
+                cx,
+            );
+            return true;
+        }
+        let attempts = self.lsp.restarts.entry(language.to_owned()).or_default();
+        if ran >= STABLE_FOR {
+            *attempts = 0;
+        }
+        if *attempts >= MAX_RESTARTS {
+            return false;
+        }
+        *attempts += 1;
+        let delay = Duration::from_secs(1 << (*attempts - 1));
+        tracing::info!(
+            language,
+            ?delay,
+            "starting the language server on the host again"
+        );
+        let (language, generation) = (language.to_owned(), self.lsp.generation);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if generation == this.lsp.generation {
+                    this.restart_language(&language, window, cx);
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// Stops the server for `language`, if one is there, and starts one for the documents of
+    /// that language again.
+    fn restart_language(&mut self, language: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(server) = self.lsp.servers.remove(language) {
+            cx.background_executor()
+                .spawn(async move {
+                    if let Ok(server) = Arc::try_unwrap(server.handle) {
+                        server.shutdown();
+                    }
+                })
+                .detach();
+        }
+        self.lsp
+            .documents
+            .retain(|_, document| document.language != language);
+        self.open_waiting_documents(language, window, cx);
         cx.notify();
     }
 
@@ -1033,6 +1362,61 @@ mod progress_tests {
         assert_eq!(
             progress_text(Some("Loading"), Some("crates/ui"), None),
             "Loading"
+        );
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use vireo_lsp::{ServerConfig, ServerRegistry};
+
+    use super::not_installed_message;
+
+    fn servers(names: &[&str]) -> Vec<ServerConfig> {
+        names
+            .iter()
+            .map(|name| ServerConfig {
+                name: (*name).to_owned(),
+                command: (*name).into(),
+                args: Vec::new(),
+                language_ids: Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_message_names_the_server_and_how_to_install_it() {
+        assert_eq!(
+            not_installed_message(
+                "box",
+                &servers(&["rust-analyzer"]),
+                "Restart Language Servers"
+            ),
+            "rust-analyzer is not installed on box. Install rust-analyzer there with \
+             `rustup component add rust-analyzer`, then run Restart Language Servers."
+        );
+    }
+
+    #[test]
+    fn with_several_candidates_the_best_one_is_suggested() {
+        let registry = ServerRegistry::builtin();
+        let message = not_installed_message(
+            "box",
+            registry.candidates("Python"),
+            "Restart Language Servers",
+        );
+        assert!(
+            message.starts_with("None of basedpyright, pyright or pylsp is installed on box."),
+            "{message}"
+        );
+        assert!(message.contains("`pip install basedpyright`"), "{message}");
+    }
+
+    #[test]
+    fn a_server_that_is_not_a_known_one_has_no_command_to_suggest() {
+        assert_eq!(
+            not_installed_message("box", &servers(&["mine"]), "Restart Language Servers"),
+            "mine is not installed on box. Install one there, then run Restart Language Servers."
         );
     }
 }

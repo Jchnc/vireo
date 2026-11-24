@@ -14,9 +14,10 @@ use alacritty_terminal::vte::ansi::{CursorStyle, Processor, Rgb, StdSyncHandler}
 
 use crate::error::TerminalError;
 use crate::keys::{self, Key, KeyMode, Modifiers};
-use crate::listener::{Callback, Proxy, Shared, TerminalEvent, lock};
+use crate::listener::{Callback, Proxy, Shared, TerminalEvent};
 use crate::options::{self, TerminalOptions};
 use crate::output::{self, Output, OutputReader};
+use crate::program::{self, Feeder, Program};
 use crate::search::{self, SearchError, SearchMatch, SearchQuery};
 use crate::snapshot::{self, CursorShape, Snapshot};
 use crate::text::CellLine;
@@ -92,7 +93,11 @@ enum Backend {
         thread: Option<LoopThread>,
     },
     Headless {
-        parser: Mutex<Box<Processor>>,
+        parser: Arc<Mutex<Box<Processor>>>,
+    },
+    /// The program runs elsewhere and is reached through `program`.
+    Linked {
+        program: Arc<dyn Program>,
     },
 }
 
@@ -149,7 +154,10 @@ impl Terminal {
     /// unless `clear` is set, what it shows. The events that follow are
     /// those of the new shell. Nothing happens to a headless terminal.
     pub fn respawn(&mut self, options: &TerminalOptions, clear: bool) -> Result<(), TerminalError> {
-        if matches!(self.backend, Backend::Headless { .. }) {
+        if matches!(
+            self.backend,
+            Backend::Headless { .. } | Backend::Linked { .. }
+        ) {
             return Ok(());
         }
         self.stop_loop();
@@ -201,20 +209,61 @@ impl Terminal {
             term,
             shared,
             backend: Backend::Headless {
-                parser: Mutex::new(Box::default()),
+                parser: Arc::default(),
             },
             scrollback,
         }
     }
 
+    /// A terminal for a program that runs elsewhere, such as on another machine: what is typed
+    /// goes to `program`, and what the program prints is given to the [`Feeder`]. `on_event`
+    /// runs as for [`spawn`](Self::spawn); [`TerminalEvent::Exited`] comes when the feeder is
+    /// told the program ended, or from [`kill`](Self::kill).
+    pub fn linked(
+        options: &TerminalOptions,
+        program: Arc<dyn Program>,
+        on_event: impl Fn(TerminalEvent) + Send + 'static,
+    ) -> (Self, Feeder) {
+        let columns = options.columns.clamp(MIN_COLUMNS, MAX_CELLS_PER_AXIS);
+        let rows = options.rows.clamp(MIN_ROWS, MAX_CELLS_PER_AXIS);
+        let window_size = WindowSize {
+            num_lines: rows,
+            num_cols: columns,
+            cell_width: INITIAL_CELL_WIDTH,
+            cell_height: INITIAL_CELL_HEIGHT,
+        };
+        let shared = Arc::new(Shared::new(Box::new(on_event), window_size));
+        shared.set_link(Arc::clone(&program));
+        let scrollback = options.scrollback;
+        let term = new_term(scrollback, options.cursor, columns, rows, &shared);
+        let parser = Arc::<Mutex<Box<Processor>>>::default();
+        let feeder = Feeder {
+            term: Arc::clone(&term),
+            shared: Arc::clone(&shared),
+            parser,
+        };
+        let terminal = Self {
+            term,
+            shared,
+            backend: Backend::Linked { program },
+            scrollback,
+        };
+        (terminal, feeder)
+    }
+
+    /// Whether the program runs elsewhere, reached through a [`Program`]. Such a terminal is
+    /// not restarted by [`respawn`](Self::respawn); a new one is made.
+    pub fn is_linked(&self) -> bool {
+        matches!(self.backend, Backend::Linked { .. })
+    }
+
     /// Processes `bytes` as if the shell had printed them. Only headless
     /// terminals take this; on a shell-backed terminal it does nothing, since
-    /// the I/O thread owns the parser.
+    /// the I/O thread owns the parser, and a linked one is fed through its
+    /// [`Feeder`].
     pub fn feed(&self, bytes: &[u8]) {
         if let Backend::Headless { parser } = &self.backend {
-            let mut parser = lock(parser);
-            let mut term = self.term.lock();
-            parser.advance(&mut *term, bytes);
+            program::feed(&self.term, parser, bytes);
         }
     }
 
@@ -276,9 +325,13 @@ impl Terminal {
             return;
         }
         self.shared.set_window_size(size);
-        if let Backend::Pty { sender, .. } = &self.backend {
-            // A gone loop means the shell ended; the grid still resizes below.
-            let _ = sender.send(Msg::Resize(size));
+        match &self.backend {
+            Backend::Pty { sender, .. } => {
+                // A gone loop means the shell ended; the grid still resizes below.
+                let _ = sender.send(Msg::Resize(size));
+            }
+            Backend::Linked { program, .. } => program.resize(columns, rows),
+            Backend::Headless { .. } => {}
         }
         self.term.lock().resize(Size {
             columns: usize::from(columns),
@@ -304,7 +357,14 @@ impl Terminal {
     /// [`TerminalEvent::Exited`] unless the shell had already ended. Does
     /// nothing on a headless terminal or when called twice.
     pub fn kill(&mut self) {
-        if self.stop_loop() && self.shared.mark_exited(None) {
+        let ended = match &self.backend {
+            Backend::Linked { program, .. } => {
+                program.close();
+                true
+            }
+            _ => self.stop_loop(),
+        };
+        if ended && self.shared.mark_exited(None) {
             self.shared.emit(TerminalEvent::Exited(None));
         }
     }
@@ -519,6 +579,9 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        if let Backend::Linked { program, .. } = &self.backend {
+            program.close();
+        }
         self.stop_loop();
     }
 }
@@ -1229,5 +1292,109 @@ mod tests {
         assert_eq!(paste_bytes("a\nb", false), b"a\rb");
         assert_eq!(paste_bytes("a\r\nb\rc", false), b"a\rb\rc");
         assert_eq!(paste_bytes("", true), b"\x1b[200~\x1b[201~");
+    }
+
+    /// A program that records what the terminal tells it.
+    #[derive(Default)]
+    struct Recorder {
+        sent: Mutex<Vec<u8>>,
+        sizes: Mutex<Vec<(u16, u16)>>,
+        closed: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Program for Recorder {
+        fn send(&self, bytes: &[u8]) {
+            self.sent.lock().unwrap().extend_from_slice(bytes);
+        }
+
+        fn resize(&self, columns: u16, rows: u16) {
+            self.sizes.lock().unwrap().push((columns, rows));
+        }
+
+        fn close(&self) {
+            self.closed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn linked() -> (
+        Terminal,
+        Feeder,
+        Arc<Recorder>,
+        mpsc::Receiver<TerminalEvent>,
+    ) {
+        let program = Arc::new(Recorder::default());
+        let (events, received) = mpsc::channel();
+        let (terminal, feeder) = Terminal::linked(
+            &TerminalOptions {
+                columns: 20,
+                rows: 4,
+                ..TerminalOptions::default()
+            },
+            Arc::clone(&program) as Arc<dyn Program>,
+            move |event| {
+                let _ = events.send(event);
+            },
+        );
+        (terminal, feeder, program, received)
+    }
+
+    #[test]
+    fn what_a_linked_program_prints_is_shown_and_what_is_typed_goes_to_it() {
+        let (terminal, feeder, program, _events) = linked();
+        assert!(terminal.is_linked());
+
+        feeder.feed(b"hello\r\nworld");
+        let screen = terminal.snapshot().text();
+        assert!(
+            screen.contains("hello") && screen.contains("world"),
+            "{screen}"
+        );
+
+        terminal.write(b"ls\r");
+        terminal.paste("a\nb");
+        assert_eq!(*program.sent.lock().unwrap(), b"ls\ra\rb");
+
+        // What the program asks the terminal comes back to the program.
+        program.sent.lock().unwrap().clear();
+        feeder.feed(b"\x1b[6n");
+        assert_eq!(*program.sent.lock().unwrap(), b"\x1b[2;6R");
+    }
+
+    #[test]
+    fn a_linked_program_is_told_the_size_and_closed_once() {
+        let (mut terminal, _feeder, program, events) = linked();
+        terminal.resize(100, 30, 8, 16);
+        terminal.resize(100, 30, 8, 16);
+        assert_eq!(*program.sizes.lock().unwrap(), [(100, 30)]);
+
+        terminal.kill();
+        terminal.kill();
+        assert_eq!(events_of(&events), [TerminalEvent::Exited(None)]);
+        assert_eq!(terminal.process_exited(), Some(-1));
+        drop(terminal);
+        // Closing it again is harmless for the program, which is already ended.
+        assert!(program.closed.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn a_linked_program_that_ends_by_itself_is_reported_with_its_code() {
+        let (terminal, feeder, _program, events) = linked();
+        feeder.feed(b"done");
+        feeder.exited(Some(3));
+        feeder.exited(Some(4));
+        assert_eq!(terminal.process_exited(), Some(3));
+        assert!(
+            events_of(&events).contains(&TerminalEvent::Exited(Some(3))),
+            "the end is reported"
+        );
+        assert!(terminal.snapshot().text().contains("done"));
+    }
+
+    fn events_of(events: &mpsc::Receiver<TerminalEvent>) -> Vec<TerminalEvent> {
+        events
+            .try_iter()
+            .filter(|event| matches!(event, TerminalEvent::Exited(_)))
+            .collect()
     }
 }

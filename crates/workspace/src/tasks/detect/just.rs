@@ -1,12 +1,11 @@
 //! The recipes of a justfile that can run as they are.
 
-use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::super::{MatcherKind, Source, Task};
-use super::{read_first, task};
+use super::{Folder, read_first, task};
 
 const FILES: [&str; 3] = ["justfile", "Justfile", ".justfile"];
 
@@ -24,8 +23,8 @@ static RECIPE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The tasks of the justfile in `root`, if it has one.
-pub(super) fn detect(root: &Path) -> Vec<Task> {
-    read_first(root, &FILES).map_or_else(Vec::new, |text| tasks(&text))
+pub(super) fn detect(folder: &dyn Folder) -> Vec<Task> {
+    read_first(folder, &FILES).map_or_else(Vec::new, |text| tasks(&text))
 }
 
 /// Whether a parameter must be given: it has no default and is not a
@@ -69,6 +68,7 @@ pub(super) fn tasks(justfile: &str) -> Vec<Task> {
 #[cfg(test)]
 mod tests {
     use super::super::super::Group;
+    use super::super::Local;
     use super::*;
 
     const JUSTFILE: &str = "\
@@ -163,7 +163,7 @@ fmt:
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join(".justfile"), "fmt:\n    echo\n").expect("write");
 
-        assert_eq!(detect(dir.path()).len(), 1);
-        assert_eq!(detect(&dir.path().join("missing")), []);
+        assert_eq!(detect(&Local(dir.path())).len(), 1);
+        assert_eq!(detect(&Local(&dir.path().join("missing"))), []);
     }
 }

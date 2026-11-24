@@ -20,12 +20,9 @@ impl Workspace {
             return;
         };
         let id = editor.entity_id();
-        // A file git does not know has no history, and a remote folder has no repository here.
+        // A file git does not know has no history.
         let buffer = view.editor().buffer();
-        if self.is_new_to_git(editor)
-            || buffer.len() > MAX_BLAME_BYTES
-            || self.git_root().is_none()
-            || self.remote_fs(&path).is_some()
+        if self.is_new_to_git(editor) || buffer.len() > MAX_BLAME_BYTES || self.git_root().is_none()
         {
             return;
         }

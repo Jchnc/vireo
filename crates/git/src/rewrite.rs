@@ -45,13 +45,7 @@ impl Repository {
     /// Fails when the commit does not exist or local changes would be overwritten.
     pub fn checkout_commit(&self, id: &str) -> Result<(), GitError> {
         let commit = commit_of(id)?;
-        run_checked(
-            self.workdir(),
-            &["switch", "--detach", &commit],
-            None,
-            false,
-        )
-        .map(drop)
+        run_checked(self.target(), &["switch", "--detach", &commit], None, false).map(drop)
     }
 
     /// Creates the tag `name` at the commit `id`.
@@ -62,7 +56,7 @@ impl Repository {
         let valid = !name.trim().is_empty()
             && !name.starts_with('-')
             && run(
-                self.workdir(),
+                self.target(),
                 &["check-ref-format", &format!("refs/tags/{name}")],
                 None,
                 true,
@@ -72,7 +66,7 @@ impl Repository {
             return Err(GitError::InvalidTagName(name.to_owned()));
         }
         let commit = commit_of(id)?;
-        run_checked(self.workdir(), &["tag", name, &commit], None, false).map(drop)
+        run_checked(self.target(), &["tag", name, &commit], None, false).map(drop)
     }
 
     /// Applies the change of the commit `id` on top of `HEAD`, as a new commit. For a merge, the
@@ -103,7 +97,7 @@ impl Repository {
             args.extend(["-m", "1"]);
         }
         args.push(&commit);
-        let out = run(self.workdir(), &args, None, false)?;
+        let out = run(self.target(), &args, None, false)?;
         if out.success {
             return Ok(PickOutcome::Done);
         }
@@ -116,13 +110,13 @@ impl Repository {
             return Ok(PickOutcome::Conflicts(new));
         }
         // A change that is empty on this branch leaves the operation waiting for a decision.
-        let _ = run(self.workdir(), &[verb, "--abort"], None, false);
+        let _ = run(self.target(), &[verb, "--abort"], None, false);
         Err(command_error(&args, &out))
     }
 
     fn has_second_parent(&self, id: &str) -> bool {
         run(
-            self.workdir(),
+            self.target(),
             &["rev-parse", "--verify", "--quiet", &format!("{id}^2")],
             None,
             true,
@@ -136,13 +130,7 @@ impl Repository {
     /// Fails when the commit does not exist or git refuses.
     pub fn reset_to(&self, id: &str, mode: ResetMode) -> Result<(), GitError> {
         let commit = commit_of(id)?;
-        run_checked(
-            self.workdir(),
-            &["reset", mode.flag(), &commit],
-            None,
-            false,
-        )
-        .map(drop)
+        run_checked(self.target(), &["reset", mode.flag(), &commit], None, false).map(drop)
     }
 }
 

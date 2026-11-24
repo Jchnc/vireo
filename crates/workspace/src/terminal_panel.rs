@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
+use vireo_remote::RemoteFs;
 use vireo_terminal::{
     Key, Modifiers, SelectionKind, Snapshot, TermColor, Terminal, TerminalEvent, TerminalOptions,
     ViewportPoint,
@@ -35,6 +36,7 @@ mod links;
 mod menu;
 mod metrics;
 mod overlays;
+mod remote;
 mod tasks;
 
 use find::FindBar;
@@ -125,6 +127,8 @@ pub(crate) struct TerminalPanel {
     active: usize,
     next_id: u64,
     options: TerminalOptions,
+    /// The host whose folders sessions run on, when the open folder is on one.
+    host: Option<RemoteFs>,
     /// The settings of the window the panel is in.
     settings: TerminalSettings,
     focus_handle: FocusHandle,
@@ -155,6 +159,7 @@ impl Focusable for TerminalPanel {
 impl TerminalPanel {
     pub(crate) fn new(
         working_dir: Option<PathBuf>,
+        host: Option<RemoteFs>,
         settings: TerminalSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -168,6 +173,7 @@ impl TerminalPanel {
                 working_dir,
                 ..TerminalOptions::default()
             },
+            host,
             settings,
             focus_handle: cx.focus_handle(),
             grid_bounds: Rc::new(Cell::new(None)),
@@ -310,12 +316,42 @@ impl TerminalPanel {
 
     /// Starts a shell as `options` say.
     fn spawn_with(&mut self, options: &TerminalOptions, cx: &mut Context<Self>) -> Session {
+        self.spawn_session(options, None, cx)
+    }
+
+    /// The host the program `options` describe runs on, when its folder is on one.
+    fn host_for(&self, options: &TerminalOptions) -> Option<RemoteFs> {
+        let dir = options.working_dir.as_deref()?;
+        self.host
+            .as_ref()
+            .filter(|host| host.to_remote(dir).is_some())
+            .cloned()
+    }
+
+    /// Makes the sessions to come run on the folders of `host`, or only on this machine when
+    /// there is none. Those running are left as they are.
+    pub(crate) fn set_host(&mut self, host: Option<RemoteFs>) {
+        self.host = host;
+    }
+
+    /// Starts a shell as `options` say. A cargo task on a host passes the file its JSON messages
+    /// are kept in as `json`.
+    fn spawn_session(
+        &mut self,
+        options: &TerminalOptions,
+        json: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Session {
         let id = self.next_id;
         self.next_id += 1;
         let (sender, mut receiver) = mpsc::unbounded();
-        let spawned = Terminal::spawn(options, move |event| {
+        let on_event = move |event| {
             let _ = sender.unbounded_send(event);
-        });
+        };
+        let spawned = match self.host_for(options) {
+            Some(host) => remote::start(&host, options, json, on_event),
+            None => Terminal::spawn(options, on_event),
+        };
         let mut session = Session {
             id,
             terminal: None,

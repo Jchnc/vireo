@@ -7,6 +7,8 @@ use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoopSender, Msg};
 use alacritty_terminal::vte::ansi::Rgb;
 
+use crate::program::Program;
+
 /// What the terminal tells its owner. Delivered on the thread that produced
 /// it, so handlers must be quick and must not call back into the
 /// [`Terminal`](crate::Terminal): they are for waking the UI up.
@@ -61,6 +63,8 @@ pub(crate) struct Shared {
     window_size: Mutex<WindowSize>,
     default_colors: Mutex<(Rgb, Rgb)>,
     sender: Mutex<Option<EventLoopSender>>,
+    /// Where input goes when the program is not on a pseudo-terminal of this machine.
+    link: Mutex<Option<Arc<dyn Program>>>,
     captured: Mutex<Vec<u8>>,
 }
 
@@ -80,6 +84,7 @@ impl Shared {
             window_size: Mutex::new(window_size),
             default_colors: Mutex::new((FALLBACK_FOREGROUND, FALLBACK_BACKGROUND)),
             sender: Mutex::new(None),
+            link: Mutex::new(None),
             captured: Mutex::new(Vec::new()),
         }
     }
@@ -96,6 +101,11 @@ impl Shared {
     /// Where input goes: the loop of the shell that runs now.
     pub(crate) fn set_sender(&self, sender: EventLoopSender) {
         *lock(&self.sender) = Some(sender);
+    }
+
+    /// Where input goes: the program a link leads to.
+    pub(crate) fn set_link(&self, link: Arc<dyn Program>) {
+        *lock(&self.link) = Some(link);
     }
 
     /// Forgets the ended shell, before another one takes its place.
@@ -117,7 +127,10 @@ impl Shared {
                 // The loop only goes away on shutdown, when input is moot.
                 let _ = sender.send(Msg::Input(Cow::Owned(bytes)));
             }
-            None => lock(&self.captured).extend_from_slice(&bytes),
+            None => match &*lock(&self.link) {
+                Some(link) => link.send(&bytes),
+                None => lock(&self.captured).extend_from_slice(&bytes),
+            },
         }
     }
 

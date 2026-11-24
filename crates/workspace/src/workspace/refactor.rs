@@ -2,10 +2,12 @@
 //! formatting and signature help.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ropey::Rope;
 use vireo_editor_core::Edit;
 use vireo_editor_view::EditorView;
+use vireo_fs::Fs;
 use vireo_lsp::lsp_types::{self, ParameterLabel, SignatureHelp, TextEdit};
 use vireo_lsp::{FileEdits, PositionEncoding, offset_from_lsp, path_from_uri};
 use vireo_ui::gpui::component::WindowExt as _;
@@ -65,11 +67,46 @@ impl Workspace {
                 if !editor.update(cx, |view, cx| view.apply_edits(changes, window, cx)) {
                     return Err(format!("The edits do not fit {}.", path.display()));
                 }
+            } else if let Some(fs) = self.remote_fs(&path) {
+                Self::apply_on_host(fs, path, file.edits, encoding, window, cx);
             } else {
                 apply_on_disk(&path, &file.edits, encoding)?;
             }
         }
         Ok((edits, touched))
+    }
+
+    /// Applies edits to a file of a remote folder that is not open, in the background: the file
+    /// is read, changed and written back, and a failure is told.
+    fn apply_on_host(
+        fs: Arc<dyn Fs>,
+        path: PathBuf,
+        edits: Vec<TextEdit>,
+        encoding: PositionEncoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |_, cx| {
+            let result = async {
+                let bytes = fs.read(&path).await.map_err(|err| err.to_string())?;
+                let text = String::from_utf8(bytes).map_err(|_| "It is not text.".to_owned())?;
+                let result = edited_text(&text, &path, &edits, encoding)?;
+                fs.write(&path, result.into_bytes())
+                    .await
+                    .map_err(|err| err.to_string())
+            }
+            .await;
+            if let Err(message) = result {
+                let _ = cx.update(|window, cx| {
+                    window.push_notification(
+                        Toast::error(message)
+                            .title(format!("{} could not be changed", path.display())),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     }
 
     pub(super) fn lsp_rename(
@@ -205,6 +242,8 @@ impl Workspace {
                 let buffer = editor.read(cx).editor().buffer();
                 (row < buffer.line_count()).then(|| buffer.line(row).to_string())
             }
+            // A file on a host is not read to show a line of it.
+            None if vireo_remote::is_remote_path(path) => None,
             None => std::fs::read_to_string(path)
                 .ok()
                 .and_then(|text| text.lines().nth(row).map(str::to_owned)),
@@ -380,7 +419,7 @@ impl Workspace {
         &mut self,
         mut actions: Vec<lsp_types::CodeAction>,
         fixes: Vec<vireo_editor_view::Fix>,
-        server: Option<std::sync::Arc<vireo_lsp::LanguageServer>>,
+        server: Option<Arc<vireo_lsp::LanguageServer>>,
         editor: Entity<EditorView>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -546,6 +585,17 @@ fn apply_on_disk(
     encoding: PositionEncoding,
 ) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let result = edited_text(&text, path, edits, encoding)?;
+    std::fs::write(path, result).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+/// `text`, the content of the file at `path`, with `edits` made in it, keeping its line breaks.
+fn edited_text(
+    text: &str,
+    path: &Path,
+    edits: &[TextEdit],
+    encoding: PositionEncoding,
+) -> Result<String, String> {
     let crlf = text.contains("\r\n");
     let rope = Rope::from_str(&text.replace("\r\n", "\n"));
     let mut changes = byte_edits(&rope, edits, encoding);
@@ -560,7 +610,7 @@ fn apply_on_disk(
     if crlf {
         result = result.replace('\n', "\r\n");
     }
-    std::fs::write(path, result).map_err(|err| format!("{}: {err}", path.display()))
+    Ok(result)
 }
 
 #[cfg(test)]

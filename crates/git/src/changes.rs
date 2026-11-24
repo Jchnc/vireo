@@ -63,7 +63,7 @@ impl Repository {
     /// Fails when `git` is missing or the status cannot be computed.
     pub fn changes(&self) -> Result<Changes, GitError> {
         let out = cli::run_checked(
-            self.workdir(),
+            self.target(),
             &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
             None,
             true,

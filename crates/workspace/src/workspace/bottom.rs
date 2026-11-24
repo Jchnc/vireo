@@ -83,12 +83,10 @@ impl Workspace {
         if self.terminal.is_some() {
             return false;
         }
-        // Remote folders open the shell at home, on this machine.
         let working_dir = self
             .project
             .as_ref()
             .map(|project| project.root.clone())
-            .filter(|root| !vireo_remote::is_remote_path(root))
             .or_else(std::env::home_dir);
         self.create_terminal(working_dir, window, cx);
         true
@@ -115,7 +113,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let settings = self.window_settings.terminal.clone();
-        let terminal = cx.new(|cx| TerminalPanel::new(working_dir, settings, window, cx));
+        let host = self.project_host();
+        let terminal = cx.new(|cx| TerminalPanel::new(working_dir, host, settings, window, cx));
         let events = cx.subscribe_in(
             &terminal,
             window,
