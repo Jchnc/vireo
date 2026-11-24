@@ -667,6 +667,33 @@ impl LanguageServer {
         async move { Ok(answer.await?.unwrap_or_default()) }
     }
 
+    /// Edits that format `range` of the document, whose text is `rope`, with the given
+    /// indentation.
+    pub fn range_formatting(
+        &self,
+        path: &Path,
+        rope: &Rope,
+        range: Range<Point>,
+        tab_size: u32,
+        insert_spaces: bool,
+    ) -> impl Future<Output = Result<Vec<TextEdit>, LspError>> + Send + use<> {
+        let uri = uri_from_path(path);
+        let rope = rope.clone();
+        let answer = self.request::<Option<Vec<TextEdit>>, _>(
+            "textDocument/rangeFormatting",
+            move |negotiated| {
+                let range = lsp_range(&rope, range, negotiated.encoding);
+                Ok(json!({
+                    "textDocument": {"uri": uri?.as_str()},
+                    "range": serde_json::to_value(range)
+                        .map_err(|error| LspError::Protocol(error.to_string()))?,
+                    "options": {"tabSize": tab_size, "insertSpaces": insert_spaces},
+                }))
+            },
+        );
+        async move { Ok(answer.await?.unwrap_or_default()) }
+    }
+
     /// Fixes and refactorings for `range`, given the diagnostics there.
     pub fn code_actions(
         &self,
@@ -865,6 +892,7 @@ fn client_capabilities() -> Value {
             "references": {"dynamicRegistration": false},
             "rename": {"dynamicRegistration": false, "prepareSupport": false},
             "formatting": {"dynamicRegistration": false},
+            "rangeFormatting": {"dynamicRegistration": false},
             "inlayHint": {"dynamicRegistration": false},
             "foldingRange": {"dynamicRegistration": false, "lineFoldingOnly": true},
             "documentSymbol": {

@@ -14,6 +14,7 @@ use crate::movement::{
     prev_grapheme, prev_word_start,
 };
 use crate::pairs;
+use crate::reindent::{IndentStyle, Landing, reindent};
 use crate::search::{self, FindError, FindQuery};
 use crate::selection::{Motion, Selection, Selections};
 
@@ -27,6 +28,9 @@ pub struct EditorSettings {
     /// Close brackets and quotes as they are typed, wrap selections in them
     /// and delete an empty pair with one backspace.
     pub auto_close: bool,
+    /// Move pasted code to the indentation of the cursor, as [`Editor::paste_indented`] does;
+    /// the view chooses between that and [`Editor::paste`] by it.
+    pub smart_paste: bool,
 }
 
 impl Default for EditorSettings {
@@ -35,6 +39,7 @@ impl Default for EditorSettings {
             tab_width: 4,
             insert_spaces: true,
             auto_close: true,
+            smart_paste: true,
         }
     }
 }
@@ -46,6 +51,9 @@ pub struct ClipboardText {
     pub text: String,
     /// Whether the text holds whole lines copied from empty selections.
     pub line_mode: bool,
+    /// The indentation, in columns, of the line the first line of the text was copied from, when
+    /// it was copied from the middle of that line, so that the text itself has none of it.
+    pub first_line_indent: Option<usize>,
 }
 
 /// A buffer together with its selections and the commands that edit them.
@@ -810,6 +818,7 @@ impl Editor {
             return ClipboardText {
                 text,
                 line_mode: true,
+                first_line_indent: None,
             };
         }
         let parts: Vec<String> = self
@@ -821,6 +830,30 @@ impl Editor {
         ClipboardText {
             text: parts.join("\n"),
             line_mode: false,
+            first_line_indent: self.mid_line_indent(),
+        }
+    }
+
+    /// The indentation of the line the first selection that holds text starts on, when it starts
+    /// after something other than that indentation.
+    fn mid_line_indent(&self) -> Option<usize> {
+        let rope = self.buffer.rope();
+        let start = self
+            .selections
+            .iter()
+            .find(|s| !s.is_empty())?
+            .range()
+            .start;
+        let before = rope.byte_slice(line_start(rope, start)..start).to_string();
+        before
+            .contains(|ch| ch != ' ' && ch != '\t')
+            .then(|| self.indent_style().width_of(&before))
+    }
+
+    fn indent_style(&self) -> IndentStyle {
+        IndentStyle {
+            tab_width: self.settings.tab_width,
+            insert_spaces: self.settings.insert_spaces,
         }
     }
 
@@ -853,19 +886,108 @@ impl Editor {
             return;
         }
         let text = LineEnding::normalize(&clip.text);
-        let parts: Vec<&str> = if clip.line_mode {
+        let (shares, _) = self.shares(&text, clip.line_mode);
+        self.insert_shares(&shares, clip.line_mode);
+    }
+
+    /// Inserts `clip` like [`Editor::paste`], with text of several lines first moved to the
+    /// indentation of each cursor, in the style of the file.
+    ///
+    /// Whole lines are moved before they go in. Other text goes in as it is and is moved in a
+    /// second undo step, so undoing once leaves the paste as it was copied. Lines handed out one
+    /// to each cursor are not touched.
+    pub fn paste_indented(&mut self, clip: &ClipboardText) {
+        if clip.text.is_empty() {
+            return;
+        }
+        let text = LineEnding::normalize(&clip.text);
+        let (shares, distributed) = self.shares(&text, clip.line_mode);
+        if distributed || !text.contains('\n') {
+            self.insert_shares(&shares, clip.line_mode);
+            return;
+        }
+        let whole_lines = clip.line_mode && self.selections.iter().all(Selection::is_empty);
+        let style = self.indent_style();
+        let moved: Vec<String> = self
+            .selections
+            .iter()
+            .map(|s| reindent(&text, self.landing(s, whole_lines, clip), style))
+            .collect();
+        if whole_lines {
+            self.insert_shares(&moved, true);
+            return;
+        }
+        let Some(ranges) = self.insert_shares(&shares, false) else {
+            return;
+        };
+        if moved.iter().all(|moved| *moved == *text) {
+            return;
+        }
+        let edits = ranges
+            .into_iter()
+            .zip(moved)
+            .map(|(range, text)| Edit { range, text })
+            .collect();
+        self.edit_each(edits, true, |range| Selection::cursor(range.end));
+    }
+
+    /// Where the text of `clip` goes for `selection`.
+    fn landing(&self, selection: &Selection, whole_lines: bool, clip: &ClipboardText) -> Landing {
+        let rope = self.buffer.rope();
+        let style = self.indent_style();
+        let at = if whole_lines {
+            selection.head
+        } else {
+            selection.range().start
+        };
+        let start = line_start(rope, at);
+        let line = rope.byte_slice(start..line_end(rope, at));
+        let indent: String = line
+            .chars()
+            .take_while(|ch| *ch == ' ' || *ch == '\t')
+            .collect();
+        // A cursor inside the indentation only has the part before it to go by.
+        let column = at - start;
+        let target = if whole_lines || column > indent.len() {
+            style.width_of(&indent)
+        } else {
+            style.width_of(&indent[..column])
+        };
+        Landing {
+            target,
+            at_line_start: whole_lines,
+            first_line_indent: clip.first_line_indent.filter(|_| !whole_lines),
+        }
+    }
+
+    /// What each selection receives of `text`: its own line when there are as many lines as
+    /// selections, which is also returned, else all of it.
+    fn shares<'a>(&self, text: &'a str, line_mode: bool) -> (Vec<&'a str>, bool) {
+        let parts: Vec<&str> = if line_mode {
             text.split_inclusive('\n').collect()
         } else {
             text.split('\n').collect()
         };
         let distribute = self.selections.len() > 1 && parts.len() == self.selections.len();
-        let part = |index: usize| if distribute { parts[index] } else { &*text };
-        if clip.line_mode && self.selections.iter().all(Selection::is_empty) {
+        let shares = (0..self.selections.len())
+            .map(|index| if distribute { parts[index] } else { text })
+            .collect();
+        (shares, distribute)
+    }
+
+    /// Puts `shares`, one for each selection, in place of the selections, or above their lines
+    /// for whole lines. Returns the ranges the texts now cover, unless they are whole lines.
+    fn insert_shares(
+        &mut self,
+        shares: &[impl AsRef<str>],
+        line_mode: bool,
+    ) -> Option<Vec<Range<usize>>> {
+        if line_mode && self.selections.iter().all(Selection::is_empty) {
             let rope = self.buffer.rope();
             let mut edits: Vec<Edit> = Vec::new();
             for (index, s) in self.selections.iter().enumerate() {
                 let at = line_start(rope, s.head);
-                let mut piece = part(index).to_owned();
+                let mut piece = shares[index].as_ref().to_owned();
                 if !piece.ends_with('\n') {
                     piece.push('\n');
                 }
@@ -879,18 +1001,18 @@ impl Editor {
                 }
             }
             self.edit_transform(edits, true);
-            return;
+            return None;
         }
         let edits = self
             .selections
             .iter()
-            .enumerate()
-            .map(|(index, s)| Edit {
+            .zip(shares)
+            .map(|(s, share)| Edit {
                 range: s.range(),
-                text: part(index).to_owned(),
+                text: share.as_ref().to_owned(),
             })
             .collect();
-        self.edit_each(edits, true, |range| Selection::cursor(range.end));
+        self.edit_each(edits, true, |range| Selection::cursor(range.end))
     }
 
     // Find and replace
@@ -966,6 +1088,17 @@ impl Editor {
     /// around them. Ranges refer to the current text and must not overlap.
     /// Returns false, changing nothing, when they are invalid.
     pub fn apply_edits(&mut self, edits: Vec<Edit>) -> bool {
+        self.apply_checked(edits, false)
+    }
+
+    /// Like [`Editor::apply_edits`], but the edits join the last undo step instead of making one
+    /// of their own, so that one undo reverts them together with what came before, as when
+    /// formatting what was just pasted.
+    pub fn apply_edits_joined(&mut self, edits: Vec<Edit>) -> bool {
+        self.apply_checked(edits, true)
+    }
+
+    fn apply_checked(&mut self, edits: Vec<Edit>, joined: bool) -> bool {
         if edits.is_empty() {
             return true;
         }
@@ -985,7 +1118,13 @@ impl Editor {
         if !valid {
             return false;
         }
-        self.edit_transform(sorted, true);
+        let changes: Vec<(Range<usize>, usize)> = sorted
+            .iter()
+            .map(|edit| (edit.range.clone(), edit.text.len()))
+            .collect();
+        if self.apply_grouped(sorted, !joined, joined).is_some() {
+            self.selections.transform_ranges(&changes);
+        }
         true
     }
 
@@ -1103,13 +1242,28 @@ impl Editor {
     }
 
     fn apply(&mut self, edits: Vec<Edit>, isolated: bool) -> Option<Vec<Range<usize>>> {
+        self.apply_grouped(edits, isolated, false)
+    }
+
+    /// Applies `edits`, as part of the last undo step when `joined`.
+    fn apply_grouped(
+        &mut self,
+        edits: Vec<Edit>,
+        isolated: bool,
+        joined: bool,
+    ) -> Option<Vec<Range<usize>>> {
         if isolated {
             self.buffer.break_undo_group();
         }
         let depth = self.buffer.undo_depth();
         let before = self.selections.clone();
         // Commands only build valid edits; a rejected one leaves the text untouched.
-        let ranges = self.buffer.edit(edits).ok()?;
+        let ranges = if joined {
+            self.buffer.edit_joined(edits)
+        } else {
+            self.buffer.edit(edits)
+        }
+        .ok()?;
         if self.buffer.undo_depth() > depth {
             self.undo_selections.truncate(depth);
             self.undo_selections.push(before);
@@ -1127,13 +1281,12 @@ impl Editor {
         edits: Vec<Edit>,
         isolated: bool,
         place: impl Fn(&Range<usize>) -> Selection,
-    ) {
+    ) -> Option<Vec<Range<usize>>> {
         let newest = self.selections.newest_index();
-        let Some(ranges) = self.apply(edits, isolated) else {
-            return;
-        };
+        let ranges = self.apply(edits, isolated)?;
         let items = ranges.iter().map(place).collect();
         self.set_keeping_newest(items, newest);
+        Some(ranges)
     }
 
     /// Applies edits and moves the selections through them.
@@ -1447,6 +1600,15 @@ mod tests {
         ClipboardText {
             text: text.to_owned(),
             line_mode: false,
+            first_line_indent: None,
+        }
+    }
+
+    /// Text copied from the middle of a line indented by `indent` columns.
+    fn from_mid_line(text: &str, indent: usize) -> ClipboardText {
+        ClipboardText {
+            first_line_indent: Some(indent),
+            ..plain(text)
         }
     }
 
@@ -1454,6 +1616,7 @@ mod tests {
         ClipboardText {
             text: text.to_owned(),
             line_mode: true,
+            first_line_indent: None,
         }
     }
 
@@ -2122,8 +2285,8 @@ ef"
 
     #[test]
     fn copy_selection_and_lines() {
-        assert_eq!(editor("a{bc}d").copy(), plain("bc"));
-        assert_eq!(editor("a{b}c|d{e}").copy(), plain("b\ne"));
+        assert_eq!(editor("a{bc}d").copy(), from_mid_line("bc", 0));
+        assert_eq!(editor("a{b}c|d{e}").copy(), from_mid_line("b\ne", 0));
         assert_eq!(editor("ab|\ncd").copy(), lines("ab\n"));
         assert_eq!(editor("a|b\nc\nd|e").copy(), lines("ab\nde\n"));
         assert_eq!(editor("|a|b\nc").copy(), lines("ab\n"));
@@ -2133,7 +2296,7 @@ ef"
     #[test]
     fn cut_removes_what_was_copied() {
         let mut e = editor("a{bc}d");
-        assert_eq!(e.cut(), plain("bc"));
+        assert_eq!(e.cut(), from_mid_line("bc", 0));
         assert_eq!(render(&e), "a|d");
         let mut e = editor("ab\nc|d\nef");
         assert_eq!(e.cut(), lines("cd\n"));
@@ -2206,6 +2369,168 @@ ef"
         assert_eq!(e.buffer.rope().to_string(), "ab");
         e.undo();
         assert_eq!(e.buffer.rope().to_string(), "a");
+    }
+
+    fn smart(marked: &str, clip: &ClipboardText) -> String {
+        run(marked, |e| e.paste_indented(clip))
+    }
+
+    #[test]
+    fn smart_paste_moves_a_block_to_the_indent_of_the_cursor() {
+        let block = plain("if ready:\n    run()\ndone()");
+        assert_eq!(
+            smart("def f():\n    |\n", &block),
+            "def f():\n    if ready:\n        run()\n    done()|\n"
+        );
+        // At column zero nothing moves.
+        assert_eq!(smart("|", &block), "if ready:\n    run()\ndone()|");
+        // After text, the first line stays where the cursor is and the rest follows the line.
+        assert_eq!(
+            smart("    x = |", &plain("call(\n    1,\n)")),
+            "    x = call(\n        1,\n    )|"
+        );
+    }
+
+    #[test]
+    fn smart_paste_turns_indentation_into_the_style_of_the_file() {
+        let block = plain("a:\n\tb\n        c");
+        assert_eq!(smart("  |", &block), "  a:\n      b\n          c|");
+        let mut tabs = editor("\t\t|");
+        tabs.settings_mut().insert_spaces = false;
+        tabs.paste_indented(&block);
+        assert_eq!(render(&tabs), "\t\ta:\n\t\t\tb\n\t\t\t\tc|");
+    }
+
+    #[test]
+    fn smart_paste_follows_a_first_line_copied_from_the_middle_of_a_line() {
+        let mut source = editor("    let x = <call(\n        arg,\n    )>;");
+        let clip = source.copy();
+        assert_eq!(clip.first_line_indent, Some(4));
+        let at = |marked: &str| smart(marked, &clip);
+        assert_eq!(
+            at("        let y = |;"),
+            "        let y = call(\n            arg,\n        )|;"
+        );
+        // Whole lines copied from the start of a line know nothing of the sort.
+        source = editor("    <one\n    two>");
+        assert_eq!(source.copy().first_line_indent, None);
+    }
+
+    #[test]
+    fn undoing_a_smart_paste_first_leaves_the_paste_as_it_was_copied() {
+        let mut e = editor("    |");
+        e.paste_indented(&plain("a\n  b"));
+        assert_eq!(e.buffer.rope().to_string(), "    a\n      b");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "    a\n  b");
+        assert_eq!(render(&e), "    a\n  b|");
+        e.undo();
+        assert_eq!(render(&e), "    |");
+        e.redo();
+        e.redo();
+        assert_eq!(e.buffer.rope().to_string(), "    a\n      b");
+    }
+
+    #[test]
+    fn smart_paste_with_nothing_to_move_is_one_step() {
+        let mut e = editor("|");
+        e.insert("x");
+        e.paste_indented(&plain("a\nb"));
+        assert_eq!(e.buffer.rope().to_string(), "xa\nb");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "x");
+    }
+
+    #[test]
+    fn smart_paste_keeps_handing_one_line_to_each_cursor() {
+        assert_eq!(
+            smart("    a|\n    b|\n    c|", &plain("1\n2\n3")),
+            "    a1|\n    b2|\n    c3|"
+        );
+        // Without as many lines as cursors every cursor gets the whole text at its own indent.
+        assert_eq!(
+            smart("  a|\n        b|", &plain("x\n  y\n  z")),
+            "  ax\n    y\n    z|\n        bx\n          y\n          z|"
+        );
+    }
+
+    #[test]
+    fn smart_paste_of_whole_lines_takes_the_indent_of_the_line_it_goes_above() {
+        let lines = lines("            deep();\n            deeper();\n");
+        assert_eq!(
+            smart("a\n    b|\nc", &lines),
+            "a\n    deep();\n    deeper();\n    b|\nc"
+        );
+        assert_eq!(smart("a\n    b|\nc", &plain("x")), "a\n    bx|\nc");
+    }
+
+    fn format(e: &mut Editor, from: &str, to: &str) {
+        let at = e
+            .buffer
+            .rope()
+            .to_string()
+            .find(from)
+            .expect("text to format");
+        let edit = Edit {
+            range: at..at + from.len(),
+            text: to.to_owned(),
+        };
+        assert!(e.apply_edits_joined(vec![edit]));
+    }
+
+    #[test]
+    fn formatting_what_was_pasted_joins_the_step_of_the_paste() {
+        // The moving of the paste and its formatting are one step; the paste is the one before.
+        let mut e = editor("    |");
+        e.paste_indented(&plain("a ;\n  b ;"));
+        format(&mut e, "a ;", "a;");
+        format(&mut e, "b ;", "b;");
+        assert_eq!(e.buffer.rope().to_string(), "    a;\n      b;");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "    a ;\n  b ;");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "    ");
+        // A paste with nothing to move is one step, with its formatting.
+        let mut e = editor("|");
+        e.insert("x");
+        e.paste_indented(&plain("a ;"));
+        format(&mut e, "a ;", "a;");
+        assert_eq!(e.buffer.rope().to_string(), "xa;");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "x");
+    }
+
+    #[test]
+    fn joined_edits_keep_the_cursor_and_redo_with_the_step() {
+        let mut e = editor("|");
+        e.paste(&plain("a ;"));
+        format(&mut e, "a ;", "a;");
+        assert_eq!(render(&e), "a;|");
+        e.undo();
+        e.redo();
+        assert_eq!(e.buffer.rope().to_string(), "a;");
+    }
+
+    #[test]
+    fn joined_edits_do_not_hide_themselves_in_a_saved_state() {
+        let mut e = editor("|");
+        e.paste(&plain("a ;"));
+        e.buffer.mark_saved();
+        format(&mut e, "a ;", "a;");
+        // The text differs from what was saved, and one undo goes back to it.
+        assert!(e.buffer.is_dirty());
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "a ;");
+        assert!(!e.buffer.is_dirty());
+    }
+
+    #[test]
+    fn a_cursor_inside_the_indentation_goes_by_the_part_before_it() {
+        assert_eq!(
+            smart("    |    x", &plain("a\n  b")),
+            "    a\n      b|    x"
+        );
+        assert_eq!(smart("|    x", &plain("a\n  b")), "a\n  b|    x");
     }
 
     #[test]
@@ -3022,6 +3347,7 @@ ef"
             Command::Paste(text, line_mode) => e.paste(&ClipboardText {
                 text: text.clone(),
                 line_mode: *line_mode,
+                first_line_indent: None,
             }),
             Command::Undo => e.undo(),
             Command::Redo => e.redo(),

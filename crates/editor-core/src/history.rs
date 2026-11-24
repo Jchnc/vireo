@@ -95,6 +95,28 @@ impl History {
         self.group_open = true;
     }
 
+    /// Records the inverse of a fresh change as part of the last step, whatever the time between,
+    /// so that undoing reverts it along with what the step held. A buffer at its saved state, or
+    /// one without steps, gets a step of its own, as merging would change what is saved without
+    /// showing it.
+    pub(crate) fn record_joined(&mut self, inverse: Vec<Edit>, now: Instant) {
+        self.redo.clear();
+        let joinable = !self.undo.is_empty() && self.saved != Some(self.undo.len());
+        match self.undo.last_mut() {
+            Some(step) if joinable => step.changes.push(inverse),
+            _ => {
+                if self.saved.is_some_and(|saved| saved > self.undo.len()) {
+                    self.saved = None;
+                }
+                self.undo.push(Step {
+                    changes: vec![inverse],
+                });
+            }
+        }
+        self.last_change = Some(now);
+        self.group_open = false;
+    }
+
     pub(crate) fn take_undo(&mut self) -> Option<Step> {
         self.group_open = false;
         self.undo.pop()

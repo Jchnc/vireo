@@ -68,6 +68,7 @@ impl Workspace {
             settings.insert_spaces = spaces;
             settings.tab_width = width.clamp(1, 16);
             settings.auto_close = config.auto_close_brackets;
+            settings.smart_paste = config.smart_paste;
             view.set_soft_wrap(config.word_wrap.is_on(), cx);
             view.set_appearance(config.appearance(), window, cx);
             view.set_inline_blame(git.inline_blame, cx);

@@ -72,6 +72,7 @@ fn paste(c: &mut Criterion) {
     let clip = ClipboardText {
         text: source(1 << 20),
         line_mode: false,
+        first_line_indent: None,
     };
     c.bench_function("paste 1 MB into 10 MB", |b| {
         b.iter_batched(

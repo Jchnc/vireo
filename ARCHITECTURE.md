@@ -57,6 +57,9 @@ Everything that can be measured without a window is, by benchmarks and timing te
 | The same after a line break | one frame | 1 ms |
 | Queue the session, recent folders or view state for writing | one frame | 0.3 µs |
 | Break a 400-column line into rows | one frame | 2 µs |
+| Minimap blocks of the 300 lines in view, without the highlight query, in 100k or 1M lines | one frame | 0.23 ms in both |
+| Keep the minimap's tiles through one character, or 1,000 on 1,000 lines | one frame | 3 µs and 0.26 ms |
+| Keep them through a line break, with the 100k lines of a full cache dropped | one frame | 3.8 ms; at most 16k lines are kept, a sixth of that |
 | Index 50k files | background | 24 ms |
 | Update that index for 50 created files | background | 3 ms |
 | Start watching 50k files | before the first frame | 0.4 ms |

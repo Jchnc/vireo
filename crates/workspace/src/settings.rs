@@ -56,6 +56,10 @@ pub struct EditorSettings {
     pub insert_spaces: bool,
     /// Follow the indentation a file already uses when it is opened.
     pub detect_indentation: bool,
+    /// Move pasted code to the indentation of the cursor, in the style of the file.
+    pub smart_paste: bool,
+    /// Format pasted text with the language server, when it can format a range.
+    pub format_on_paste: bool,
     /// Type closing brackets and quotes along with opening ones.
     pub auto_close_brackets: bool,
     /// `on` wraps long lines at the edge of the editor instead of
@@ -88,6 +92,12 @@ pub struct EditorSettings {
     pub sticky_scroll: bool,
     /// How many of those headers show at most, from 1 to 10.
     pub sticky_scroll_max_lines: usize,
+    /// Show an overview of the whole file along the right edge of the
+    /// editor, which scrolls it.
+    pub minimap: bool,
+    /// How large the overview is drawn, from 1 to 3 pixels for each
+    /// character.
+    pub minimap_scale: usize,
     /// Which diagnostics are written after the end of their line: `off`,
     /// `errors`, `warnings` (errors too) or `all`.
     pub inline_diagnostics: InlineDiagnosticStyle,
@@ -400,6 +410,8 @@ impl Default for EditorSettings {
             tab_size: 4,
             insert_spaces: true,
             detect_indentation: true,
+            smart_paste: true,
+            format_on_paste: false,
             auto_close_brackets: true,
             word_wrap: WordWrap::Off,
             breadcrumbs: true,
@@ -413,6 +425,8 @@ impl Default for EditorSettings {
             folding: true,
             sticky_scroll: true,
             sticky_scroll_max_lines: 5,
+            minimap: false,
+            minimap_scale: 1,
             inline_diagnostics: InlineDiagnosticStyle::Warnings,
             diagnostic_line_highlight: true,
             run_buttons: true,
@@ -446,6 +460,8 @@ impl EditorSettings {
             folding: self.folding,
             sticky_scroll: self.sticky_scroll,
             sticky_max_lines: self.sticky_scroll_max_lines.clamp(1, 10),
+            minimap: self.minimap,
+            minimap_scale: self.minimap_scale.clamp(1, 3),
             inline_diagnostics: match self.inline_diagnostics {
                 InlineDiagnosticStyle::Off => InlineDiagnostics::Off,
                 InlineDiagnosticStyle::Errors => InlineDiagnostics::Errors,
@@ -612,6 +628,18 @@ mod tests {
     }
 
     #[test]
+    fn smart_paste_is_on_unless_turned_off() {
+        assert!(Settings::default().editor.smart_paste);
+        let off = Settings::parse(r#"{ "editor": { "smart_paste": false } }"#).expect("valid");
+        assert!(!off.editor.smart_paste);
+        assert!(!Settings::default().editor.format_on_paste);
+        let formatted =
+            Settings::parse(r#"{ "editor": { "format_on_paste": true } }"#).expect("valid");
+        assert!(formatted.editor.format_on_paste);
+        assert!(Settings::parse(r#"{ "editor": { "smart_paste": "off" } }"#).is_err());
+    }
+
+    #[test]
     fn inlay_hints_are_on_unless_turned_off() {
         assert!(Settings::default().editor.inlay_hints.is_on());
         let off = Settings::parse(r#"{ "editor": { "inlay_hints": "off" } }"#).expect("valid");
@@ -634,6 +662,8 @@ mod tests {
                 "folding": false,
                 "sticky_scroll": false,
                 "sticky_scroll_max_lines": 99,
+                "minimap": true,
+                "minimap_scale": 9,
                 "inline_diagnostics": "all",
                 "diagnostic_line_highlight": false,
                 "run_buttons": false
@@ -655,6 +685,8 @@ mod tests {
                 sticky_scroll: false,
                 // Out of range values are kept within it.
                 sticky_max_lines: 10,
+                minimap: true,
+                minimap_scale: 3,
                 inline_diagnostics: InlineDiagnostics::All,
                 diagnostic_line_highlight: false,
                 run_buttons: false,

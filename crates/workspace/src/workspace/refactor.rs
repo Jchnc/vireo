@@ -279,6 +279,63 @@ impl Workspace {
         .detach();
     }
 
+    /// Formats the text just pasted, `range` of the text at buffer `version`, with the language
+    /// server, as part of the undo step of the paste. Does nothing when the server cannot format
+    /// a range, and drops the answer if the text has changed since.
+    pub(super) fn lsp_format_pasted(
+        &mut self,
+        editor: &Entity<EditorView>,
+        range: std::ops::Range<usize>,
+        version: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lsp_changed(editor, cx);
+        let server = self.document_server(editor).filter(|(_, server)| {
+            server
+                .capabilities()
+                .is_some_and(|caps| caps.document_range_formatting_provider.is_some())
+        });
+        let Some((path, server)) = server else {
+            return;
+        };
+        let view = editor.read(cx);
+        let buffer = view.editor().buffer();
+        if buffer.version() != version {
+            return;
+        }
+        let settings = view.editor().settings();
+        let (from, to) = (
+            buffer.offset_to_point(range.start),
+            buffer.offset_to_point(range.end),
+        );
+        let tab_size = u32::try_from(settings.tab_width).unwrap_or(4);
+        let request = server.range_formatting(
+            &path,
+            buffer.rope(),
+            from..to,
+            tab_size,
+            settings.insert_spaces,
+        );
+        let encoding = server.position_encoding();
+        let editor = editor.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            let _ = this.update_in(cx, |_, window, cx| match result {
+                Ok(edits) if editor.read(cx).editor().buffer().version() == version => {
+                    let rope = editor.read(cx).editor().buffer().rope().clone();
+                    let changes = byte_edits(&rope, &edits, encoding);
+                    editor.update(cx, |view, cx| {
+                        view.apply_edits_joined(changes, version, window, cx);
+                    });
+                }
+                Ok(_) => {}
+                Err(err) => tracing::debug!("formatting the paste failed: {err}"),
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn lsp_code_actions(
         &mut self,
         editor: &Entity<EditorView>,

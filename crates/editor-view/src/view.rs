@@ -24,8 +24,8 @@ use crate::actions::{
     DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReferences, FindReplace,
     FormatDocument, GoToDefinition, Home, JumpToBracket, KEY_CONTEXT, MoveDown, MoveLeft,
     MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
-    MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, Redo, RenameSymbol, SelectAll,
-    SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
+    MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, PastePlain, Redo, RenameSymbol,
+    SelectAll, SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
     SelectPageUp, SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft,
     SelectWordRight, ShowCompletions, Tab, ToggleComment, Undo,
 };
@@ -46,6 +46,7 @@ use crate::inlays::{InlayHint, Inlays};
 use crate::inline::InlineState;
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
 use crate::menu::{MenuSource, editor_menu, keyboard_menu_anchor};
+use crate::minimap::MinimapState;
 use crate::rows::RowMap;
 use crate::runs::{RunAction, Runs};
 use crate::syntax::SyntaxState;
@@ -62,6 +63,9 @@ const MENU_PAGE: isize = 8;
 
 /// Marks clipboard text that was copied as whole lines.
 const LINE_MODE: &str = "vireo-line-mode";
+/// Starts the metadata of clipboard text copied from the middle of a line, which goes on with
+/// the indentation of that line in columns.
+const MID_LINE: &str = "vireo-mid-line:";
 
 /// Changes of an [`EditorView`] that the surrounding UI may want to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +119,15 @@ pub enum EditorEvent {
     },
     /// The user asked to format the document.
     FormatRequested,
+    /// Text was pasted, other than as copied, at the one cursor there was: `range` is where it
+    /// ended up in the text at buffer `version`. The surrounding UI may format it, with
+    /// [`EditorView::apply_edits_joined`].
+    Pasted {
+        /// Where the pasted text is.
+        range: Range<usize>,
+        /// Buffer version the range belongs to.
+        version: u64,
+    },
     /// The view scrolled vertically, by the user or to follow the cursor.
     Scrolled,
     /// A range was selected to take the user there, as by Go to Line; the
@@ -196,6 +209,8 @@ pub(crate) struct Layout {
     pub gutter: f32,
     /// Width of the fold column inside the gutter.
     pub folds: f32,
+    /// Where the minimap is, beside `bounds`, when it shows.
+    pub minimap: Option<Bounds<Pixels>>,
 }
 
 impl Layout {
@@ -236,7 +251,14 @@ pub(crate) enum DragShape {
 
 pub(crate) enum Drag {
     Selection(SelectionDrag),
-    Thumb { axis: Axis, grab: f32 },
+    Thumb {
+        axis: Axis,
+        grab: f32,
+    },
+    /// The slider of the minimap, held `grab` pixels from its top.
+    Minimap {
+        grab: f32,
+    },
 }
 
 /// A code editor view over an [`Editor`].
@@ -262,6 +284,7 @@ pub struct EditorView {
     pub(crate) cursor_visible: bool,
     pub(crate) hover_bar: Option<Axis>,
     pub(crate) dragging_bar: Option<Axis>,
+    pub(crate) minimap: MinimapState,
     pub(crate) syntax: SyntaxState,
     /// Whether long lines wrap at the edge of the view.
     pub(crate) soft_wrap: bool,
@@ -343,6 +366,7 @@ impl EditorView {
             cursor_visible: true,
             hover_bar: None,
             dragging_bar: None,
+            minimap: MinimapState::default(),
             syntax: SyntaxState::default(),
             soft_wrap: false,
             appearance: Appearance::default(),
@@ -612,6 +636,20 @@ impl EditorView {
         self.apply(window, cx, |editor| editor.apply_edits(edits))
     }
 
+    /// Applies edits that belong with the last change, such as formatting what was just pasted,
+    /// as part of its undo step. Returns false, changing nothing, when the text has moved on
+    /// from buffer `version` or the edits do not fit it.
+    pub fn apply_edits_joined(
+        &mut self,
+        edits: Vec<vireo_editor_core::Edit>,
+        version: u64,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.editor.buffer().version() == version
+            && self.apply(window, cx, |editor| editor.apply_edits_joined(edits))
+    }
+
     /// Types `text` at every cursor, replacing selections, as one edit.
     pub fn insert_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
         self.apply(window, cx, |editor| editor.insert(text));
@@ -702,7 +740,7 @@ impl EditorView {
 
     // ---- scrolling ----
 
-    fn scroll_limits(&self) -> Option<(f32, f32)> {
+    pub(crate) fn scroll_limits(&self) -> Option<(f32, f32)> {
         let layout = self.layout?;
         let content = self.max_line_width + self.style.as_ref()?.digit_width;
         let max_left = if self.rows.columns().is_some() {
@@ -928,6 +966,10 @@ impl EditorView {
             return;
         }
 
+        if self.over_minimap(event.position) {
+            self.minimap_press(event, hitbox, window, cx);
+            return;
+        }
         if let Some(bar) = self.bar_at(event.position) {
             let (cursor, thumb_start, thumb_length) = match bar.axis {
                 Axis::Vertical => (event.position.y, bar.thumb.top(), bar.thumb.size.height),
@@ -1064,7 +1106,16 @@ impl EditorView {
                 let (axis, grab) = (*axis, *grab);
                 self.drag_thumb(axis, grab, event.position, cx);
             }
+            Some(Drag::Minimap { grab }) => {
+                let grab = *grab;
+                self.drag_minimap(grab, event.position, cx);
+            }
             None => {
+                let over = self.over_minimap(event.position);
+                if over != self.minimap.hover {
+                    self.minimap.hover = over;
+                    cx.notify();
+                }
                 let hover = self.bar_at(event.position).map(|bar| bar.axis);
                 if hover != self.hover_bar {
                     self.hover_bar = hover;
@@ -1075,7 +1126,7 @@ impl EditorView {
                 self.track_run_hover(event.position, cx);
                 self.track_conflict_hover(event.position, cx);
                 self.blame_pointer(event.position, window, cx);
-                if hover.is_none() && event.pressed_button.is_none() {
+                if hover.is_none() && !over && event.pressed_button.is_none() {
                     self.hover_moved(event.position, window, cx);
                 }
             }
@@ -1244,17 +1295,38 @@ impl EditorView {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(self.editor.settings().smart_paste, window, cx);
+    }
+
+    /// Pastes as copied, whatever the setting for moving pasted code says.
+    fn paste_plain(&mut self, _: &PastePlain, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(false, window, cx);
+    }
+
+    fn paste_clipboard(&mut self, smart: bool, window: &Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
         let Some(text) = item.text() else { return };
-        let clipboard = ClipboardText {
-            line_mode: item
-                .metadata()
-                .is_some_and(|metadata| metadata == LINE_MODE),
-            text,
-        };
-        self.apply(window, cx, |editor| editor.paste(&clipboard));
+        let clipboard = clipboard_from(text, item.metadata().map(String::as_str));
+        let at = self.editor.selections().newest().range().start;
+        let single = self.editor.selections().len() == 1;
+        let version = self.editor.buffer().version();
+        self.apply(window, cx, |editor| {
+            if smart {
+                editor.paste_indented(&clipboard);
+            } else {
+                editor.paste(&clipboard);
+            }
+        });
+        let after = self.editor.buffer().version();
+        if smart && single && after != version {
+            let range = at..self.editor.selections().newest().head;
+            cx.emit(EditorEvent::Pasted {
+                range,
+                version: after,
+            });
+        }
     }
 
     // ---- text input (see input.rs) ----
@@ -1283,12 +1355,33 @@ fn write_clipboard(clipboard: ClipboardText, cx: &mut App) {
     if clipboard.text.is_empty() {
         return;
     }
-    let item = if clipboard.line_mode {
-        ClipboardItem::new_string_with_metadata(clipboard.text, LINE_MODE.to_owned())
-    } else {
-        ClipboardItem::new_string(clipboard.text)
+    let item = match clipboard_metadata(&clipboard) {
+        Some(metadata) => ClipboardItem::new_string_with_metadata(clipboard.text, metadata),
+        None => ClipboardItem::new_string(clipboard.text),
     };
     cx.write_to_clipboard(item);
+}
+
+/// What travels with copied text besides the text: that it is whole lines, or the indentation of
+/// the line its first line came out of.
+fn clipboard_metadata(clipboard: &ClipboardText) -> Option<String> {
+    if clipboard.line_mode {
+        return Some(LINE_MODE.to_owned());
+    }
+    clipboard
+        .first_line_indent
+        .map(|indent| format!("{MID_LINE}{indent}"))
+}
+
+/// The clipboard text for `text` and the `metadata` it came with, if any.
+fn clipboard_from(text: String, metadata: Option<&str>) -> ClipboardText {
+    ClipboardText {
+        line_mode: metadata == Some(LINE_MODE),
+        first_line_indent: metadata
+            .and_then(|metadata| metadata.strip_prefix(MID_LINE))
+            .and_then(|indent| indent.parse().ok()),
+        text,
+    }
 }
 
 /// The part of the composing range that lies on `row`, in byte columns.
@@ -1413,6 +1506,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_plain))
             .child(EditorElement::new(cx.entity()))
             .children(popups)
             .context_menu({
@@ -1570,4 +1664,43 @@ fn find_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div>
     .on_action(cx.listener(|this, _: &JumpToBracket, window, cx| {
         this.apply(window, cx, Editor::jump_to_bracket);
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip(text: &str, line_mode: bool, first_line_indent: Option<usize>) -> ClipboardText {
+        ClipboardText {
+            text: text.to_owned(),
+            line_mode,
+            first_line_indent,
+        }
+    }
+
+    #[test]
+    fn what_travels_with_copied_text_comes_back_from_the_clipboard() {
+        for copied in [
+            clip("a\nb", false, None),
+            clip("a\nb", false, Some(0)),
+            clip("call(\n    x\n)", false, Some(12)),
+            clip("a\n", true, None),
+        ] {
+            let metadata = clipboard_metadata(&copied);
+            let back = clipboard_from(copied.text.clone(), metadata.as_deref());
+            assert_eq!(back, copied);
+        }
+    }
+
+    #[test]
+    fn text_from_elsewhere_or_with_odd_metadata_is_plain() {
+        assert_eq!(clipboard_from("a".into(), None), clip("a", false, None));
+        for metadata in ["", "vireo-mid-line:", "vireo-mid-line:x", "other"] {
+            assert_eq!(
+                clipboard_from("a".into(), Some(metadata)),
+                clip("a", false, None),
+                "{metadata}"
+            );
+        }
+    }
 }
