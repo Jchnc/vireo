@@ -3,17 +3,23 @@
 //!
 //! A [`Toast`] becomes the component library's notification, so it stacks,
 //! slides in, fades out and hides itself the way every notification does;
-//! only the card and what is in it are Vireo's.
+//! only the card and what is in it are Vireo's. A toast can carry buttons,
+//! and then stays until one is pressed or it is closed.
+
+use std::fmt;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, div, px,
+    AnyElement, App, Context, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, Window, div, px,
 };
 use vireo_theme::Color;
 
+use crate::form::{Button, ButtonKind, FieldSize};
 use crate::theme::{ActiveVireoTheme as _, color};
 use crate::zoom::zoomed;
 
@@ -67,14 +73,43 @@ impl ToastKind {
     }
 }
 
+/// What a button of a toast does once the toast is closed.
+type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A button of a toast, which closes it and does something.
+#[derive(Clone)]
+struct ToastAction {
+    label: SharedString,
+    kind: ButtonKind,
+    run: Run,
+}
+
 /// A short report shown in a corner of the window until it fades.
 ///
 /// Push it with `window.push_notification`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Toast {
     kind: ToastKind,
     title: Option<SharedString>,
     message: SharedString,
+    actions: Vec<ToastAction>,
+    /// Gives the notification the identity its pusher chose, so that a toast
+    /// pushed again replaces the earlier one.
+    name: Option<fn(Notification) -> Notification>,
+}
+
+impl fmt::Debug for Toast {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Toast")
+            .field("kind", &self.kind)
+            .field("title", &self.title)
+            .field("message", &self.message)
+            .field(
+                "actions",
+                &self.actions.iter().map(|a| &a.label).collect::<Vec<_>>(),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl Toast {
@@ -83,6 +118,8 @@ impl Toast {
             kind,
             title: None,
             message: message.into(),
+            actions: Vec::new(),
+            name: None,
         }
     }
 
@@ -110,6 +147,31 @@ impl Toast {
     #[must_use]
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// Adds a button that closes the toast and runs `run`. A toast with
+    /// buttons stays until one is pressed or the toast is closed.
+    #[must_use]
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        kind: ButtonKind,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.actions.push(ToastAction {
+            label: label.into(),
+            kind,
+            run: Rc::new(run),
+        });
+        self
+    }
+
+    /// Names the toast by `T`, so that pushing it again replaces the toast
+    /// still on screen instead of stacking a second one.
+    #[must_use]
+    pub fn replacing<T: 'static>(mut self) -> Self {
+        self.name = Some(Notification::id::<T>);
         self
     }
 
@@ -166,14 +228,38 @@ impl Toast {
         }
     }
 
+    /// The buttons under the text, which close the toast `notification`.
+    fn buttons(&self, notification: &gpui_kit::WeakEntity<Notification>) -> AnyElement {
+        h_flex()
+            .gap_2()
+            .pt_2p5()
+            .children(self.actions.iter().enumerate().map(|(index, action)| {
+                let (run, notification) = (action.run.clone(), notification.clone());
+                Button::new(("toast-action", index), action.label.clone())
+                    .kind(action.kind)
+                    .size(FieldSize::Small)
+                    .on_click(move |_, window, cx| {
+                        let _ = notification.update(cx, |notification, cx| {
+                            notification.dismiss(window, cx);
+                        });
+                        run(window, cx);
+                    })
+            }))
+            .into_any_element()
+    }
+
     /// What the card holds.
-    fn content(&self, cx: &App) -> AnyElement {
+    fn content(&self, cx: &mut Context<Notification>) -> AnyElement {
+        let text = v_flex().min_w_0().child(self.text(cx)).when_some(
+            (!self.actions.is_empty()).then(|| cx.entity().downgrade()),
+            |text, notification| text.child(self.buttons(&notification)),
+        );
         h_flex()
             .items_start()
             .gap_3()
             .pr_2()
             .child(self.badge(cx))
-            .child(div().flex_1().min_w_0().child(self.text(cx)))
+            .child(div().flex_1().min_w_0().child(text))
             .into_any_element()
     }
 }
@@ -183,11 +269,18 @@ impl From<Toast> for Notification {
         let (vertical, horizontal) = PADDING;
         // The library's own icon and text columns stay empty, so the card is
         // all content; its surface, border and corners follow the theme.
-        Notification::new()
+        let sticky = !toast.actions.is_empty();
+        let name = toast.name;
+        let notification = Notification::new()
             .content(move |_, _, cx| toast.content(cx))
+            .autohide(!sticky)
             .py(px(vertical))
             .px(px(horizontal))
-            .gap_0()
+            .gap_0();
+        match name {
+            Some(named) => named(notification),
+            None => notification,
+        }
     }
 }
 
@@ -201,6 +294,24 @@ mod tests {
         assert_eq!(toast.kind, ToastKind::Warning);
         assert_eq!(toast.message, "It stopped.");
         assert_eq!(toast.title.as_deref(), Some("rust-analyzer"));
+    }
+
+    #[test]
+    fn buttons_keep_their_order_and_labels() {
+        let toast = Toast::info("Ready.")
+            .action("Restart", ButtonKind::Primary, |_, _| {})
+            .action("Later", ButtonKind::Ghost, |_, _| {});
+        let labels: Vec<_> = toast.actions.iter().map(|a| a.label.to_string()).collect();
+        assert_eq!(labels, ["Restart", "Later"]);
+        assert_eq!(toast.actions[0].kind, ButtonKind::Primary);
+        assert!(Toast::info("Plain.").actions.is_empty());
+    }
+
+    #[test]
+    fn a_toast_can_be_named_to_replace_an_earlier_one() {
+        struct Same;
+        assert!(Toast::info("a").name.is_none());
+        assert!(Toast::info("a").replacing::<Same>().name.is_some());
     }
 
     #[test]

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- The application icon: the Bird of the title bar's logo on a tile in the accent blue. -->
+  <defs>
+    <linearGradient id="tile" x1="40" y1="12" x2="216" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#86aeff"/>
+      <stop offset="1" stop-color="#2858cf"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="128" y1="16" x2="128" y2="136" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="clip"><rect x="14" y="14" width="228" height="228" rx="54"/></clipPath>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#tile)"/>
+  <g clip-path="url(#clip)">
+    <ellipse cx="128" cy="-24" rx="190" ry="160" fill="url(#gloss)"/>
+  </g>
+  <rect x="15" y="15" width="226" height="226" rx="53" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="2"/>
+  <g transform="translate(52 54) scale(6.5)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#0e2a74" stroke-opacity="0.32" stroke-width="2" transform="translate(0 0.5)">
+      <path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20"/>
+      <path d="m20 7 2 .5-2 .5"/>
+      <path d="M10 18v3"/>
+      <path d="M14 17.75V21"/>
+      <path d="M7 18a6 6 0 0 0 3.84-10.61"/>
+    </g>
+    <g stroke="#ffffff" stroke-width="2">
+      <path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20"/>
+      <path d="m20 7 2 .5-2 .5"/>
+      <path d="M10 18v3"/>
+      <path d="M14 17.75V21"/>
+      <path d="M7 18a6 6 0 0 0 3.84-10.61"/>
+    </g>
+    <circle cx="16" cy="7" r="1.15" fill="#ffffff" stroke="none"/>
+  </g>
+</svg>

@@ -502,6 +502,75 @@ Your own are JSON files in the `icon-themes` folder next to your color themes (`
 
 An icon is the name of an entry of `icons`, or else the name of a Lucide icon that Vireo carries (`file-code`, `folder-git-2`, ...). An entry of `icons` is a Lucide icon (`lucide`) or an SVG file beside the theme (`svg`, at most 64 KiB, drawn in one color: only where it paints matters, and partly transparent shapes make lighter areas). A color is a slot of the color theme's palette (`red`, `orange`, `yellow`, `green`, `teal`, `cyan`, `blue`, `violet`, `pink` or `neutral`), so the icon follows the color theme, or a fixed `#rrggbb`. A file takes the first icon that says so, in this order: its whole name (`file_names`, ignoring case), a pattern (`file_globs`, tried in order; `*` stands for any run of characters, `?` for one and `{a,b}` for either), its extension (`file_extensions`; `d.ts` is tried before `ts`), its language (`languages`, which reaches files that an extension's file associations gave a language), and finally `file`. A folder takes the icon of its name from `folder_names` or `folder_names_open`, and a folder with no open icon keeps its closed one, or else `folder` and `folder_open`. Vireo writes `icon-theme.schema.json` next to your icon themes for editors that validate JSON; files that do not load are reported in the log and skipped.
 
+## Installing and updating
+
+### Packaging for Windows
+
+`cargo xtask dist` builds the Windows release into `dist` under the target folder:
+
+- `Vireo-<version>-x64-portable.zip`: `vireo.exe`, the licenses and a `vireo.portable` marker. Unpack it anywhere and run `vireo.exe`; nothing is installed. Settings, themes and extensions stay in `%APPDATA%\Vireo` as for an installed copy.
+- `Vireo-Setup-<version>-x64.exe`: a per-user installer that needs no administrator. It installs under `%LOCALAPPDATA%\Programs\Vireo` and offers, as tasks, a Start menu shortcut (always), a desktop shortcut, "Open with Vireo" in the right-click menu of files, folders and the background of a folder window (all under `HKCU`), a `vireo` command on the `PATH` (`vireo .` or `vireo file.rs` from any terminal) and, off by default, Vireo in the "Open with" list of common text and source files. Uninstalling removes the program, the shortcuts, every registry entry it wrote and the `PATH` entry; your settings stay.
+- `SHA256SUMS.txt`, and with `--sign-key` also `feed.json` (see below).
+
+The installer is made with [Inno Setup 6](https://jrsoftware.org/isdl.php) from `packaging/windows/vireo.iss`. Without Inno Setup installed `cargo xtask dist` says so and makes the zip only (`--skip-installer` does the same on purpose). Besides it the command needs the Windows SDK (the build script compiles the icon and version information with `rc.exe`, and `mt.exe` gives the program its manifest) and `cargo install cargo-about` (for `THIRD-PARTY-LICENSES.html`, from `about.toml` and `about.hbs`).
+
+The program carries the icon of `crates/app/resources/vireo.ico`, drawn from the two SVG files beside it by `cargo xtask icon`; version information; and a manifest that makes it per-monitor DPI aware (version 2), long path aware and UTF-8, and declares Windows 10 and 11 support. The release build is a window application, so double-clicking it opens no console. `--version 1.2.3` (or `VIREO_VERSION`) sets the version that the program, the version resource and the file names carry; it defaults to the version of the workspace.
+
+### Updates
+
+Vireo looks for a newer version a little after it starts and every six hours, and from Help, Check for Updates. It does so only where there is a feed to look at: `update.feed_url` in the settings (Updates page), or else the address built into the program from the variable `VIREO_UPDATE_FEED_URL` when it was built. With neither, or with `update.channel` set to `none`, Vireo makes no network request at all.
+
+| Setting | Meaning |
+| --- | --- |
+| `update.channel` | `stable` (the default) offers releases without a pre-release part; `preview` offers pre-releases such as `0.30.0-preview.2` too; `none` never looks. |
+| `update.feed_url` | The address of the feed, which must be `https` (or `http` to this computer, for a local mirror). Empty uses the built-in one. |
+
+A newer version is downloaded in the background into the temporary folder, continuing after an interruption with `Range` requests, and is trusted only when its SHA-256 digest matches the feed's and its Ed25519 signature checks against the public key compiled into Vireo. Then a pill, "Update available", shows in the title bar and a toast offers Restart to Update, Later and Release Notes (the notes are Markdown, drawn like the Markdown preview). Restart to Update asks about unsaved files as Exit does, then:
+
+- a copy set up by the installer runs the new installer silently, which replaces the program and starts it again;
+- a portable copy (the one with `vireo.portable` beside it) unpacks the zip next to itself and a helper, a copy of the program that runs without a window, swaps the files in once Vireo has quit, undoes the swap if any file cannot be replaced, and starts the new version;
+- a copy built from the sources hears of updates, and shows their notes, but does not change its own files.
+
+#### The feed
+
+The feed is one JSON file; the files it lists may be beside it, since a link without a scheme is relative to the feed:
+
+```json
+{
+  "schema": 1,
+  "releases": [
+    {
+      "version": "0.29.0",
+      "date": "2026-11-24",
+      "notes": "## What's new\n- Faster startup",
+      "notes_url": "https://example.org/vireo/0.29.0",
+      "assets": [
+        {
+          "platform": "windows-x86_64",
+          "kind": "installer",
+          "url": "Vireo-Setup-0.29.0-x64.exe",
+          "size": 31457280,
+          "sha256": "9f86d081…",
+          "signature": "3045a1…"
+        }
+      ]
+    }
+  ]
+}
+```
+
+`kind` is `installer` or `portable`. `cargo xtask dist --sign-key <file> [--notes <file>]` writes this file for the release it built; keep the older releases' entries when you publish a new one.
+
+#### Signing
+
+The signature is Ed25519, over a short text that names the version, the platform, the kind of file and its SHA-256 digest (`vireo_update::signature::message`), so a file cannot be passed off as another release or platform. A build with no public key compiled in cannot install updates; it says so instead of installing something it cannot check.
+
+1. `cargo xtask keygen <folder>` writes `vireo-update.key` (the private key; keep it secret and backed up) and `vireo-update.pub` into a folder outside the repository (it refuses a folder inside it) and prints the public key.
+2. Set the public key while building: `$env:VIREO_UPDATE_PUBLIC_KEY = "<64 hexadecimal digits>"`, and optionally `$env:VIREO_UPDATE_FEED_URL = "https://…/feed.json"`, then `cargo xtask dist --sign-key <path to vireo-update.key>`. Both variables are read when the program is compiled, so a change rebuilds it.
+3. Upload the files of `dist` and `feed.json` to the place the feed address points at.
+
+No private key is ever committed; the tests make their own keys in memory and the packaging tests use temporary folders. Nothing in `cargo xtask dist` publishes or uploads anything.
+
 ## Disk maintenance
 
 Build artifacts grow quickly. Reclaim space with:

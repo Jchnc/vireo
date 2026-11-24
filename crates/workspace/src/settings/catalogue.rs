@@ -24,6 +24,8 @@ pub enum Section {
     LocalHistory,
     /// How the contents of the folder are searched.
     Search,
+    /// Looking for newer versions of Vireo.
+    Update,
 }
 
 impl Section {
@@ -40,6 +42,7 @@ impl Section {
             Self::Workbench => "workbench",
             Self::LocalHistory => "local_history",
             Self::Search => "search",
+            Self::Update => "update",
         }
     }
 
@@ -55,6 +58,7 @@ impl Section {
             Self::Workbench => "Workbench",
             Self::LocalHistory => "Local History",
             Self::Search => "Search",
+            Self::Update => "Updates",
         }
     }
 
@@ -70,6 +74,7 @@ impl Section {
             Self::Workbench => "How the tabs and panels around the editors look.",
             Self::LocalHistory => "The copies of files kept for restoring, without git.",
             Self::Search => "How the text of the open folder is searched.",
+            Self::Update => "Which new versions of Vireo it looks for, and where.",
         }
     }
 }
@@ -738,6 +743,30 @@ pub const CATALOGUE: &[SettingSpec] = &[
         },
     },
     SettingSpec {
+        key: "update.channel",
+        section: Section::Update,
+        scope: Scope::User,
+        group: "Releases",
+        title: "Update Channel",
+        description: "Stable offers finished releases only; preview offers pre-releases too; none never looks for updates.",
+        kind: Kind::Enum(&[
+            ("stable", "Stable"),
+            ("preview", "Preview"),
+            ("none", "None"),
+        ]),
+    },
+    SettingSpec {
+        key: "update.feed_url",
+        section: Section::Update,
+        scope: Scope::User,
+        group: "Releases",
+        title: "Update Feed",
+        description: "The address of the JSON feed that lists the releases. Leave it empty to use the one built into Vireo, if there is one; no address means no updates.",
+        kind: Kind::Text {
+            placeholder: "Built-in address",
+        },
+    },
+    SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
         scope: Scope::User,
@@ -896,6 +925,7 @@ mod tests {
             Section::Workbench,
             Section::LocalHistory,
             Section::Search,
+            Section::Update,
         ] {
             let listed = groups(section);
             let titles: Vec<_> = listed.iter().map(|group| group.title).collect();

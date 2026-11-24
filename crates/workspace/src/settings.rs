@@ -39,6 +39,8 @@ pub struct Settings {
     pub local_history: LocalHistorySettings,
     /// Searching the text of the open folder.
     pub search: SearchSettings,
+    /// Looking for newer versions of Vireo.
+    pub update: UpdateSettings,
 }
 
 /// How text is edited and drawn.
@@ -454,6 +456,18 @@ impl SearchSettings {
             ..vireo_search::IndexLimits::default()
         })
     }
+}
+
+/// Looking for newer versions of Vireo.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdateSettings {
+    /// Which releases to hear about: `stable`, `preview` (pre-releases too)
+    /// or `none`, which never looks for updates.
+    pub channel: vireo_update::Channel,
+    /// The address of the feed that lists the releases; empty uses the one
+    /// built into Vireo, if it has one.
+    pub feed_url: String,
 }
 
 /// How the workbench around the editors looks.
@@ -1009,6 +1023,28 @@ mod tests {
         let off = Settings::parse(r#"{ "git": { "confirm_publish": false } }"#).expect("valid");
         assert!(!off.git.confirm_publish);
         assert!(off.git.confirm_checkout);
+    }
+
+    #[test]
+    fn updates_follow_the_stable_channel_and_have_no_feed_unless_one_is_set() {
+        let defaults = Settings::default().update;
+        assert_eq!(defaults.channel, vireo_update::Channel::Stable);
+        assert_eq!(defaults.feed_url, "");
+
+        let tuned = Settings::parse(
+            r#"{ "update": { "channel": "preview", "feed_url": "https://updates.example.org/feed.json" } }"#,
+        )
+        .expect("valid");
+        assert_eq!(tuned.update.channel, vireo_update::Channel::Preview);
+        assert_eq!(
+            tuned.update.feed_url,
+            "https://updates.example.org/feed.json"
+        );
+
+        let off = Settings::parse(r#"{ "update": { "channel": "none" } }"#).expect("valid");
+        assert_eq!(off.update.channel, vireo_update::Channel::Off);
+        assert!(Settings::parse(r#"{ "update": { "channel": "nightly" } }"#).is_err());
+        assert!(Settings::parse(r#"{ "update": { "url": "x" } }"#).is_err());
     }
 
     #[test]

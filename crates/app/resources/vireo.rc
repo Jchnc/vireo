@@ -1,0 +1,35 @@
+// The resources of vireo.exe: its icon and its version information.
+// build.rs fills in the @NAME@ placeholders and compiles the result. The
+// manifest is not here: the component library embeds one, and the release
+// build replaces it (see `cargo xtask dist`).
+
+1 ICON "@ICON@"
+
+1 VERSIONINFO
+FILEVERSION @NUMERIC@
+PRODUCTVERSION @NUMERIC@
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Vireo"
+            VALUE "FileDescription", "Vireo"
+            VALUE "FileVersion", "@VERSION@"
+            VALUE "InternalName", "vireo"
+            VALUE "LegalCopyright", "MIT OR Apache-2.0"
+            VALUE "OriginalFilename", "vireo.exe"
+            VALUE "ProductName", "Vireo"
+            VALUE "ProductVersion", "@VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

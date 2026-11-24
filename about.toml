@@ -13,6 +13,7 @@ accepted = [
     "CC0-1.0",
     "MPL-2.0",
     "Unlicense",
+    "CDLA-Permissive-2.0",
 ]
 # Build and dev dependencies do not ship in the binary.
 ignore-build-dependencies = true

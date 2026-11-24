@@ -27,6 +27,11 @@ fn main() -> Result<()> {
     if let Some(code) = vireo_workspace::run_cargo_task(&args) {
         std::process::exit(code);
     }
+    // An update that swaps the files of a portable copy runs this program
+    // once more, from another place, once the copy has quit; it has no window.
+    if let Some(code) = vireo_update::run_helper(&args) {
+        std::process::exit(code);
+    }
 
     init_tracing();
     record_crashes();
@@ -199,7 +204,7 @@ fn record_crashes() {
         let backtrace = std::backtrace::Backtrace::force_capture();
         let report = format!(
             "Vireo {} crashed\n{info}\n\n{backtrace}\n",
-            env!("CARGO_PKG_VERSION")
+            vireo_update::VERSION
         );
         error!("{info}");
         if let Some(dir) = vireo_platform::config_dir() {

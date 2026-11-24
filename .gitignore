@@ -3,3 +3,5 @@
 *.pdb
 .DS_Store
 Thumbs.db
+# The private key that signs updates belongs outside the repository.
+vireo-update*.key

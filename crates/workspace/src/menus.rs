@@ -14,18 +14,19 @@ use vireo_ui::gpui::{Action, App, Window};
 use vireo_ui::menu::{Build, Menu, MenuItem, Title};
 
 use crate::actions::{
-    CloneRepository, CloseAllTabs, CloseBottomPanel, CloseFolder, CloseTab, CloseWindow,
-    CommandPalette, CompareActiveFileWith, ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit,
-    ExplainError, FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace,
-    NavigateBack, NavigateForward, NewFile, NewTerminal, NewWindow, NextProblem, NextTab, Open,
-    OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson, OpenSettings,
-    OpenSettingsJson, PreviousProblem, PreviousTab, ReloadExtensions, ResetZoom, RestartTask,
-    RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs,
-    SelectIconTheme, SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowOnboarding,
-    ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, SwitchWindow,
-    TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel,
-    ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar,
-    ToggleStickyScroll, ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
+    CheckForUpdates, CloneRepository, CloseAllTabs, CloseBottomPanel, CloseFolder, CloseTab,
+    CloseWindow, CommandPalette, CompareActiveFileWith, ConfigureSnippets, ConfigureTasks,
+    ConnectToHost, Exit, ExplainError, FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile,
+    GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile, NewTerminal, NewWindow,
+    NextProblem, NextTab, Open, OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow,
+    OpenFolderSettingsJson, OpenSettings, OpenSettingsJson, PreviousProblem, PreviousTab,
+    ReloadExtensions, ResetZoom, RestartTask, RestartToUpdate, RunAllTests, RunBuildTask,
+    RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectIconTheme, SelectTheme,
+    ShowAbout, ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch,
+    ShowSourceControl, ShowTaskOutput, ShowTesting, SwitchWindow, TerminateTask, ToggleAutoSave,
+    ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
+    ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
@@ -45,6 +46,8 @@ pub(crate) enum When {
     Unsaved,
     /// A task is running.
     Task,
+    /// An update is downloaded and waits for a restart.
+    Update,
 }
 
 /// A setting a command turns on and off, which shows as a checkmark.
@@ -378,6 +381,9 @@ const HELP: &[Node] = &[
     Node::Item(command!("Explain Error at Cursor", ExplainError).when(When::Editor)),
     Node::Submenu("Extensions", EXTENSIONS),
     Node::Submenu("Developer", DEVELOPER),
+    Node::Separator,
+    Node::Item(command!("Check for Updates…", CheckForUpdates)),
+    Node::Item(command!("Restart to Update", RestartToUpdate).when(When::Update)),
     Node::Separator,
     Node::Item(command!("About Vireo", ShowAbout)),
 ];
