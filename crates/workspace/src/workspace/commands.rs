@@ -28,10 +28,12 @@ use crate::actions::{
     ToggleWordWrap, ViewFileHistory,
 };
 use crate::go_to::{CommandEntry, CommandId};
+use crate::group::Batch;
 use crate::group_actions::{
     AddTabToNewGroup, CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup,
     FocusPreviousGroup, JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup,
-    RemoveTabFromGroup, ReopenSavedGroup, SplitDown, SplitRight, ToggleTabGroup,
+    RemoveTabFromGroup, ReopenClosedTab, ReopenSavedGroup, ShowRecentlyClosed, SplitDown,
+    SplitRight, ToggleTabGroup,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -188,6 +190,8 @@ fn workbench_commands() -> Vec<Command> {
         command!("Tabs: Add to New Group", AddTabToNewGroup),
         command!("Tabs: Remove from Group", RemoveTabFromGroup),
         command!("Tabs: Collapse/Expand Group", ToggleTabGroup),
+        command!("Tabs: Reopen Closed Tab", ReopenClosedTab),
+        command!("Tabs: Show Recently Closed…", ShowRecentlyClosed),
         command!("Tabs: Reopen Saved Group…", ReopenSavedGroup),
     ]
 }
@@ -608,15 +612,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let batch = self.area.closed.begin();
         if !self.area.groups.is_locked(&TabKey::Settings) {
-            self.close_settings(window, cx);
+            self.close_settings_in(batch, window, cx);
         }
         if !self.area.groups.is_locked(&TabKey::Commits) {
-            self.close_commit_graph(window, cx);
+            self.close_commit_graph_in(batch, window, cx);
         }
         let all = self.tabs().cloned().collect();
         let all = self.without_locked(all);
-        self.close_many(all, window, cx);
+        self.close_many_in(batch, all, window, cx);
     }
 
     pub(crate) fn close_others(
@@ -663,9 +668,22 @@ impl Workspace {
     }
 
     /// Closes the tabs one after another, asking about each unsaved one;
-    /// cancelling a question stops there.
+    /// cancelling a question stops there. Closing them can be undone in one
+    /// step.
     pub(crate) fn close_many(
         &mut self,
+        editors: Vec<Entity<EditorView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let batch = self.area.closed.begin();
+        self.close_many_in(batch, editors, window, cx);
+    }
+
+    /// As [`Self::close_many`], as part of the closing step `batch`.
+    pub(super) fn close_many_in(
+        &mut self,
+        batch: Batch,
         mut editors: Vec<Entity<EditorView>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -680,8 +698,8 @@ impl Workspace {
             window,
             cx,
             Box::new(move |this, window, cx| {
-                this.remove_item(&target, window, cx);
-                this.close_many(editors, window, cx);
+                this.close_remembering(batch, &target, window, cx);
+                this.close_many_in(batch, editors, window, cx);
             }),
         );
     }

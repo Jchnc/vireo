@@ -24,6 +24,8 @@ actions!(
         RemoveTabFromGroup,
         ToggleTabGroup,
         ReopenSavedGroup,
+        ReopenClosedTab,
+        ShowRecentlyClosed,
         CancelTabGroupRename
     ]
 );
@@ -58,6 +60,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(chord!("\\"), SplitDown, context),
         KeyBinding::new(chord!("right"), FocusNextGroup, context),
         KeyBinding::new(chord!("left"), FocusPreviousGroup, context),
+        KeyBinding::new(secondary!("shift-t"), ReopenClosedTab, context),
         KeyBinding::new(secondary!("1"), FocusGroup1, context),
         KeyBinding::new(secondary!("2"), FocusGroup2, context),
         KeyBinding::new(secondary!("3"), FocusGroup3, context),

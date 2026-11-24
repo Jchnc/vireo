@@ -35,6 +35,7 @@ mod project;
 mod recent;
 mod refactor;
 mod remote;
+mod reopen;
 mod saved_groups;
 mod search_index;
 mod search_replace;
@@ -664,11 +665,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let target = editor.clone();
+        let batch = self.area.closed.begin();
         self.confirm_discard(
             editor,
             window,
             cx,
-            Box::new(move |this, window, cx| this.remove_item(&target, window, cx)),
+            Box::new(move |this, window, cx| this.close_remembering(batch, &target, window, cx)),
         );
     }
 
