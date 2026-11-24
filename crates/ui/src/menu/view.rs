@@ -41,6 +41,9 @@ const DOT_SIZE: f32 = 10.0;
 /// The height of a quick row's buttons, which divide its width evenly.
 const QUICK_HEIGHT: f32 = 36.0;
 const QUICK_ICON_SIZE: f32 = 16.0;
+/// How much of the text color tints a quick button at rest, and pressed.
+const QUICK_REST: f32 = 0.05;
+const QUICK_PRESSED: f32 = 0.22;
 /// How long the pointer rests on a row before its submenu opens, or before a row it crossed
 /// over to takes the place of an open submenu it was heading for.
 const INTENT_DELAY: Duration = Duration::from_millis(200);
@@ -590,8 +593,11 @@ impl MenuView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let rest = theme.popover_foreground.opacity(0.05);
-        let active = theme.list_active;
+        // Three clear steps: resting, selected by the pointer or the keys,
+        // and pressed. The selected one is a firmer tint than a list row's
+        // hover, which is as light as the resting tile.
+        let rest = theme.popover_foreground.opacity(QUICK_REST);
+        let pressed = theme.popover_foreground.opacity(QUICK_PRESSED);
         let buttons: Vec<_> = row
             .iter()
             .enumerate()
@@ -600,7 +606,7 @@ impl MenuView {
                 let (tone, highlight) = if button.danger {
                     (theme.danger, theme.danger.opacity(0.16))
                 } else {
-                    (theme.popover_foreground, theme.list_hover)
+                    (theme.popover_foreground, theme.list_active)
                 };
                 let id = gpui_kit::ElementId::from(("menu-quick", ix * 64 + at));
                 let mut tip = Tip::new(button.label.clone());
@@ -626,7 +632,7 @@ impl MenuView {
                             }
                             this.hover(ix, *hovered, window, cx);
                         }))
-                        .active(move |style| style.bg(active))
+                        .active(move |style| style.bg(pressed))
                         .on_click(cx.listener(
                             move |this, _: &ClickEvent, window, cx| {
                                 this.quick = at;

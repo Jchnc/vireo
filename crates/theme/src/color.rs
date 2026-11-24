@@ -43,6 +43,67 @@ impl Color {
     pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self { r, g, b, a }
     }
+
+    /// What this color looks like when painted over the opaque `backdrop`.
+    ///
+    /// Translucent theme colors such as hover tints only have a contrast
+    /// once they are flattened onto what they cover.
+    #[must_use]
+    pub fn over(self, backdrop: Self) -> Self {
+        let alpha = f32::from(self.a) / 255.0;
+        backdrop.mix(Self::rgb(self.r, self.g, self.b), alpha)
+    }
+
+    /// This color moved `amount` of the way toward `other`: 0 is this color,
+    /// 1 is `other`. The alpha channel is mixed along with the others.
+    #[must_use]
+    pub fn mix(self, other: Self, amount: f32) -> Self {
+        let amount = amount.clamp(0.0, 1.0);
+        let blend = |from: u8, to: u8| {
+            let value = f32::from(to).mul_add(amount, f32::from(from) * (1.0 - amount));
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the value is a blend of two channels, within 0 to 255"
+            )]
+            let channel = value.round() as u8;
+            channel
+        };
+        Self::rgba(
+            blend(self.r, other.r),
+            blend(self.g, other.g),
+            blend(self.b, other.b),
+            blend(self.a, other.a),
+        )
+    }
+
+    /// Relative luminance as WCAG defines it: 0 for black, 1 for white.
+    /// The alpha channel is ignored; flatten with [`over`](Self::over)
+    /// first.
+    #[must_use]
+    pub fn luminance(self) -> f32 {
+        let linear = |channel: u8| {
+            let value = f32::from(channel) / 255.0;
+            if value <= 0.039_28 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.0722f32.mul_add(
+            linear(self.b),
+            0.7152f32.mul_add(linear(self.g), 0.2126 * linear(self.r)),
+        )
+    }
+
+    /// The WCAG contrast ratio between two opaque colors, from 1 (alike)
+    /// to 21 (black on white). Text needs 4.5 to pass AA, and 3 when it is
+    /// large or when it is a graphic that must stay visible.
+    #[must_use]
+    pub fn contrast(self, other: Self) -> f32 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
 }
 
 impl FromStr for Color {
@@ -137,6 +198,38 @@ mod tests {
             let color: Color = text.parse().expect("valid color");
             assert_eq!(color.to_string(), text);
         }
+    }
+
+    #[test]
+    fn contrast_spans_one_to_twenty_one() {
+        let (black, white) = (Color::rgb(0, 0, 0), Color::rgb(255, 255, 255));
+        assert!((black.contrast(white) - 21.0).abs() < 0.01);
+        assert!((white.contrast(black) - 21.0).abs() < 0.01);
+        assert!((white.contrast(white) - 1.0).abs() < f32::EPSILON);
+        // Mid grey on white is the textbook 4.0 case.
+        let grey = Color::rgb(0x77, 0x77, 0x77);
+        assert!((grey.contrast(white) - 4.48).abs() < 0.02);
+    }
+
+    #[test]
+    fn mixing_moves_between_two_colors() {
+        let (black, white) = (Color::rgb(0, 0, 0), Color::rgb(255, 255, 255));
+        assert_eq!(black.mix(white, 0.0), black);
+        assert_eq!(black.mix(white, 1.0), white);
+        assert_eq!(black.mix(white, 0.5), Color::rgb(128, 128, 128));
+        // Out-of-range amounts stop at the ends.
+        assert_eq!(black.mix(white, 2.0), white);
+    }
+
+    #[test]
+    fn translucent_colors_flatten_onto_their_backdrop() {
+        let white = Color::rgb(255, 255, 255);
+        assert_eq!(Color::rgba(0, 0, 0, 0).over(white), white);
+        assert_eq!(Color::rgba(0, 0, 0, 255).over(white), Color::rgb(0, 0, 0));
+        assert_eq!(
+            Color::rgba(0, 0, 0, 128).over(white),
+            Color::rgb(127, 127, 127)
+        );
     }
 
     #[test]

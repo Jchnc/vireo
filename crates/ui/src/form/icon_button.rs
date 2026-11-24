@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 
 use super::size::FieldSize;
+use crate::focus::FocusRing as _;
 use crate::tip::{self, Tip};
 
 /// How much a disabled button fades.
@@ -279,8 +280,7 @@ impl RenderOnce for IconButton {
                     .active(move |style| style.bg(look.pressed_background))
             })
             .when(self.focusable && !disabled, |el| {
-                el.tab_index(0)
-                    .focus_visible(move |style| style.border_color(ring))
+                el.tab_index(0).focus_ring(ring)
             })
             .child(Icon::new(self.icon).with_size(px(self.fit.icon())));
         let button = match tip {

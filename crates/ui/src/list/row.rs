@@ -10,6 +10,7 @@ use gpui_kit::{
 
 use super::delegate_element;
 use crate::FileIcon;
+use crate::focus::FocusRing as _;
 use crate::form::{FieldSize, IconButton};
 
 /// Name of the group the actions of a row appear with.
@@ -393,10 +394,7 @@ impl RenderOnce for ListRow {
             .text_size(px(size.text()))
             .when(!passive, |el| el.hover(move |style| style.bg(hover)))
             .when(self.role == Role::Item, Styled::cursor_pointer)
-            .when(self.focusable, |el| {
-                el.tab_index(0)
-                    .focus_visible(move |style| style.border_color(ring))
-            })
+            .when(self.focusable, |el| el.tab_index(0).focus_ring(ring))
             .when_some(self.disclosure, |el, disclosure| {
                 el.child(disclosure_slot(disclosure, icon_side, muted))
             })

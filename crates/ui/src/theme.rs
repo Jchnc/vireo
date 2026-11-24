@@ -5,6 +5,10 @@ use gpui_kit::component::{Theme as ComponentTheme, ThemeConfig, ThemeConfigColor
 use gpui_kit::{App, Global, Rgba, SharedString, WindowBackgroundAppearance, rgba};
 use vireo_theme::{Appearance, Backdrop, Color, Theme};
 
+/// How far the outline of a control is moved from the theme's border toward
+/// its muted text color.
+const INPUT_BORDER_STRENGTH: f32 = 0.4;
+
 const SYSTEM_UI_FONT: &str = "system-ui";
 const MONOSPACE_FONT: &str = "monospace";
 
@@ -124,6 +128,10 @@ fn component_config(theme: &Theme) -> ThemeConfig {
     colors.background = backdrop(c.background);
     colors.foreground = solid(c.text);
     colors.border = solid(c.border);
+    // The outline of fields, switches and outlined buttons: a step firmer
+    // than the border that only divides regions, so a control is easy to
+    // find on any surface.
+    colors.input = solid(c.border.mix(c.text_muted, INPUT_BORDER_STRENGTH));
     colors.ring = solid(c.border_focused);
     colors.muted = solid(c.surface);
     colors.muted_foreground = solid(c.text_muted);
