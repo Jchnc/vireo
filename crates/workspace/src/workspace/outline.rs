@@ -54,6 +54,13 @@ impl Outlines {
         self.cached.clear();
         self.pending.clear();
     }
+
+    /// The symbols last listed for `editor`, with the encoding of their
+    /// columns.
+    pub(super) fn symbols_of(&self, editor: EntityId) -> Option<(Arc<[Symbol]>, PositionEncoding)> {
+        let cached = self.cached.get(&editor)?;
+        Some((Arc::clone(&cached.symbols), cached.encoding))
+    }
 }
 
 /// A request for the symbols of a file, with what is needed to read the

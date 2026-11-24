@@ -19,6 +19,20 @@ pub struct PathMatch {
     pub positions: Vec<u32>,
 }
 
+/// The best paths of a ranking and every path that matched.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Ranked {
+    /// The best matches first, up to the limit.
+    pub top: Vec<PathMatch>,
+    /// Indices of every path that matched, ascending: all the paths a longer
+    /// query can still match. Empty for an empty query.
+    pub matched: Vec<u32>,
+}
+
+/// Extra score for the path at an index, as for a file opened lately.
+/// Slices of these are sorted by index.
+pub type Boost = (u32, u32);
+
 /// Ranking key: score descending, then shorter path, then original order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Candidate {
@@ -61,6 +75,21 @@ impl PathMatcher {
     /// matches that only land in directories. An empty query returns the
     /// first `limit` paths in their original order.
     pub fn rank(&mut self, query: &str, paths: &[Arc<str>], limit: usize) -> Vec<PathMatch> {
+        self.rank_within(query, paths, None, &[], limit).top
+    }
+
+    /// Like [`rank`](Self::rank), but looks only at the paths `within` lists
+    /// (every path when `None`) and adds each [`Boost`] to the score of its
+    /// path. It also reports every path that matched, so that a longer query
+    /// can start from those, see [`narrows`].
+    pub fn rank_within(
+        &mut self,
+        query: &str,
+        paths: &[Arc<str>],
+        within: Option<&[u32]>,
+        boosts: &[Boost],
+        limit: usize,
+    ) -> Ranked {
         // `new` rather than `parse`: characters like `^` or `$` are common in
         // file names and must not turn into operators.
         let pattern = Pattern::new(
@@ -71,7 +100,7 @@ impl PathMatcher {
         );
 
         if pattern.atoms.is_empty() {
-            return paths
+            let top = paths
                 .iter()
                 .take(limit)
                 .enumerate()
@@ -81,26 +110,25 @@ impl PathMatcher {
                     positions: Vec::new(),
                 })
                 .collect();
-        }
-        if limit == 0 {
-            return Vec::new();
+            return Ranked {
+                top,
+                matched: Vec::new(),
+            };
         }
 
         self.candidates.clear();
-        for (index, path) in paths.iter().enumerate() {
-            let haystack = Utf32Str::new(path, &mut self.chars);
-            let Some(score) = pattern.score(haystack, &mut self.matcher) else {
-                continue;
-            };
-            // Scoring the file name again counts a name match twice, which is
-            // what lifts it above a path that only matches in directories.
-            let name = file_name(haystack);
-            let bonus = pattern.score(name, &mut self.matcher).unwrap_or(0);
-            self.candidates.push(Candidate {
-                score: Reverse(score + bonus),
-                len: path.len(),
-                index,
-            });
+        let mut matched = Vec::new();
+        match within {
+            Some(within) => {
+                for &index in within {
+                    self.consider(&pattern, paths, index as usize, boosts, &mut matched);
+                }
+            }
+            None => {
+                for index in 0..paths.len() {
+                    self.consider(&pattern, paths, index, boosts, &mut matched);
+                }
+            }
         }
 
         if self.candidates.len() > limit {
@@ -109,17 +137,105 @@ impl PathMatcher {
         }
         self.candidates.sort_unstable();
 
-        let mut result = Vec::with_capacity(self.candidates.len());
+        let mut top = Vec::with_capacity(self.candidates.len());
         for candidate in &self.candidates {
             let haystack = Utf32Str::new(&paths[candidate.index], &mut self.chars);
             let positions = positions(&pattern, &mut self.matcher, haystack);
-            result.push(PathMatch {
+            top.push(PathMatch {
                 index: candidate.index,
                 score: candidate.score.0,
                 positions,
             });
         }
-        result
+        Ranked { top, matched }
+    }
+
+    /// Scores the path at `index`, keeping it as a candidate and noting it
+    /// in `matched` when it matches.
+    fn consider(
+        &mut self,
+        pattern: &Pattern,
+        paths: &[Arc<str>],
+        index: usize,
+        boosts: &[Boost],
+        matched: &mut Vec<u32>,
+    ) {
+        let Some(path) = paths.get(index) else {
+            return;
+        };
+        let haystack = Utf32Str::new(path, &mut self.chars);
+        let Some(score) = pattern.score(haystack, &mut self.matcher) else {
+            return;
+        };
+        // Scoring the file name again counts a name match twice, which is
+        // what lifts it above a path that only matches in directories.
+        let name = file_name(haystack);
+        let bonus = pattern.score(name, &mut self.matcher).unwrap_or(0);
+        let at = u32::try_from(index).unwrap_or(u32::MAX);
+        let boost = boosts
+            .binary_search_by_key(&at, |&(at, _)| at)
+            .map_or(0, |found| boosts[found].1);
+        self.candidates.push(Candidate {
+            score: Reverse(score.saturating_add(bonus).saturating_add(boost)),
+            len: path.len(),
+            index,
+        });
+        matched.push(at);
+    }
+}
+
+/// Whether every path that matches `next` also matches `previous`, so that
+/// ranking `next` can start from what `previous` matched. That is so when
+/// `next` is `previous` with more typed after it.
+pub fn narrows(previous: &str, next: &str) -> bool {
+    !previous.trim().is_empty() && next.starts_with(previous)
+}
+
+/// A fuzzy search that remembers what the last query matched: a query that
+/// extends it only looks at those paths, which keeps typing fast in a large
+/// project. The paths must stay the same between calls.
+#[derive(Default)]
+pub struct PathSearch {
+    matcher: PathMatcher,
+    query: String,
+    matched: Vec<u32>,
+    scanned: usize,
+}
+
+impl PathSearch {
+    /// Creates a search that has not seen a query yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the best `limit` paths for `query`, best first, as
+    /// [`PathMatcher::rank_within`] does.
+    pub fn search(
+        &mut self,
+        query: &str,
+        paths: &[Arc<str>],
+        boosts: &[Boost],
+        limit: usize,
+    ) -> Vec<PathMatch> {
+        let within = narrows(&self.query, query).then_some(self.matched.as_slice());
+        self.scanned = within.map_or(paths.len(), <[u32]>::len);
+        let ranked = self
+            .matcher
+            .rank_within(query, paths, within, boosts, limit);
+        self.query.clear();
+        self.query.push_str(query);
+        self.matched = ranked.matched;
+        ranked.top
+    }
+
+    /// How many paths the last search looked at.
+    pub fn scanned(&self) -> usize {
+        self.scanned
+    }
+
+    /// How many paths the last query matched, of which it returned the best.
+    pub fn matched(&self) -> usize {
+        self.matched.len()
     }
 }
 
@@ -255,5 +371,83 @@ mod tests {
         let mut matcher = PathMatcher::new();
         assert_eq!(matcher.rank("lib", &items, 10)[0].index, 1);
         assert_eq!(matcher.rank("main", &items, 10)[0].index, 0);
+    }
+
+    #[test]
+    fn every_match_is_reported_not_only_the_best() {
+        let items = paths(&["a/lib.rs", "b/main.rs", "c/lib.rs", "d/other.rs"]);
+        let ranked = PathMatcher::new().rank_within("lib", &items, None, &[], 1);
+        assert_eq!(ranked.top.len(), 1);
+        assert_eq!(ranked.matched, [0, 2]);
+        let empty = PathMatcher::new().rank_within("", &items, None, &[], 2);
+        assert_eq!(empty.top.len(), 2);
+        assert_eq!(empty.matched, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn ranking_within_a_subset_ignores_the_other_paths() {
+        let items = paths(&["a/lib.rs", "b/lib.rs", "c/lib.rs"]);
+        let ranked = PathMatcher::new().rank_within("lib", &items, Some(&[2, 0]), &[], 10);
+        let order: Vec<usize> = ranked.top.iter().map(|m| m.index).collect();
+        assert_eq!(order, [0, 2]);
+        assert_eq!(ranked.matched, [2, 0]);
+        // Indices past the end are skipped.
+        let ranked = PathMatcher::new().rank_within("lib", &items, Some(&[9, 1]), &[], 10);
+        assert_eq!(ranked.matched, [1]);
+    }
+
+    #[test]
+    fn a_boost_lifts_a_path_over_a_better_match() {
+        let items = paths(&["src/main.rs", "src/domain/main_menu.rs"]);
+        let plain = PathMatcher::new().rank_within("main", &items, None, &[], 10);
+        assert_eq!(plain.top[0].index, 0);
+        let boosted = PathMatcher::new().rank_within("main", &items, None, &[(1, 5_000)], 10);
+        assert_eq!(boosted.top[0].index, 1);
+        // A boost never makes a path match.
+        let none = PathMatcher::new().rank_within("zzz", &items, None, &[(1, 5_000)], 10);
+        assert_eq!(none.top, Vec::new());
+    }
+
+    #[test]
+    fn only_an_extended_query_narrows() {
+        assert!(narrows("ma", "mai"));
+        assert!(narrows("ma", "ma x"));
+        assert!(!narrows("mai", "ma"));
+        assert!(!narrows("ma", "Ma"));
+        assert!(!narrows("", "ma"));
+        assert!(!narrows("  ", "  ma"));
+        assert!(narrows("ma", "ma"));
+    }
+
+    #[test]
+    fn typing_narrows_the_search_without_changing_the_result() {
+        let items: Vec<String> = (0..400)
+            .map(|i| {
+                format!(
+                    "crates/part{}/src/{}_{i}.rs",
+                    i % 7,
+                    ["main", "lib", "mod"][i % 3]
+                )
+            })
+            .collect();
+        let refs: Vec<&str> = items.iter().map(String::as_str).collect();
+        let all = paths(&refs);
+        let mut search = PathSearch::new();
+        let mut matcher = PathMatcher::new();
+        for query in [
+            "m", "ma", "mai", "main", "main_1", "main_12", "main_1", "ma",
+        ] {
+            let found = search.search(query, &all, &[], 25);
+            assert_eq!(found, matcher.rank(query, &all, 25), "{query}");
+        }
+        // The first query looked at everything, the second only at its matches.
+        let mut search = PathSearch::new();
+        search.search("m", &all, &[], 25);
+        assert_eq!(search.scanned(), all.len());
+        search.search("ma", &all, &[], 25);
+        assert!(search.scanned() < all.len());
+        // Backspacing, or typing something else, starts over.
+        search.search("m", &all, &[], 25);
+        assert_eq!(search.scanned(), all.len());
     }
 }

@@ -9,6 +9,7 @@ use vireo_ui::gpui::{AppContext as _, Context, Window};
 use super::Workspace;
 use super::operations::Operation;
 use crate::actions::CheckoutBranch;
+use crate::go_to::branch_detail;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::scm_panel;
 
@@ -140,7 +141,12 @@ impl Workspace {
     }
 
     /// Checks out `branch`, creating a local one to track it when it is a remote branch.
-    fn switch_to(&mut self, branch: &Branch, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn switch_to(
+        &mut self,
+        branch: &Branch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if branch.current {
             return;
         }
@@ -157,26 +163,16 @@ impl Workspace {
 
 /// Local branches first, the current one at the top, then remote branches; git's order (newest
 /// commit first) holds within each group.
-fn order(mut branches: Vec<Branch>) -> Vec<Branch> {
+pub(super) fn order(mut branches: Vec<Branch>) -> Vec<Branch> {
     branches.sort_by_key(|branch| (branch.kind == BranchKind::Remote, !branch.current));
     branches
 }
 
 /// A picker row: the branch, then its last commit's subject and age.
 fn branch_item(branch: &Branch) -> QuickItem {
-    let mut detail = Vec::new();
-    if branch.current {
-        detail.push("Current");
-    }
-    detail.extend([branch.subject.as_str(), branch.date.as_str()]);
     QuickItem {
         label: branch.name.clone().into(),
-        detail: detail
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ")
-            .into(),
+        detail: branch_detail(branch).into(),
         ..QuickItem::default()
     }
 }

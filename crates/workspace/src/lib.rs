@@ -10,7 +10,7 @@ mod breadcrumbs;
 mod diff_view;
 mod drag;
 mod extensions;
-mod file_finder;
+mod go_to;
 mod group;
 mod group_actions;
 mod keybindings;
@@ -58,7 +58,7 @@ pub fn init(cx: &mut App) {
     group_actions::init(cx);
     tab_bar::init(cx);
     project_panel::init(cx);
-    file_finder::init(cx);
+    go_to::init(cx);
     search_panel::init(cx);
     diff_view::init(cx);
     markdown_preview::init(cx);

@@ -12,6 +12,7 @@ use vireo_ui::gpui::{Context, Entity, Task, Window, px};
 use super::sidebar::SidebarView;
 use super::{Workspace, is_markdown};
 use crate::bottom_tabs::Tab;
+use crate::go_to::frecency::{Ranked, Spot};
 use crate::group::SavedGroup;
 use crate::view_state::{BottomPane, FileState, Layout, SettingsTab, SidebarPane, State};
 
@@ -63,6 +64,24 @@ impl Workspace {
         self.remembered_state().tasks.record(folder, key);
         self.remembered.unsaved = true;
         self.remember_soon(cx);
+    }
+
+    /// Notes a visit to `spot` of `folder` at `now`, to be written soon.
+    pub(super) fn record_visit(
+        &mut self,
+        folder: &Path,
+        spot: Spot<'_>,
+        now: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.remembered_state().frecency.visit(folder, spot, now);
+        self.remembered.unsaved = true;
+        self.remember_soon(cx);
+    }
+
+    /// The files and places visited in `folder`, best first.
+    pub(super) fn remembered_visits(&mut self, folder: &Path, now: u64) -> Vec<Ranked> {
+        self.remembered_state().frecency.ranked(folder, now)
     }
 
     /// Notes that something worth remembering changed. The state is taken

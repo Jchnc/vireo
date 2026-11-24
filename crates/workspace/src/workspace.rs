@@ -17,6 +17,7 @@ mod history;
 mod hunks;
 mod inlays;
 mod lsp;
+mod navigate;
 mod operations;
 mod outline;
 mod panel;
@@ -35,6 +36,7 @@ mod sync;
 mod tab_drag;
 mod tab_groups;
 mod tasks;
+mod visits;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -75,7 +77,7 @@ use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
     OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview,
 };
-use crate::file_finder::{FileFinder, FileFinderEvent};
+use crate::go_to::GoTo;
 use crate::keybindings::shortcut;
 use crate::markdown_preview::MarkdownPreview;
 use crate::quick_input::QuickInput;
@@ -113,7 +115,7 @@ pub struct Workspace {
     git: Git,
     sidebar: Sidebar,
     search_panel: Entity<SearchPanel>,
-    finder: Option<(Entity<FileFinder>, Subscription)>,
+    go_to: Option<(Entity<GoTo>, Subscription)>,
     quick_input: Option<(Entity<QuickInput>, Subscription)>,
     recent_commands: Vec<&'static str>,
     /// Pending saves of `auto_save = after_delay`, by editor.
@@ -130,6 +132,8 @@ pub struct Workspace {
     crumbs: crumbs::Crumbs,
     /// How files were left, kept for the next time they open.
     remembered: Remembered,
+    /// The editor whose file was last noted as visited.
+    visited: Option<vireo_ui::gpui::WeakEntity<EditorView>>,
     /// Status bar texts set by extensions, by extension and key.
     extension_status: std::collections::BTreeMap<(String, String), String>,
     terminal: Option<(Entity<TerminalPanel>, Subscription)>,
@@ -202,7 +206,7 @@ impl Workspace {
             git: Git::default(),
             sidebar: Sidebar::new(cx),
             search_panel,
-            finder: None,
+            go_to: None,
             quick_input: None,
             recent_commands: Vec::new(),
             auto_saves: std::collections::HashMap::new(),
@@ -212,6 +216,7 @@ impl Workspace {
             recent: recent::Recent::default(),
             crumbs: crumbs::Crumbs::new(window, cx),
             remembered: Remembered::default(),
+            visited: None,
             extension_status: std::collections::BTreeMap::new(),
             terminal: None,
             bottom: None,
@@ -389,6 +394,7 @@ impl Workspace {
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
         self.save_session(cx);
+        self.track_visit(cx);
         cx.notify();
     }
 
@@ -528,6 +534,7 @@ impl Workspace {
         // Taken before the preview goes, which the state says was open.
         self.remember_file(editor, cx);
         self.remember_soon(cx);
+        self.leave_visit(editor, cx);
         self.lsp_close(editor);
         self.outlines.forget(editor.entity_id());
         self.forget_git(editor);
@@ -547,6 +554,7 @@ impl Workspace {
         self.sync_preview(window, cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
+        self.track_visit(cx);
         cx.notify();
     }
 
@@ -810,34 +818,6 @@ impl Workspace {
         {
             preview.update(cx, |preview, cx| preview.set_source(editor, window, cx));
         }
-    }
-
-    fn go_to_file(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = &self.project else {
-            self.open(&Open, window, cx);
-            return;
-        };
-        let paths: Arc<[Arc<str>]> = project
-            .index
-            .as_ref()
-            .map_or_else(|| Arc::from([]), |index| index.paths().into());
-        let root = project.root.clone();
-        let finder = cx.new(|cx| FileFinder::new(root, paths, window, cx));
-        let events = cx.subscribe_in(&finder, window, |this, _, event, window, cx| {
-            this.finder = None;
-            match event {
-                FileFinderEvent::Confirmed(path) => this.open_picked(path, window, cx),
-                FileFinderEvent::Dismissed => {
-                    this.area.joining = None;
-                    this.focus_active(window, cx);
-                }
-            }
-            cx.notify();
-        });
-        let handle = finder.focus_handle(cx);
-        window.focus(&handle, cx);
-        self.finder = Some((finder, events));
-        cx.notify();
     }
 
     // --- Actions ---------------------------------------------------------
@@ -1436,8 +1416,8 @@ impl Render for Workspace {
             .when_some(self.quick_input.as_ref(), |el, (input, _)| {
                 el.child(picker_overlay(input.clone()))
             })
-            .when_some(self.finder.as_ref(), |el, (finder, _)| {
-                el.child(picker_overlay(finder.clone()))
+            .when_some(self.go_to.as_ref(), |el, (picker, _)| {
+                el.child(picker_overlay(picker.clone()))
             })
     }
 }

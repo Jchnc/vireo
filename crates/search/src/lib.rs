@@ -9,7 +9,7 @@ pub mod fuzzy;
 pub mod replace;
 pub mod text;
 
-pub use fuzzy::{PathMatch, PathMatcher};
+pub use fuzzy::{Boost, PathMatch, PathMatcher, PathSearch, Ranked, narrows};
 pub use replace::{ReplaceError, Replacement};
 pub use text::{
     FileMatches, LineMatch, SearchError, SearchOptions, SearchQuery, SearchSummary, search,

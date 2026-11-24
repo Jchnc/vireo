@@ -293,13 +293,16 @@ impl Workspace {
         self.go_to_file(&GoToFile, window, cx);
     }
 
-    /// Opens a file the quick open panel gave, in the tab group a new tab was
-    /// asked for in, if one was.
-    pub(super) fn open_picked(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let joining = self.area.joining.take();
-        self.open_path(path.to_path_buf(), window, cx);
-        let editor = self.open_editor(path, cx);
-        if let (Some((_, id)), Some(editor)) = (joining, editor) {
+    /// Adds the tab of the open file at `path` to the tab group `id`, for a
+    /// file picked after "New Tab in Group".
+    pub(super) fn join_tab_group(
+        &mut self,
+        path: &Path,
+        id: TabGroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.open_editor(path, cx) {
             self.add_to_tab_group(&[TabKey::Editor(editor.entity_id())], id, window, cx);
         }
     }

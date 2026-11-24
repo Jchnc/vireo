@@ -1,81 +1,28 @@
 //! Going to a symbol: in the open file, from the language server's outline,
 //! and anywhere in the workspace, from its symbol search.
 
-use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::future::join_all;
 use vireo_editor_view::EditorView;
-use vireo_lsp::lsp_types::{self, OneOf, SymbolKind};
+use vireo_lsp::lsp_types::OneOf;
 use vireo_lsp::{LanguageServer, PositionEncoding, Symbol, path_from_uri};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::component::notification::Notification;
-use vireo_ui::gpui::{Context, Entity, Task, Window};
+use vireo_ui::gpui::{Context, Entity, WeakEntity, Window};
 
 use super::Workspace;
 use super::lsp::lsp_range_to_offsets;
-use super::remote::{QuickInputHooks, TypedHook};
+use super::remote::QuickInputHooks;
 use crate::actions::{GoToSymbolInFile, GoToSymbolInWorkspace};
+use crate::go_to::{GoTo, WorkspaceEntry, describe};
 use crate::quick_input::{QuickInputOptions, QuickItem};
-
-/// How long typing pauses before the workspace is searched.
-const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
-
-/// Where a symbol found in the workspace is, for opening it once chosen.
-#[derive(Clone)]
-struct Found {
-    path: PathBuf,
-    range: lsp_types::Range,
-    encoding: PositionEncoding,
-}
 
 /// Whether a server capability is switched on.
 pub(super) fn offered<T>(provider: Option<&OneOf<bool, T>>) -> bool {
     !matches!(provider, None | Some(OneOf::Left(false)))
-}
-
-/// What a symbol is, in a word.
-fn kind_label(kind: SymbolKind) -> &'static str {
-    match kind {
-        SymbolKind::FILE => "file",
-        SymbolKind::MODULE => "module",
-        SymbolKind::NAMESPACE => "namespace",
-        SymbolKind::PACKAGE => "package",
-        SymbolKind::CLASS => "class",
-        SymbolKind::METHOD => "method",
-        SymbolKind::PROPERTY => "property",
-        SymbolKind::FIELD => "field",
-        SymbolKind::CONSTRUCTOR => "constructor",
-        SymbolKind::ENUM => "enum",
-        SymbolKind::INTERFACE => "interface",
-        SymbolKind::FUNCTION => "function",
-        SymbolKind::VARIABLE => "variable",
-        SymbolKind::CONSTANT => "constant",
-        SymbolKind::STRING => "string",
-        SymbolKind::NUMBER => "number",
-        SymbolKind::BOOLEAN => "boolean",
-        SymbolKind::ARRAY => "array",
-        SymbolKind::OBJECT => "object",
-        SymbolKind::KEY => "key",
-        SymbolKind::NULL => "null",
-        SymbolKind::ENUM_MEMBER => "enum member",
-        SymbolKind::STRUCT => "struct",
-        SymbolKind::EVENT => "event",
-        SymbolKind::OPERATOR => "operator",
-        SymbolKind::TYPE_PARAMETER => "type parameter",
-        _ => "symbol",
-    }
-}
-
-/// The text after a symbol's name: its kind and where it sits.
-fn describe(kind: SymbolKind, place: Option<&str>) -> String {
-    match place {
-        Some(place) => format!("{} · {place}", kind_label(kind)),
-        None => kind_label(kind).to_owned(),
-    }
 }
 
 impl Workspace {
@@ -179,7 +126,6 @@ impl Workspace {
                     }
                 }
             })),
-            typed: None,
         };
         let editor = editor.clone();
         self.show_quick_input_full(
@@ -195,98 +141,42 @@ impl Workspace {
         );
     }
 
-    /// Searches the symbols of the whole workspace as the user types, and
-    /// opens the chosen one.
+    /// Opens the go-to picker asking for the symbols of the workspace.
     pub(super) fn go_to_symbol_in_workspace(
         &mut self,
         _: &GoToSymbolInWorkspace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let servers: Vec<Arc<LanguageServer>> = self
-            .running_servers()
+        self.show_go_to("#".to_owned(), window, cx);
+    }
+
+    /// The running language servers that can list the symbols of the
+    /// workspace.
+    pub(super) fn workspace_symbol_servers(&self) -> Vec<Arc<LanguageServer>> {
+        self.running_servers()
             .into_iter()
             .filter(|server| {
                 server.capabilities().is_none_or(|capabilities| {
                     offered(capabilities.workspace_symbol_provider.as_ref())
                 })
             })
-            .collect();
-        let (placeholder, empty_text) = if servers.is_empty() {
-            let none = "No language server is running";
-            (none, none)
-        } else {
-            ("Go to symbol in workspace", "No matching symbols")
-        };
-        let options = QuickInputOptions {
-            placeholder: placeholder.into(),
-            empty_text: Some(empty_text.into()),
-            live: true,
-            ..QuickInputOptions::default()
-        };
-
-        let found: Rc<RefCell<Vec<Found>>> = Rc::default();
-        let pending: RefCell<Option<Task<()>>> = RefCell::default();
-        let searched = Rc::clone(&found);
-        let hooks = QuickInputHooks {
-            typed: (!servers.is_empty()).then(|| {
-                Box::new(
-                    move |this: &mut Self,
-                          query: &str,
-                          window: &mut Window,
-                          cx: &mut Context<Self>| {
-                        this.search_symbols(&servers, query, &searched, &pending, window, cx);
-                    },
-                ) as TypedHook
-            }),
-            ..QuickInputHooks::default()
-        };
-        self.show_quick_input_full(
-            options,
-            window,
-            cx,
-            move |this, _, item, _, window, cx| {
-                let chosen = item.and_then(|index| found.borrow().get(index).cloned());
-                if let Some(Found {
-                    path,
-                    range,
-                    encoding,
-                }) = chosen
-                {
-                    this.open_lsp_location(&path, range, encoding, window, cx);
-                }
-            },
-            hooks,
-        );
+            .collect()
     }
 
-    /// Asks `servers` for the symbols matching `query` once typing pauses and
-    /// fills the open picker with them. A newer search replaces the one
-    /// `pending` holds, so only the latest answer is shown.
-    fn search_symbols(
+    /// Asks the language servers for the symbols matching `query` and gives
+    /// the answer to `picker`. The request is held by the picker, which
+    /// drops it when it asks for something newer.
+    pub(super) fn search_workspace_symbols(
         &mut self,
-        servers: &[Arc<LanguageServer>],
-        query: &str,
-        found: &Rc<RefCell<Vec<Found>>>,
-        pending: &RefCell<Option<Task<()>>>,
+        picker: &WeakEntity<GoTo>,
+        query: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(input) = self.quick_input.as_ref().map(|(input, _)| input.clone()) else {
-            return;
-        };
-        let query = query.trim().to_owned();
-        if query.is_empty() {
-            pending.take();
-            found.borrow_mut().clear();
-            input.update(cx, |input, cx| input.set_items(Vec::new(), cx));
-            return;
-        }
-        input.update(cx, |input, cx| input.set_empty_text("Searching…", cx));
-        let servers = servers.to_vec();
-        let found = Rc::clone(found);
+        let servers = self.workspace_symbol_servers();
+        let target = picker.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
             let answers = join_all(servers.iter().map(|server| {
                 let request = server.workspace_symbols(&query);
                 let encoding = server.position_encoding();
@@ -300,26 +190,19 @@ impl Workspace {
                     Err(err) => tracing::debug!("workspace symbols failed: {err}"),
                 }
             }
-            let _ = this.update_in(cx, |this, _, cx| {
-                let (items, results) = this.symbol_choices(symbols);
-                *found.borrow_mut() = results;
-                if let Some((input, _)) = &this.quick_input {
-                    input.update(cx, |input, cx| {
-                        input.set_empty_text("No matching symbols", cx);
-                        input.set_items(items, cx);
-                    });
-                }
+            let Ok(entries) = this.update(cx, |this, _| this.workspace_entries(symbols)) else {
+                return;
+            };
+            let _ = target.update(cx, |picker, cx| {
+                picker.set_workspace_symbols(&query, entries, cx);
             });
         });
-        pending.replace(Some(task));
+        let _ = picker.update(cx, |picker, _| picker.hold_lookup(task));
     }
 
-    /// The picker's rows for symbols found in the workspace, with where each
-    /// one is.
-    fn symbol_choices(
-        &self,
-        symbols: Vec<(Symbol, PositionEncoding)>,
-    ) -> (Vec<QuickItem>, Vec<Found>) {
+    /// The picker's entries for symbols found in the workspace, with where
+    /// each one is.
+    fn workspace_entries(&self, symbols: Vec<(Symbol, PositionEncoding)>) -> Vec<WorkspaceEntry> {
         symbols
             .into_iter()
             .filter_map(|(symbol, encoding)| {
@@ -327,35 +210,22 @@ impl Workspace {
                 let place = self
                     .relative_to_project(&path)
                     .unwrap_or_else(|| path.display().to_string());
-                let item = QuickItem {
-                    label: symbol.name.into(),
-                    detail: describe(symbol.kind, Some(&place)).into(),
-                    ..QuickItem::default()
-                };
-                let found = Found {
+                Some(WorkspaceEntry {
+                    name: symbol.name.into(),
+                    kind: symbol.kind,
+                    place: place.into(),
                     path,
                     range: symbol.range,
                     encoding,
-                };
-                Some((item, found))
+                })
             })
-            .unzip()
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn symbols_are_described_by_kind_and_place() {
-        assert_eq!(describe(SymbolKind::FUNCTION, None), "function");
-        assert_eq!(
-            describe(SymbolKind::METHOD, Some("Parser")),
-            "method · Parser"
-        );
-        assert_eq!(describe(SymbolKind::ENUM_MEMBER, None), "enum member");
-    }
 
     #[test]
     fn unannounced_features_are_still_tried() {

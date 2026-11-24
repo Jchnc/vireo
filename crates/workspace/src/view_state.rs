@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use vireo_editor_core::{Buffer, Point, Selections};
 
+use crate::go_to::frecency::Frecency;
 use crate::group::SavedGroups;
 use crate::persist;
 
@@ -436,6 +437,8 @@ pub(crate) struct State {
     pub tasks: RecentTasks,
     /// The tab groups kept by name in each folder.
     pub saved_groups: SavedGroups,
+    /// How often and how lately files were visited, for ranking them.
+    pub frecency: Frecency,
 }
 
 #[derive(Deserialize)]
@@ -453,6 +456,8 @@ struct Document {
     tasks: RecentTasks,
     #[serde(default)]
     saved_groups: SavedGroups,
+    #[serde(default)]
+    frecency: Frecency,
 }
 
 #[derive(Serialize)]
@@ -464,6 +469,8 @@ struct DocumentRef<'a> {
     tasks: &'a RecentTasks,
     #[serde(skip_serializing_if = "SavedGroups::is_empty")]
     saved_groups: &'a SavedGroups,
+    #[serde(skip_serializing_if = "Frecency::is_empty")]
+    frecency: &'a Frecency,
     files: &'a Files,
 }
 
@@ -506,11 +513,13 @@ impl State {
         document.files.entries.truncate(MAX_FILES);
         document.tasks.truncate();
         document.saved_groups.truncate();
+        document.frecency.truncate();
         Ok(Self {
             files: document.files,
             layout: document.layout.map(Layout::sanitized),
             tasks: document.tasks,
             saved_groups: document.saved_groups,
+            frecency: document.frecency,
         })
     }
 
@@ -520,6 +529,7 @@ impl State {
             layout: self.layout.as_ref(),
             tasks: &self.tasks,
             saved_groups: &self.saved_groups,
+            frecency: &self.frecency,
             files: &self.files,
         })
     }
@@ -634,6 +644,29 @@ mod tests {
         // Without any, nothing is said.
         let none = State::default().to_json().expect("serializes");
         assert!(!none.contains("saved_groups"), "{none}");
+    }
+
+    #[test]
+    fn visits_are_saved_and_older_files_still_load() {
+        use crate::go_to::frecency::Spot;
+
+        let mut remembered = State::default();
+        let spot = Spot {
+            path: "src/lib.rs",
+            line: None,
+            label: "",
+        };
+        remembered
+            .frecency
+            .visit(Path::new("/work/a"), spot, 1_800_000_000);
+        let json = remembered.to_json().expect("serializes");
+        assert!(
+            json.contains(r#""frecency":[{"folder":"/work/a""#),
+            "{json}"
+        );
+        assert_eq!(State::parse(&json), Ok(remembered));
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("frecency"), "{none}");
     }
 
     #[test]
