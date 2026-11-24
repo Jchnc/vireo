@@ -30,17 +30,13 @@ impl Workspace {
         Dragged::Tab { from }
     }
 
-    /// The tab group as strip `group` sees it; none for a strip it does not
-    /// come from, which a tab group cannot be dropped on.
+    /// The tab group as strip `group` sees it: the place it has there if it
+    /// comes from it. A tab group that is gone is not dragged at all.
     fn dragged_tab_group(&self, dragged: &DraggedTabGroup, group: GroupId) -> Option<Dragged> {
-        if dragged.group != group {
-            return None;
-        }
-        let span = self.group(group)?.tab_groups.span(dragged.id)?;
-        Some(Dragged::Group {
-            first: span.start,
-            end: span.end,
-        })
+        let span = self.group(dragged.group)?.tab_groups.span(dragged.id)?;
+        self.group(group)?;
+        let from = (dragged.group == group).then_some((span.start, span.end));
+        Some(Dragged::Group { from })
     }
 
     /// Aims `dragged` over the strip of `group` at the pointer, if it is
@@ -120,8 +116,9 @@ impl Workspace {
         }
     }
 
-    /// A tab group dropped on the strip it comes from, which moves it, with
-    /// all its tabs, to the gap the pointer is at.
+    /// A tab group dropped on a strip, which moves it, with all its tabs, to
+    /// the gap the pointer is at: within the group it comes from, or into
+    /// another one.
     pub(crate) fn drop_tab_group_on_strip(
         &mut self,
         dragged: &DraggedTabGroup,
@@ -137,13 +134,20 @@ impl Workspace {
             return;
         };
         let aim = strip.aim_at(strip.along(window.mouse_position()), kind);
-        if !aim.noop
-            && let Some(group) = self.area.groups.get_mut(group)
-        {
-            group.move_tab_group(dragged.id, aim.insertion.index);
-            self.save_session(cx);
+        if aim.noop {
+            cx.notify();
+            return;
         }
-        cx.notify();
+        if dragged.group == group {
+            if let Some(group) = self.area.groups.get_mut(group) {
+                group.move_tab_group(dragged.id, aim.insertion.index);
+                self.save_session(cx);
+            }
+            cx.notify();
+        } else {
+            let place = Place::at(group, aim.insertion.index);
+            self.move_tab_group_between(dragged.group, dragged.id, place, window, cx);
+        }
     }
 
     /// Calls off a drag when Escape is pressed.

@@ -34,6 +34,17 @@ pub(crate) struct Place {
     pub join: Option<TabGroupId>,
 }
 
+impl Place {
+    /// The place before tab `index` of `group`, in no tab group.
+    pub(crate) fn at(group: GroupId, index: usize) -> Self {
+        Self {
+            group,
+            index,
+            join: None,
+        }
+    }
+}
+
 /// A tab of a group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TabKey {
@@ -257,16 +268,9 @@ impl Workspace {
     }
 
     /// Puts the tab of a new editor in the focused group, after the active
-    /// one.
+    /// one, or after the tab group that has it: an opened file joins none.
     pub(super) fn add_tab(&mut self, key: TabKey) {
-        let group = self.area.groups.focused_group();
-        let at = if group.tabs.is_empty() {
-            0
-        } else {
-            group.active + 1
-        };
-        let id = group.id;
-        self.area.groups.insert(id, at, key);
+        self.area.groups.open(self.area.groups.focused(), key);
     }
 
     /// Takes a tab out of its group, which goes too when that was its last
@@ -341,6 +345,12 @@ impl Workspace {
                 self.area
                     .groups
                     .insert_joining(to, index + offset, *key, join);
+            }
+            // Each tab inserted showed in turn: the one asked for shows.
+            if let Some(group) = self.area.groups.get_mut(to)
+                && let Some(at) = group.tabs.iter().position(|tab| *tab == showing)
+            {
+                group.activate(at);
             }
         }
         if placed.len() > 1 {
@@ -546,16 +556,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = self.focused_group();
-        if self
-            .group(id)
-            .is_some_and(|group| group.tabs.contains(&TabKey::Settings))
-        {
+        let closable = |key: TabKey| {
+            self.group(id)
+                .is_some_and(|group| group.tabs.contains(&key))
+                && !self.area.groups.is_locked(&key)
+        };
+        let (settings, commits) = (closable(TabKey::Settings), closable(TabKey::Commits));
+        if settings {
             self.close_settings(window, cx);
         }
-        if self
-            .group(id)
-            .is_some_and(|group| group.tabs.contains(&TabKey::Commits))
-        {
+        if commits {
             self.close_commit_graph(window, cx);
         }
         self.close_group_if_empty(id);

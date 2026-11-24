@@ -35,7 +35,7 @@ impl Workspace {
         };
         if let Some((group, index)) = self.area.groups.locate(&TabKey::Settings) {
             if let Some(group) = self.area.groups.get_mut(group) {
-                group.active = index;
+                group.activate(index);
             }
             self.area.groups.focus(group);
         }

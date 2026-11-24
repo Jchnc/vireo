@@ -130,15 +130,11 @@ impl Workspace {
         let Some(target) = self.drop_group(group, zone) else {
             return;
         };
+        let place = Place::at(target, usize::MAX);
         if copy {
-            let place = Place {
-                group: target,
-                index: usize::MAX,
-                join: None,
-            };
             self.copy_tabs(&tab.keys, place, window, cx);
         } else {
-            self.move_tab(tab.key, target, usize::MAX, window, cx);
+            self.place_tabs(&tab.keys, tab.key, place, window, cx);
         }
     }
 

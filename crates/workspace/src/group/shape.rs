@@ -217,12 +217,15 @@ impl<T> Node<T> {
                 if focused && focus.is_none() {
                     *focus = Some(id);
                 }
-                Some(Self::Group(Group {
+                let mut group = Group {
                     id,
                     active: active.min(tabs.len().saturating_sub(1)),
                     tab_groups: TabGroups::from_shapes(tabs.len(), &tab_groups),
                     tabs,
-                }))
+                };
+                // The tab showing is never behind a collapsed tab group.
+                group.activate(group.active);
+                Some(Self::Group(group))
             }
             Shape::Split { axis, children } => {
                 let children: Vec<_> = children
@@ -495,5 +498,58 @@ mod tests {
         let mut groups = groups;
         let first = groups.nth(0).expect("a group");
         assert!(groups.split(first, Side::Right).is_some());
+    }
+
+    #[test]
+    fn stale_tab_group_spans_are_repaired_when_a_shape_is_loaded() {
+        let shape = with_tab_groups(
+            group(&[1, 2, 3, 4], 0, true),
+            vec![
+                tab_group("empty", 0, 0),
+                tab_group("a", 0, 2),
+                tab_group("overlap", 1, 2),
+                tab_group("past the end", 3, 9),
+                tab_group("gone", 7, 2),
+            ],
+        );
+        let groups = Groups::from_shape(shape);
+        let found: Vec<_> = groups
+            .focused_group()
+            .tab_groups
+            .shapes()
+            .into_iter()
+            .map(|shape| (shape.name, shape.start, shape.len))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("a".to_owned(), 0, 2),
+                ("overlap".to_owned(), 2, 1),
+                ("past the end".to_owned(), 3, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tab_showing_is_not_hidden_by_a_loaded_collapsed_tab_group() {
+        let mut collapsed = tab_group("a", 1, 2);
+        collapsed.collapsed = true;
+        let groups = Groups::from_shape(with_tab_groups(
+            group(&[1, 2, 3, 4], 2, true),
+            vec![collapsed],
+        ));
+        let group = groups.focused_group();
+        assert_eq!(group.active_tab(), Some(&3));
+        assert!(!group.tab_groups.hidden(group.active));
+    }
+
+    #[test]
+    fn a_shape_with_tab_groups_over_no_tabs_loads_with_none() {
+        let groups = Groups::<u32>::from_shape(with_tab_groups(
+            group(&[], 3, true),
+            vec![tab_group("a", 0, 2)],
+        ));
+        assert!(groups.focused_group().tab_groups.is_empty());
+        assert_eq!(groups.focused_group().active, 0);
     }
 }

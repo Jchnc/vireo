@@ -258,23 +258,41 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(kept) = self.tab_group(group, id).map(TabGroup::kept) else {
+        if !self.can_split_tab_group(group, id) {
             return;
-        };
-        let keys = self
-            .group(group)
-            .map(|group| group.tab_group_tabs(id).to_vec())
-            .unwrap_or_default();
-        let Some(&first) = keys.first().filter(|_| self.can_split_tab_group(group, id)) else {
-            return;
-        };
+        }
         let Some(to) = self.area.groups.split(group, Side::Right) else {
             return;
         };
+        self.move_tab_group_between(group, id, Place::at(to, 0), window, cx);
+    }
+
+    /// Moves tab group `id` of editor group `from`, with its tabs, to the
+    /// editor group of `place`, intact. It never lands inside a tab group
+    /// there: it goes to that group's nearer end. The editor group it leaves
+    /// goes when it is left without tabs.
+    pub(crate) fn move_tab_group_between(
+        &mut self,
+        from: GroupId,
+        id: TabGroupId,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(kept) = self.tab_group(from, id).map(TabGroup::kept) else {
+            return;
+        };
+        let keys = self
+            .group(from)
+            .map(|group| group.tab_group_tabs(id).to_vec())
+            .unwrap_or_default();
+        let (Some(&first), Some(target)) = (keys.first(), self.group(place.group)) else {
+            return;
+        };
         let place = Place {
-            group: to,
-            index: 0,
+            index: target.tab_groups.outside(place.index),
             join: None,
+            ..place
         };
         self.place_tabs(&keys, first, place, window, cx);
         self.group_again(&keys, kept);
@@ -499,6 +517,7 @@ impl Workspace {
             && let Some(tab_group) = group.tab_groups.get_mut(id)
         {
             tab_group.restore(kept);
+            group.settle_active();
         }
     }
 
