@@ -2,8 +2,12 @@
 //!
 //! The preview reparses shortly after typing stops, off the UI thread, and
 //! scrolls with the editor both ways. Its text can be selected and copied,
-//! and its links open: web pages in the browser, files in a tab, and
-//! headings of the same document in place.
+//! and its links open on a click: web pages in the browser, files in a tab,
+//! and headings of the same document in place. A link under the pointer is
+//! tinted and its target shown in a chip, as browsers show it. A header names
+//! the file and closes the preview.
+
+pub(crate) mod toggle;
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -14,6 +18,8 @@ use std::time::Duration;
 
 use vireo_editor_view::{EditorEvent, EditorView, code_highlights};
 use vireo_markdown::{Align, Block, Document, Inline, ListItem, Style};
+use vireo_ui::form::IconButton;
+use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::base::TextSelection;
 use vireo_ui::gpui::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex,
@@ -27,7 +33,12 @@ use vireo_ui::gpui::{
     Subscription, Task, TextRun, UnderlineStyle, Window, actions, div, font, img, point, px,
     relative,
 };
-use vireo_ui::{ActiveVireoTheme as _, OnLink, SelectableText, color};
+use vireo_ui::{ActiveVireoTheme as _, LinkHover, OnLink, OnLinkHover, SelectableText, color};
+
+use crate::actions::TogglePreview;
+use crate::breadcrumbs;
+use crate::keybindings::with_shortcut;
+use crate::workspace::file_name;
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -38,6 +49,8 @@ const BODY_SIZE: f32 = 14.0;
 /// Space above the first block; a synced block lands this far from the top.
 const TOP_PADDING: f32 = 24.0;
 const KEY_CONTEXT: &str = "MarkdownPreview";
+/// Space left of the header's icon, in line with the breadcrumbs' margin.
+const HEADER_INSET: f32 = 12.0;
 
 actions!(markdown_preview, [CopySelection]);
 
@@ -48,7 +61,11 @@ pub(crate) fn init(cx: &mut App) {
     } else {
         "ctrl-c"
     };
-    cx.bind_keys([KeyBinding::new(copy, CopySelection, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new(copy, CopySelection, Some(KEY_CONTEXT)),
+        // The preview is closed the way it is opened: from its own focus too.
+        KeyBinding::new("escape", TogglePreview, Some(KEY_CONTEXT)),
+    ]);
 }
 
 /// What the preview asks of the workspace.
@@ -64,6 +81,8 @@ pub(crate) struct MarkdownPreview {
     focus_handle: FocusHandle,
     /// Scroll the preview to the editor once the new document is laid out.
     sync_pending: bool,
+    /// Target of the link under the pointer, shown in a chip.
+    hovered_link: Option<SharedString>,
     parse: Task<()>,
     events: Subscription,
 }
@@ -89,6 +108,7 @@ impl MarkdownPreview {
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             sync_pending: true,
+            hovered_link: None,
             parse: Task::ready(()),
             events,
         };
@@ -148,6 +168,8 @@ impl MarkdownPreview {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.document = Arc::new(document);
+                // The link may be gone, and with it the pointer's hover.
+                this.hovered_link = None;
                 cx.notify();
             });
         });
@@ -235,6 +257,7 @@ impl MarkdownPreview {
     // ---- links and copying ----
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.hovered_link = None;
         if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
             cx.open_url(url);
             return;
@@ -262,6 +285,22 @@ impl MarkdownPreview {
         if let Some(top) = index.and_then(|index| self.block_top(index)) {
             self.set_offset(top - TOP_PADDING, cx);
             self.sync_to_editor(cx);
+        }
+    }
+
+    /// Follows the pointer onto and off links.
+    fn set_hover(&mut self, hover: LinkHover<'_>, cx: &mut Context<Self>) {
+        let before = self.hovered_link.clone();
+        match hover {
+            LinkHover::Over(url) => self.hovered_link = Some(SharedString::from(url.to_owned())),
+            LinkHover::Off(url) => {
+                if self.hovered_link.as_deref() == Some(url) {
+                    self.hovered_link = None;
+                }
+            }
+        }
+        if self.hovered_link != before {
+            cx.notify();
         }
     }
 
@@ -371,6 +410,7 @@ struct Ctx {
     /// Reading order of the next piece of text, for selection.
     order: Cell<u64>,
     on_link: OnLink,
+    on_hover: OnLinkHover,
 }
 
 impl Ctx {
@@ -395,6 +435,7 @@ impl Render for MarkdownPreview {
         let colors = cx.vireo_theme().colors.clone();
         let to_hsla = |value| Hsla::from(color(value));
         let this = cx.entity().downgrade();
+        let hover_target = this.clone();
         let ctx = Ctx {
             ui_font: theme.font_family.clone(),
             mono_font: theme.mono_font_family.clone(),
@@ -414,6 +455,9 @@ impl Render for MarkdownPreview {
             on_link: Rc::new(move |url, _, cx| {
                 let _ = this.update(cx, |this, cx| this.open_link(url, cx));
             }),
+            on_hover: Rc::new(move |hover, _, cx| {
+                let _ = hover_target.update(cx, |this, cx| this.set_hover(hover, cx));
+            }),
         };
         let document = Arc::clone(&self.document);
         // Each block is a direct child of the scrolled element, so the scroll
@@ -428,20 +472,11 @@ impl Render for MarkdownPreview {
         });
         let blocks: Vec<_> = blocks.collect();
 
-        div()
-            .id("markdown-preview")
-            .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|_, _: &CopySelection, window, cx| {
-                Self::copy_selection(window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus_handle, cx);
-                }),
-            )
-            .on_scroll(cx.listener(|_, _, window, cx| {
+        let body = div()
+            .id("markdown-preview-body")
+            .on_scroll(cx.listener(|this, _, window, cx| {
+                // The link under the pointer moves away with the content.
+                this.hovered_link = None;
                 // The scroll itself is applied by the element; follow it
                 // once it has been.
                 cx.defer_in(window, |this, _, cx| this.sync_to_editor(cx));
@@ -454,7 +489,6 @@ impl Render for MarkdownPreview {
             .pb_6()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .bg(color(colors.editor_background))
             .text_color(ctx.theme.foreground)
             .font_family(ctx.ui_font.clone())
             .text_size(px(BODY_SIZE))
@@ -464,8 +498,132 @@ impl Render for MarkdownPreview {
             // scrolls past its last line; anchors near the end land there.
             .child(div().flex_none().h(px(
                 (self.scroll.bounds().size.height.as_f32() - TOP_PADDING * 3.0).max(0.0),
-            )))
+            )));
+
+        v_flex()
+            .id("markdown-preview")
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|_, _: &CopySelection, window, cx| {
+                Self::copy_selection(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                }),
+            )
+            .size_full()
+            .bg(color(colors.editor_background))
+            .child(self.render_header(&ctx.theme, to_hsla(colors.accent), cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .children(self.hovered_link.as_ref().map(|url| link_chip(url, &ctx))),
+            )
     }
+}
+
+impl MarkdownPreview {
+    /// The bar above the preview: what it shows, and the way to close it.
+    fn render_header(
+        &self,
+        theme: &Theme,
+        accent: Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let name = file_name(self.source.read(cx).path());
+        h_flex()
+            .flex_none()
+            .h(px(breadcrumbs::HEIGHT))
+            .pl(px(HEADER_INSET))
+            .pr_1()
+            .gap_1p5()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .text_size(px(12.0))
+            .child(
+                Icon::new(Lucide::BookOpenText)
+                    .with_size(px(13.0))
+                    .text_color(accent),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child("Preview"),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(theme.muted_foreground)
+                    .child(name),
+            )
+            .child(
+                IconButton::new("close-preview", Lucide::X)
+                    .row()
+                    .tooltip(with_shortcut("Close Preview", &TogglePreview, cx))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePreview), cx)),
+            )
+    }
+}
+
+/// What a link opens, as the icon of its chip.
+fn link_icon(url: &str) -> Lucide {
+    if url.starts_with("mailto:") {
+        Lucide::Mail
+    } else if url.starts_with('#') {
+        Lucide::Hash
+    } else if url.contains("://") {
+        Lucide::ExternalLink
+    } else {
+        Lucide::FileText
+    }
+}
+
+/// The target of the link under the pointer, in the corner of the preview as
+/// browsers show it. It takes no pointer events, so it never hides a link
+/// from the pointer.
+fn link_chip(url: &SharedString, ctx: &Ctx) -> impl IntoElement + use<> {
+    let theme = &ctx.theme;
+    h_flex()
+        .absolute()
+        .left(px(12.0))
+        .bottom(px(12.0))
+        .max_w(relative(0.9))
+        .gap_1p5()
+        .items_center()
+        .px_2()
+        .py_1()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .shadow_md()
+        .text_size(px(12.0))
+        .text_color(theme.popover_foreground)
+        .child(
+            Icon::new(link_icon(url))
+                .with_size(px(12.0))
+                .text_color(ctx.link),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(url.clone()),
+        )
 }
 
 fn render_block(
@@ -915,6 +1073,8 @@ fn render_inline(content: &Inline, ctx: &Ctx, id: &str, weight: Option<FontWeigh
         ctx.selection,
     )
     .pills(pills, ctx.code_background)
+    .tint_links_on_hover(ctx.link.opacity(0.22))
+    .on_link_hover(Rc::clone(&ctx.on_hover))
     .into_any_element()
 }
 
@@ -927,6 +1087,17 @@ mod tests {
         assert_eq!(slug("Keyboard shortcuts"), "keyboard-shortcuts");
         assert_eq!(slug("Build, run, test"), "build-run-test");
         assert_eq!(slug("Año nuevo"), "año-nuevo");
+    }
+
+    #[test]
+    fn links_are_marked_by_what_they_open() {
+        assert!(matches!(
+            link_icon("http://localhost:4000"),
+            Lucide::ExternalLink
+        ));
+        assert!(matches!(link_icon("mailto:me@example.com"), Lucide::Mail));
+        assert!(matches!(link_icon("#setup"), Lucide::Hash));
+        assert!(matches!(link_icon("docs/setup.md#top"), Lucide::FileText));
     }
 
     #[test]

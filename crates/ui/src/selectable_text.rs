@@ -9,16 +9,36 @@ use gpui_kit::base::{TextSelectionHandle, TextSelectionRegistration, TextSelecti
 use gpui_kit::{
     App, BorderStyle, Bounds, Corners, CursorStyle, DispatchPhase, Edges, Element, ElementId, Font,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    SharedString, StyledText, Subscription, TextLayout, TextRun, Window, point, px, size,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
+    Point, SharedString, StyledText, Subscription, TextLayout, TextRun, Window, point, px, size,
     transparent_black,
 };
 
 /// Opens the target of a clicked link.
 pub type OnLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
-/// A pointer that moved less than this between press and release clicked.
-const CLICK_SLOP: f32 = 4.0;
+/// The pointer moving onto or off a link, with the link's target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkHover<'a> {
+    /// The pointer is over the link.
+    Over(&'a str),
+    /// The pointer left the link. Texts hand over to each other in either
+    /// order, so a listener clears what it shows for this target only.
+    Off(&'a str),
+}
+
+/// Tells that the pointer moved onto or off a link.
+pub type OnLinkHover = Rc<dyn Fn(LinkHover<'_>, &mut Window, &mut App)>;
+
+/// A pointer that stayed within this many pixels between press and release
+/// clicked. A hand does not hold still to the pixel.
+const CLICK_SLOP: f32 = 6.0;
+
+/// How far the tint of a hovered link reaches past its text on each side.
+const TINT_PAD: f32 = 2.0;
+
+/// Corner radius of the tint of a hovered link.
+const TINT_RADIUS: f32 = 3.0;
 
 /// How far a pill reaches past its text on each side.
 const PILL_PAD: f32 = 3.0;
@@ -38,8 +58,11 @@ pub struct SelectableText {
     styled: StyledText,
     links: Rc<[(Range<usize>, SharedString)]>,
     on_link: OnLink,
+    on_link_hover: Option<OnLinkHover>,
     selection: Hsla,
     link_underline: Option<Hsla>,
+    /// Color of the background drawn behind a link under the pointer.
+    link_tint: Option<Hsla>,
     /// Byte ranges drawn on rounded, padded backgrounds, and their color.
     pills: Vec<Range<usize>>,
     pill_color: Hsla,
@@ -66,8 +89,10 @@ impl SelectableText {
             text,
             links: links.into(),
             on_link,
+            on_link_hover: None,
             selection,
             link_underline: None,
+            link_tint: None,
             pills: Vec::new(),
             pill_color: transparent_black(),
         }
@@ -119,6 +144,21 @@ impl SelectableText {
         self
     }
 
+    /// Tints a link, in `color`, while the pointer is over it.
+    #[must_use]
+    pub fn tint_links_on_hover(mut self, color: Hsla) -> Self {
+        self.link_tint = Some(color);
+        self
+    }
+
+    /// Calls `on_hover` when the pointer moves onto or off a link, such as
+    /// to show where the link leads.
+    #[must_use]
+    pub fn on_link_hover(mut self, on_hover: OnLinkHover) -> Self {
+        self.on_link_hover = Some(on_hover);
+        self
+    }
+
     fn link_at(
         links: &[(Range<usize>, SharedString)],
         layout: &TextLayout,
@@ -148,10 +188,38 @@ struct Participant {
 /// What the pointer is doing over a piece of text, kept between frames.
 #[derive(Default)]
 struct Pointer {
-    /// Where the left button went down over a link.
-    pressed: Cell<Option<Point<Pixels>>>,
+    /// Where the left button went down over the text, and the link it was on.
+    pressed: Cell<Option<(Point<Pixels>, Option<usize>)>>,
     /// Index of the link under the pointer.
     hovered: Cell<Option<usize>>,
+}
+
+impl Pointer {
+    /// The pointer is over link `over` now. A change repaints, which
+    /// refreshes the cursor and the hover look, and tells `on_hover`.
+    fn hover(
+        &self,
+        over: Option<usize>,
+        links: &[(Range<usize>, SharedString)],
+        on_hover: Option<&OnLinkHover>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let before = self.hovered.replace(over);
+        if before == over {
+            return;
+        }
+        window.refresh();
+        let Some(on_hover) = on_hover else {
+            return;
+        };
+        if let Some(before) = before {
+            on_hover(LinkHover::Off(&links[before].1), window, cx);
+        }
+        if let Some(over) = over {
+            on_hover(LinkHover::Over(&links[over].1), window, cx);
+        }
+    }
 }
 
 impl Element for SelectableText {
@@ -229,9 +297,33 @@ impl Element for SelectableText {
             ],
             cx,
         );
+        // The link under the pointer is looked up before anything is drawn,
+        // for the tint behind the text.
+        let pointer = (!self.links.is_empty()).then(|| {
+            id.map_or_else(Rc::default, |id| {
+                window.with_element_state(id, |state: Option<Rc<Pointer>>, _| {
+                    let state = state.unwrap_or_default();
+                    (Rc::clone(&state), state)
+                })
+            })
+        });
+        let over = if pointer.is_some() && hitbox.is_hovered(window) {
+            Self::link_at(&self.links, &layout, window.mouse_position())
+        } else {
+            None
+        };
         for range in &self.pills {
             for pill in pill_boxes(&layout, range.clone()) {
                 window.paint_quad(fill(pill, self.pill_color).corner_radii(px(PILL_RADIUS)));
+            }
+        }
+        if let Some((color, index)) = self.link_tint.zip(over) {
+            for line in range_boxes(&layout, self.links[index].0.clone()) {
+                let tint = Bounds::from_corners(
+                    point(line.left() - px(TINT_PAD), line.top() + px(PILL_INSET)),
+                    point(line.right() + px(TINT_PAD), line.bottom() - px(PILL_INSET)),
+                );
+                window.paint_quad(fill(tint, color).corner_radii(px(TINT_RADIUS)));
             }
         }
         self.styled
@@ -249,19 +341,8 @@ impl Element for SelectableText {
             }
         }
 
-        if self.links.is_empty() {
+        let Some(pointer) = pointer else {
             return;
-        }
-        let pointer = id.map_or_else(Rc::default, |id| {
-            window.with_element_state(id, |state: Option<Rc<Pointer>>, _| {
-                let state = state.unwrap_or_default();
-                (Rc::clone(&state), state)
-            })
-        });
-        let over = if hitbox.is_hovered(window) {
-            Self::link_at(&self.links, &layout, window.mouse_position())
-        } else {
-            None
         };
         if over.is_some() {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
@@ -280,9 +361,10 @@ impl Element for SelectableText {
 }
 
 impl SelectableText {
-    /// A press and release in the same spot on a link opens it; a drag
-    /// selects text as everywhere else. A pointer that moves onto or off a
-    /// link repaints, for the hover underline.
+    /// A press and release on the same link, in the same spot, opens it; a
+    /// drag selects text as everywhere else. A pointer that moves onto or
+    /// off a link repaints, so that the cursor and the hover look follow it,
+    /// and is reported to the hover listener.
     fn listen(
         &self,
         pointer: &Rc<Pointer>,
@@ -291,13 +373,16 @@ impl SelectableText {
         window: &mut Window,
     ) {
         let down_hitbox = hitbox.clone();
+        let down_layout = layout.clone();
+        let links = Rc::clone(&self.links);
         let down = Rc::clone(pointer);
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
             if phase == DispatchPhase::Capture
                 && event.button == MouseButton::Left
                 && down_hitbox.is_hovered(window)
             {
-                down.pressed.set(Some(event.position));
+                let link = Self::link_at(&links, &down_layout, event.position);
+                down.pressed.set(Some((event.position, link)));
             }
         });
         let up_hitbox = hitbox.clone();
@@ -309,25 +394,22 @@ impl SelectableText {
             if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                 return;
             }
-            let Some(start) = up.pressed.take() else {
+            let Some((start, link)) = up.pressed.take() else {
                 return;
             };
-            let moved = (event.position.x - start.x).abs().as_f32()
-                + (event.position.y - start.y).abs().as_f32();
-            if moved <= CLICK_SLOP
+            if is_click(start, event.position)
                 && up_hitbox.is_hovered(window)
-                && let Some(index) = Self::link_at(&links, &up_layout, event.position)
+                && let Some(index) = link
+                && Self::link_at(&links, &up_layout, event.position) == Some(index)
             {
                 on_link(&links[index].1, window, cx);
             }
         });
-        if self.link_underline.is_none() {
-            return;
-        }
         let move_hitbox = hitbox.clone();
         let links = Rc::clone(&self.links);
+        let on_hover = self.on_link_hover.clone();
         let moved = Rc::clone(pointer);
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture {
                 return;
             }
@@ -336,11 +418,24 @@ impl SelectableText {
             } else {
                 None
             };
-            if moved.hovered.replace(over) != over {
-                window.refresh();
+            moved.hover(over, &links, on_hover.as_ref(), window, cx);
+        });
+        let exit_links = Rc::clone(&self.links);
+        let on_hover = self.on_link_hover.clone();
+        let exited = Rc::clone(pointer);
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture {
+                exited.hover(None, &exit_links, on_hover.as_ref(), window, cx);
             }
         });
     }
+}
+
+/// Whether a press at `start` and a release at `end` make a click rather than
+/// the start of a drag.
+fn is_click(start: Point<Pixels>, end: Point<Pixels>) -> bool {
+    let (dx, dy) = ((end.x - start.x).as_f32(), (end.y - start.y).as_f32());
+    dx * dx + dy * dy <= CLICK_SLOP * CLICK_SLOP
 }
 
 fn fill(bounds: Bounds<Pixels>, color: Hsla) -> PaintQuad {
@@ -402,4 +497,18 @@ fn range_boxes(layout: &TextLayout, range: Range<usize>) -> Vec<Bounds<Pixels>> 
         Point::new(end.x, end.y + line_height),
     ));
     boxes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hand_that_drifts_a_little_still_clicks() {
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        assert!(is_click(at(10.0, 10.0), at(10.0, 10.0)));
+        assert!(is_click(at(10.0, 10.0), at(13.0, 12.0)));
+        assert!(!is_click(at(10.0, 10.0), at(20.0, 10.0)));
+        assert!(!is_click(at(10.0, 10.0), at(15.0, 15.0)));
+    }
 }

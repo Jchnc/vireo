@@ -15,9 +15,9 @@ use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, Context, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    AnyElement, App, Context, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px,
 };
 use vireo_ui::tip::{Tip, Tipped};
 
@@ -27,7 +27,9 @@ use crate::file_icons;
 use crate::settings::settings;
 use crate::workspace::{Workspace, file_name};
 
-const HEIGHT: f32 = 22.0;
+/// Height of the bar. The header of the Markdown preview shares it, so that
+/// the two line up.
+pub(crate) const HEIGHT: f32 = 22.0;
 /// Size of the text of the bar.
 const TEXT_SIZE: f32 = 12.0;
 /// Space left and right of the segments.
@@ -156,25 +158,52 @@ fn segments(workspace: &Workspace, editor: &Entity<EditorView>, cx: &App) -> Vec
     segments
 }
 
-/// The bar for the file of `editor`, `width` pixels wide, or `None` when
-/// there is nothing to show: breadcrumbs are off, or the tab holds no file.
+/// A control at the right end of the bar, such as the button of the
+/// Markdown preview.
+pub(crate) struct Trailing {
+    pub element: AnyElement,
+    /// How wide `element` is, so that the segments leave room for it.
+    pub width: f32,
+}
+
+/// The empty bar every variant is built from.
+fn bar(theme: &Theme, background: Hsla) -> Div {
+    h_flex()
+        .flex_none()
+        .w_full()
+        .h(px(HEIGHT))
+        .px(px(MARGIN))
+        .overflow_hidden()
+        .bg(background)
+        .text_size(px(TEXT_SIZE))
+        .text_color(theme.muted_foreground)
+}
+
+/// The bar for the file of `editor`, `width` pixels wide, with `trailing` at
+/// its right end. It is `None` when there is nothing to show: breadcrumbs are
+/// off or the tab holds no file, and there is no `trailing` either.
 /// `focused` is whether the bar is the one the keyboard can move into.
 pub(crate) fn render(
     workspace: &Workspace,
     editor: &Entity<EditorView>,
     focused: bool,
     width: f32,
+    trailing: Option<Trailing>,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    if !settings(cx).editor.breadcrumbs {
-        return None;
-    }
-    let segments = segments(workspace, editor, cx);
-    if segments.is_empty() {
-        return None;
-    }
+    let segments = if settings(cx).editor.breadcrumbs {
+        segments(workspace, editor, cx)
+    } else {
+        Vec::new()
+    };
     let theme = cx.theme().clone();
-    let background = vireo_ui::color(cx.vireo_theme().colors.editor_background);
+    let background = Hsla::from(vireo_ui::color(cx.vireo_theme().colors.editor_background));
+    if segments.is_empty() {
+        return trailing
+            .map(|end| bar(&theme, background).justify_end().child(end.element))
+            .map(IntoElement::into_any_element);
+    }
+    let reserved = trailing.as_ref().map_or(0.0, |end| end.width + MARGIN);
 
     // Segments that do not fit are left out from the left.
     let crumbs = workspace.crumbs();
@@ -185,7 +214,7 @@ pub(crate) fn render(
         .map(|segment| trail::segment_width(measure(&segment.label), segment.glyph.is_some()))
         .collect();
     let ellipsis = trail::segment_width(measure("…"), false);
-    let hidden = trail::hidden_count(&widths, ellipsis, width - 2.0 * MARGIN);
+    let hidden = trail::hidden_count(&widths, ellipsis, width - 2.0 * MARGIN - reserved);
     let hidden_names = segments[..hidden]
         .iter()
         .map(|segment| segment.label.as_ref())
@@ -199,15 +228,7 @@ pub(crate) fn render(
         .iter()
         .map(|segment| segment.target.clone())
         .collect();
-    let mut row = h_flex()
-        .flex_none()
-        .w_full()
-        .h(px(HEIGHT))
-        .px(px(MARGIN))
-        .overflow_hidden()
-        .bg(background)
-        .text_size(px(TEXT_SIZE))
-        .text_color(theme.muted_foreground);
+    let mut row = bar(&theme, background);
     if focused {
         row = row
             .key_context(BREADCRUMBS_CONTEXT)
@@ -247,11 +268,14 @@ pub(crate) fn render(
         };
         row = row.child(render_segment(at, segment, state, &theme, cx));
     }
+    if let Some(end) = trailing {
+        row = row.child(div().flex_1()).child(end.element);
+    }
     Some(row.into_any_element())
 }
 
 /// The shape every segment shares.
-fn frame(id: impl Into<ElementId>) -> vireo_ui::gpui::Stateful<vireo_ui::gpui::Div> {
+fn frame(id: impl Into<ElementId>) -> Stateful<Div> {
     h_flex()
         .id(id)
         .flex_none()
