@@ -16,9 +16,11 @@ use crate::display::DisplayMap;
 use crate::folds::Folds;
 use crate::geometry::{expand_tabs, indent_columns};
 use crate::inlays::{InlayHint, InlayKind, Inlays};
+use crate::minimap::{Input, Metrics, Shape, Source, Tiles};
 use crate::occurrences;
 use crate::rows::{HiddenLines, RowMap};
 use crate::sticky::{Scopes, parents, pins_by_kind};
+use crate::syntax::SyntaxState;
 use crate::wrap::breaks;
 
 const SAMPLES: usize = 15;
@@ -396,4 +398,85 @@ fn timing_of_sticky_and_marks() {
             },
         ),
     );
+}
+
+#[test]
+#[ignore = "timing report"]
+fn timing_of_minimap() {
+    let shape = Shape {
+        tab_width: 4,
+        ..Shape::default()
+    };
+    let inlays = Inlays::default();
+    let syntax = SyntaxState::default();
+    let input = |rows: usize| Input {
+        scale: 1,
+        height: 900.0,
+        rows,
+        line_height: 20.0,
+        scroll: 400.0 * 20.0,
+        max_scroll: crate::geometry::count_f32(rows - 1) * 20.0,
+        viewport: 900.0,
+    };
+    for lines in [100_000, 1_000_000] {
+        let buffer = Buffer::new(&code(lines));
+        let source = Source {
+            buffer: &buffer,
+            syntax: &syntax,
+            inlays: &inlays,
+        };
+        let metrics = Metrics::new(input(lines));
+        report(
+            &format!("minimap metrics, {lines} rows"),
+            median(
+                || (),
+                |()| {
+                    black_box(Metrics::new(input(lines)));
+                },
+            ),
+        );
+        // The lines a minimap of 900 pixels draws: every one, or a sample of a huge file.
+        let wanted: Vec<usize> = metrics
+            .visible()
+            .map(|cell| metrics.row_drawn(cell))
+            .collect();
+        report(
+            &format!(
+                "minimap blocks of {} lines of {lines}, no highlights",
+                wanted.len()
+            ),
+            median(
+                || {
+                    let mut tiles = Tiles::default();
+                    tiles.validate(&buffer, shape);
+                    tiles
+                },
+                |mut tiles| tiles.fill(&wanted, &source),
+            ),
+        );
+    }
+    let base = Buffer::new(&code(100_000));
+    for (label, edited) in edit_cases(&base) {
+        report(
+            &format!("minimap tiles after {label} in 100k lines"),
+            median(
+                || {
+                    let mut tiles = Tiles::default();
+                    tiles.validate(&base, shape);
+                    let source = Source {
+                        buffer: &base,
+                        syntax: &syntax,
+                        inlays: &inlays,
+                    };
+                    tiles.fill(&(0..100_000).collect::<Vec<_>>(), &source);
+                    tiles
+                },
+                |mut tiles| {
+                    tiles.validate(&edited, shape);
+                    // Freeing 100k lines of blocks is not what is measured.
+                    std::mem::forget(tiles);
+                },
+            ),
+        );
+    }
 }

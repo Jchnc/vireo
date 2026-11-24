@@ -41,7 +41,7 @@ mod sticky;
 use ghost::Ghost;
 use inline::Inline;
 use marks::FoldMarks;
-pub(crate) use minimap::{Grip, Minimap};
+pub(crate) use minimap::{Grip, Minimap, Row};
 use run::RunButtons;
 use sticky::Sticky;
 pub(crate) use sticky::StickyUi;

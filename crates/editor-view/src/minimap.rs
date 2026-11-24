@@ -7,13 +7,18 @@
 
 use crate::geometry::{count_f32, floor_index, scroll_for_thumb};
 
+mod tiles;
 mod view;
+
+pub(crate) use tiles::{Block, LineBlocks, PLAIN, Shape, Source, Tiles};
 
 /// What the view keeps for its minimap.
 #[derive(Default)]
 pub(crate) struct MinimapState {
     /// Whether the pointer is over the minimap.
     pub hover: bool,
+    /// What each line draws, kept between frames.
+    pub tiles: Tiles,
 }
 
 /// Columns of text the minimap draws; the rest of a long line is cut off.
@@ -63,6 +68,8 @@ pub(crate) struct Input {
 /// Where everything is in the minimap, for one state of the editor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Metrics {
+    /// Pixels for each column of text.
+    pub cell: f32,
     /// Pixels from one minimap row to the next.
     pub pitch: f32,
     /// Display rows each minimap row stands for: one, or more for a file too large to draw whole.
@@ -70,6 +77,8 @@ pub(crate) struct Metrics {
     /// The first minimap row in view. The minimap scrolls along with the editor when the text is
     /// taller than it is.
     pub top: usize,
+    /// Minimap rows that fit.
+    pub capacity: usize,
     /// Where the slider starts and how long it is, in pixels from the top.
     pub slider: (f32, f32),
     /// How far the slider can travel, including its own length.
@@ -110,15 +119,42 @@ impl Metrics {
             .max(MIN_SLIDER)
             .min(track);
         Self {
+            cell,
             pitch,
             stride,
             top,
+            capacity,
             slider: (fraction * (track - length).max(0.0), length),
             track,
             rows: input.rows,
             line_height,
             max_scroll: input.max_scroll,
         }
+    }
+
+    /// The display row a minimap row draws: the first of the rows it stands for, or the middle one
+    /// when it stands for several.
+    pub(crate) fn row_drawn(&self, cell_row: usize) -> usize {
+        (cell_row * self.stride + self.stride / 2).min(self.rows.saturating_sub(1))
+    }
+
+    /// Pixels from the top of the minimap to the top of minimap row `cell_row`.
+    pub(crate) fn y_of(&self, cell_row: usize) -> f32 {
+        count_f32(cell_row.saturating_sub(self.top)) * self.pitch
+    }
+
+    /// The minimap rows in view, from the top.
+    pub(crate) fn visible(&self) -> std::ops::Range<usize> {
+        let end = self
+            .rows
+            .div_ceil(self.stride)
+            .min(self.top + self.capacity);
+        self.top..end.max(self.top)
+    }
+
+    /// The display row under pixel `y` from the top of the minimap.
+    pub(crate) fn row_at(&self, y: f32) -> usize {
+        self.row_drawn(self.top + floor_index(y / self.pitch))
     }
 
     /// Whether pixel `y` from the top is on the slider.
@@ -128,8 +164,8 @@ impl Metrics {
 
     /// The scroll that puts the row under pixel `y` in the middle of the editor.
     pub(crate) fn scroll_for_click(&self, y: f32, viewport: f32) -> f32 {
-        let row = (count_f32(self.top) + y / self.pitch) * count_f32(self.stride);
-        (row * self.line_height - viewport / 2.0).clamp(0.0, self.max_scroll.max(0.0))
+        let middle = count_f32(self.row_at(y)) + 0.5;
+        (middle * self.line_height - viewport / 2.0).clamp(0.0, self.max_scroll.max(0.0))
     }
 
     /// The scroll for a slider whose top is at pixel `start` from the top of the minimap.
@@ -188,22 +224,45 @@ mod tests {
         let middle = Metrics::new(input(rows, count_f32(rows - 1) * LINE / 2.0));
         assert_eq!(start.top, 0);
         assert!(middle.top > 0 && middle.top < end.top);
+        // 600 pixels hold 200 rows at 3 pixels each.
+        assert_eq!(start.capacity, 200);
+        assert_eq!(start.visible(), 0..200);
+        assert_eq!(end.visible().len(), end.capacity.min(rows - end.top));
         assert!((end.slider.0 + end.slider.1 - 600.0).abs() < 0.01);
         // 600 pixels hold 200 rows at 3 pixels each; the minimap never scrolls past the last.
         assert!(end.top + 200 <= rows + 30);
     }
 
     #[test]
+    fn clicks_map_to_the_row_under_the_pointer() {
+        let metrics = Metrics::new(input(1000, 0.0));
+        assert_eq!(metrics.row_at(0.0), 0);
+        assert_eq!(metrics.row_at(2.9), 0);
+        assert_eq!(metrics.row_at(3.0), 1);
+        assert_eq!(metrics.row_at(299.0), 99);
+        // Below the text, the last row.
+        let short = Metrics::new(input(10, 0.0));
+        assert_eq!(short.row_at(500.0), 9);
+        assert!((metrics.y_of(99) - 297.0).abs() < f32::EPSILON);
+        // Scrolled along, rows are counted from the top of what shows.
+        let far = Metrics::new(input(10_000, 5_000.0 * LINE));
+        assert!(far.top > 0);
+        assert_eq!(far.row_at(0.0), far.top);
+        assert!((far.y_of(far.top + 10) - 30.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn a_click_centres_its_row_in_the_editor() {
         let metrics = Metrics::new(input(1000, 0.0));
-        // Row 100 is at pixel 300; centred in a viewport of 600 pixels it sits 300 below the top.
+        // Row 100 is at pixel 300; its middle is centred in a viewport of 600 pixels.
         let scroll = metrics.scroll_for_click(300.0, 600.0);
-        assert!((scroll - (100.0 * LINE - 300.0)).abs() < 0.01);
-        // Near the top it stops at the top, near the end at the end.
+        assert!((scroll - (100.5 * LINE - 300.0)).abs() < 0.01);
+        // Near the top it stops at the top; at the end it centres the last row.
         assert!(metrics.scroll_for_click(3.0, 600.0).abs() < f32::EPSILON);
         let max = 999.0 * LINE;
         let far = Metrics::new(input(1000, max));
-        assert!((far.scroll_for_click(10_000.0, 600.0) - max).abs() < f32::EPSILON);
+        let last = far.scroll_for_click(10_000.0, 600.0);
+        assert!((last - (999.5 * LINE - 300.0)).abs() < 0.01);
     }
 
     #[test]
@@ -226,9 +285,14 @@ mod tests {
     fn a_huge_file_is_sampled_to_fit() {
         let rows = 1_000_000;
         let metrics = Metrics::new(input(rows, 0.0));
+        assert!(metrics.stride > 1);
         assert_eq!(metrics.top, 0);
         // Everything fits in the 200 rows of the minimap, give or take rounding.
         assert!(rows.div_ceil(metrics.stride) <= 210);
+        // Each minimap row draws one of the rows it stands for, and the last rows have a place.
+        let drawn = metrics.row_drawn(5);
+        assert!((5 * metrics.stride..6 * metrics.stride).contains(&drawn));
+        assert_eq!(metrics.row_drawn(1_000_000), rows - 1);
         // The count of rows decides the mode, not the size of the window.
         assert_eq!(Metrics::new(input(COARSE_ROWS, 0.0)).stride, 1);
         assert!(Metrics::new(input(COARSE_ROWS + 1, 0.0)).stride > 1);

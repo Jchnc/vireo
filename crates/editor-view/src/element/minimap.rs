@@ -2,6 +2,8 @@
 
 use vireo_ui::gpui::{Bounds, ContentMask, Hsla, Pixels, Window, fill, point, px, size};
 
+use crate::minimap::{Block, LineBlocks, PADDING, PLAIN};
+
 /// Corners of the slider.
 const SLIDER_RADIUS: f32 = 3.0;
 /// How far the slider keeps from the edges of the minimap.
@@ -26,6 +28,15 @@ impl Grip {
     }
 }
 
+/// A line of text as the minimap draws it.
+pub(crate) struct Row {
+    /// Pixels from the top of the minimap.
+    pub y: f32,
+    /// Which row of a wrapped line this is.
+    pub piece: u16,
+    pub blocks: LineBlocks,
+}
+
 /// What a frame draws of the minimap.
 pub(crate) struct Minimap {
     pub bounds: Bounds<Pixels>,
@@ -38,6 +49,12 @@ pub(crate) struct Minimap {
     /// The color of the text, which the slider is tinted with.
     pub ink: Hsla,
     pub grip: Grip,
+    pub rows: Vec<Row>,
+    /// The color of each highlight class, then of plain text.
+    pub palette: [Hsla; PLAIN as usize + 1],
+    /// Pixels for each column of text, and how many columns fit.
+    pub cell: f32,
+    pub columns: usize,
 }
 
 impl Minimap {
@@ -49,6 +66,7 @@ impl Minimap {
                 Bounds::new(bounds.origin, size(px(1.0), bounds.size.height)),
                 self.edge,
             ));
+            self.paint_text(window);
             let (fill_opacity, edge_opacity) = self.grip.opacities();
             let slider = Bounds::new(
                 point(
@@ -68,4 +86,42 @@ impl Minimap {
             );
         });
     }
+
+    /// The blocks of text, snapped to device pixels so they stay crisp.
+    fn paint_text(&self, window: &mut Window) {
+        let scale = window.scale_factor();
+        let snap = |value: f32| (value * scale).round() / scale;
+        let left = self.bounds.left().as_f32() + PADDING;
+        let top = self.bounds.top().as_f32();
+        let height = snap(2.0 * self.cell);
+        for line in &self.rows {
+            let y = px(snap(top + line.y));
+            for block in line.blocks.iter().filter(|block| block.row == line.piece) {
+                let Some(len) = self.visible_len(block) else {
+                    continue;
+                };
+                let x = snap(left + count(block.start) * self.cell);
+                let width = snap(count(len) * self.cell).max(1.0 / scale);
+                let area = Bounds::new(point(px(x), y), size(px(width), px(height)));
+                window.paint_quad(fill(area, self.palette[usize::from(block.color)]));
+            }
+        }
+    }
+
+    /// Columns of `block` that fit in the minimap; none when it starts past them.
+    fn visible_len(&self, block: &Block) -> Option<u32> {
+        let room = u32::try_from(self.columns)
+            .unwrap_or(u32::MAX)
+            .checked_sub(block.start)?;
+        (room > 0).then_some(block.len.min(room))
+    }
+}
+
+/// A column count as pixels.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "columns are far below f32's exact integer range"
+)]
+fn count(columns: u32) -> f32 {
+    columns as f32
 }

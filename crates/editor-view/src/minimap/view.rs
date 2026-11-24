@@ -1,14 +1,26 @@
 //! The minimap as part of the editor view: where it sits, what a press or a drag on it does, and
 //! the numbers a frame draws it from.
 
+use std::rc::Rc;
 use vireo_ui::gpui::{
     Bounds, Context, HitboxId, Hsla, MouseDownEvent, Pixels, Point, Window, point, size,
 };
+
 use vireo_ui::{ActiveVireoTheme as _, color};
 
-use super::{Input, Metrics, width};
-use crate::element::{Grip, Minimap};
+use super::{COLUMNS, Input, Metrics, PADDING, PLAIN, Shape, Source, width};
+use crate::element::{Grip, Minimap, Row};
+use crate::geometry::floor_index;
 use crate::view::{Drag, EditorView};
+
+/// How much of a highlight's color the minimap keeps, and of the color of plain text.
+const TEXT_OPACITY: f32 = 0.85;
+const PLAIN_OPACITY: f32 = 0.55;
+
+/// Columns of text that fit in a minimap `width` pixels wide, with `cell` pixels to a column.
+fn columns_shown(width: f32, cell: f32) -> usize {
+    floor_index((width - 2.0 * PADDING) / cell).min(COLUMNS)
+}
 
 /// How much of the text color tints the background of the minimap.
 const TINT_OPACITY: f32 = 0.025;
@@ -57,8 +69,9 @@ impl EditorView {
     }
 
     /// What a frame draws of the minimap.
-    pub(crate) fn minimap_frame(&self, cx: &Context<Self>) -> Option<Minimap> {
+    pub(crate) fn minimap_frame(&mut self, cx: &Context<Self>) -> Option<Minimap> {
         let (metrics, bounds) = self.minimap_metrics()?;
+        let rows = self.minimap_rows(&metrics);
         let to_hsla = |value| Hsla::from(color(value));
         let colors = &cx.vireo_theme().colors;
         let ink = to_hsla(colors.text);
@@ -76,7 +89,67 @@ impl EditorView {
             slider: metrics.slider,
             ink,
             grip,
+            rows,
+            palette: self.minimap_palette(),
+            cell: metrics.cell,
+            columns: columns_shown(bounds.size.width.as_f32(), metrics.cell),
         })
+    }
+
+    /// The lines in view, made when they have not been, with the pixel each one starts at.
+    fn minimap_rows(&mut self, metrics: &Metrics) -> Vec<Row> {
+        let Some(style) = &self.style else {
+            return Vec::new();
+        };
+        let shape = Shape {
+            tab_width: style.tab_width,
+            wrap_columns: style.wrap_columns,
+            syntax: self.syntax.generation(),
+            hints: self.inlays.generation(),
+        };
+        let buffer = self.editor.buffer();
+        self.minimap.tiles.validate(buffer, shape);
+        let places: Vec<(usize, usize, usize)> = metrics
+            .visible()
+            .map(|cell_row| {
+                let (line, sub) = self.rows.locate(metrics.row_drawn(cell_row));
+                (cell_row, line, sub)
+            })
+            .collect();
+        let mut lines: Vec<usize> = places.iter().map(|(_, line, _)| *line).collect();
+        lines.dedup();
+        let source = Source {
+            buffer,
+            syntax: &self.syntax,
+            inlays: &self.inlays,
+        };
+        self.minimap.tiles.fill(&lines, &source);
+        places
+            .into_iter()
+            .filter_map(|(cell_row, line, sub)| {
+                Some(Row {
+                    y: metrics.y_of(cell_row),
+                    piece: u16::try_from(sub).unwrap_or(u16::MAX),
+                    blocks: Rc::clone(self.minimap.tiles.get(line)?),
+                })
+            })
+            .collect()
+    }
+
+    /// The color of each highlight class, as dim as the minimap keeps text, then of plain text.
+    fn minimap_palette(&self) -> [Hsla; PLAIN as usize + 1] {
+        let mut palette = [Hsla::transparent_black(); PLAIN as usize + 1];
+        let Some(style) = &self.style else {
+            return palette;
+        };
+        for (slot, run) in palette.iter_mut().zip(style.syntax.iter()) {
+            *slot = run
+                .and_then(|run| run.color)
+                .unwrap_or(style.color)
+                .opacity(TEXT_OPACITY);
+        }
+        palette[usize::from(PLAIN)] = style.color.opacity(PLAIN_OPACITY);
+        palette
     }
 
     /// Whether the pointer is over the minimap.
