@@ -35,6 +35,7 @@ mod occurrences;
 mod peek;
 mod peers;
 mod popup;
+pub mod probe;
 mod rows;
 mod runs;
 mod sticky;

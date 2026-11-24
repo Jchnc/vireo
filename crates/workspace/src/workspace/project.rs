@@ -16,6 +16,8 @@ use crate::actions::OpenFolder;
 use crate::local_history::Reason;
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
 
+use super::search_index::SearchIndex;
+
 // Files indexed for quick open in a remote folder; listing one over the
 // network is slow, so very large trees are cut short.
 const REMOTE_INDEX_LIMIT: usize = 100_000;
@@ -40,6 +42,8 @@ pub(super) struct Project {
     pub(super) panel: Entity<ProjectPanel>,
     /// `None` until the first scan finishes.
     pub(super) index: Option<FileIndex>,
+    /// What searching the text of the folder keeps.
+    pub(super) search_index: SearchIndex,
     /// Changes the index has yet to take in.
     queued: Vec<PathChange>,
     /// Whether a background task is bringing the index up to date.
@@ -196,6 +200,7 @@ impl Workspace {
                         cx.notify();
                     }
                     this.update_index(cx);
+                    this.sync_search_index(cx);
                 });
             }
         });
@@ -231,13 +236,17 @@ impl Workspace {
         // Searching file contents runs locally for now.
         let search_root = remote_fs.is_none().then(|| root.clone());
         let scm_root = search_root.clone();
-        self.search_panel
-            .update(cx, |panel, cx| panel.set_root(search_root, cx));
+        let search_index = SearchIndex::default();
+        let index_handle = search_index.handle();
+        self.search_panel.update(cx, |panel, cx| {
+            panel.set_root(search_root, index_handle, cx);
+        });
         self.project = Some(Project {
             root,
             source,
             panel,
             index: None,
+            search_index,
             queued: Vec::new(),
             updating: false,
             _watcher: watcher,
@@ -348,6 +357,7 @@ impl Workspace {
             return;
         };
         project.queued.extend_from_slice(changes);
+        self.refresh_search_index(changes, cx);
         self.update_index(cx);
         self.refresh_git(cx);
         let Some(project) = self.project.as_mut() else {

@@ -28,6 +28,7 @@ use crate::geometry::{
 };
 use crate::lines::{ShapedRow, TextStyle};
 use crate::occurrences;
+use crate::probe;
 use crate::rows::Visible;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
@@ -214,6 +215,7 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let _timed = probe::Span::start();
         let mut frame = self
             .view
             .update(cx, |view, cx| view.prepare(bounds, window, cx));
@@ -250,6 +252,7 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let _timed = probe::Span::start();
         let focus_handle = self.view.read(cx).focus_handle(cx);
         window.handle_input(
             &focus_handle,

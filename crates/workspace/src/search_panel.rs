@@ -8,7 +8,8 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::time::Duration;
 
 use vireo_search::{
-    FileMatches, LineMatch, Replacement, SearchError, SearchOptions, SearchQuery, SearchSummary,
+    FileMatches, IndexHandle, LineMatch, Replacement, SearchError, SearchOptions, SearchQuery,
+    SearchSummary,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::form::{IconButton, SearchField, TextField};
@@ -148,6 +149,8 @@ enum Row {
 
 pub(crate) struct SearchPanel {
     root: Option<PathBuf>,
+    // What lets a search skip files that cannot match; empty until built.
+    index: IndexHandle,
     query: Entity<InputState>,
     replacement: Entity<InputState>,
     show_replace: bool,
@@ -187,6 +190,7 @@ impl SearchPanel {
         });
         Self {
             root: None,
+            index: IndexHandle::default(),
             query,
             replacement,
             show_replace: false,
@@ -206,10 +210,17 @@ impl SearchPanel {
         }
     }
 
-    /// Sets the folder to search, or `None` when no folder is open. Results
-    /// of the previous folder are dropped.
-    pub(crate) fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+    /// Sets the folder to search, or `None` when no folder is open, and the
+    /// index of its text, which may still be empty. Results of the previous
+    /// folder are dropped.
+    pub(crate) fn set_root(
+        &mut self,
+        root: Option<PathBuf>,
+        index: IndexHandle,
+        cx: &mut Context<Self>,
+    ) {
         self.root = root;
+        self.index = index;
         self.debounce = None;
         self.stop();
         self.clear();
@@ -298,11 +309,13 @@ impl SearchPanel {
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
         let worker_cancel = Arc::clone(&cancel);
+        let index = self.index.clone();
         cx.background_spawn(async move {
-            let result = vireo_search::search(
+            let result = vireo_search::search_indexed(
                 &root,
                 &query,
                 &SearchOptions::default(),
+                &index,
                 &worker_cancel,
                 |file| {
                     let _ = sender.send(Message::File(file));
@@ -794,7 +807,7 @@ fn describe_error(error: &SearchError) -> String {
                 .map_or_else(|| message.lines().next().unwrap_or_default(), str::trim);
             format!("Invalid regular expression: {detail}")
         }
-        SearchError::EmptyQuery => error.to_string(),
+        SearchError::EmptyQuery | SearchError::InvalidGlob(_) => error.to_string(),
     }
 }
 

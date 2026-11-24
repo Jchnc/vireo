@@ -81,7 +81,8 @@ actions!(
         ConfigureTasks,
         ShowTaskOutput,
         ConfigureSnippets,
-        InsertSnippet
+        InsertSnippet,
+        TogglePerformanceOverlay
     ]
 );
 

@@ -8,7 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use grep_matcher::{LineTerminator, Matcher};
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkFinish, SinkMatch};
+use ignore::overrides::OverrideBuilder;
 use ignore::{WalkBuilder, WalkState};
+
+use crate::index::{IndexHandle, Plan};
+use crate::required::Requirement;
 
 /// Longest line text delivered as is, in bytes. Longer lines (minified code,
 /// data dumps) are cut to a window so one hit cannot flood the UI.
@@ -38,6 +42,14 @@ pub struct SearchOptions {
     pub max_file_size: u64,
     /// Search hidden files and directories (`.git` is always skipped).
     pub include_hidden: bool,
+    /// Only search files that match one of these globs, relative to the
+    /// search root. They work like `ripgrep -g`: `*.rs` matches at any depth,
+    /// `docs/**` is everything under a folder, and a file that matches is
+    /// searched even when an ignore file hides it. Empty searches every file.
+    pub include: Vec<String>,
+    /// Skip files and folders that match one of these globs, which win over
+    /// `include`.
+    pub exclude: Vec<String>,
 }
 
 impl Default for SearchOptions {
@@ -46,6 +58,8 @@ impl Default for SearchOptions {
             max_results: 10_000,
             max_file_size: 4 * 1024 * 1024,
             include_hidden: false,
+            include: Vec::new(),
+            exclude: Vec::new(),
         }
     }
 }
@@ -81,6 +95,8 @@ pub struct LineMatch {
 pub struct SearchSummary {
     /// Files that were opened and scanned.
     pub files_searched: usize,
+    /// Files the index showed could not match, which were not opened.
+    pub files_skipped: usize,
     /// Matching lines delivered.
     pub matches: usize,
     /// More matches existed than `max_results` allowed.
@@ -96,6 +112,9 @@ pub enum SearchError {
     /// The regular expression does not compile.
     #[error("invalid regular expression: {0}")]
     InvalidRegex(#[from] grep_regex::Error),
+    /// A glob of the include or exclude list does not parse.
+    #[error("invalid glob: {0}")]
+    InvalidGlob(#[from] ignore::Error),
 }
 
 /// Searches the files under `root` for `query`.
@@ -112,19 +131,48 @@ pub fn search(
     cancel: &AtomicBool,
     on_file: impl Fn(FileMatches) + Sync,
 ) -> Result<SearchSummary, SearchError> {
+    search_with(root, query, options, None, cancel, on_file)
+}
+
+/// Like [`search`], using `index` to skip files that cannot match.
+///
+/// What is found, and the order of the lines within a file, is what
+/// [`search`] finds. Only the number of files opened differs. A search that
+/// starts while the index is being built or refreshed does not wait for it.
+pub fn search_indexed(
+    root: &Path,
+    query: &SearchQuery,
+    options: &SearchOptions,
+    index: &IndexHandle,
+    cancel: &AtomicBool,
+    on_file: impl Fn(FileMatches) + Sync,
+) -> Result<SearchSummary, SearchError> {
+    let absolute = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    index.with_index(|index| {
+        // An index of another folder knows nothing about this one, whose
+        // files would be looked up under the wrong names.
+        let plan = index
+            .filter(|index| index.root() == absolute)
+            .map(|index| index.plan(Requirement::of(query).as_ref()));
+        search_with(root, query, options, plan.as_ref(), cancel, on_file)
+    })
+}
+
+fn search_with(
+    root: &Path,
+    query: &SearchQuery,
+    options: &SearchOptions,
+    plan: Option<&Plan<'_>>,
+    cancel: &AtomicBool,
+    on_file: impl Fn(FileMatches) + Sync,
+) -> Result<SearchSummary, SearchError> {
     let matcher = build_matcher(query)?;
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
 
-    let mut builder = WalkBuilder::new(&root);
-    builder
-        .hidden(!options.include_hidden)
-        // Projects are often opened before `git init`, and `.gitignore` should
-        // still hide build output there.
-        .require_git(false)
-        .max_filesize(Some(options.max_file_size))
-        .filter_entry(|entry| entry.file_name() != ".git");
+    let builder = walk_builder(&root, options)?;
 
     let files_searched = AtomicUsize::new(0);
+    let files_skipped = AtomicUsize::new(0);
     let delivered = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
 
@@ -135,8 +183,14 @@ pub fn search(
             .binary_detection(BinaryDetection::quit(0))
             .build();
         let matcher = matcher.clone();
-        let (root, files_searched, delivered, truncated, on_file) =
-            (&root, &files_searched, &delivered, &truncated, &on_file);
+        let (root, files_searched, files_skipped, delivered, truncated, on_file) = (
+            &root,
+            &files_searched,
+            &files_skipped,
+            &delivered,
+            &truncated,
+            &on_file,
+        );
 
         Box::new(move |entry| {
             if cancel.load(Ordering::Relaxed) {
@@ -150,6 +204,14 @@ pub fn search(
                 }
             };
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                return WalkState::Continue;
+            }
+
+            if let Some(plan) = plan
+                && let Ok(metadata) = entry.metadata()
+                && plan.rules_out(&relative_path(root, entry.path()), &metadata)
+            {
+                files_skipped.fetch_add(1, Ordering::Relaxed);
                 return WalkState::Continue;
             }
 
@@ -192,9 +254,38 @@ pub fn search(
 
     Ok(SearchSummary {
         files_searched: files_searched.into_inner(),
+        files_skipped: files_skipped.into_inner(),
         matches: delivered.into_inner(),
         truncated: truncated.into_inner(),
     })
+}
+
+/// The walk over the files a search looks at.
+pub(crate) fn walk_builder(
+    root: &Path,
+    options: &SearchOptions,
+) -> Result<WalkBuilder, SearchError> {
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(!options.include_hidden)
+        // Projects are often opened before `git init`, and `.gitignore` should
+        // still hide build output there.
+        .require_git(false)
+        .max_filesize(Some(options.max_file_size))
+        .filter_entry(|entry| entry.file_name() != ".git");
+    if !options.include.is_empty() || !options.exclude.is_empty() {
+        let mut globs = OverrideBuilder::new(root);
+        for glob in &options.include {
+            globs.add(glob)?;
+        }
+        // Later globs win, so exclusions come last. An override treats a bare
+        // glob as "search this" and a negated one as "skip this".
+        for glob in &options.exclude {
+            globs.add(&format!("!{glob}"))?;
+        }
+        builder.overrides(globs.build()?);
+    }
+    Ok(builder)
 }
 
 fn build_matcher(query: &SearchQuery) -> Result<RegexMatcher, SearchError> {
@@ -225,7 +316,7 @@ fn reserve(total: &AtomicUsize, wanted: usize, max: usize) -> usize {
     granted
 }
 
-fn relative_path(root: &Path, path: &Path) -> String {
+pub(crate) fn relative_path(root: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(root).unwrap_or(path);
     relative
         .components()
@@ -579,6 +670,86 @@ mod tests {
         .expect("search starts");
         assert!(delivered.load(Ordering::Relaxed) < 200);
         assert!(summary.matches < 200);
+    }
+
+    fn names(files: &[FileMatches]) -> Vec<&str> {
+        files.iter().map(|file| file.relative.as_str()).collect()
+    }
+
+    fn tree_for_globs(dir: &Path) {
+        write(
+            dir, "src/a.rs", "needle
+",
+        );
+        write(
+            dir,
+            "src/b.txt",
+            "needle
+",
+        );
+        write(
+            dir,
+            "src/gen/c.rs",
+            "needle
+",
+        );
+        write(
+            dir,
+            "docs/d.md",
+            "needle
+",
+        );
+    }
+
+    #[test]
+    fn include_globs_narrow_the_search_to_matching_files() {
+        let dir = setup();
+        tree_for_globs(dir.path());
+        let options = SearchOptions {
+            include: vec!["*.rs".to_owned()],
+            ..SearchOptions::default()
+        };
+        let (_, files) = run(dir.path(), &query("needle"), &options);
+        assert_eq!(names(&files), ["src/a.rs", "src/gen/c.rs"]);
+
+        let options = SearchOptions {
+            include: vec!["docs/**".to_owned(), "*.txt".to_owned()],
+            ..SearchOptions::default()
+        };
+        let (_, files) = run(dir.path(), &query("needle"), &options);
+        assert_eq!(names(&files), ["docs/d.md", "src/b.txt"]);
+    }
+
+    #[test]
+    fn exclude_globs_skip_files_and_folders_and_win_over_includes() {
+        let dir = setup();
+        tree_for_globs(dir.path());
+        let options = SearchOptions {
+            exclude: vec!["gen/".to_owned(), "*.md".to_owned()],
+            ..SearchOptions::default()
+        };
+        let (_, files) = run(dir.path(), &query("needle"), &options);
+        assert_eq!(names(&files), ["src/a.rs", "src/b.txt"]);
+
+        let options = SearchOptions {
+            include: vec!["*.rs".to_owned()],
+            exclude: vec!["gen/".to_owned()],
+            ..SearchOptions::default()
+        };
+        let (_, files) = run(dir.path(), &query("needle"), &options);
+        assert_eq!(names(&files), ["src/a.rs"]);
+    }
+
+    #[test]
+    fn a_bad_glob_is_reported_before_anything_is_searched() {
+        let dir = setup();
+        let options = SearchOptions {
+            include: vec!["[".to_owned()],
+            ..SearchOptions::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let result = search(dir.path(), &query("needle"), &options, &cancel, |_| {});
+        assert!(matches!(result, Err(SearchError::InvalidGlob(_))));
     }
 
     #[test]

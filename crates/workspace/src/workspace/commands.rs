@@ -23,8 +23,8 @@ use crate::actions::{
     RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAs, SelectIndentation,
     SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowLocalHistory,
     ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleBreadcrumbs,
-    ToggleInlayHints, ToggleMaximizedPanel, TogglePreview, ToggleProblems, ToggleSidebar,
-    ToggleTerminal, ToggleWordWrap, ViewFileHistory,
+    ToggleInlayHints, ToggleMaximizedPanel, TogglePerformanceOverlay, TogglePreview,
+    ToggleProblems, ToggleSidebar, ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
 use crate::go_to::{CommandEntry, CommandId};
 use crate::group_actions::{
@@ -152,6 +152,10 @@ fn workbench_commands() -> Vec<Command> {
         command!("Git: Stage Hunk", editor::StageHunk),
         command!("Git: Stage Selected Ranges", editor::StageSelectedRanges),
         command!("Git: Revert Hunk", editor::RevertHunk),
+        command!(
+            "Developer: Toggle Performance Overlay",
+            TogglePerformanceOverlay
+        ),
         command!("View: Toggle Terminal", ToggleTerminal),
         command!("View: Toggle Maximized Panel", ToggleMaximizedPanel),
         command!("View: Toggle Problems", ToggleProblems),

@@ -34,6 +34,8 @@ pub struct Settings {
     pub workbench: WorkbenchSettings,
     /// The copies of files kept as they are saved, reloaded or restored.
     pub local_history: LocalHistorySettings,
+    /// Searching the text of the open folder.
+    pub search: SearchSettings,
 }
 
 /// How text is edited and drawn.
@@ -339,6 +341,39 @@ impl Default for LocalHistorySettings {
     }
 }
 
+/// Searching the text of the open folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchSettings {
+    /// Keep an index of the text of the folder in memory, so a search opens
+    /// only the files that can match. Results are the same with or without it.
+    pub index: bool,
+    /// Most text, in megabytes, that is indexed; files past it are searched
+    /// without the index. The index takes about half of this in memory.
+    pub index_max_size_mb: usize,
+}
+
+impl Default for SearchSettings {
+    fn default() -> Self {
+        Self {
+            index: true,
+            index_max_size_mb: 256,
+        }
+    }
+}
+
+impl SearchSettings {
+    /// What the index may hold, or `None` when it is turned off.
+    pub fn index_limits(&self) -> Option<vireo_search::IndexLimits> {
+        self.index.then(|| vireo_search::IndexLimits {
+            max_total_bytes: u64::try_from(self.index_max_size_mb)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(1 << 20),
+            ..vireo_search::IndexLimits::default()
+        })
+    }
+}
+
 /// How the workbench around the editors looks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -592,6 +627,13 @@ pub fn settings(cx: &App) -> Settings {
 pub fn local_history_settings(cx: &App) -> LocalHistorySettings {
     cx.try_global::<Settings>()
         .map(|settings| settings.local_history.clone())
+        .unwrap_or_default()
+}
+
+/// The search settings in effect.
+pub fn search_settings(cx: &App) -> SearchSettings {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.search.clone())
         .unwrap_or_default()
 }
 
@@ -859,6 +901,30 @@ mod tests {
         assert_eq!(tuned.local_history.max_file_size_kb, 1024);
         assert!(Settings::parse(r#"{ "local_history": { "max_entries": -1 } }"#).is_err());
         assert!(Settings::parse(r#"{ "local_history": { "max_age": 3 } }"#).is_err());
+    }
+
+    #[test]
+    fn the_search_index_is_on_with_a_size_limit_unless_changed() {
+        let defaults = Settings::default().search;
+        assert!(defaults.index);
+        assert_eq!(defaults.index_max_size_mb, 256);
+        let limits = defaults.index_limits().expect("indexing is on");
+        assert_eq!(limits.max_total_bytes, 256 << 20);
+
+        let tuned = Settings::parse(r#"{ "search": { "index_max_size_mb": 64 } }"#).expect("valid");
+        assert!(tuned.search.index);
+        assert_eq!(
+            tuned
+                .search
+                .index_limits()
+                .map(|limits| limits.max_total_bytes),
+            Some(64 << 20)
+        );
+        let off = Settings::parse(r#"{ "search": { "index": false } }"#).expect("valid");
+        assert_eq!(off.search.index_limits(), None);
+        assert!(Settings::parse(r#"{ "search": { "index": "yes" } }"#).is_err());
+        assert!(Settings::parse(r#"{ "search": { "index_max_size_mb": -1 } }"#).is_err());
+        assert!(Settings::parse(r#"{ "search": { "indexing": true } }"#).is_err());
     }
 
     #[test]
