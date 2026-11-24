@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use vireo_editor_view::EditorView;
 use vireo_lsp::lsp_types::SymbolKind;
 use vireo_ui::ActiveVireoTheme as _;
+use vireo_ui::form::{Button, FieldSize};
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -164,6 +165,33 @@ pub(crate) struct Trailing {
     pub element: AnyElement,
     /// How wide `element` is, so that the segments leave room for it.
     pub width: f32,
+}
+
+/// Height of a [`trailing_button`]: a little less than the bar it sits in.
+const BUTTON_HEIGHT: f32 = 18.0;
+
+/// A labelled button for the right end of the bar, so the controls that sit
+/// there all look alike. While `lit` it is tinted with that color, as when
+/// what it opens is showing.
+pub(crate) fn trailing_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    icon: Lucide,
+    lit: Option<Hsla>,
+) -> Button {
+    let button = Button::new(id, label)
+        .icon(icon)
+        .size(FieldSize::Small)
+        .h(px(BUTTON_HEIGHT))
+        .px_2()
+        .rounded(px(4.0))
+        .text_size(px(11.5));
+    match lit {
+        Some(color) => button
+            .bg(color.opacity(0.18))
+            .border_color(color.opacity(0.55)),
+        None => button,
+    }
 }
 
 /// The empty bar every variant is built from.
