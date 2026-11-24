@@ -8,9 +8,10 @@ use vireo_git::{GraphCommit, GraphRef, PALETTE, RefKind};
 use vireo_ui::form::FieldSize;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled, Window, div, px, relative,
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::menu::ContextMenuExt as _;
@@ -18,22 +19,22 @@ use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::CommitGraph;
+use super::columns::{COLUMN_GAP, TITLE_SIZE, right_aligned, text};
 use super::menu;
 use crate::local_history::ago;
+use crate::view_state::CommitColumn;
 
 /// Where the content of a row starts: the padding of a list row and its border.
 pub(super) const ROW_INSET: f32 = FieldSize::Medium.inset() + 1.0;
-
-/// Space between the columns.
-const COLUMN_GAP: f32 = 14.0;
-const AUTHOR_WIDTH: f32 = 128.0;
-const DATE_WIDTH: f32 = 84.0;
-const ID_WIDTH: f32 = 60.0;
 
 /// The most branches and tags drawn before a commit's message; the rest are counted.
 const MAX_BADGES: usize = 3;
 /// The widest a badge grows before its name is cut short.
 const BADGE_MAX_WIDTH: f32 = 150.0;
+/// The most of the message column the badges take before the message is left with the rest.
+const CHIPS_SHARE: f32 = 0.6;
+/// The narrowest a badge is squeezed to by a narrow column: its icon and a letter or two.
+const BADGE_MIN_WIDTH: f32 = 36.0;
 
 /// Messages at least this long, in characters, may be cut off, and carry a tip.
 const TIP_MIN_CHARS: usize = 40;
@@ -47,20 +48,21 @@ impl CommitGraph {
             .map(|lane| color(lane).into())
     }
 
-    /// The titles of the columns, over the list.
-    pub(super) fn render_columns(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// The titles of the columns, over the list. Each column after the message has a divider
+    /// on its left edge to drag; a right click asks which columns to show.
+    pub(super) fn render_columns(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
         let graph = self.lanes.borrow().column_width();
-        let title = |text: &'static str, width: f32| {
-            div()
-                .flex_none()
-                .w(px(width))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(text)
-        };
+        let cells: Vec<_> = self
+            .shown_columns()
+            .into_iter()
+            .enumerate()
+            .map(|(at, (column, width))| self.column_title(at, column, width, cx))
+            .collect();
         h_flex()
+            .id("commit-columns")
+            .relative()
             .flex_none()
             .h(px(24.0))
             .px(px(ROW_INSET))
@@ -68,14 +70,29 @@ impl CommitGraph {
             .items_center()
             .border_b_1()
             .border_color(border.opacity(0.6))
-            .text_size(px(11.0))
+            .text_size(px(TITLE_SIZE))
             .font_weight(FontWeight::MEDIUM)
             .text_color(muted)
-            .child(title("Graph", graph))
-            .child(div().flex_1().min_w_0().child("Message"))
-            .child(title("Author", AUTHOR_WIDTH))
-            .child(title("Date", DATE_WIDTH).text_right())
-            .child(title("Commit", ID_WIDTH).text_right())
+            .child(self.measure_header(cx))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(graph))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child("Graph"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child("Message"),
+            )
+            .children(cells)
+            .context_menu(self.columns_menu(cx))
     }
 
     /// The rows of the list in `range`.
@@ -88,6 +105,7 @@ impl CommitGraph {
         let colors = Self::lane_colors(cx);
         let focused = self.focus_handle.contains_focused(window, cx);
         let graph = self.lanes.borrow().column_width();
+        let columns = self.shown_columns();
         let now = now_seconds();
         let head = self.lanes.borrow().head.and_then(|at| self.commits.get(at));
         let head_id = head.map(|commit| commit.id.clone());
@@ -107,6 +125,7 @@ impl CommitGraph {
                     selected: self.selected == Some(index),
                     focused,
                     graph,
+                    columns: &columns,
                     now,
                     is_head: head_id.as_deref() == Some(commit.id.as_str()),
                 };
@@ -159,6 +178,8 @@ struct Row<'a> {
     focused: bool,
     /// Width of the column the lanes are drawn in.
     graph: f32,
+    /// The columns after the message, with their widths.
+    columns: &'a [(CommitColumn, f32)],
     /// Seconds since the Unix epoch, as of this frame.
     now: u64,
     is_head: bool,
@@ -168,18 +189,23 @@ struct Row<'a> {
 fn row_content(row: &Row<'_>, cx: &Context<CommitGraph>) -> AnyElement {
     let theme = cx.theme();
     let (muted, mono) = (theme.muted_foreground, theme.mono_font_family.clone());
-    let commit = row.commit;
-    let age = ago(row.now, u64::try_from(commit.time).unwrap_or(0));
-    let cell = |text: String, width: f32| {
-        div()
+    let age = ago(row.now, u64::try_from(row.commit.time).unwrap_or(0));
+    let cells = row.columns.iter().map(|&(column, width)| {
+        let cell = div()
             .flex_none()
             .w(px(width))
             .overflow_hidden()
             .text_ellipsis()
             .whitespace_nowrap()
             .text_color(muted)
-            .child(text)
-    };
+            .when(right_aligned(column), Styled::text_right)
+            .child(text(column, row.commit, row.now));
+        if column == CommitColumn::Id {
+            cell.font_family(mono.clone()).text_size(px(12.0))
+        } else {
+            cell
+        }
+    });
     h_flex()
         .w_full()
         .min_w_0()
@@ -188,14 +214,7 @@ fn row_content(row: &Row<'_>, cx: &Context<CommitGraph>) -> AnyElement {
         .text_size(px(12.5))
         .child(div().flex_none().w(px(row.graph)))
         .child(message_cell(row, &age, cx))
-        .child(cell(commit.author.clone(), AUTHOR_WIDTH))
-        .child(cell(age.clone(), DATE_WIDTH).text_right())
-        .child(
-            cell(commit.short_id.clone(), ID_WIDTH)
-                .text_right()
-                .font_family(mono)
-                .text_size(px(12.0)),
-        )
+        .children(cells)
         .into_any_element()
 }
 
@@ -211,25 +230,32 @@ fn message_cell(row: &Row<'_>, age: &str, cx: &Context<CommitGraph>) -> AnyEleme
     let hidden = commit.refs.len().saturating_sub(MAX_BADGES);
     let more =
         (hidden > 0).then(|| overflow_badge(row.index, hidden, &commit.refs[MAX_BADGES..], cx));
+    // The badges are squeezed before the message is, but never take more than their share.
+    let chips = h_flex()
+        .gap(px(6.0))
+        .items_center()
+        .min_w_0()
+        .flex_shrink(1.0)
+        .max_w(relative(CHIPS_SHARE))
+        .overflow_hidden()
+        .children(badges)
+        .children(more);
     let message = div()
+        .flex_1()
         .min_w_0()
         .overflow_hidden()
         .text_ellipsis()
         .whitespace_nowrap()
         .child(commit.subject.clone());
-    let cell = div()
+    let cell = h_flex()
         .id(("commit-message", row.index))
         .flex_1()
         .min_w_0()
-        .child(
-            h_flex()
-                .gap(px(6.0))
-                .items_center()
-                .min_w_0()
-                .children(badges)
-                .children(more)
-                .child(message),
-        );
+        .overflow_hidden()
+        .gap(px(6.0))
+        .items_center()
+        .child(chips)
+        .child(message);
     let long = commit.subject.chars().count() >= TIP_MIN_CHARS || !commit.refs.is_empty();
     if long {
         let tip = Tip::new(commit.subject.clone())
@@ -257,8 +283,10 @@ pub(super) fn badge(reference: &GraphRef, lane: Hsla, cx: &Context<CommitGraph>)
         (tone.opacity(0.14), tone, tone.opacity(0.4))
     };
     h_flex()
-        .flex_none()
+        .flex_shrink(1.0)
+        .min_w(px(BADGE_MIN_WIDTH))
         .max_w(px(BADGE_MAX_WIDTH))
+        .overflow_hidden()
         .h(px(18.0))
         .px(px(6.0))
         .gap(px(3.0))

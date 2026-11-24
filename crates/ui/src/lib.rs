@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod assets;
+pub mod columns;
 pub mod confirm;
 mod file_icon;
 pub mod form;
@@ -26,7 +27,7 @@ pub use assets::Assets;
 pub use file_icon::{FileIcon, INTENSITY as FILE_ICON_INTENSITY, Tone as FileIconTone};
 pub use gpui_kit as gpui;
 pub use keys::{KeySize, Shortcut};
-pub use resize_handle::{Edge, Press, ResizeHandle};
+pub use resize_handle::{Edge, Press, ResizeHandle, follow_pointer};
 pub use scrollbar::popup_scrollbar;
 pub use selectable_text::{LinkHover, OnLink, OnLinkHover, SelectableText};
 pub use theme::{ActiveVireoTheme, FontOverrides, apply_theme, color, window_background};

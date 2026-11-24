@@ -2,10 +2,8 @@
 
 use std::ops::RangeInclusive;
 
-use vireo_ui::gpui::{
-    Context, DispatchPhase, IntoElement, MouseMoveEvent, MouseUpEvent, Styled as _, canvas,
-};
-use vireo_ui::{Edge, Press, ResizeHandle};
+use vireo_ui::gpui::{Context, IntoElement};
+use vireo_ui::{Edge, Press, ResizeHandle, follow_pointer};
 
 use super::{CommitGraph, CommitGraphEvent};
 use crate::view_state::{COMMIT_DETAILS_HEIGHT, COMMIT_DETAILS_HEIGHT_DEFAULT};
@@ -41,43 +39,22 @@ impl CommitGraph {
     /// Follows the pointer for as long as the edge is dragged, on and past the pane; fills the
     /// tab, whose bottom is where the pane ends.
     pub(super) fn follow_details_edge(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let this = cx.entity().downgrade();
-        canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let moves = this.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Capture {
-                        return;
-                    }
-                    let _ = moves.update(cx, |this, cx| {
-                        if event.dragging() {
-                            let height = height_at(
-                                event.position.y.as_f32(),
-                                bounds.bottom().as_f32(),
-                                bounds.size.height.as_f32(),
-                                &COMMIT_DETAILS_HEIGHT,
-                            );
-                            this.set_details_height(height, cx);
-                        } else {
-                            this.resizing = false;
-                            cx.notify();
-                        }
-                    });
-                });
-                let ups = this.clone();
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture {
-                        let _ = ups.update(cx, |this, cx| {
-                            this.resizing = false;
-                            cx.notify();
-                        });
-                    }
-                });
+        follow_pointer(
+            cx.entity().downgrade(),
+            |this: &mut Self, pointer, bounds, cx| {
+                let height = height_at(
+                    pointer.y.as_f32(),
+                    bounds.bottom().as_f32(),
+                    bounds.size.height.as_f32(),
+                    &COMMIT_DETAILS_HEIGHT,
+                );
+                this.set_details_height(height, cx);
+            },
+            |this: &mut Self, cx| {
+                this.resizing = false;
+                cx.notify();
             },
         )
-        .absolute()
-        .size_full()
     }
 }
 
