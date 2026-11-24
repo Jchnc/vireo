@@ -329,3 +329,32 @@ fn big_history_is_read_and_laid_out_quickly() {
     );
     assert!(total > 0);
 }
+
+#[test]
+fn the_signature_changes_when_the_history_moves_and_not_otherwise() {
+    let Some(sb) = merged() else { return };
+    let repo = sb.repo();
+    let before = repo.history_signature().expect("signature");
+    // Reading, and changing files, leave it alone.
+    first(&repo, &ALL, 5);
+    sb.write("scratch.txt", "x\n");
+    assert_eq!(repo.history_signature().expect("same"), before);
+
+    let mut seen = vec![before];
+    let mut moved = |sb: &Sandbox| {
+        let signature = sb.repo().history_signature().expect("signature");
+        assert!(!seen.contains(&signature), "the signature did not change");
+        seen.push(signature);
+    };
+    sb.git(&["tag", "v2"]);
+    moved(&sb);
+    sb.git(&["branch", "other"]);
+    moved(&sb);
+    // The same commit, but another branch checked out.
+    sb.git(&["switch", "-q", "other"]);
+    moved(&sb);
+    sb.commit_as(&[("more.txt", "m\n")], "More");
+    moved(&sb);
+    sb.git(&["switch", "-q", "--detach", "HEAD~1"]);
+    moved(&sb);
+}

@@ -99,6 +99,8 @@ fn the_message_and_both_people_are_there() {
     assert_eq!(info.author.name, "Ada Lovelace");
     assert_eq!(info.author.email, "ada@example.com");
     assert_eq!(info.author.time, 1_577_934_245);
+    assert_eq!(info.author.date.len(), "2020-01-02 03:04".len());
+    assert!(info.committer.date.starts_with('2'));
     assert_eq!(info.committer.name, "Test");
     assert_eq!(info.committer.email, "test@example.com");
     assert!(info.committer.time > info.author.time);

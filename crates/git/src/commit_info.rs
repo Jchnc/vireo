@@ -8,7 +8,8 @@ use crate::stash::parse_name_status;
 
 const SEPARATOR: char = '\x1f';
 /// Fields of the commit, with the message last since it may take lines.
-const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%B";
+const FORMAT: &str =
+    "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%cn%x1f%ce%x1f%ct%x1f%cd%x1f%B";
 
 /// Someone who acted on a commit, and when.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub struct Person {
     pub email: String,
     /// When it happened, in seconds since the Unix epoch.
     pub time: i64,
+    /// The same moment as `2024-05-17 14:03` in the local time zone.
+    pub date: String,
 }
 
 /// A commit with its whole message and its changes.
@@ -59,6 +62,7 @@ impl Repository {
                 "show",
                 "--no-patch",
                 "--no-color",
+                "--date=format-local:%Y-%m-%d %H:%M",
                 FORMAT,
                 &format!("{id}^{{commit}}"),
             ],
@@ -116,23 +120,30 @@ impl Repository {
 
 /// Parses `git show --no-patch` output made with [`FORMAT`]; the files are left for the caller.
 fn parse_info(text: &str) -> Option<CommitInfo> {
-    let mut fields = text.splitn(9, SEPARATOR);
+    let mut fields = text.splitn(11, SEPARATOR);
     let id = fields.next()?.trim();
     let parents = fields.next()?;
-    let (author_name, author_email, author_time) = (fields.next()?, fields.next()?, fields.next()?);
-    let (committer_name, committer_email, committer_time) =
-        (fields.next()?, fields.next()?, fields.next()?);
-    let message = fields.next()?;
-    let person = |name: &str, email: &str, time: &str| Person {
-        name: name.to_owned(),
-        email: email.to_owned(),
-        time: time.trim().parse().unwrap_or(0),
+    let mut person = || -> Option<Person> {
+        let (name, email, time, date) = (
+            fields.next()?,
+            fields.next()?,
+            fields.next()?,
+            fields.next()?,
+        );
+        Some(Person {
+            name: name.to_owned(),
+            email: email.to_owned(),
+            time: time.trim().parse().unwrap_or(0),
+            date: date.to_owned(),
+        })
     };
+    let (author, committer) = (person()?, person()?);
+    let message = fields.next()?;
     Some(CommitInfo {
         id: id.to_owned(),
         parents: parents.split_whitespace().map(str::to_owned).collect(),
-        author: person(author_name, author_email, author_time),
-        committer: person(committer_name, committer_email, committer_time),
+        author,
+        committer,
         message: message.trim().to_owned(),
         files: Vec::new(),
     })
@@ -144,7 +155,7 @@ mod tests {
 
     #[test]
     fn a_commit_parses_with_its_message_in_lines() {
-        let text = "aaaa\u{1f}bbbb cccc\u{1f}Ada Lovelace\u{1f}ada@example.com\u{1f}1700000000\u{1f}Grace Hopper\u{1f}grace@example.com\u{1f}1700000500\u{1f}Merge: x | y\n\nThe body\nof the message.\n\n";
+        let text = "aaaa\u{1f}bbbb cccc\u{1f}Ada Lovelace\u{1f}ada@example.com\u{1f}1700000000\u{1f}2023-11-14 22:13\u{1f}Grace Hopper\u{1f}grace@example.com\u{1f}1700000500\u{1f}2023-11-14 22:21\u{1f}Merge: x | y\n\nThe body\nof the message.\n\n";
         let info = parse_info(text).expect("a commit");
         assert_eq!(info.id, "aaaa");
         assert_eq!(info.parents, ["bbbb", "cccc"]);
@@ -152,6 +163,8 @@ mod tests {
         assert_eq!(info.author.name, "Ada Lovelace");
         assert_eq!(info.author.email, "ada@example.com");
         assert_eq!(info.author.time, 1_700_000_000);
+        assert_eq!(info.author.date, "2023-11-14 22:13");
+        assert_eq!(info.committer.date, "2023-11-14 22:21");
         assert_eq!(info.committer.name, "Grace Hopper");
         assert_eq!(info.committer.time, 1_700_000_500);
         assert_eq!(info.message, "Merge: x | y\n\nThe body\nof the message.");

@@ -2,6 +2,8 @@
 //! point at them. [`GraphWalk`](crate::GraphWalk) reads them in pages.
 
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 use crate::cli::run_checked;
 use crate::error::GitError;
@@ -113,6 +115,30 @@ pub struct GraphPage {
 pub(crate) type Refs = HashMap<String, Vec<GraphRef>>;
 
 impl Repository {
+    /// A number that changes when a branch, a tag or `HEAD` moves, which is when a graph already
+    /// shown is out of date. Changes to files and the index do not change it.
+    ///
+    /// # Errors
+    /// Fails when git cannot run or cannot read the references.
+    pub fn history_signature(&self) -> Result<u64, GitError> {
+        let out = run_checked(
+            self.workdir(),
+            &[
+                "for-each-ref",
+                "--format=%(objectname) %(refname)",
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ],
+            None,
+            true,
+        )?;
+        let mut hasher = DefaultHasher::new();
+        out.stdout.hash(&mut hasher);
+        (self.head_id(), self.branch()).hash(&mut hasher);
+        Ok(hasher.finish())
+    }
+
     /// Every branch, remote branch and tag by the commit it points at, and `HEAD` when it is
     /// detached.
     pub(crate) fn graph_refs(&self) -> Result<Refs, GitError> {
