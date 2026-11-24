@@ -220,3 +220,11 @@ fn conflicts_follow_the_edits_made_while_there_are_some() {
     assert_eq!(state.blocks.len(), 1);
     assert_eq!(state.blocks[0].start, 4);
 }
+
+#[test]
+fn the_conflict_keys_apply_only_while_the_text_has_conflicts() {
+    assert!(editor_context(false).contains(KEY_CONTEXT));
+    assert!(!editor_context(false).contains(CONFLICTS_CONTEXT));
+    assert!(editor_context(true).contains(KEY_CONTEXT));
+    assert!(editor_context(true).contains(CONFLICTS_CONTEXT));
+}
