@@ -22,17 +22,21 @@
 
 use gpui_kit::{Action, App, Global, KeyBinding};
 
+mod bar;
 mod dropdown;
 mod intent;
 mod item;
 mod trigger;
 mod view;
 
+pub use bar::{Build, Layout, MenuBar, Title};
 pub use dropdown::{DropdownMenu, DropdownMenuExt};
-pub use item::{Closer, Menu, MenuItem, Section, Swatch};
+pub use item::{Closer, Menu, MenuItem, Section, Side, Swatch};
 pub use trigger::{ContextMenu, ContextMenuExt};
 
 const CONTEXT: &str = "VireoMenu";
+/// The key context of a menu bar while it has the keys.
+const BAR_CONTEXT: &str = "VireoMenuBar";
 
 /// The commands an open menu answers to.
 mod commands {
@@ -54,6 +58,15 @@ mod commands {
         ]
     );
 }
+
+/// The commands a menu bar answers to while it has the keys.
+mod bar_commands {
+    use gpui_kit::actions;
+
+    actions!(vireo_menu_bar, [BarPrevious, BarNext, BarOpen, BarExit]);
+}
+
+use bar_commands::{BarExit, BarNext, BarOpen, BarPrevious};
 
 /// Opens the menu of the element that has the focus, at the place it names
 /// for the keyboard. Shift+F10 and the Menu key do it.
@@ -101,6 +114,16 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("left", CloseSubmenu, context),
         KeyBinding::new("tab", NextStop, context),
         KeyBinding::new("shift-tab", PreviousStop, context),
+    ]);
+    let bar = Some(BAR_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("left", BarPrevious, bar),
+        KeyBinding::new("right", BarNext, bar),
+        KeyBinding::new("down", BarOpen, bar),
+        KeyBinding::new("up", BarOpen, bar),
+        KeyBinding::new("enter", BarOpen, bar),
+        KeyBinding::new("space", BarOpen, bar),
+        KeyBinding::new("escape", BarExit, bar),
     ]);
     cx.bind_keys([
         KeyBinding::new("shift-f10", ShowContextMenu, None),

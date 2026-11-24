@@ -13,19 +13,20 @@ use super::groups::TabKey;
 use super::remote::QuickInputHooks;
 use crate::actions::{
     CheckoutBranch, CloseAllTabs, CloseBottomPanel, CloseOtherTabs, CloseTab, CloseTabsToRight,
-    CommandPalette, ConfigureSnippets, ConfigureTasks, ConnectToHost, ExplainError,
+    CommandPalette, ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit, ExplainError,
     FocusActiveEditor, FocusBreadcrumbs, FocusNextPart, FocusPreviousPart, FocusProblems,
     FocusTerminal, GitFetch, GitPublish, GitPull, GitPush, GitStash, GitStashApply, GitStashBranch,
     GitStashDrop, GitStashIncludeUntracked, GitStashKeepIndex, GitStashPop, GitStashShowChanges,
     GitStashStaged, GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace,
     InsertSnippet, NewFile, NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder,
     OpenFolder, OpenKeybindingsFile, OpenSettings, OpenSettingsJson, PreviousTab, ReloadExtensions,
-    RestartLanguageServers, RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAs,
-    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowCommitGraph,
+    RestartLanguageServers, RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAll, SaveAs,
+    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowAbout, ShowCommitGraph,
     ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowReplace, ShowSearch, ShowSourceControl,
-    ShowTaskOutput, TerminateTask, ToggleBreadcrumbs, ToggleEnvValues, ToggleInlayHints,
-    ToggleMaximizedPanel, TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar,
-    ToggleTerminal, ToggleWordWrap, ViewFileHistory,
+    ShowTaskOutput, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleEnvValues,
+    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
+    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleWordWrap,
+    ViewFileHistory,
 };
 use crate::go_to::{CommandEntry, CommandId};
 use crate::group::Batch;
@@ -86,6 +87,9 @@ fn code_commands() -> Vec<Command> {
         command!("File: Open Folder…", OpenFolder),
         command!("File: Save", Save),
         command!("File: Save As…", SaveAs),
+        command!("File: Save All", SaveAll),
+        command!("File: Toggle Auto Save", ToggleAutoSave),
+        command!("File: Exit", Exit),
         command!("File: Show Local History", ShowLocalHistory),
         command!("Go to File…", GoToFile),
         command!("Go to Line…", GoToLine),
@@ -127,6 +131,8 @@ fn workbench_commands() -> Vec<Command> {
         command!("Markdown: Toggle Preview", TogglePreview),
         command!("View: Toggle Sidebar", ToggleSidebar),
         command!("View: Toggle Word Wrap", ToggleWordWrap),
+        command!("View: Toggle Minimap", ToggleMinimap),
+        command!("View: Toggle Sticky Scroll", ToggleStickyScroll),
         command!("View: Toggle Breadcrumbs", ToggleBreadcrumbs),
         command!("View: Focus Breadcrumbs", FocusBreadcrumbs),
         command!("View: Toggle Inlay Hints", ToggleInlayHints),
@@ -176,6 +182,7 @@ fn workbench_commands() -> Vec<Command> {
         command!("Preferences: Settings", OpenSettings),
         command!("Preferences: Open Settings (JSON)", OpenSettingsJson),
         command!("Preferences: Keyboard Shortcuts", ShowKeybindings),
+        command!("Help: About Vireo", ShowAbout),
         command!(
             "Preferences: Open Keyboard Shortcuts File",
             OpenKeybindingsFile

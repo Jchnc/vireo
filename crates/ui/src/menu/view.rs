@@ -17,7 +17,8 @@ use gpui_kit::{
 
 use super::intent::{Area, Trail, Xy, heading_into};
 use super::item::{
-    Entry, Menu, MenuItem, Stop, Swatch, has_icon_column, next_stop, resolve_shortcut, step, stops,
+    Entry, Menu, MenuItem, Side, Sideways, Stop, Swatch, has_icon_column, next_stop,
+    resolve_shortcut, step, stops,
 };
 use super::{
     CONTEXT, CloseSubmenu, Confirm, Dismiss, Lookup, NextStop, OpenSubmenu, PreviousStop,
@@ -74,6 +75,8 @@ pub(super) struct MenuView {
     child: Option<Child>,
     /// The menu this one is a submenu of.
     parent: Option<WeakEntity<MenuView>>,
+    /// What Left and Right do at the edge of the first menu of a chain.
+    sideways: Option<Sideways>,
     trail: Trail,
     /// Waits out [`INTENT_DELAY`] for the row the pointer rests on.
     intent: Task<()>,
@@ -102,7 +105,7 @@ impl MenuView {
         parent: Option<WeakEntity<Self>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (width, closer) = (menu.width, menu.closer.clone());
+        let (width, closer, sideways) = (menu.width, menu.closer.clone(), menu.sideways.clone());
         let entries = menu.into_entries();
         let lookup = cx.try_global::<ShortcutLookup>().map(|lookup| lookup.0);
         let keys = entries
@@ -126,6 +129,7 @@ impl MenuView {
             frame: Rc::default(),
             child: None,
             parent,
+            sideways,
             trail: Trail::default(),
             intent: Task::ready(()),
             focus: cx.focus_handle(),
@@ -388,6 +392,27 @@ impl MenuView {
                 .update(cx, |view, cx| view.select_edge(true, window, cx));
         }
         cx.notify();
+    }
+
+    /// Selects row `ix` and moves into the submenu it opens, as a menu bar does for a title.
+    pub(super) fn enter(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_row(Some(ix), window, cx);
+        self.open_submenu(ix, true, window, cx);
+    }
+
+    /// What Left and Right do at the edge of the chain of menus this one belongs to.
+    fn sideways(&self, cx: &App) -> Option<Sideways> {
+        match self.parent.as_ref().and_then(WeakEntity::upgrade) {
+            Some(parent) => parent.read(cx).sideways(cx),
+            None => self.sideways.clone(),
+        }
+    }
+
+    /// Asks the menu bar to move to the neighbouring menu, if there is one.
+    fn go_sideways(&self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(hook) = self.sideways(cx) {
+            hook(side, window, cx);
+        }
     }
 
     /// Closes the open submenu, and the ones inside it, taking the focus back.
@@ -672,13 +697,16 @@ impl Render for MenuView {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSubmenu, window, cx| {
-                if let Some(ix) = this.selected {
-                    this.open_submenu(ix, true, window, cx);
+                match this.selected.filter(|&ix| this.opens_submenu(ix)) {
+                    Some(ix) => this.open_submenu(ix, true, window, cx),
+                    None => this.go_sideways(Side::Next, window, cx),
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseSubmenu, window, cx| {
                 if this.parent.is_some() {
                     this.leave(window, cx);
+                } else {
+                    this.go_sideways(Side::Previous, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.leave(window, cx)))

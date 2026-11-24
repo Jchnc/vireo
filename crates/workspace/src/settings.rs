@@ -260,6 +260,34 @@ pub enum AutoSave {
 pub struct WindowSettings {
     /// Reopen the last folder and files when started without arguments.
     pub restore_session: bool,
+    /// `visible` shows File, Edit and the other menus in the title bar,
+    /// `compact` folds them into one button, and `hidden` shows them only
+    /// while Alt is pressed.
+    pub menu_bar: MenuBarStyle,
+}
+
+/// How the menus of the window are shown in its title bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuBarStyle {
+    /// Every menu has its name in the title bar.
+    #[default]
+    Visible,
+    /// One button opens the menus as a cascade.
+    Compact,
+    /// Nothing, until Alt brings the menus up.
+    Hidden,
+}
+
+impl MenuBarStyle {
+    /// How the menu bar is drawn in this style.
+    pub fn layout(self) -> vireo_ui::menu::Layout {
+        match self {
+            Self::Visible => vireo_ui::menu::Layout::Full,
+            Self::Compact => vireo_ui::menu::Layout::Compact,
+            Self::Hidden => vireo_ui::menu::Layout::Hidden,
+        }
+    }
 }
 
 /// The integrated terminal.
@@ -435,6 +463,13 @@ pub enum TabPosition {
     Side,
 }
 
+/// How the menu bar is shown in the title bar, as set.
+pub fn menu_bar_style(cx: &App) -> MenuBarStyle {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.window.menu_bar)
+        .unwrap_or_default()
+}
+
 /// The tab style in effect.
 pub fn tab_style(cx: &App) -> TabStyle {
     cx.try_global::<Settings>()
@@ -584,6 +619,7 @@ impl Default for WindowSettings {
     fn default() -> Self {
         Self {
             restore_session: true,
+            menu_bar: MenuBarStyle::default(),
         }
     }
 }

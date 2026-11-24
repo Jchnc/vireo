@@ -645,6 +645,18 @@ pub const CATALOGUE: &[SettingSpec] = &[
         description: "Reopen the last folder and files when started without arguments.",
         kind: Kind::Bool,
     },
+    SettingSpec {
+        key: "window.menu_bar",
+        section: Section::Window,
+        group: "Title Bar",
+        title: "Menu Bar",
+        description: "Show the menus in the title bar, fold them into one button, or hide them until Alt is pressed.",
+        kind: Kind::Enum(&[
+            ("visible", "Visible"),
+            ("compact", "Compact"),
+            ("hidden", "Hidden"),
+        ]),
+    },
 ];
 
 /// The setting at the dotted `key`.
