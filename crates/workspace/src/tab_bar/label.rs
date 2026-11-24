@@ -6,18 +6,18 @@
 use vireo_ui::form::{FieldSize, TextField};
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::input::InputState;
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use vireo_ui::list::PILL_RADIUS;
 use vireo_ui::menu::ContextMenuExt as _;
 
 use super::group_panel::GroupPanel;
 use super::seat::{Seat, frame_element};
+use super::side;
 use super::style::{Capsule, Mark, Metrics};
 use crate::drag::{DraggedTabGroup, GroupChip};
 use crate::group::{GroupId, TabGroupId};
@@ -32,10 +32,10 @@ const LINE: f32 = 2.0;
 /// Width of the box the name is typed in.
 const FIELD_WIDTH: f32 = 128.0;
 
-/// Height of the row that heads a tab group in a list, and the side of the
-/// chevron that says whether it is open.
-const ROW: f32 = 26.0;
+/// Side of the chevron that says whether a group of a list is open, and of
+/// the dot that marks a group of a list with no icon.
 const CHEVRON: f32 = 12.0;
+const LIST_DOT: f32 = 8.0;
 
 /// Side of the icon a group wears, and of the lock that marks it.
 const ICON: f32 = 12.0;
@@ -124,6 +124,78 @@ impl Label {
             })
     }
 
+    /// What heads a group in a list: its icon or a dot in its color, its
+    /// name, a lock, how many tabs it has and the chevron that opens it.
+    fn heading(&self, foreground: Hsla, muted: Hsla) -> impl IntoElement + use<> {
+        let mark = match self.icon {
+            Some(icon) => Icon::new(icon)
+                .with_size(px(ICON))
+                .text_color(self.color)
+                .into_any_element(),
+            None => div()
+                .size(px(LIST_DOT))
+                .rounded_full()
+                .bg(self.color)
+                .into_any_element(),
+        };
+        let (name, ink) = if self.name.is_empty() {
+            (SharedString::from("Unnamed group"), muted)
+        } else {
+            (self.name.clone(), foreground)
+        };
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(7.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .size(px(ICON + 2.0))
+                    .items_center()
+                    .justify_center()
+                    .child(mark),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ink)
+                    .child(name),
+            )
+            .when(self.locked, |el| {
+                el.child(
+                    Icon::new(Lucide::Lock)
+                        .with_size(px(LOCK))
+                        .flex_none()
+                        .text_color(muted),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .text_color(muted)
+                    .child(self.count.to_string()),
+            )
+            .child(
+                Icon::new(if self.collapsed {
+                    Lucide::ChevronRight
+                } else {
+                    Lucide::ChevronDown
+                })
+                .with_size(px(CHEVRON))
+                .flex_none()
+                .text_color(muted),
+            )
+    }
+
     /// The dot that stands in for a group with no name.
     fn dot(&self) -> impl IntoElement + use<> {
         div()
@@ -152,7 +224,7 @@ impl Label {
     pub(super) fn render(self, cx: &mut Context<Workspace>) -> AnyElement {
         let theme = cx.theme();
         let (border, line) = (theme.border, self.color);
-        let (hover, muted) = (theme.list_hover, theme.muted_foreground);
+        let (foreground, muted) = (theme.foreground, theme.muted_foreground);
         let (group, id) = (self.group, self.id);
         let panel = GroupPanel {
             workspace: cx.entity().downgrade(),
@@ -169,6 +241,7 @@ impl Label {
         };
         let content = match &self.input {
             Some(input) => Self::field(input, id).into_any_element(),
+            None if self.listed => self.heading(foreground, muted).into_any_element(),
             None if self.is_dot() => self.dot().into_any_element(),
             None => self.chip().into_any_element(),
         };
@@ -179,25 +252,9 @@ impl Label {
         );
         let base = div().id(key).relative().flex().flex_none().items_center();
         let base = match self.metrics.mark {
-            _ if self.listed => base
-                .w_full()
-                .h(px(ROW))
-                .pl(px(8.0))
-                .pr(px(6.0))
-                .gap(px(5.0))
-                .rounded(px(PILL_RADIUS))
-                .hover(move |style| style.bg(hover))
-                .child(
-                    Icon::new(if self.collapsed {
-                        Lucide::ChevronRight
-                    } else {
-                        Lucide::ChevronDown
-                    })
-                    .with_size(px(CHEVRON))
-                    .flex_none()
-                    .text_color(muted),
-                )
-                .child(content),
+            _ if self.listed => {
+                side::heading(base, self.capsule, self.color, self.collapsed).child(content)
+            }
             Mark::Underline => base
                 .h(px(self.metrics.bar))
                 .px(px(if self.is_dot() && !editing { 9.0 } else { 5.0 }))

@@ -14,6 +14,11 @@ pub(super) const BORDER: f32 = 1.0;
 const CAPSULE_FILL: f32 = 0.14;
 const CAPSULE_EDGE: f32 = 0.38;
 
+/// The same for the card that holds a tab group in a list down the side,
+/// which spans several rows and so is tinted more softly.
+const CARD_FILL: f32 = 0.07;
+const CARD_EDGE: f32 = 0.24;
+
 /// How much a strip has to be scrolled before its edge fades.
 const FADE_THRESHOLD: f32 = 0.5;
 
@@ -150,6 +155,14 @@ impl Capsule {
         Self {
             fill: track.blend(color.opacity(CAPSULE_FILL)),
             edge: track.blend(color.opacity(CAPSULE_EDGE)),
+        }
+    }
+
+    /// The card of a tab group of `color` in a list on `track`.
+    pub(super) fn card(track: Hsla, color: Hsla) -> Self {
+        Self {
+            fill: track.blend(color.opacity(CARD_FILL)),
+            edge: track.blend(color.opacity(CARD_EDGE)),
         }
     }
 }

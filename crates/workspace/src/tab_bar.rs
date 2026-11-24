@@ -213,7 +213,11 @@ fn label_child(
             .tab_strip(group)
             .and_then(|strip| strip.label_width(id)),
         metrics: look.metrics,
-        capsule: Capsule::new(look.track, color),
+        capsule: if look.axis == Axis::Vertical {
+            Capsule::card(look.track, color)
+        } else {
+            Capsule::new(look.track, color)
+        },
         listed: look.axis == Axis::Vertical,
     };
     let kind = Kind::Label {
@@ -290,7 +294,14 @@ fn tab_child(
             index,
             group: tab_group,
         };
-        return (side::row(element, color), kind);
+        let card = tab_group.zip(color).map(|(id, color)| side::Card {
+            capsule: Capsule::card(look.track, color),
+            last: data
+                .tab_groups
+                .span(id)
+                .is_some_and(|span| span.end == index + 1),
+        });
+        return (side::row(element, card), kind);
     }
     let seat = match tab_group {
         Some(id) => Seat::Inside {

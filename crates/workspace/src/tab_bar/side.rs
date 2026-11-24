@@ -8,16 +8,22 @@
 //! [`TabItem`](vireo_ui::list::TabItem)s of the row shape, so the file icon,
 //! the name, the dot of unsaved changes and the close button on hover are
 //! the ones the strip's tabs have.
+//!
+//! A tab group is a tinted card: its heading row on top, its tabs inside.
+//! The list scrolls and aims drops by its direct children, so the card
+//! cannot wrap them; each draws its own slice of it instead, the heading
+//! the top and the group's last tab the bottom.
 
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, canvas, div, px,
+    AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _, canvas, div, px,
 };
 use vireo_ui::{Edge, Press, ResizeHandle};
 
+use super::style::Capsule;
 use super::{
     Children, Look, Metrics, TabStrip, accept_tab_drops, edge_fade, palette, strip_children,
     strip_end, style, toolbar,
@@ -30,10 +36,16 @@ use crate::workspace::Workspace;
 const PAD: f32 = 6.0;
 const GAP: f32 = 2.0;
 
-/// Width of the line that marks the tabs of a tab group, and its margins.
-const GUIDE: f32 = 2.0;
-const GUIDE_BEFORE: f32 = 7.0;
-const GUIDE_AFTER: f32 = 3.0;
+/// The card of a tab group: the room inside it, its corner radius, the
+/// room above it and below it, and how tall its heading is.
+const CARD_PAD: f32 = 3.0;
+const CARD_RADIUS: f32 = 8.0;
+const CARD_ABOVE: f32 = 3.0;
+const CARD_BELOW: f32 = 6.0;
+const HEADING: f32 = 28.0;
+
+/// How much more of its color the heading of a card takes under the pointer.
+const HEADING_HOVER: f32 = 0.08;
 
 /// How tall the fade is where rows run out of view at the top or bottom.
 const FADE: f32 = 20.0;
@@ -41,26 +53,74 @@ const FADE: f32 = 20.0;
 /// How tall the bar that shows where a drop lands is, and its glow.
 const DROP_BAR: f32 = 2.0;
 
-/// One entry of the list: its row, with the line that marks a tab group
-/// before it when it is one of the group's tabs, and the gap below.
-pub(super) fn row(element: AnyElement, group_color: Option<Hsla>) -> AnyElement {
-    h_flex()
+/// The card of the tab group a row is in, and whether the row is its last,
+/// which closes the card.
+#[derive(Clone, Copy)]
+pub(super) struct Card {
+    pub capsule: Capsule,
+    pub last: bool,
+}
+
+/// One entry of the list: its row with the gap below, inside its slice of
+/// the card of its tab group when it is in one.
+pub(super) fn row(element: AnyElement, card: Option<Card>) -> AnyElement {
+    let Some(Card { capsule, last }) = card else {
+        return div()
+            .w_full()
+            .flex_none()
+            .pb(px(GAP))
+            .child(element)
+            .into_any_element();
+    };
+    let slice = div()
+        .w_full()
+        .px(px(CARD_PAD))
+        .bg(capsule.fill)
+        .border_l_1()
+        .border_r_1()
+        .border_color(capsule.edge)
+        .map(|el| {
+            if last {
+                el.pb(px(CARD_PAD)).border_b_1().rounded_b(px(CARD_RADIUS))
+            } else {
+                el.pb(px(GAP))
+            }
+        })
+        .child(element);
+    div()
         .w_full()
         .flex_none()
-        .pb(px(GAP))
-        .when_some(group_color, |el, color| {
-            el.child(
-                div()
-                    .flex_none()
-                    .w(px(GUIDE))
-                    .ml(px(GUIDE_BEFORE))
-                    .mr(px(GUIDE_AFTER))
-                    .rounded_full()
-                    .bg(color.opacity(0.7)),
-            )
-        })
-        .child(div().flex_1().min_w_0().child(element))
+        .when(last, |el| el.pb(px(CARD_BELOW)))
+        .child(slice)
         .into_any_element()
+}
+
+/// The heading of the card of a tab group of `color`: the top of the card,
+/// or the whole of it while the group is `collapsed`.
+pub(super) fn heading(
+    base: Stateful<Div>,
+    capsule: Capsule,
+    color: Hsla,
+    collapsed: bool,
+) -> Stateful<Div> {
+    let hover = capsule.fill.blend(color.opacity(HEADING_HOVER));
+    base.w_full()
+        .h(px(HEADING))
+        .mt(px(CARD_ABOVE))
+        .pl(px(10.0))
+        .pr(px(8.0))
+        .gap(px(7.0))
+        .bg(capsule.fill)
+        .border_1()
+        .border_color(capsule.edge)
+        .map(|el| {
+            if collapsed {
+                el.rounded(px(CARD_RADIUS)).mb(px(CARD_BELOW))
+            } else {
+                el.border_b_0().rounded_t(px(CARD_RADIUS))
+            }
+        })
+        .hover(move |style| style.bg(hover))
 }
 
 /// The list of the tabs of `group`, `width` pixels wide, with the buttons
