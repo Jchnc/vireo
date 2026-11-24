@@ -112,11 +112,37 @@ impl EditorView {
         ranges: Vec<FoldRange>,
         cx: &mut Context<Self>,
     ) {
+        self.install_fold_ranges(ranges, version, true, cx);
+    }
+
+    /// Takes `ranges` for the text at `version`, here and in the other views
+    /// of the document, which do not work them out themselves.
+    fn install_fold_ranges(
+        &mut self,
+        ranges: Vec<FoldRange>,
+        version: u64,
+        from_server: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.tell_peers(cx, {
+            let ranges = ranges.clone();
+            move |peer, cx| peer.take_fold_ranges(ranges.clone(), version, from_server, cx)
+        });
+        self.take_fold_ranges(ranges, version, from_server, cx);
+    }
+
+    fn take_fold_ranges(
+        &mut self,
+        ranges: Vec<FoldRange>,
+        version: u64,
+        from_server: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.wants_fold_ranges() {
             return;
         }
         self.folds
-            .install(ranges, version, &self.editor.buffer(), true);
+            .install(ranges, version, &self.editor.buffer(), from_server);
         cx.notify();
     }
 
@@ -194,7 +220,7 @@ impl EditorView {
     /// Works out the ranges that can fold once edits have settled, unless a
     /// language server provides them.
     pub(crate) fn schedule_fold_ranges(&mut self, cx: &mut Context<Self>) {
-        if !self.wants_fold_ranges() || self.folds.has_server_ranges() {
+        if !self.wants_fold_ranges() || self.folds.has_server_ranges() || !self.leads() {
             self.fold_ui.task = Task::ready(());
             return;
         }
@@ -209,9 +235,7 @@ impl EditorView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.wants_fold_ranges() && !this.folds.has_server_ranges() {
-                    this.folds
-                        .install(ranges, version, &this.editor.buffer(), false);
-                    cx.notify();
+                    this.install_fold_ranges(ranges, version, false, cx);
                 }
             });
         });

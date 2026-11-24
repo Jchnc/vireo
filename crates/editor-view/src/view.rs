@@ -11,8 +11,8 @@ use vireo_editor_core::{
 };
 use vireo_language::{HighlightSpan, Runnable};
 use vireo_ui::gpui::{
-    App, Bounds, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable, HitboxId,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    App, Bounds, ClipboardItem, Context, Div, EntityId, EventEmitter, FocusHandle, Focusable,
+    HitboxId, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Stateful, Styled as _,
     Subscription, Task, Window, div, point, px, size,
 };
@@ -45,6 +45,7 @@ use crate::inlays::{InlayHint, Inlays};
 use crate::inline::InlineState;
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
 use crate::menu::{MenuSource, editor_menu, keyboard_menu_anchor};
+use crate::peers::Peers;
 use crate::rows::RowMap;
 use crate::runs::{RunAction, Runs};
 use crate::syntax::SyntaxState;
@@ -229,7 +230,10 @@ pub(crate) enum Drag {
 /// A code editor view over an [`Editor`].
 pub struct EditorView {
     pub(crate) editor: Editor,
-    path: Option<PathBuf>,
+    pub(crate) id: EntityId,
+    /// The views of the same document, this one among them.
+    pub(crate) peers: Peers,
+    pub(crate) path: Option<PathBuf>,
     focus_handle: FocusHandle,
     pub(crate) lines: LineCache,
     pub(crate) style: Option<TextStyle>,
@@ -313,6 +317,8 @@ impl EditorView {
         ];
         Self {
             editor,
+            id: cx.entity_id(),
+            peers: Peers::of(cx.weak_entity()),
             path: None,
             focus_handle,
             lines: LineCache::default(),
@@ -458,6 +464,14 @@ impl EditorView {
     /// buffer `version`; later edits move them along, and hints in text an
     /// edit replaced are dropped.
     pub fn set_inlay_hints(&mut self, version: u64, hints: Vec<InlayHint>, cx: &mut Context<Self>) {
+        self.tell_peers(cx, {
+            let hints = hints.clone();
+            move |peer, cx| peer.take_inlay_hints(version, hints.clone(), cx)
+        });
+        self.take_inlay_hints(version, hints, cx);
+    }
+
+    fn take_inlay_hints(&mut self, version: u64, hints: Vec<InlayHint>, cx: &mut Context<Self>) {
         if self.inlays.set(&self.editor.buffer(), version, hints) {
             cx.notify();
         }
@@ -489,6 +503,14 @@ impl EditorView {
     /// Sets the file this document is saved to, and picks the language
     /// for it when the file type changes.
     pub fn set_path(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.tell_peers(cx, {
+            let path = path.clone();
+            move |peer, cx| peer.take_path(path.clone(), cx)
+        });
+        self.take_path(path, cx);
+    }
+
+    fn take_path(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
         let extension = |path: Option<&Path>| path.and_then(Path::extension).map(ToOwned::to_owned);
         let file_type_changed = self.language().is_none()
             || extension(self.path.as_deref()) != extension(path.as_deref());
@@ -637,6 +659,7 @@ impl EditorView {
             self.restart_blink(window, cx);
             if changed {
                 window.notify_text_input_changed(&self.focus_handle);
+                self.text_changed(window, cx);
                 cx.emit(EditorEvent::Changed);
             }
             window.notify_text_selection_changed(&self.focus_handle);

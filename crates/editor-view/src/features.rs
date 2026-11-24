@@ -157,7 +157,8 @@ struct Cached {
 }
 
 /// The diagnostics one origin reported, for the text of one version.
-struct DiagnosticSet {
+#[derive(Clone)]
+pub(crate) struct DiagnosticSet {
     origin: String,
     version: u64,
     items: Vec<Diagnostic>,
@@ -179,6 +180,16 @@ pub(crate) struct Features {
 }
 
 impl Features {
+    /// What every origin reported, for another view of the document.
+    pub(crate) fn diagnostic_sets(&self) -> Vec<DiagnosticSet> {
+        self.diagnostics.clone()
+    }
+
+    pub(crate) fn set_diagnostic_sets(&mut self, sets: Vec<DiagnosticSet>) {
+        self.diagnostics = sets;
+        self.generation += 1;
+    }
+
     pub(crate) fn menu_open(&self) -> bool {
         self.menu.is_some()
     }
@@ -394,6 +405,14 @@ impl EditorView {
         diagnostics: Vec<Diagnostic>,
         cx: &mut Context<Self>,
     ) {
+        self.tell_peers(cx, {
+            let (origin, diagnostics) = (origin.to_owned(), diagnostics.clone());
+            move |peer, cx| {
+                peer.features
+                    .set_diagnostics(&origin, version, diagnostics.clone());
+                cx.notify();
+            }
+        });
         self.features.set_diagnostics(origin, version, diagnostics);
         cx.notify();
     }

@@ -111,6 +111,12 @@ impl Runs {
         changed
     }
 
+    /// The items, the version they were found in and their states, for
+    /// another view of the document.
+    pub(crate) fn shared(&self) -> (Vec<Runnable>, u64, HashMap<String, RunState>) {
+        (self.items.clone(), self.version, self.states.clone())
+    }
+
     /// The version of the text the items were found in.
     pub(crate) fn version(&self) -> u64 {
         self.version
@@ -175,6 +181,14 @@ impl EditorView {
     /// Tells how the last runs of the file's items went, by
     /// [`Runnable::key`]; items not named have not run.
     pub fn set_run_states(&mut self, states: HashMap<String, RunState>, cx: &mut Context<Self>) {
+        self.tell_peers(cx, {
+            let states = states.clone();
+            move |peer, cx| {
+                if peer.runs.set_states(states.clone()) {
+                    cx.notify();
+                }
+            }
+        });
         if self.runs.set_states(states) {
             cx.notify();
         }

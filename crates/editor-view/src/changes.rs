@@ -45,11 +45,37 @@ pub(crate) struct Changes {
     pub(crate) peek: Option<Peek>,
 }
 
+impl Changes {
+    /// What describes the text, for another view of the document.
+    pub(crate) fn shared(&self) -> Self {
+        Self {
+            version: self.version,
+            base: Arc::clone(&self.base),
+            hunks: self.hunks.clone(),
+            ..Self::default()
+        }
+    }
+}
+
 impl EditorView {
     /// Replaces the changes drawn in the gutter. `hunks` compare the text at buffer `version` with
     /// `base`, the committed text. Hunks of a version the text has left are still drawn, but no
     /// command acts on them until the next comparison arrives.
     pub fn set_diff(
+        &mut self,
+        version: u64,
+        base: Arc<str>,
+        hunks: Vec<Hunk>,
+        cx: &mut Context<Self>,
+    ) {
+        self.tell_peers(cx, {
+            let (base, hunks) = (Arc::clone(&base), hunks.clone());
+            move |peer, cx| peer.take_diff(version, Arc::clone(&base), hunks.clone(), cx)
+        });
+        self.take_diff(version, base, hunks, cx);
+    }
+
+    fn take_diff(
         &mut self,
         version: u64,
         base: Arc<str>,

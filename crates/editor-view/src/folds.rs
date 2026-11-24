@@ -166,6 +166,12 @@ impl Folds {
     }
 
     /// Whether the ranges come from a language server.
+    /// The ranges that can fold, the version of the text they are for and
+    /// whether a server gave them, for another view of the document.
+    pub(crate) fn shared_ranges(&self) -> Option<(Vec<FoldRange>, u64, bool)> {
+        (!self.ranges.is_empty()).then(|| (self.ranges.clone(), self.version, self.from_server))
+    }
+
     pub(crate) fn has_server_ranges(&self) -> bool {
         self.from_server
     }

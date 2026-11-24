@@ -141,6 +141,17 @@ pub(crate) struct InlineBlame {
     scroll: ScrollHandle,
 }
 
+impl InlineBlame {
+    /// What describes the text, for another view of the document.
+    pub(crate) fn shared(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            data: self.data.clone(),
+            ..Self::default()
+        }
+    }
+}
+
 impl EditorView {
     /// Turns the blame text on or off.
     pub fn set_inline_blame(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -160,6 +171,14 @@ impl EditorView {
     /// Takes the blame of the text at `blame.version`, which later edits are mapped through. An
     /// older blame than the one held is dropped.
     pub fn set_blame(&mut self, blame: Blame, cx: &mut Context<Self>) {
+        self.tell_peers(cx, {
+            let blame = blame.clone();
+            move |peer, cx| peer.take_blame(blame.clone(), cx)
+        });
+        self.take_blame(blame, cx);
+    }
+
+    fn take_blame(&mut self, blame: Blame, cx: &mut Context<Self>) {
         if !self.blame.enabled
             || self
                 .blame

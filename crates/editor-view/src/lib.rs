@@ -32,6 +32,7 @@ mod lines;
 mod menu;
 mod occurrences;
 mod peek;
+mod peers;
 mod popup;
 mod rows;
 mod runs;
