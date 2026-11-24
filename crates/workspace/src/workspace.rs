@@ -106,7 +106,8 @@ use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::status_bar;
 use crate::terminal_panel::TerminalPanel;
 use crate::view_state::{
-    COMMIT_DETAILS_HEIGHT_DEFAULT, DIFF_SHARE_DEFAULT, PREVIEW_SHARE, PREVIEW_SHARE_DEFAULT,
+    COMMIT_DETAILS_HEIGHT_DEFAULT, CommitColumns, DIFF_SHARE_DEFAULT, PREVIEW_SHARE,
+    PREVIEW_SHARE_DEFAULT,
 };
 
 const UNTITLED: &str = "Untitled";
@@ -188,6 +189,8 @@ pub struct Workspace {
     commit_graph: Option<CommitGraphTab>,
     /// How tall the pane of a commit's details is, which the tab is opened with.
     commit_details_height: f32,
+    /// How wide the columns of the Commits tab are, which the tab is opened with.
+    commit_columns: CommitColumns,
     remote_status: Option<String>,
     /// The developer panel of frame times and the like, while it is shown.
     perf_overlay: Option<Entity<PerfOverlay>>,
@@ -272,6 +275,7 @@ impl Workspace {
             settings: None,
             commit_graph: None,
             commit_details_height: COMMIT_DETAILS_HEIGHT_DEFAULT,
+            commit_columns: CommitColumns::default(),
             remote_status: None,
             perf_overlay: None,
             _search_events: search_events,

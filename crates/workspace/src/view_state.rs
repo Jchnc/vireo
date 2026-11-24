@@ -392,6 +392,118 @@ pub(crate) struct CommitPlace {
     pub top: usize,
 }
 
+/// The columns of the Commits tab that stand after the message, in the order they are shown,
+/// which is also the order they are given up in when the tab is too narrow: the last goes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CommitColumn {
+    Author,
+    Date,
+    Id,
+}
+
+impl CommitColumn {
+    /// Every column, in the order shown.
+    pub(crate) const ALL: [Self; 3] = [Self::Author, Self::Date, Self::Id];
+
+    /// The width the column starts with and returns to when reset.
+    pub(crate) fn default_width(self) -> f32 {
+        match self {
+            Self::Author => 128.0,
+            Self::Date => 84.0,
+            Self::Id => 60.0,
+        }
+    }
+
+    /// The widths the column can have, in pixels.
+    pub(crate) fn limits(self) -> RangeInclusive<f32> {
+        match self {
+            Self::Author => 56.0..=480.0,
+            Self::Date => 48.0..=240.0,
+            Self::Id => 48.0..=160.0,
+        }
+    }
+}
+
+/// How wide the columns of the Commits tab are, and which are put away.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct CommitColumns {
+    pub author: f32,
+    pub date: f32,
+    pub id: f32,
+    /// The columns the user put away; the others are shown while the tab is wide enough.
+    pub hidden: Vec<CommitColumn>,
+}
+
+impl Default for CommitColumns {
+    fn default() -> Self {
+        Self {
+            author: CommitColumn::Author.default_width(),
+            date: CommitColumn::Date.default_width(),
+            id: CommitColumn::Id.default_width(),
+            hidden: Vec::new(),
+        }
+    }
+}
+
+impl CommitColumns {
+    /// The width of `column`.
+    pub(crate) fn width(&self, column: CommitColumn) -> f32 {
+        match column {
+            CommitColumn::Author => self.author,
+            CommitColumn::Date => self.date,
+            CommitColumn::Id => self.id,
+        }
+    }
+
+    /// Sets the width of `column`, kept within the widths it can have.
+    pub(crate) fn set_width(&mut self, column: CommitColumn, width: f32) {
+        let limits = column.limits();
+        let width = clamped(width, &limits, column.default_width());
+        match column {
+            CommitColumn::Author => self.author = width,
+            CommitColumn::Date => self.date = width,
+            CommitColumn::Id => self.id = width,
+        }
+    }
+
+    /// Whether the user put `column` away.
+    pub(crate) fn is_hidden(&self, column: CommitColumn) -> bool {
+        self.hidden.contains(&column)
+    }
+
+    /// Puts `column` away, or brings it back.
+    pub(crate) fn toggle(&mut self, column: CommitColumn) {
+        if self.is_hidden(column) {
+            self.hidden.retain(|hidden| *hidden != column);
+        } else {
+            self.hidden.push(column);
+        }
+    }
+
+    /// The columns the user has not put away, in the order shown.
+    pub(crate) fn enabled(&self) -> impl Iterator<Item = CommitColumn> + '_ {
+        CommitColumn::ALL
+            .into_iter()
+            .filter(|column| !self.is_hidden(*column))
+    }
+
+    /// The widths brought into range, as for a file edited by hand.
+    fn sanitized(mut self) -> Self {
+        for column in CommitColumn::ALL {
+            self.set_width(column, self.width(column));
+        }
+        let mut seen = Vec::new();
+        self.hidden.retain(|column| {
+            let first = !seen.contains(column);
+            seen.push(*column);
+            first
+        });
+        self
+    }
+}
+
 /// How the window is laid out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -413,6 +525,7 @@ pub(crate) struct Layout {
     pub commits: OpenTab,
     /// How tall the pane of a commit's details is.
     pub commit_details_height: f32,
+    pub commit_columns: CommitColumns,
     pub commit_place: CommitPlace,
 }
 
@@ -431,6 +544,7 @@ impl Default for Layout {
             settings: OpenTab::default(),
             commits: OpenTab::default(),
             commit_details_height: COMMIT_DETAILS_HEIGHT_DEFAULT,
+            commit_columns: CommitColumns::default(),
             commit_place: CommitPlace::default(),
         }
     }
@@ -465,6 +579,7 @@ impl Layout {
                 &COMMIT_DETAILS_HEIGHT,
                 fallback.commit_details_height,
             ),
+            commit_columns: self.commit_columns.sanitized(),
             ..self
         }
     }
@@ -916,6 +1031,11 @@ mod tests {
             settings: OpenTab::Showing,
             commits: OpenTab::Open,
             commit_details_height: 360.0,
+            commit_columns: CommitColumns {
+                author: 180.0,
+                hidden: vec![CommitColumn::Id],
+                ..CommitColumns::default()
+            },
             commit_place: CommitPlace {
                 selected: Some("abc123".to_owned()),
                 top: 40,
@@ -934,6 +1054,7 @@ mod tests {
         assert!(json.contains(r#""bottom_maximized":true"#), "{json}");
         assert!(json.contains(r#""tab_list_width":236.0"#), "{json}");
         assert!(json.contains(r#""commits":"open""#), "{json}");
+        assert!(json.contains(r#""hidden":["id"]"#), "{json}");
         assert_eq!(State::parse(&json), Ok(remembered));
         // Without one, nothing is said about it.
         let none = State::default().to_json().expect("serializes");
@@ -1018,6 +1139,45 @@ mod tests {
             tall.layout.map(|layout| layout.commit_details_height),
             Some(*COMMIT_DETAILS_HEIGHT.end())
         );
+    }
+
+    #[test]
+    fn a_layout_from_before_resizable_columns_gives_them_the_default_widths() {
+        let parsed = State::parse(r#"{"version":1,"layout":{"commits":"open"}}"#)
+            .expect("a readable file")
+            .layout
+            .expect("a layout");
+        assert_eq!(parsed.commit_columns, CommitColumns::default());
+        assert_eq!(parsed.commit_columns.enabled().count(), 3);
+    }
+
+    #[test]
+    fn column_widths_that_make_no_sense_are_brought_into_range() {
+        let parsed = State::parse(
+            r#"{"version":1,"layout":{"commit_columns":{"author":5.0,"date":1e9,"id":-1.0,
+            "hidden":["date","date"]}}}"#,
+        )
+        .expect("a readable file")
+        .layout
+        .expect("a layout")
+        .commit_columns;
+        assert!((parsed.author - 56.0).abs() < f32::EPSILON);
+        assert!((parsed.date - 240.0).abs() < f32::EPSILON);
+        assert!((parsed.id - 48.0).abs() < f32::EPSILON);
+        assert_eq!(parsed.hidden, vec![CommitColumn::Date]);
+    }
+
+    #[test]
+    fn a_column_is_put_away_and_brought_back() {
+        let mut columns = CommitColumns::default();
+        columns.toggle(CommitColumn::Date);
+        assert!(columns.is_hidden(CommitColumn::Date));
+        assert_eq!(
+            columns.enabled().collect::<Vec<_>>(),
+            [CommitColumn::Author, CommitColumn::Id]
+        );
+        columns.toggle(CommitColumn::Date);
+        assert_eq!(columns.enabled().count(), 3);
     }
 
     #[test]

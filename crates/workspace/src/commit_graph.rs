@@ -5,13 +5,14 @@
 //! so scrolling never waits for git and a history of any length costs the same per frame. The
 //! view keeps the commits and asks the workspace to do what changes the repository.
 
+mod columns;
 mod details;
 mod lanes;
 mod menu;
 mod resize;
 mod rows;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ use vireo_git::{
     Change, CommitInfo, GitError, GraphCommit, GraphQuery, GraphRow, GraphScope, GraphWalk,
     LaneLayout, Repository, ResetMode,
 };
+use vireo_ui::columns::Grab;
 use vireo_ui::form::{FieldSize, IconButton, SearchField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
@@ -39,7 +41,7 @@ use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::{Edge, ResizeHandle};
 
 use self::lanes::{Lanes, SharedLanes};
-use crate::view_state::CommitPlace;
+use crate::view_state::{CommitColumn, CommitColumns, CommitPlace};
 
 const KEY_CONTEXT: &str = "CommitGraph";
 
@@ -143,6 +145,8 @@ pub(crate) enum CommitGraphEvent {
     Do(CommitOperation),
     /// The pane of a commit's details was dragged to this height.
     Resized(f32),
+    /// A column was resized, put away or brought back.
+    ColumnsChanged(CommitColumns),
 }
 
 /// Where the reading of the history stands.
@@ -245,6 +249,12 @@ pub(crate) struct CommitGraph {
     details_height: f32,
     /// Whether the top edge of the pane is being dragged.
     resizing: bool,
+    /// The widths of the columns after the message, and which are put away.
+    columns: CommitColumns,
+    /// The column whose divider is being dragged, and where the drag started.
+    grab: Option<(CommitColumn, Grab)>,
+    /// The width of the header as last drawn, which decides how many columns fit.
+    header_width: Rc<Cell<f32>>,
     /// Where the list is to be left once the first page is read, after a restart of the app.
     restoring: Option<usize>,
     details_generation: u64,
@@ -268,12 +278,13 @@ impl Focusable for CommitGraph {
 }
 
 impl CommitGraph {
-    /// The history of `root`, with the list left where `place` says and the details pane
-    /// `details_height` tall.
+    /// The history of `root`, with the list left where `place` says, the details pane
+    /// `details_height` tall and the columns as `columns` has them.
     pub(crate) fn new(
         root: PathBuf,
         place: CommitPlace,
         details_height: f32,
+        columns: CommitColumns,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -308,6 +319,9 @@ impl CommitGraph {
             details: Details::None,
             details_height,
             resizing: false,
+            columns,
+            grab: None,
+            header_width: Rc::new(Cell::new(0.0)),
             restoring,
             details_generation: 0,
             filter,
@@ -918,6 +932,10 @@ impl Render for CommitGraph {
             .when(self.resizing, |el| {
                 el.child(Self::follow_details_edge(cx))
                     .child(ResizeHandle::overlay(Edge::Top))
+            })
+            .when(self.grab.is_some(), |el| {
+                el.child(Self::follow_divider(cx))
+                    .child(ResizeHandle::overlay(Edge::Left))
             })
     }
 }

@@ -76,8 +76,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let height = self.commit_details_height;
-        let view = cx.new(|cx| CommitGraph::new(root, place, height, window, cx));
+        let (height, columns) = (self.commit_details_height, self.commit_columns.clone());
+        let view = cx.new(|cx| CommitGraph::new(root, place, height, columns, window, cx));
         let events = cx.subscribe_in(
             &view,
             window,
@@ -178,6 +178,10 @@ impl Workspace {
             }
             CommitGraphEvent::Resized(height) => {
                 self.commit_details_height = *height;
+                cx.notify();
+            }
+            CommitGraphEvent::ColumnsChanged(columns) => {
+                self.commit_columns = columns.clone();
                 cx.notify();
             }
         }

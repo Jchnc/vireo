@@ -1,11 +1,14 @@
 //! The grab area on the border between two panes, which drags to resize
 //! one of them and resets it on a double click.
 
+use std::rc::Rc;
+
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, CursorStyle, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, RenderOnce, SharedString, Styled, Window, div, px,
+    App, Bounds, Context, CursorStyle, DispatchPhase, Div, ElementId, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Point, RenderOnce, SharedString, Styled, WeakEntity, Window, canvas, div, px,
 };
 
 /// Width of the area that takes the pointer, centered on the border.
@@ -179,6 +182,43 @@ impl RenderOnce for ResizeHandle {
                 },
             )
     }
+}
+
+/// Follows the pointer for as long as a handle is dragged, on and past the handle: `moved` is
+/// called with the pointer's place as it moves with the button down, and `ended` when the button
+/// comes up, or is found up. Fills its parent, which must be positioned, and whose bounds go to
+/// `moved` too; show it, and [`ResizeHandle::overlay`] to keep the pointer, while the drag lasts.
+pub fn follow_pointer<T: 'static>(
+    view: WeakEntity<T>,
+    moved: impl Fn(&mut T, Point<Pixels>, Bounds<Pixels>, &mut Context<T>) + 'static,
+    ended: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> impl IntoElement {
+    let (moved, ended) = (Rc::new(moved), Rc::new(ended));
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let (watcher, finisher) = (view.clone(), Rc::clone(&ended));
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let _ = watcher.update(cx, |this, cx| {
+                    if event.dragging() {
+                        moved(this, event.position, bounds, cx);
+                    } else {
+                        finisher(this, cx);
+                    }
+                });
+            });
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = view.update(cx, |this, cx| ended(this, cx));
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 #[cfg(test)]

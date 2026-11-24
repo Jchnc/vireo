@@ -191,6 +191,7 @@ impl Workspace {
                 OpenTab::Closed
             },
             commit_details_height: self.commit_details_height,
+            commit_columns: self.commit_columns.clone(),
             commit_place: self
                 .commit_graph_view()
                 .map(|view| view.read(cx).place())
@@ -246,6 +247,7 @@ impl Workspace {
             OpenTab::Open | OpenTab::Showing => self.show_settings(window, cx),
         }
         self.commit_details_height = layout.commit_details_height;
+        self.commit_columns = layout.commit_columns.clone();
         self.restore_commit_graph(layout.commits, layout.commit_place, window, cx);
         cx.notify();
     }
