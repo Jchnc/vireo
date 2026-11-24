@@ -10,6 +10,7 @@ use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, Subscript
 use super::Workspace;
 use super::groups::{Place, TabKey};
 use crate::actions::GoToFile;
+use crate::go_to::query::Jump;
 use crate::group::{Change, GroupIcon, GroupId, Kept, Side, TabGroup, TabGroupColor, TabGroupId};
 use crate::group_actions::{
     AddTabToNewGroup, CancelTabGroupRename, RemoveTabFromGroup, ToggleTabGroup,
@@ -293,17 +294,33 @@ impl Workspace {
         self.go_to_file(&GoToFile, window, cx);
     }
 
-    /// Adds the tab of the open file at `path` to the tab group `id`, for a
-    /// file picked after "New Tab in Group".
-    pub(super) fn join_tab_group(
+    /// Opens the file at `path`, going to `jump`, in the tab group `id` of editor group `group`,
+    /// for a file picked after "New Tab in Group". Tab groups belong to their editor group, so
+    /// the file is shown there, in a view of its own when it is open in another group, whichever
+    /// group has the focus.
+    pub(super) fn open_in_tab_group(
         &mut self,
         path: &Path,
-        id: TabGroupId,
+        jump: Option<Jump>,
+        (group, id): (GroupId, TabGroupId),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = self.open_editor(path, cx) {
-            self.add_to_tab_group(&[TabKey::Editor(editor.entity_id())], id, window, cx);
+        if self.view_of_path_in_group(group, path, cx).is_none() {
+            if let Some(source) = self.open_editor(path, cx) {
+                self.show_in_group(&source, group, usize::MAX, window, cx);
+            } else {
+                self.area.groups.focus(group);
+                self.open_path(path.to_path_buf(), window, cx);
+            }
+        }
+        let Some(view) = self.view_of_path_in_group(group, path, cx).cloned() else {
+            return;
+        };
+        self.add_to_tab_group(&[TabKey::Editor(view.entity_id())], id, window, cx);
+        self.activate_editor(&view, window, cx);
+        if let Some(jump) = jump {
+            Self::jump_in(&view, jump, window, cx);
         }
     }
 

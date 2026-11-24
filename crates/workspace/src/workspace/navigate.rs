@@ -12,7 +12,6 @@ use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, WeakEntit
 
 use super::Workspace;
 use super::branches::order;
-use super::groups::TabKey;
 use super::lsp::lsp_range_to_offsets;
 use super::symbols::offered;
 use crate::actions::{GoToFile, Open};
@@ -110,10 +109,11 @@ impl Workspace {
                 GoToEvent::Chosen { target, beside } => {
                     this.go_to = None;
                     this.finish_preview(true, cx);
-                    let joining = this.area.joining.take();
-                    this.go_to_target(target, *beside, window, cx);
-                    if let (Some((_, id)), Target::File { path, .. }) = (joining, target) {
-                        this.join_tab_group(path, id, window, cx);
+                    match (this.area.joining.take(), target) {
+                        (Some((group, id)), Target::File { path, jump }) => {
+                            this.open_in_tab_group(path, *jump, (group, id), window, cx);
+                        }
+                        _ => this.go_to_target(target, *beside, window, cx),
                     }
                 }
                 GoToEvent::Dismissed => {
@@ -300,7 +300,8 @@ impl Workspace {
 
     /// Opens the file at `path` in the group after the focused one, making
     /// a group on the right when that is the last, and goes to `jump`. A
-    /// file that is open elsewhere moves over, as one tab holds its text.
+    /// file that is open elsewhere is shown there in a view of its own, and
+    /// stays where it is.
     pub(super) fn open_jump_beside(
         &mut self,
         path: &Path,
@@ -313,13 +314,13 @@ impl Workspace {
     }
 
     /// Readies the group after the focused one for the file at `path`: the
-    /// file's tab moves there if it is open, otherwise the group is focused
-    /// for the file to open in.
+    /// file is shown there if it is open, in a view of the document it has,
+    /// otherwise the group is focused for the file to open in.
     fn open_beside(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let beside = self.group_beside();
         if let Some(editor) = self.open_editor(path, cx) {
             let at = self.group(beside).map_or(0, |group| group.tabs.len());
-            self.move_tab(TabKey::Editor(editor.entity_id()), beside, at, window, cx);
+            self.show_in_group(&editor, beside, at, window, cx);
         } else {
             self.focus_group(beside, window, cx);
         }
