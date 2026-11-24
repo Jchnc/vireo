@@ -138,6 +138,100 @@ red = \"#ff0000\"
     assert_eq!(a.green, dark.green);
 }
 
+/// `color` laid over `under`, as the editor paints a translucent tint.
+fn over(color: Color, under: Color) -> Color {
+    let alpha = f64::from(color.a) / 255.0;
+    let mix = |top: u8, bottom: u8| {
+        let value = f64::from(top) * alpha + f64::from(bottom) * (1.0 - alpha);
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let channel = value.round() as u8;
+        channel
+    };
+    Color::rgb(
+        mix(color.r, under.r),
+        mix(color.g, under.g),
+        mix(color.b, under.b),
+    )
+}
+
+#[test]
+fn builtin_merge_tints_are_muted_and_keep_code_readable() {
+    let registry = ThemeRegistry::with_builtins();
+    for name in registry.names() {
+        let theme = registry.get(name).expect("listed");
+        let merge = theme.merge.expect("built-ins define the merge colors");
+        let ground = theme.colors.editor_background;
+        for (tint, what) in [
+            (merge.current, "current"),
+            (merge.current_header, "current header"),
+            (merge.incoming, "incoming"),
+            (merge.incoming_header, "incoming header"),
+            (merge.ancestor, "ancestor"),
+            (merge.ancestor_header, "ancestor header"),
+        ] {
+            assert!(tint.a < 0xa0, "{name}: the {what} tint is not muted");
+            let ratio = contrast(theme.colors.editor_foreground, over(tint, ground));
+            assert!(
+                ratio >= 4.5,
+                "{name}: text on the {what} tint is {ratio:.2}"
+            );
+        }
+        // The marks on the scrollbar are opaque, and tell the sides apart.
+        assert_eq!(merge.current_edge.a, 255);
+        assert_eq!(merge.incoming_edge.a, 255);
+        assert_ne!(merge.current_edge, merge.incoming_edge);
+        for edge in [merge.current_edge, merge.incoming_edge] {
+            assert!(
+                contrast(edge, ground) >= 3.0,
+                "{name}: {edge:?} is too faint"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_theme_without_merge_colors_tints_its_own() {
+    let text = DARK_SOURCE
+        .split("[merge]")
+        .next()
+        .expect("the merge colors follow the other tables");
+    let theme = Theme::from_toml(text).expect("a theme from before merge colors");
+    assert!(theme.merge.is_none());
+    let merge = theme.merge_colors();
+    assert_eq!(merge.current_edge, theme.colors.success);
+    assert_eq!(merge.incoming_edge, theme.colors.info);
+    assert_eq!(merge.current.a, 0x1f);
+    assert!(merge.current_header.a > merge.current.a);
+    assert_eq!(
+        (merge.current.r, merge.current.g, merge.current.b),
+        (
+            theme.colors.success.r,
+            theme.colors.success.g,
+            theme.colors.success.b
+        )
+    );
+}
+
+#[test]
+fn extending_a_theme_overrides_single_merge_colors() {
+    let dir = TempDir::new().expect("temp dir");
+    write(
+        &dir,
+        "a.toml",
+        "name = \"A\"
+extends = \"Vireo Dark\"
+[merge]
+current = \"#ff000020\"
+",
+    );
+    let mut registry = ThemeRegistry::with_builtins();
+    assert!(registry.load_dir(dir.path()).is_empty());
+    let dark = registry.get("Vireo Dark").expect("built-in").merge_colors();
+    let a = registry.get("A").expect("loaded").merge_colors();
+    assert_eq!(a.current, Color::rgba(255, 0, 0, 0x20));
+    assert_eq!(a.incoming, dark.incoming);
+}
+
 #[test]
 fn dark_theme_is_not_pure_black() {
     let registry = ThemeRegistry::with_builtins();

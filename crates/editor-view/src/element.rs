@@ -31,12 +31,14 @@ use crate::occurrences;
 use crate::rows::Visible;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
+mod conflicts;
 mod ghost;
 mod inline;
 mod marks;
 mod run;
 mod sticky;
 
+use conflicts::ConflictMarks;
 use ghost::Ghost;
 use inline::Inline;
 use marks::FoldMarks;
@@ -130,6 +132,8 @@ pub(crate) struct Frame {
     inline: Inline,
     /// The play buttons in the gutter.
     run: RunButtons,
+    /// Merge conflicts: tints, links and scrollbar marks.
+    conflicts: ConflictMarks,
     /// Where the pointer changes its shape or a click lands.
     hitboxes: Hitboxes,
     /// Over each shortened inlay hint, what shows its whole label.
@@ -152,12 +156,14 @@ struct Hitboxes {
     inline: Vec<Hitbox>,
     /// Where a click runs something.
     runs: Vec<Hitbox>,
+    /// Over the links of merge conflicts.
+    conflicts: Vec<Hitbox>,
 }
 
 impl Hitboxes {
     fn new(
         (folds, changes): (&Hits, &Hits),
-        (inline, runs): (&Inline, &RunButtons),
+        (inline, runs, conflicts): (&Inline, &RunButtons, &ConflictMarks),
         window: &mut Window,
     ) -> Self {
         Self {
@@ -165,6 +171,7 @@ impl Hitboxes {
             changes: hitboxes(changes, window),
             inline: hitboxes(&inline.hits, window),
             runs: hitboxes(&runs.hits, window),
+            conflicts: hitboxes(&conflicts.hits, window),
         }
     }
 }
@@ -251,7 +258,13 @@ impl Element for EditorElement {
         }
         window.set_cursor_style(frame.text_cursor, &frame.text_hitbox);
         let boxes = &frame.hitboxes;
-        for hitbox in boxes.folds.iter().chain(&boxes.changes).chain(&boxes.runs) {
+        for hitbox in boxes
+            .folds
+            .iter()
+            .chain(&boxes.changes)
+            .chain(&boxes.runs)
+            .chain(&boxes.conflicts)
+        {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
         for hitbox in &boxes.inline {
@@ -266,6 +279,7 @@ impl Element for EditorElement {
             window.paint_quad(fill(band, tint));
         }
         frame.inline.paint_bands(window);
+        frame.conflicts.paint_bands(window);
 
         let line_height = frame.line_height;
         window.with_content_mask(
@@ -298,6 +312,7 @@ impl Element for EditorElement {
         if let Some(sticky) = &frame.sticky {
             sticky.paint(window, cx);
         }
+        frame.conflicts.paint_ticks(window);
         for (thumb, color) in &frame.bars {
             window.paint_quad(fill(*thumb, *color).corner_radii(px(BAR_RADIUS)));
         }
@@ -373,6 +388,7 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
         paint_line(&ghost.line, ghost.origin, line_height, window, cx);
     }
     frame.inline.paint(line_height, window, cx);
+    frame.conflicts.paint_links(line_height, window, cx);
     for cursor in &frame.cursors {
         window.paint_quad(if frame.hollow_cursors {
             fill(*cursor, Hsla::transparent_black())
@@ -546,6 +562,7 @@ impl EditorView {
         let inline = self.inline_messages(&rows, &shaped, &grid, &style, (window, cx));
         let ghost = self.blame_ghost(&rows, &shaped, &grid, &style, &inline, (window, cx));
         let run = self.run_buttons(&rows, &grid, cx);
+        let conflicts = self.conflict_marks(&rows, &shaped, &grid, &style, (window, cx));
         self.changes.hits.clone_from(&annotations.markers.hits);
 
         let background = to_hsla(colors.editor_background);
@@ -607,7 +624,7 @@ impl EditorView {
             bars,
             hitboxes: Hitboxes::new(
                 (&marks.hits, &annotations.markers.hits),
-                (&inline, &run),
+                (&inline, &run, &conflicts),
                 window,
             ),
             annotations,
@@ -616,6 +633,7 @@ impl EditorView {
             ghost,
             inline,
             run,
+            conflicts,
             hint_tips: Vec::new(),
             run_tips: Vec::new(),
         }
@@ -658,6 +676,7 @@ impl EditorView {
             .soft_wrap
             .then(|| wrap_columns(layout.text_width(), style.digit_width));
         self.reparse(cx);
+        self.sync_conflicts();
         self.sync_snippet();
         self.sync_inlays();
         self.sync_folds();

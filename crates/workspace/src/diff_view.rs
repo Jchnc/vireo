@@ -79,6 +79,8 @@ pub(crate) enum DiffTarget {
     Index,
     /// The commit.
     Commit,
+    /// A text given to the view, see [`DiffView::show_sides`].
+    Text,
 }
 
 /// What the view asks of the workspace.
@@ -136,6 +138,8 @@ pub(crate) struct DiffView {
     revision: Option<FileCommit>,
     /// The copy compared, for [`DiffBase::Copy`].
     copy: Option<LocalCopy>,
+    /// The text compared with it, for [`DiffTarget::Text`].
+    target_copy: Option<LocalCopy>,
     base_text: Option<Arc<str>>,
     /// The staged or committed text, when that is the newer side.
     target_text: Option<Arc<str>>,
@@ -190,6 +194,7 @@ impl DiffView {
             target,
             revision,
             copy: None,
+            target_copy: None,
             base_text: None,
             target_text: None,
             snapshot: Arc::default(),
@@ -235,6 +240,21 @@ impl DiffView {
         self.recompute(Duration::ZERO, cx);
     }
 
+    /// Compares two texts given whole, such as the two sides of a merge conflict, instead of the
+    /// editor's text. The view does not follow the editor.
+    pub(crate) fn show_sides(
+        &mut self,
+        base: LocalCopy,
+        target: LocalCopy,
+        cx: &mut Context<Self>,
+    ) {
+        self.base_text = Some(base.text.clone());
+        self.target_text = Some(target.text.clone());
+        self.copy = Some(base);
+        self.target_copy = Some(target);
+        self.recompute(Duration::ZERO, cx);
+    }
+
     /// Reads the committed or staged texts again, as after staging.
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
         // A copy does not change when the repository does.
@@ -258,7 +278,7 @@ impl DiffView {
                         DiffBase::Copy => Ok(None),
                     };
                     let after = match target {
-                        DiffTarget::WorkingTree => None,
+                        DiffTarget::WorkingTree | DiffTarget::Text => None,
                         DiffTarget::Index => Some(repo.index_text(&path)),
                         DiffTarget::Commit => Some(revision.map_or(Ok(None), |commit| {
                             repo.revision_text(&commit.id, &commit.path)
@@ -739,6 +759,10 @@ impl DiffView {
             DiffTarget::WorkingTree => "Working Tree".into(),
             DiffTarget::Index => "Staged".into(),
             DiffTarget::Commit => commit("").into(),
+            DiffTarget::Text => self
+                .target_copy
+                .as_ref()
+                .map_or_else(|| "Text".into(), |copy| copy.label.clone()),
         };
         (left, right)
     }
@@ -788,13 +812,18 @@ impl DiffView {
             .child(
                 h_flex()
                     .gap_0p5()
-                    .when(self.base == DiffBase::Copy, |buttons| {
-                        buttons.child(
-                            header_button("diff-restore", IconName::RotateCcw)
-                                .tooltip("Restore This Version")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(DiffEvent::Restore))),
-                        )
-                    })
+                    .when(
+                        self.sides() == (DiffBase::Copy, DiffTarget::WorkingTree),
+                        |buttons| {
+                            buttons.child(
+                                header_button("diff-restore", IconName::RotateCcw)
+                                    .tooltip("Restore This Version")
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(DiffEvent::Restore)),
+                                    ),
+                            )
+                        },
+                    )
                     .child(
                         header_button("diff-previous", IconName::ArrowUp)
                             .tooltip("Previous Change (Shift+F7)")

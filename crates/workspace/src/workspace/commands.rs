@@ -15,12 +15,14 @@ use crate::actions::{
     CheckoutBranch, CloseAllTabs, CloseBottomPanel, CloseOtherTabs, CloseTab, CloseTabsToRight,
     CommandPalette, ConfigureTasks, ConnectToHost, FocusActiveEditor, FocusBreadcrumbs,
     FocusNextPart, FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull,
-    GitPush, GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile,
-    NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile,
-    OpenSettings, OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers,
-    RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAs, SelectIndentation,
-    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowLocalHistory,
-    ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleBreadcrumbs,
+    GitPush, GitStash, GitStashApply, GitStashBranch, GitStashDrop, GitStashIncludeUntracked,
+    GitStashKeepIndex, GitStashPop, GitStashShowChanges, GitStashStaged, GitSync, GoToFile,
+    GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NewFile, NewTerminal, NextTab, Open,
+    OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings,
+    OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers, RestartTask,
+    RunBuildTask, RunTask, RunTestTask, Save, SaveAs, SelectIndentation, SelectLanguage,
+    SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowReplace,
+    ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleBreadcrumbs,
     ToggleInlayHints, ToggleMaximizedPanel, TogglePreview, ToggleProblems, ToggleSidebar,
     ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
@@ -63,6 +65,7 @@ fn commands() -> Vec<Command> {
     [
         code_commands(),
         workbench_commands(),
+        merge_commands(),
         task_commands(),
         editor_commands(),
     ]
@@ -134,6 +137,15 @@ fn workbench_commands() -> Vec<Command> {
         command!("Git: Publish Branch", GitPublish),
         command!("Git: Sync", GitSync),
         command!("Git: View File History", ViewFileHistory),
+        command!("Git: Stash…", GitStash),
+        command!("Git: Stash (Include Untracked)…", GitStashIncludeUntracked),
+        command!("Git: Stash (Keep Index)…", GitStashKeepIndex),
+        command!("Git: Stash Staged…", GitStashStaged),
+        command!("Git: Apply Stash…", GitStashApply),
+        command!("Git: Pop Stash…", GitStashPop),
+        command!("Git: Drop Stash…", GitStashDrop),
+        command!("Git: Show Stash Changes…", GitStashShowChanges),
+        command!("Git: Create Branch from Stash…", GitStashBranch),
         command!("Git: Show Hunk", editor::ShowHunk),
         command!("Git: Stage Hunk", editor::StageHunk),
         command!("Git: Stage Selected Ranges", editor::StageSelectedRanges),
@@ -168,6 +180,29 @@ fn workbench_commands() -> Vec<Command> {
         command!("Tabs: Remove from Group", RemoveTabFromGroup),
         command!("Tabs: Collapse/Expand Group", ToggleTabGroup),
         command!("Tabs: Reopen Saved Group…", ReopenSavedGroup),
+    ]
+}
+
+/// Moving between merge conflicts and settling them.
+fn merge_commands() -> Vec<Command> {
+    vec![
+        command!("Merge: Go to Next Conflict", editor::NextConflict),
+        command!("Merge: Go to Previous Conflict", editor::PreviousConflict),
+        command!("Merge: Accept Current Change", editor::AcceptCurrent),
+        command!("Merge: Accept Incoming Change", editor::AcceptIncoming),
+        command!("Merge: Accept Both Changes", editor::AcceptBoth),
+        command!(
+            "Merge: Accept All Current Changes",
+            editor::AcceptAllCurrent
+        ),
+        command!(
+            "Merge: Accept All Incoming Changes",
+            editor::AcceptAllIncoming
+        ),
+        command!(
+            "Merge: Compare the Sides of the Conflict",
+            editor::CompareConflict
+        ),
     ]
 }
 

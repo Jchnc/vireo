@@ -1,0 +1,355 @@
+//! Merge conflicts in the text: finding them, moving between them and settling them.
+//!
+//! The lines of the markers come from [`vireo_editor_core::conflicts`]. Reading every line of a
+//! text costs, so the view looks only when it has a reason: a text that holds `<<<<<<<` is read
+//! once when it is shown or loaded again from its file, and while it has conflicts the edits that
+//! cannot have changed a marker line are told apart from the ones that could, and only the
+//! latter read it again. A text without markers is never read again until its file changes.
+//! Drawing lives in `element::conflicts`.
+
+use vireo_editor_core::conflicts::{self, Conflict, Resolution};
+use vireo_editor_core::{Buffer, Point, TextChange};
+use vireo_ui::gpui::{
+    Bounds, Context, Div, InteractiveElement as _, Pixels, Point as ScreenPoint, Stateful, Window,
+};
+
+use crate::actions::{
+    AcceptAllCurrent, AcceptAllIncoming, AcceptBoth, AcceptCurrent, AcceptIncoming,
+    CompareConflict, NextConflict, PreviousConflict,
+};
+use crate::view::{EditorEvent, EditorView};
+
+/// Texts longer than this, in bytes, are not searched for conflicts: reading every line of them
+/// would be felt, and a file that size is not being merged by hand.
+const MAX_SCANNED_BYTES: usize = 8 * 1024 * 1024;
+
+/// What a link on the line that opens a conflict does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkAction {
+    AcceptCurrent,
+    AcceptIncoming,
+    AcceptBoth,
+    Compare,
+}
+
+impl LinkAction {
+    /// The links, in the order they are written.
+    pub(crate) const ALL: [Self; 4] = [
+        Self::AcceptCurrent,
+        Self::AcceptIncoming,
+        Self::AcceptBoth,
+        Self::Compare,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::AcceptCurrent => "Accept Current",
+            Self::AcceptIncoming => "Accept Incoming",
+            Self::AcceptBoth => "Accept Both",
+            Self::Compare => "Compare",
+        }
+    }
+}
+
+/// What the view keeps about the conflicts of its text.
+#[derive(Default)]
+pub(crate) struct ConflictState {
+    /// Whether the text was looked at since it was shown or loaded.
+    checked: bool,
+    /// The buffer version the conflicts were found in.
+    version: u64,
+    /// The conflicts, in order.
+    pub(crate) blocks: Vec<Conflict>,
+    /// Where each link was drawn last frame, with the conflict and what it does.
+    pub(crate) hits: Vec<(Bounds<Pixels>, (usize, LinkAction))>,
+    /// The link the pointer is over.
+    pub(crate) hovered: Option<(usize, LinkAction)>,
+}
+
+impl ConflictState {
+    /// Forgets that the text was looked at, so it is looked at again: its file changed.
+    pub(crate) fn forget(&mut self) {
+        self.checked = false;
+    }
+}
+
+impl EditorView {
+    /// Brings the conflicts up to date with the text, reading it only when that is needed.
+    pub(crate) fn sync_conflicts(&mut self) {
+        let buffer = self.editor.buffer();
+        let version = buffer.version();
+        let state = &mut self.conflicts;
+        if !state.checked {
+            state.checked = true;
+            state.version = version;
+            state.blocks = find(buffer);
+        } else if state.version != version {
+            // Without conflicts nothing is looked for, however the text changes.
+            let reread = !state.blocks.is_empty()
+                && buffer.changes_since(state.version).is_none_or(|changes| {
+                    needs_reading(&state.blocks, &changes, |row| {
+                        starts_like_marker(buffer, row)
+                    })
+                });
+            state.version = version;
+            if reread {
+                state.blocks = find(buffer);
+            }
+        }
+    }
+
+    /// How many conflicts the text has.
+    pub fn conflict_count(&mut self) -> usize {
+        self.sync_conflicts();
+        self.conflicts.blocks.len()
+    }
+
+    /// Moves the cursor to the `<<<<<<<` of the next or previous conflict, wrapping around the
+    /// text.
+    pub(crate) fn go_to_conflict(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_conflicts();
+        let row = self.cursor_line();
+        let Some(index) = step(&self.conflicts.blocks, row, forward) else {
+            return;
+        };
+        let buffer = self.editor.buffer();
+        let offset = buffer.point_to_offset(Point {
+            row: self.conflicts.blocks[index].start,
+            column: 0,
+        });
+        self.select_range(offset..offset, window, cx);
+    }
+
+    /// The line of the newest cursor.
+    fn cursor_line(&self) -> usize {
+        let head = self.editor.selections().newest().head;
+        self.editor.buffer().offset_to_point(head).row
+    }
+
+    /// Settles conflict `index` as `how` asks, as one undo step.
+    pub(crate) fn accept_conflict(
+        &mut self,
+        index: usize,
+        how: Resolution,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_conflicts();
+        let Some(conflict) = self.conflicts.blocks.get(index) else {
+            return;
+        };
+        let edit = conflict.resolve(self.editor.buffer().rope(), how);
+        self.dismiss_popups(cx);
+        self.apply(window, cx, |editor| editor.apply_edits(vec![edit]));
+    }
+
+    /// Settles the conflict the cursor is in.
+    fn accept_at_cursor(&mut self, how: Resolution, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_conflicts();
+        let row = self.cursor_line();
+        if let Some(index) = conflict_at(&self.conflicts.blocks, row) {
+            self.accept_conflict(index, how, window, cx);
+        }
+    }
+
+    /// Settles every conflict the same way, as one undo step.
+    fn accept_all(&mut self, how: Resolution, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_conflicts();
+        let edits =
+            conflicts::resolve_all(self.editor.buffer().rope(), &self.conflicts.blocks, how);
+        if edits.is_empty() {
+            return;
+        }
+        self.dismiss_popups(cx);
+        self.apply(window, cx, |editor| editor.apply_edits(edits));
+    }
+
+    /// Asks the window to compare the two sides of conflict `index`: the text with the conflict
+    /// settled each way.
+    fn compare_conflict(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.sync_conflicts();
+        let Some(conflict) = self.conflicts.blocks.get(index) else {
+            return;
+        };
+        let rope = self.editor.buffer().rope();
+        let settled = |how| {
+            let edit = conflict.resolve(rope, how);
+            let mut text = rope.to_string();
+            text.replace_range(edit.range, &edit.text);
+            text
+        };
+        let event = EditorEvent::ConflictCompareRequested {
+            current_label: side_label(&conflict.current_label, "Current"),
+            current_text: settled(Resolution::Current),
+            incoming_label: side_label(&conflict.incoming_label, "Incoming"),
+            incoming_text: settled(Resolution::Incoming),
+        };
+        self.dismiss_popups(cx);
+        cx.emit(event);
+    }
+
+    /// Does what a link above a conflict says.
+    pub(crate) fn run_conflict_link(
+        &mut self,
+        index: usize,
+        action: LinkAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let how = match action {
+            LinkAction::AcceptCurrent => Resolution::Current,
+            LinkAction::AcceptIncoming => Resolution::Incoming,
+            LinkAction::AcceptBoth => Resolution::Both,
+            LinkAction::Compare => return self.compare_conflict(index, cx),
+        };
+        self.accept_conflict(index, how, window, cx);
+    }
+
+    /// The link at `position`.
+    pub(crate) fn conflict_hit(
+        &self,
+        position: ScreenPoint<Pixels>,
+    ) -> Option<(usize, LinkAction)> {
+        self.conflicts
+            .hits
+            .iter()
+            .find(|(bounds, _)| bounds.contains(&position))
+            .map(|(_, link)| *link)
+    }
+
+    /// Remembers which link the pointer is over, which is drawn lit.
+    pub(crate) fn track_conflict_hover(
+        &mut self,
+        position: ScreenPoint<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let over = self.conflict_hit(position);
+        if over != self.conflicts.hovered {
+            self.conflicts.hovered = over;
+            cx.notify();
+        }
+    }
+}
+
+/// Registers the commands that move between conflicts and settle them.
+pub(crate) fn conflict_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
+    root.on_action(cx.listener(|this, _: &NextConflict, window, cx| {
+        this.go_to_conflict(true, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &PreviousConflict, window, cx| {
+        this.go_to_conflict(false, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &AcceptCurrent, window, cx| {
+        this.accept_at_cursor(Resolution::Current, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &AcceptIncoming, window, cx| {
+        this.accept_at_cursor(Resolution::Incoming, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &AcceptBoth, window, cx| {
+        this.accept_at_cursor(Resolution::Both, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &AcceptAllCurrent, window, cx| {
+        this.accept_all(Resolution::Current, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &AcceptAllIncoming, window, cx| {
+        this.accept_all(Resolution::Incoming, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &CompareConflict, _, cx| {
+        this.sync_conflicts();
+        let row = this.cursor_line();
+        if let Some(index) = conflict_at(&this.conflicts.blocks, row) {
+            this.compare_conflict(index, cx);
+        }
+    }))
+}
+
+/// The conflicts of `buffer`, found only when its text holds a `<<<<<<<` at all and is not too
+/// long to read.
+fn find(buffer: &Buffer) -> Vec<Conflict> {
+    let rope = buffer.rope();
+    if buffer.len() > MAX_SCANNED_BYTES || !conflicts::rope_has_start_marker(rope) {
+        return Vec::new();
+    }
+    conflicts::find_in_rope(rope)
+}
+
+/// Whether line `row` begins with a character a marker begins with.
+fn starts_like_marker(buffer: &Buffer, row: usize) -> bool {
+    row < buffer.line_count()
+        && buffer
+            .line(row)
+            .chars()
+            .next()
+            .is_some_and(|ch| matches!(ch, '<' | '=' | '>' | '|'))
+}
+
+/// Whether `changes`, the edits made since `blocks` were found, may have added, removed or
+/// changed a marker. An edit inside one line that is not a marker line and does not begin like
+/// one cannot have.
+fn needs_reading(
+    blocks: &[Conflict],
+    changes: &[TextChange],
+    starts_like_marker: impl Fn(usize) -> bool,
+) -> bool {
+    changes.iter().any(|change| {
+        let row = change.start_point.row;
+        let inside_one_line = change.old_end_point.row == row && change.new_end_point.row == row;
+        !inside_one_line || is_marker_line(blocks, row) || starts_like_marker(row)
+    })
+}
+
+/// Whether line `row` is the line of a marker of one of `blocks`.
+fn is_marker_line(blocks: &[Conflict], row: usize) -> bool {
+    conflict_at(blocks, row).is_some_and(|index| {
+        let block = &blocks[index];
+        [
+            Some(block.start),
+            block.ancestor,
+            Some(block.separator),
+            Some(block.end),
+        ]
+        .contains(&Some(row))
+    })
+}
+
+/// The conflict that holds line `row`, markers included.
+fn conflict_at(blocks: &[Conflict], row: usize) -> Option<usize> {
+    let index = blocks.partition_point(|block| block.end < row);
+    blocks
+        .get(index)
+        .filter(|block| block.start <= row)
+        .map(|_| index)
+}
+
+/// The conflict the next or previous conflict command goes to from `row`: the first one that
+/// starts below it, or the last one that starts above it, wrapping around the ends.
+fn step(blocks: &[Conflict], row: usize, forward: bool) -> Option<usize> {
+    if forward {
+        blocks
+            .iter()
+            .position(|block| block.start > row)
+            .or_else(|| (!blocks.is_empty()).then_some(0))
+    } else {
+        blocks
+            .iter()
+            .rposition(|block| block.start < row)
+            .or_else(|| blocks.len().checked_sub(1))
+    }
+}
+
+/// What names a side in a comparison: the label git wrote, else `fallback`.
+fn side_label(label: &str, fallback: &str) -> String {
+    if label.is_empty() {
+        fallback.to_owned()
+    } else {
+        format!("{fallback} ({label})")
+    }
+}
+
+#[cfg(test)]
+mod tests;

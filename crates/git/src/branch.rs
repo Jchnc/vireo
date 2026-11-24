@@ -142,7 +142,7 @@ impl Repository {
 }
 
 /// Rejects names git would not take, so a leading `-` never reaches it as an option.
-fn check_branch_name(repo: &Repository, name: &str) -> Result<(), GitError> {
+pub(crate) fn check_branch_name(repo: &Repository, name: &str) -> Result<(), GitError> {
     let valid = !name.trim().is_empty()
         && !name.starts_with('-')
         && run(

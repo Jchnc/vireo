@@ -23,6 +23,11 @@ pub(crate) enum Operation {
     Push,
     Publish,
     Sync,
+    Stash,
+    StashApply,
+    StashPop,
+    StashDrop,
+    StashBranch,
 }
 
 impl Operation {
@@ -35,12 +40,20 @@ impl Operation {
             Self::Push => "Pushing…",
             Self::Publish => "Publishing branch…",
             Self::Sync => "Synchronizing…",
+            Self::Stash => "Stashing changes…",
+            Self::StashApply => "Applying the stash…",
+            Self::StashPop => "Popping the stash…",
+            Self::StashDrop => "Dropping the stash…",
+            Self::StashBranch => "Creating a branch from the stash…",
         }
     }
 
     /// Whether it talks to the remote, which the sync buttons show.
     pub(crate) fn is_remote(self) -> bool {
-        self != Self::Checkout
+        matches!(
+            self,
+            Self::Fetch | Self::Pull | Self::Push | Self::Publish | Self::Sync
+        )
     }
 
     /// The title of the notification when it fails.
@@ -52,6 +65,11 @@ impl Operation {
             Self::Push => "Push failed",
             Self::Publish => "Cannot publish branch",
             Self::Sync => "Sync failed",
+            Self::Stash => "Cannot stash changes",
+            Self::StashApply => "Cannot apply the stash",
+            Self::StashPop => "Cannot pop the stash",
+            Self::StashDrop => "Cannot drop the stash",
+            Self::StashBranch => "Cannot create a branch from the stash",
         }
     }
 }
@@ -120,6 +138,7 @@ fn report_failure(
         GitError::MergeConflict(message) => {
             Notification::warning(message.clone()).title("Merge conflicts")
         }
+        GitError::NothingToStash => Notification::info(err.detail()).title("Nothing to stash"),
         other => Notification::error(other.detail()).title(operation.failure()),
     };
     window.push_notification(note, cx);

@@ -93,3 +93,13 @@ cyan = "#69b3d6"
 blue = "#7a9fe6"
 violet = "#b192e0"
 pink = "#d98bb0"
+
+[merge]
+current = "#8cc98a1f"
+current_header = "#8cc98a38"
+current_edge = "#6fae6e"
+incoming = "#6e9bf51f"
+incoming_header = "#6e9bf538"
+incoming_edge = "#6e9bf5"
+ancestor = "#9097a81a"
+ancestor_header = "#9097a82e"
