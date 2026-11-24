@@ -29,7 +29,7 @@ pub(crate) enum Select {
 
 impl Select {
     /// The arguments that choose the target of `cargo test` or `cargo run`.
-    fn flags(&self) -> Vec<String> {
+    pub(crate) fn flags(&self) -> Vec<String> {
         let flag = |name: &str, target: &str| vec![name.to_owned(), target.to_owned()];
         match self {
             Self::Any => Vec::new(),

@@ -273,6 +273,7 @@ impl Workspace {
                 .as_ref()
                 .map(|(terminal, _)| terminal.clone().into_any_element()),
             Tab::Problems => Some(self.problems.0.clone().into_any_element()),
+            Tab::DebugConsole => Some(self.debug.console.clone().into_any_element()),
         }
     }
 
@@ -312,5 +313,8 @@ impl Workspace {
         if let Some((terminal, _)) = &self.terminal {
             terminal.update(cx, |terminal, cx| terminal.set_problem_count(count, cx));
         }
+        self.debug
+            .console
+            .update(cx, |console, cx| console.set_problem_count(count, cx));
     }
 }

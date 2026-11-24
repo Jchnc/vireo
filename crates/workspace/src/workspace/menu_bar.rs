@@ -59,10 +59,12 @@ impl Workspace {
             SidebarView::Search => Mark::Search,
             SidebarView::SourceControl => Mark::SourceControl,
             SidebarView::Testing => Mark::Testing,
+            SidebarView::Debug => Mark::Debug,
         });
         let panel = self.bottom.map(|tab| match tab {
             Tab::Terminal => Mark::Terminal,
             Tab::Problems => Mark::Problems,
+            Tab::DebugConsole => Mark::DebugConsole,
         });
         let holding = [
             (self.active_editor().is_some(), When::Editor),
@@ -77,6 +79,7 @@ impl Workspace {
             ),
             (self.task_status().is_some(), When::Task),
             (crate::updates::is_ready(cx), When::Update),
+            (self.debug.phase().is_active(), When::Debugging),
         ]
         .into_iter()
         .filter_map(|(holds, when)| holds.then_some(when))

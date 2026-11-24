@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+use vireo_dap::Breakpoints;
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::{App, Context, Entity, Task, Window, px};
 
@@ -79,6 +80,28 @@ impl Workspace {
         self.remembered_state().tasks.record(folder, key);
         self.remembered.unsaved = true;
         self.remember_soon(cx);
+    }
+
+    /// The breakpoints kept for `folder`.
+    pub(super) fn remembered_breakpoints(&mut self, folder: &Path) -> Breakpoints {
+        self.remembered_state().breakpoints.get(folder)
+    }
+
+    /// Keeps the breakpoints of `folder`, to be written soon.
+    pub(super) fn remember_breakpoints(
+        &mut self,
+        folder: &Path,
+        breakpoints: &Breakpoints,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .remembered_state()
+            .breakpoints
+            .record(folder, breakpoints);
+        if changed {
+            self.remembered.unsaved = true;
+            self.remember_soon(cx);
+        }
     }
 
     /// Keeps the history `history` of `folder`, to be written soon.
@@ -197,10 +220,12 @@ impl Workspace {
                 SidebarView::Search => SidebarPane::Search,
                 SidebarView::SourceControl => SidebarPane::SourceControl,
                 SidebarView::Testing => SidebarPane::Testing,
+                SidebarView::Debug => SidebarPane::Debug,
             },
             bottom: self.bottom.map(|tab| match tab {
                 Tab::Problems => BottomPane::Problems,
                 Tab::Terminal => BottomPane::Terminal,
+                Tab::DebugConsole => BottomPane::DebugConsole,
             }),
             bottom_height: self.panel.height,
             bottom_maximized: self.bottom.is_some() && self.panel.maximized,
@@ -261,6 +286,7 @@ impl Workspace {
             SidebarPane::Search => SidebarView::Search,
             SidebarPane::SourceControl => SidebarView::SourceControl,
             SidebarPane::Testing => SidebarView::Testing,
+            SidebarPane::Debug => SidebarView::Debug,
         };
         self.preview_share = layout.preview_share;
         self.diff_share = layout.diff_share;
@@ -273,6 +299,7 @@ impl Workspace {
                 self.bottom = Some(Tab::Terminal);
             }
             Some(BottomPane::Problems) => self.bottom = Some(Tab::Problems),
+            Some(BottomPane::DebugConsole) => self.bottom = Some(Tab::DebugConsole),
             None => {}
         }
         self.panel

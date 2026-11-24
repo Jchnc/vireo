@@ -134,6 +134,7 @@ impl Workspace {
                 .as_ref()
                 .map(|(terminal, _)| terminal.focus_handle(cx)),
             Tab::Problems => Some(self.problems.0.focus_handle(cx)),
+            Tab::DebugConsole => Some(self.debug.console.focus_handle(cx)),
         }
     }
 }

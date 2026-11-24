@@ -6,6 +6,7 @@ mod commands;
 mod completion;
 mod copies;
 mod crumbs;
+mod debug;
 mod definition_peek;
 mod diff;
 mod dnd;
@@ -105,7 +106,6 @@ pub(crate) use self::tasks::{Phase, TaskStatus};
 use crate::actions::{
     CloseTab, KEY_CONTEXT, NewFile, NextTab, Open, PreviousTab, Save, SaveAs, TogglePreview,
 };
-use crate::diff_view::LocalCopy;
 use crate::go_to::GoTo;
 use crate::markdown_preview::MarkdownPreview;
 use crate::perf_overlay::PerfOverlay;
@@ -203,6 +203,8 @@ pub struct Workspace {
     scm: (Entity<crate::scm_panel::ScmPanel>, Subscription),
     /// The Test Explorer.
     testing: testing::Testing,
+    /// Breakpoints, launch configurations and the debugging session.
+    debug: debug::DebugState,
     panel: panel::Panel,
     preview: Option<Entity<MarkdownPreview>>,
     /// The panel that explains a diagnostic, beside the focused group's editor.
@@ -276,6 +278,7 @@ impl Workspace {
         let problems = Self::new_problems_panel(window, cx);
         let scm = Self::new_scm_panel(window, cx);
         let testing = Self::new_testing(window, cx);
+        let debug = Self::new_debug(window, cx);
         let focus_handle = cx.focus_handle();
         let menu_bar = Self::new_menu_bar(focus_handle.clone(), window, cx);
         let mut this = Self {
@@ -312,6 +315,7 @@ impl Workspace {
             problems,
             scm,
             testing,
+            debug,
             panel: panel::Panel::default(),
             preview: None,
             explain: None,
@@ -429,6 +433,7 @@ impl Workspace {
                 self.schedule_inlay_hints(editor, inlays::SETTLE_DELAY, window, cx);
                 self.schedule_fold_ranges(editor, inlays::SETTLE_DELAY, window, cx);
                 self.schedule_diff(editor, cx);
+                self.follow_breakpoints(editor, cx);
                 self.sync_window_title(window, cx);
                 cx.notify();
             }
@@ -454,7 +459,10 @@ impl Workspace {
                 self.completion_docs_toggled(visible, window, cx);
             }
             EditorEvent::HoverRequested { offset } => {
-                self.lsp_hover(editor, offset, window, cx);
+                self.hover_requested(editor, offset, window, cx);
+            }
+            EditorEvent::BreakpointRequested { line, change } => {
+                self.breakpoint_requested(editor, line, change, window, cx);
             }
             EditorEvent::ExplainRequested { diagnostic } => {
                 self.explain_diagnostic(editor, &diagnostic, window, cx);
@@ -504,15 +512,11 @@ impl Workspace {
                 incoming_label,
                 incoming_text,
             } => {
-                let side = |label: String, text: String| LocalCopy {
-                    label: label.into(),
-                    text: Arc::from(text),
-                };
-                let sides = (
-                    side(current_label, current_text),
-                    side(incoming_label, incoming_text),
+                let (current, incoming) = (
+                    (current_label, current_text),
+                    (incoming_label, incoming_text),
                 );
-                self.show_sides_diff(editor, sides, window, cx);
+                self.show_conflict_sides(editor, current, incoming, window, cx);
             }
             EditorEvent::RunRequested { runnable, action } => {
                 self.run_requested(editor, runnable, action, window, cx);
@@ -544,6 +548,7 @@ impl Workspace {
         self.restore_file_state(&view, cx);
         self.apply_task_diagnostics(&view, cx);
         self.apply_run_states(&view, cx);
+        self.apply_breakpoint_marks(&view, cx);
         Self::emit_extension_event(&view, false, cx);
         let key = TabKey::Editor(view.entity_id());
         let item = Item {
@@ -597,6 +602,7 @@ impl Workspace {
             self.snippets_saved(&path, window, cx);
             self.task_files_saved(&path);
             self.tests_file_saved(&path, window, cx);
+            self.debug_file_saved(&path, cx);
             self.apply_view_settings(window, cx);
         }
         Self::emit_extension_event(editor, true, cx);
@@ -1641,9 +1647,12 @@ impl Render for Workspace {
         let root = Self::workbench_actions(
             Self::group_actions(
                 Self::layout_actions(
-                    Self::testing_actions(
-                        Self::task_actions(
-                            Self::stash_actions(Self::git_actions(v_flex(), cx), cx),
+                    Self::debug_actions(
+                        Self::testing_actions(
+                            Self::task_actions(
+                                Self::stash_actions(Self::git_actions(v_flex(), cx), cx),
+                                cx,
+                            ),
                             cx,
                         ),
                         cx,
@@ -1686,6 +1695,7 @@ impl Render for Workspace {
             )
             .child(status)
             .when_some(dragging, |el, edge| el.child(ResizeHandle::overlay(edge)))
+            .children(self.render_debug_toolbar(cx))
             .when_some(self.quick_input.as_ref(), |el, (input, _)| {
                 el.child(picker_overlay(input.clone()))
             })

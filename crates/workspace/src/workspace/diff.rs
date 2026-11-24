@@ -1,6 +1,7 @@
 //! Showing a file's changes side by side in place of its editor.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use vireo_editor_core::Point;
 use vireo_editor_view::EditorView;
@@ -206,6 +207,22 @@ impl Workspace {
         view.update(cx, |view, cx| view.show_copy(copy, cx));
         window.focus(&view.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    /// Opens the comparison of the two sides of a merge conflict, each as its label and its text.
+    pub(super) fn show_conflict_sides(
+        &mut self,
+        editor: &Entity<EditorView>,
+        current: (String, String),
+        incoming: (String, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let side = |(label, text): (String, String)| LocalCopy {
+            label: label.into(),
+            text: Arc::from(text),
+        };
+        self.show_sides_diff(editor, (side(current), side(incoming)), window, cx);
     }
 
     /// Opens the comparison of two texts given whole, as the two sides of a merge conflict, over

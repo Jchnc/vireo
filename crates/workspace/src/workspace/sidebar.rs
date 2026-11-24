@@ -30,6 +30,7 @@ pub(super) enum SidebarView {
     Search,
     SourceControl,
     Testing,
+    Debug,
 }
 
 pub(super) struct Sidebar {
@@ -151,6 +152,16 @@ impl Workspace {
         self.show_view(SidebarView::Testing, window, cx);
     }
 
+    /// Shows `view` in the sidebar and moves the focus into it.
+    pub(super) fn show_sidebar_view(
+        &mut self,
+        view: SidebarView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_view(view, window, cx);
+    }
+
     fn show_view(&mut self, view: SidebarView, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.visible = true;
         self.sidebar.view = view;
@@ -174,6 +185,10 @@ impl Workspace {
             }
             SidebarView::Testing => {
                 let handle = self.testing.panel.focus_handle(cx);
+                window.focus(&handle, cx);
+            }
+            SidebarView::Debug => {
+                let handle = self.debug.panel.focus_handle(cx);
                 window.focus(&handle, cx);
             }
         }
@@ -243,6 +258,7 @@ impl Workspace {
             (SidebarView::Search, _) => "SEARCH".into(),
             (SidebarView::SourceControl, _) => "SOURCE CONTROL".into(),
             (SidebarView::Testing, _) => "TESTING".into(),
+            (SidebarView::Debug, _) => "RUN AND DEBUG".into(),
         }
     }
 
@@ -268,6 +284,7 @@ impl Workspace {
             (SidebarView::Search, _) => self.render_search(),
             (SidebarView::SourceControl, _) => self.scm.0.clone().into_any_element(),
             (SidebarView::Testing, Some(_)) => self.render_testing(cx),
+            (SidebarView::Debug, _) => self.debug.panel.clone().into_any_element(),
         };
 
         div()

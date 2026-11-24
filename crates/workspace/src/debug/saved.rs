@@ -1,0 +1,199 @@
+//! The breakpoints of each folder, kept between runs in `state.json`.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use vireo_dap::{Breakpoint, Breakpoints};
+
+use crate::view_state::same_path;
+
+/// How many folders keep their breakpoints; the least recently used go first.
+pub(crate) const MAX_FOLDERS: usize = 50;
+
+/// How many breakpoints a folder keeps, across its files.
+pub(crate) const MAX_BREAKPOINTS: usize = 500;
+
+/// The breakpoints of one file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FileBreakpoints {
+    path: String,
+    breakpoints: Vec<Breakpoint>,
+}
+
+/// The breakpoints of one folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FolderBreakpoints {
+    folder: String,
+    files: Vec<FileBreakpoints>,
+}
+
+impl FolderBreakpoints {
+    fn of(folder: &str, breakpoints: &Breakpoints) -> Self {
+        Self {
+            folder: folder.to_owned(),
+            files: breakpoints
+                .files()
+                .filter_map(|path| {
+                    Some(FileBreakpoints {
+                        path: path.to_str()?.to_owned(),
+                        breakpoints: breakpoints.saved(path),
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The breakpoints of the folders used lately, the latest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct SavedBreakpoints {
+    entries: Vec<FolderBreakpoints>,
+}
+
+impl SavedBreakpoints {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The breakpoints kept for `folder`.
+    pub(crate) fn get(&self, folder: &Path) -> Breakpoints {
+        let mut breakpoints = Breakpoints::default();
+        let Some(folder) = folder.to_str() else {
+            return breakpoints;
+        };
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| same_path(&entry.folder, folder))
+        else {
+            return breakpoints;
+        };
+        for file in &entry.files {
+            breakpoints.replace_file(&PathBuf::from(&file.path), file.breakpoints.clone());
+        }
+        breakpoints
+    }
+
+    /// Keeps `breakpoints` as those of `folder`, which then leads the folders; whether that
+    /// differs from what was kept.
+    pub(crate) fn record(&mut self, folder: &Path, breakpoints: &Breakpoints) -> bool {
+        let Some(folder) = folder.to_str() else {
+            return false;
+        };
+        let position = self
+            .entries
+            .iter()
+            .position(|entry| same_path(&entry.folder, folder));
+        let entry = FolderBreakpoints::of(folder, breakpoints);
+        if entry.files.is_empty() && position.is_none() {
+            return false;
+        }
+        if position.is_some_and(|at| self.entries[at] == entry) && position == Some(0) {
+            return false;
+        }
+        if let Some(at) = position {
+            self.entries.remove(at);
+        }
+        if !entry.files.is_empty() {
+            self.entries.insert(0, entry);
+        }
+        self.entries.truncate(MAX_FOLDERS);
+        true
+    }
+
+    /// Keeps what a file edited by hand may have grown past the limits.
+    pub(crate) fn truncate(&mut self) {
+        self.entries.truncate(MAX_FOLDERS);
+        for entry in &mut self.entries {
+            let mut left = MAX_BREAKPOINTS;
+            for file in &mut entry.files {
+                file.breakpoints.truncate(left);
+                left -= file.breakpoints.len();
+            }
+            entry.files.retain(|file| !file.breakpoints.is_empty());
+        }
+        self.entries.retain(|entry| !entry.files.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn breakpoints(lines: &[usize]) -> Breakpoints {
+        let mut breakpoints = Breakpoints::default();
+        for line in lines {
+            breakpoints.set(Path::new("/work/a/src/main.rs"), Breakpoint::new(*line));
+        }
+        breakpoints
+    }
+
+    #[test]
+    fn breakpoints_come_back_by_folder() {
+        let mut saved = SavedBreakpoints::default();
+        let mut conditional = breakpoints(&[4, 9]);
+        conditional.set(
+            Path::new("/work/a/src/lib.rs"),
+            Breakpoint {
+                condition: Some("n > 2".to_owned()),
+                ..Breakpoint::new(1)
+            },
+        );
+
+        assert!(saved.record(Path::new("/work/a"), &conditional));
+        assert!(saved.record(Path::new("/work/b"), &breakpoints(&[2])));
+
+        assert_eq!(saved.get(Path::new("/work/a")), conditional);
+        assert_eq!(saved.get(Path::new("/work/b")), breakpoints(&[2]));
+        assert!(saved.get(Path::new("/work/c")).is_empty());
+        assert_eq!(saved.entries[0].folder, "/work/b");
+    }
+
+    #[test]
+    fn saving_what_is_kept_already_changes_nothing() {
+        let mut saved = SavedBreakpoints::default();
+        assert!(!saved.record(Path::new("/work/a"), &Breakpoints::default()));
+        assert!(saved.record(Path::new("/work/a"), &breakpoints(&[4])));
+
+        assert!(!saved.record(Path::new("/work/a"), &breakpoints(&[4])));
+        assert!(saved.record(Path::new("/work/a"), &breakpoints(&[4, 5])));
+    }
+
+    #[test]
+    fn a_folder_without_breakpoints_is_forgotten() {
+        let mut saved = SavedBreakpoints::default();
+        saved.record(Path::new("/work/a"), &breakpoints(&[4]));
+
+        assert!(saved.record(Path::new("/work/a"), &Breakpoints::default()));
+
+        assert!(saved.is_empty());
+    }
+
+    #[test]
+    fn written_by_hand_it_is_cut_to_the_limits() {
+        let lines: Vec<usize> = (1..=MAX_BREAKPOINTS + 20).collect();
+        let mut saved = SavedBreakpoints::default();
+        saved.record(Path::new("/work/a"), &breakpoints(&lines));
+
+        saved.truncate();
+
+        assert_eq!(
+            saved.get(Path::new("/work/a")).all().count(),
+            MAX_BREAKPOINTS
+        );
+    }
+
+    #[test]
+    fn the_file_holds_only_what_differs_from_the_default() {
+        let mut saved = SavedBreakpoints::default();
+        saved.record(Path::new("/work/a"), &breakpoints(&[7]));
+
+        let json = serde_json::to_string(&saved).unwrap_or_default();
+
+        assert_eq!(
+            json,
+            r#"[{"folder":"/work/a","files":[{"path":"/work/a/src/main.rs","breakpoints":[{"line":7}]}]}]"#
+        );
+    }
+}

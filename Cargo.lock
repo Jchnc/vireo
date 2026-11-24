@@ -9818,6 +9818,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-dap"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "vireo-lsp",
+ "which",
+]
+
+[[package]]
 name = "vireo-editor-core"
 version = "0.0.0"
 dependencies = [
@@ -10079,6 +10093,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+ "vireo-dap",
  "vireo-editor-core",
  "vireo-editor-view",
  "vireo-explain",

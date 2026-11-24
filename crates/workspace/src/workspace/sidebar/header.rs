@@ -16,7 +16,7 @@ use vireo_ui::tool_strip::{Tool, ToolStrip};
 use vireo_ui::zoom::zoomed;
 
 use super::{SidebarView, Workspace};
-use crate::actions::{ShowExplorer, ShowSearch, ShowSourceControl, ShowTesting};
+use crate::actions::{ShowDebug, ShowExplorer, ShowSearch, ShowSourceControl, ShowTesting};
 use crate::keybindings::with_shortcut;
 use crate::tab_bar;
 
@@ -38,7 +38,7 @@ struct Switch {
 }
 
 /// The views, in the order of the track.
-const SWITCHES: [Switch; 4] = [
+const SWITCHES: [Switch; 5] = [
     Switch {
         icon: Lucide::FolderClosed,
         target: SidebarView::Explorer,
@@ -62,6 +62,12 @@ const SWITCHES: [Switch; 4] = [
         target: SidebarView::Testing,
         tip: "Testing",
         action: || Box::new(ShowTesting),
+    },
+    Switch {
+        icon: Lucide::Bug,
+        target: SidebarView::Debug,
+        tip: "Run and Debug",
+        action: || Box::new(ShowDebug),
     },
 ];
 

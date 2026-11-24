@@ -66,13 +66,18 @@ pub(crate) const TEMPLATE: &str = "\
 /// Writes [`TEMPLATE`] to `path`, with its folder, unless the file is
 /// there already.
 pub(crate) fn create_starter(path: &Path) -> std::io::Result<()> {
+    create_with(path, TEMPLATE)
+}
+
+/// Writes `text` to `path`, with its folder, unless the file is there already.
+pub(crate) fn create_with(path: &Path, text: &str) -> std::io::Result<()> {
     if path.exists() {
         return Ok(());
     }
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    std::fs::write(path, TEMPLATE)
+    std::fs::write(path, text)
 }
 
 /// The tasks of a file and what was wrong with the entries left out.

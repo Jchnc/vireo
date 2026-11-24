@@ -17,6 +17,7 @@ regex.workspace = true
 roxmltree.workspace = true
 ropey.workspace = true
 tracing.workspace = true
+vireo-dap.workspace = true
 vireo-editor-core.workspace = true
 vireo-editor-view.workspace = true
 vireo-explain.workspace = true

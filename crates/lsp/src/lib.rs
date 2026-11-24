@@ -8,6 +8,9 @@
 //!
 //! Positions in the API are Vireo [`Point`](vireo_editor_core::Point)s with byte columns.
 //! Everything crossing to or from the server goes through [`PositionEncoding`] conversions.
+//!
+//! The `Content-Length` framing of messages ([`encode_frame`], [`read_frame`]) is public
+//! because the Debug Adapter Protocol shares it.
 
 #![warn(missing_docs)]
 
@@ -38,4 +41,5 @@ pub use server::{
     CompletionResult, FileEdits, LanguageServer, ServerConfig, ServerEvent, file_edits,
 };
 pub use symbols::Symbol;
+pub use transport::{Frame, encode_frame, read_frame};
 pub use uri::{path_from_uri, uri_from_path};

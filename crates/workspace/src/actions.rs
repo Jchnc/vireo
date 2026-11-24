@@ -116,6 +116,20 @@ actions!(
         StopTests,
         ToggleTestWatch,
         RefreshTests,
+        ShowDebug,
+        StartDebugging,
+        StopDebugging,
+        RestartDebugging,
+        PauseDebugging,
+        StepOver,
+        StepInto,
+        StepOut,
+        ToggleBreakpoint,
+        RemoveAllBreakpoints,
+        ToggleDebugConsole,
+        ConfigureLaunch,
+        SelectLaunchConfiguration,
+        AddWatchExpression,
         ConfigureSnippets,
         InsertSnippet,
         TogglePerformanceOverlay,
@@ -255,7 +269,23 @@ pub(crate) fn init(cx: &mut App) {
         cx.bind_keys([KeyBinding::new("ctrl-f4", CloseTab, context)]);
     }
     bind_navigation(cx, context);
+    bind_debugging(cx, context);
     bind_zoom(cx, context);
+}
+
+/// Starting and stopping the debugger, stepping, and the breakpoint and console commands.
+fn bind_debugging(cx: &mut App, context: Option<&str>) {
+    cx.bind_keys([
+        KeyBinding::new("f5", StartDebugging, context),
+        KeyBinding::new("shift-f5", StopDebugging, context),
+        KeyBinding::new(secondary!("shift-f5"), RestartDebugging, context),
+        KeyBinding::new("f10", StepOver, context),
+        KeyBinding::new("f11", StepInto, context),
+        KeyBinding::new("shift-f11", StepOut, context),
+        KeyBinding::new("f9", ToggleBreakpoint, context),
+        KeyBinding::new(secondary!("alt-d"), ShowDebug, context),
+        KeyBinding::new(secondary!("shift-y"), ToggleDebugConsole, context),
+    ]);
 }
 
 /// The keys of the breadcrumbs while they have the focus.

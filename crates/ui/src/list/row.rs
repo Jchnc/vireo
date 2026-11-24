@@ -476,8 +476,11 @@ fn button_tray(
     passive: bool,
     radius: gpui_kit::Pixels,
     hover: Hsla,
-) -> Div {
+) -> Stateful<Div> {
+    // A click on a button is not a click on the row it is in.
     let tray = div()
+        .id("row-actions")
+        .on_click(|_, _, cx| cx.stop_propagation())
         .flex()
         .items_center()
         .gap_0p5()

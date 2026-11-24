@@ -264,7 +264,7 @@ fn write_loop<W: Write>(mut writer: W, queue: &mpsc::Receiver<Vec<u8>>) {
 }
 
 /// Serializes `message` with its `Content-Length` header; the length counts bytes, not chars.
-pub(crate) fn encode_frame(message: &Value) -> Vec<u8> {
+pub fn encode_frame(message: &Value) -> Vec<u8> {
     let body = message.to_string();
     let mut frame = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
     frame.extend_from_slice(body.as_bytes());
@@ -273,7 +273,7 @@ pub(crate) fn encode_frame(message: &Value) -> Vec<u8> {
 
 /// Result of reading one frame off a stream.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Frame {
+pub enum Frame {
     /// The body of a well-formed frame.
     Message(Vec<u8>),
     /// A frame that could not be understood; the stream is positioned at the next one.
@@ -283,7 +283,7 @@ pub(crate) enum Frame {
 }
 
 /// Reads the next frame. Headers other than `Content-Length` are ignored.
-pub(crate) fn read_frame<R: BufRead>(reader: &mut R) -> io::Result<Frame> {
+pub fn read_frame<R: BufRead>(reader: &mut R) -> io::Result<Frame> {
     let mut length = None;
     let mut problem = None;
     let mut seen_header = false;

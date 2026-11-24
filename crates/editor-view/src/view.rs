@@ -34,6 +34,7 @@ use crate::blame::{BlameCommit, InlineBlame, blame_keys};
 use crate::censor::Censor;
 use crate::changes::{Changes, change_keys};
 use crate::conflicts::{ConflictState, conflict_keys};
+use crate::debug::{BreakpointChange, DebugGutter};
 use crate::element::{EditorElement, StickyUi};
 use crate::features::{Diagnostic, Features};
 use crate::folding::{FoldUi, fold_keys};
@@ -183,6 +184,15 @@ pub enum EditorEvent {
         runnable: Runnable,
         /// What to do with it.
         action: RunAction,
+    },
+    /// The user asked to change the breakpoint on `line`, counted from zero, by clicking its
+    /// slot in the gutter or choosing from the menu there; answer with
+    /// [`EditorView::set_breakpoints`].
+    BreakpointRequested {
+        /// The line.
+        line: usize,
+        /// What to do.
+        change: BreakpointChange,
     },
     /// Fixes and refactorings for the selection are wanted.
     CodeActionsRequested {
@@ -335,6 +345,8 @@ pub struct EditorView {
     pub(crate) inline: InlineState,
     /// The play buttons in the gutter.
     pub(crate) runs: Runs,
+    /// The dots of breakpoints and the line the program is stopped on.
+    pub(crate) debug: DebugGutter,
     /// The headers pinned over the top of the text.
     pub(crate) sticky: StickyUi,
     pub(crate) features: Features,
@@ -415,6 +427,7 @@ impl EditorView {
             fold_ui: FoldUi::default(),
             inline: InlineState::default(),
             runs: Runs::default(),
+            debug: DebugGutter::default(),
             sticky: StickyUi::default(),
             features: Features::default(),
             changes: Changes::default(),
@@ -1105,6 +1118,10 @@ impl EditorView {
             self.run_item(index, RunAction::Run, cx);
             return;
         }
+        if let Some(line) = self.breakpoint_hit(event.position) {
+            self.change_breakpoint(line, BreakpointChange::Toggle, cx);
+            return;
+        }
         if let Some((index, action)) = self.conflict_hit(event.position) {
             self.run_conflict_link(index, action, window, cx);
             return;
@@ -1235,6 +1252,7 @@ impl EditorView {
                 self.track_gutter_hover(event.position, cx);
                 self.track_change_hover(Some(event.position), cx);
                 self.track_run_hover(event.position, cx);
+                self.track_breakpoint_hover(event.position, cx);
                 self.track_conflict_hover(event.position, cx);
                 self.blame_pointer(event.position, window, cx);
                 if hover.is_none() && !over && event.pressed_button.is_none() {

@@ -10,7 +10,9 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{TabItem, TabShape};
 
-use crate::actions::{CloseBottomPanel, ToggleMaximizedPanel, ToggleProblems, ToggleTerminal};
+use crate::actions::{
+    CloseBottomPanel, ToggleDebugConsole, ToggleMaximizedPanel, ToggleProblems, ToggleTerminal,
+};
 use crate::keybindings::with_shortcut;
 use vireo_ui::zoom::zoomed;
 
@@ -21,6 +23,7 @@ pub(crate) const HEIGHT: f32 = 30.0;
 pub(crate) enum Tab {
     Problems,
     Terminal,
+    DebugConsole,
 }
 
 /// Tabs on the left, `extra` buttons, a maximize or restore button and a
@@ -43,6 +46,9 @@ pub(crate) fn header(
             .on_click(move |_, window, cx| match tab {
                 Tab::Problems if !selected => window.dispatch_action(Box::new(ToggleProblems), cx),
                 Tab::Terminal if !selected => window.dispatch_action(Box::new(ToggleTerminal), cx),
+                Tab::DebugConsole if !selected => {
+                    window.dispatch_action(Box::new(ToggleDebugConsole), cx);
+                }
                 _ => {}
             })
     };
@@ -60,6 +66,11 @@ pub(crate) fn header(
         .border_color(theme.border)
         .child(tab("bottom-problems", problems_label, Tab::Problems))
         .child(tab("bottom-terminal", "TERMINAL".to_owned(), Tab::Terminal))
+        .child(tab(
+            "bottom-debug-console",
+            "DEBUG CONSOLE".to_owned(),
+            Tab::DebugConsole,
+        ))
         .child(div().flex_1())
         .children(extra)
         .child(

@@ -14,17 +14,19 @@ use vireo_ui::gpui::{Action, App, Window};
 use vireo_ui::menu::{Build, Menu, MenuItem, Title};
 
 use crate::actions::{
-    CheckForUpdates, CloneRepository, CloseAllTabs, CloseBottomPanel, CloseFolder, CloseTab,
-    CloseWindow, CommandPalette, CompareActiveFileWith, ConfigureSnippets, ConfigureTasks,
-    ConnectToHost, Exit, ExplainError, FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile,
-    GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile, NewTerminal, NewWindow,
-    NextProblem, NextTab, Open, OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow,
-    OpenFolderSettingsJson, OpenSettings, OpenSettingsJson, PreviousProblem, PreviousTab,
-    ReloadExtensions, ResetZoom, RestartTask, RestartToUpdate, RunAllTests, RunBuildTask,
-    RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectIconTheme, SelectTheme,
-    ShowAbout, ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch,
-    ShowSourceControl, ShowTaskOutput, ShowTesting, SwitchWindow, TerminateTask, ToggleAutoSave,
-    ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    AddWatchExpression, CheckForUpdates, CloneRepository, CloseAllTabs, CloseBottomPanel,
+    CloseFolder, CloseTab, CloseWindow, CommandPalette, CompareActiveFileWith, ConfigureLaunch,
+    ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit, ExplainError, FocusTerminal, GoToFile,
+    GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile,
+    NewTerminal, NewWindow, NextProblem, NextTab, Open, OpenExtensionsFolder, OpenFolder,
+    OpenFolderInNewWindow, OpenFolderSettingsJson, OpenSettings, OpenSettingsJson, PauseDebugging,
+    PreviousProblem, PreviousTab, ReloadExtensions, RemoveAllBreakpoints, ResetZoom,
+    RestartDebugging, RestartTask, RestartToUpdate, RunAllTests, RunBuildTask, RunFailedTests,
+    RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectIconTheme, SelectTheme, ShowAbout,
+    ShowDebug, ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch,
+    ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver,
+    StopDebugging, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs,
+    ToggleBreakpoint, ToggleDebugConsole, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
     ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
@@ -49,6 +51,8 @@ pub(crate) enum When {
     Task,
     /// An update is downloaded and waits for a restart.
     Update,
+    /// A program is being debugged.
+    Debugging,
 }
 
 /// A setting a command turns on and off, which shows as a checkmark.
@@ -64,8 +68,10 @@ pub(crate) enum Mark {
     Search,
     SourceControl,
     Testing,
+    Debug,
     Terminal,
     Problems,
+    DebugConsole,
 }
 
 /// A command of a menu.
@@ -307,7 +313,9 @@ const VIEW: &[Node] = &[
             .marked(Mark::Testing)
             .when(When::Folder),
     ),
+    Node::Item(command!("Run and Debug", ShowDebug).marked(Mark::Debug)),
     Node::Item(command!("Problems", ToggleProblems).marked(Mark::Problems)),
+    Node::Item(command!("Debug Console", ToggleDebugConsole).marked(Mark::DebugConsole)),
     Node::Item(command!("Terminal", ToggleTerminal).marked(Mark::Terminal)),
     Node::Separator,
     Node::Submenu("Editor Layout", LAYOUT),
@@ -356,6 +364,20 @@ const GO: &[Node] = &[
 ];
 
 const RUN: &[Node] = &[
+    Node::Item(command!("Start Debugging", StartDebugging).when(When::Folder)),
+    Node::Item(command!("Stop Debugging", StopDebugging).when(When::Debugging)),
+    Node::Item(command!("Restart Debugging", RestartDebugging).when(When::Debugging)),
+    Node::Item(command!("Pause", PauseDebugging).when(When::Debugging)),
+    Node::Separator,
+    Node::Item(command!("Step Over", StepOver).when(When::Debugging)),
+    Node::Item(command!("Step Into", StepInto).when(When::Debugging)),
+    Node::Item(command!("Step Out", StepOut).when(When::Debugging)),
+    Node::Separator,
+    Node::Item(command!("Toggle Breakpoint", ToggleBreakpoint).when(When::Editor)),
+    Node::Item(command!("Add Watch Expression", AddWatchExpression).when(When::Folder)),
+    Node::Item(command!("Remove All Breakpoints", RemoveAllBreakpoints).when(When::Folder)),
+    Node::Item(command!("Configure Launch…", ConfigureLaunch).when(When::Folder)),
+    Node::Separator,
     Node::Item(command!("Run Task…", RunTask).when(When::Folder)),
     Node::Item(command!("Run Build Task", RunBuildTask).when(When::Folder)),
     Node::Item(command!("Run Test Task", RunTestTask).when(When::Folder)),
@@ -439,10 +461,10 @@ impl Facts {
             Mark::StickyScroll => editor.sticky_scroll,
             Mark::Breadcrumbs => editor.breadcrumbs,
             Mark::InlayHints => editor.inlay_hints.is_on(),
-            Mark::Explorer | Mark::Search | Mark::SourceControl | Mark::Testing => {
+            Mark::Explorer | Mark::Search | Mark::SourceControl | Mark::Testing | Mark::Debug => {
                 self.sidebar == Some(mark)
             }
-            Mark::Terminal | Mark::Problems => self.panel == Some(mark),
+            Mark::Terminal | Mark::Problems | Mark::DebugConsole => self.panel == Some(mark),
         }
     }
 }
