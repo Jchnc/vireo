@@ -387,6 +387,7 @@ impl Workspace {
         .detach();
         cx.observe_global_in::<Layers>(window, Self::layers_changed)
             .detach();
+        Self::watch_updates(window, cx);
         cx.on_release(Self::release_settings_folder).detach();
         window.on_window_should_close(cx, move |window, cx| {
             workspace
@@ -1452,7 +1453,8 @@ impl Workspace {
                 .child(Self::render_logo(cx))
                 .child(self.menu_bar.clone())
                 .child(nav)
-                .child(title),
+                .child(title)
+                .children(crate::updates::pill(cx)),
         )
     }
 }
@@ -1521,6 +1523,9 @@ impl Workspace {
             .on_action(cx.listener(Self::toggle_sticky_scroll))
             .on_action(cx.listener(Self::exit))
             .on_action(cx.listener(Self::show_about))
+            .on_action(cx.listener(Self::check_for_updates))
+            .on_action(cx.listener(Self::restart_to_update))
+            .on_action(cx.listener(Self::show_update))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))

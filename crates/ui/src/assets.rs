@@ -48,6 +48,7 @@ icon_assets!(
         CloudDownload,
         CloudUpload,
         Container,
+        Download,
         Code,
         Columns2,
         Command,

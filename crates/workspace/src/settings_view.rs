@@ -88,7 +88,7 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Section(Section::Editor),
         Self::Section(Section::Files),
         Self::Section(Section::Terminal),
@@ -98,6 +98,7 @@ impl Page {
         Self::Section(Section::Workbench),
         Self::Section(Section::LocalHistory),
         Self::Section(Section::Search),
+        Self::Section(Section::Update),
         Self::Appearance,
         Self::Keyboard,
     ];
@@ -135,6 +136,7 @@ impl Page {
             Self::Section(Section::Workbench) => Lucide::PanelTop,
             Self::Section(Section::LocalHistory) => Lucide::FileClock,
             Self::Section(Section::Search) => Lucide::Search,
+            Self::Section(Section::Update) => Lucide::CloudDownload,
             Self::Appearance => Lucide::Palette,
             Self::Keyboard => Lucide::Keyboard,
         }

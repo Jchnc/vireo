@@ -14,7 +14,10 @@ use vireo_ui::menu::{Build, MenuBar};
 
 use super::Workspace;
 use super::sidebar::SidebarView;
-use crate::actions::{Exit, SaveAll, ShowAbout, ToggleAutoSave, ToggleMinimap, ToggleStickyScroll};
+use crate::actions::{
+    CheckForUpdates, Exit, RestartToUpdate, SaveAll, ShowAbout, ShowUpdate, ToggleAutoSave,
+    ToggleMinimap, ToggleStickyScroll,
+};
 use crate::bottom_tabs::Tab;
 use crate::menus::{self, Facts, Mark, Recent, When};
 use crate::settings::AutoSave;
@@ -73,6 +76,7 @@ impl Workspace {
                 When::Unsaved,
             ),
             (self.task_status().is_some(), When::Task),
+            (crate::updates::is_ready(cx), When::Update),
         ]
         .into_iter()
         .filter_map(|(holds, when)| holds.then_some(when))
@@ -168,6 +172,54 @@ impl Workspace {
         App::defer(cx, crate::windows::quit);
     }
 
+    /// Asks the feed for a newer version and says what it found.
+    #[expect(clippy::unused_self, reason = "action handlers take the view")]
+    pub(super) fn check_for_updates(
+        &mut self,
+        _: &CheckForUpdates,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(updates) = crate::updates::shared(cx) {
+            updates.update(cx, |updates, cx| updates.check(true, cx));
+        }
+    }
+
+    #[expect(clippy::unused_self, reason = "action handlers take the view")]
+    pub(super) fn restart_to_update(
+        &mut self,
+        _: &RestartToUpdate,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // After this window's update, which the first question needs.
+        App::defer(cx, crate::updates::restart_to_update);
+    }
+
+    #[expect(clippy::unused_self, reason = "action handlers take the view")]
+    pub(super) fn show_update(
+        &mut self,
+        _: &ShowUpdate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::updates::show_update(window, cx);
+    }
+
+    /// Redraws with the news of an update, and says it in the window in use.
+    pub(super) fn watch_updates(window: &mut Window, cx: &mut Context<Self>) {
+        let Some(updates) = crate::updates::shared(cx) else {
+            return;
+        };
+        cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&updates, window, |_, _, event, window, cx| {
+            if window.is_window_active() {
+                crate::updates::announce(event, window, cx);
+            }
+        })
+        .detach();
+    }
+
     #[expect(clippy::unused_self, reason = "action handlers take the view")]
     pub(super) fn show_about(
         &mut self,
@@ -179,7 +231,7 @@ impl Workspace {
             .kind(Kind::Info)
             .message(format!(
                 "Version {}\nA fast, native code editor.",
-                env!("CARGO_PKG_VERSION")
+                vireo_update::VERSION
             ))
             .without_cancel()
             .primary("OK");

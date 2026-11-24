@@ -492,23 +492,34 @@ pub(crate) fn normalized(path: PathBuf) -> PathBuf {
 /// first, and answering Cancel stops the quit there. The windows stay on
 /// the list so the next start brings them back.
 pub(crate) fn quit(cx: &mut App) {
-    quit_from(all(cx), cx);
+    quit_then(
+        cx,
+        Rc::new(|cx| {
+            crate::persist::flush();
+            cx.quit();
+        }),
+    );
 }
 
-fn quit_from(mut remaining: Vec<Target>, cx: &mut App) {
+/// Like [`quit`], but runs `finish` in place of quitting, once every window
+/// has agreed. It decides whether the application ends.
+pub(crate) fn quit_then(cx: &mut App, finish: Rc<dyn Fn(&mut App)>) {
+    quit_from(all(cx), finish, cx);
+}
+
+fn quit_from(mut remaining: Vec<Target>, finish: Rc<dyn Fn(&mut App)>, cx: &mut App) {
     if remaining.is_empty() {
-        crate::persist::flush();
-        cx.quit();
+        finish(cx);
         return;
     }
     let next = remaining.remove(0);
-    let after = remaining.clone();
+    let (after, then) = (remaining.clone(), finish.clone());
     let asked = next.update(cx, move |workspace, window, cx| {
-        workspace.confirm_quit(window, cx, Box::new(move |cx| quit_from(after, cx)));
+        workspace.confirm_quit(window, cx, Box::new(move |cx| quit_from(after, then, cx)));
     });
     if asked.is_none() {
         // The window is gone already; the others still have a say.
-        quit_from(remaining, cx);
+        quit_from(remaining, finish, cx);
     }
 }
 
