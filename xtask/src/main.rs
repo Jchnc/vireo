@@ -47,7 +47,7 @@ const SUITES: &[Suite] = &[
     },
     Suite {
         package: "vireo-search",
-        benches: &["fuzzy", "text"],
+        benches: &["fuzzy", "text", "index"],
         timing: false,
     },
     Suite {
