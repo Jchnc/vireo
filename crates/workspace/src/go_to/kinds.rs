@@ -43,9 +43,103 @@ pub(crate) fn describe(kind: SymbolKind, place: Option<&str>) -> String {
     }
 }
 
+/// The families symbols are grouped into by `@:`, in the order they are
+/// listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Family {
+    Modules,
+    Types,
+    Functions,
+    Fields,
+    Values,
+    Other,
+}
+
+impl Family {
+    /// Every family, in the order they are listed.
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Modules,
+        Self::Types,
+        Self::Functions,
+        Self::Fields,
+        Self::Values,
+        Self::Other,
+    ];
+
+    /// The family a kind of symbol belongs to.
+    pub(crate) fn of(kind: SymbolKind) -> Self {
+        match kind {
+            SymbolKind::FILE | SymbolKind::MODULE | SymbolKind::NAMESPACE | SymbolKind::PACKAGE => {
+                Self::Modules
+            }
+            SymbolKind::CLASS
+            | SymbolKind::STRUCT
+            | SymbolKind::ENUM
+            | SymbolKind::INTERFACE
+            | SymbolKind::TYPE_PARAMETER => Self::Types,
+            SymbolKind::FUNCTION
+            | SymbolKind::METHOD
+            | SymbolKind::CONSTRUCTOR
+            | SymbolKind::OPERATOR
+            | SymbolKind::EVENT => Self::Functions,
+            SymbolKind::PROPERTY
+            | SymbolKind::FIELD
+            | SymbolKind::ENUM_MEMBER
+            | SymbolKind::KEY => Self::Fields,
+            SymbolKind::CONSTANT
+            | SymbolKind::VARIABLE
+            | SymbolKind::STRING
+            | SymbolKind::NUMBER
+            | SymbolKind::BOOLEAN
+            | SymbolKind::ARRAY
+            | SymbolKind::OBJECT
+            | SymbolKind::NULL => Self::Values,
+            _ => Self::Other,
+        }
+    }
+
+    /// The name in the header of the family's section.
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Modules => "Modules",
+            Self::Types => "Types",
+            Self::Functions => "Functions",
+            Self::Fields => "Fields",
+            Self::Values => "Constants and variables",
+            Self::Other => "Other symbols",
+        }
+    }
+
+    /// A kind of the family, whose icon stands for all of them.
+    pub(crate) fn sample(self) -> SymbolKind {
+        match self {
+            Self::Modules => SymbolKind::MODULE,
+            Self::Types => SymbolKind::CLASS,
+            Self::Functions => SymbolKind::FUNCTION,
+            Self::Fields => SymbolKind::FIELD,
+            Self::Values => SymbolKind::VARIABLE,
+            Self::Other => SymbolKind::OBJECT,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kind_belongs_to_a_family_and_the_samples_stand_for_theirs() {
+        assert_eq!(Family::of(SymbolKind::STRUCT), Family::Types);
+        assert_eq!(Family::of(SymbolKind::METHOD), Family::Functions);
+        assert_eq!(Family::of(SymbolKind::ENUM_MEMBER), Family::Fields);
+        for family in Family::ALL {
+            let sample = family.sample();
+            assert!(
+                family == Family::Other || Family::of(sample) == family,
+                "{family:?}"
+            );
+        }
+    }
 
     #[test]
     fn symbols_are_described_by_kind_and_place() {

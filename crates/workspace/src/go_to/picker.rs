@@ -26,7 +26,7 @@ use vireo_ui::list::{CountBadge, ListRow};
 use super::assemble::{Inputs, assemble};
 use super::entries::{CommandEntry, SymbolEntry, WorkspaceEntry};
 use super::files::rank;
-use super::list::{self, Group, Hit, Key, Row, Section, Target};
+use super::list::{self, Group, Hit, Key, Layout, Row, Section, Target};
 use super::query::{Jump, Mode, Query, split_jump};
 use crate::quick_input::{label_text, palette_field};
 
@@ -378,7 +378,7 @@ impl GoTo {
         let typed = self.text(cx);
         let query = Query::parse(&typed);
         self.groups = self.assemble(&query);
-        self.rows = list::rows(&self.groups, &self.expanded, query.mode == Mode::All);
+        self.rows = list::rows(&self.groups, &self.expanded, layout_of(&query));
         let kept = self
             .key
             .as_ref()
@@ -608,6 +608,17 @@ impl GoTo {
                 "Type to search files, symbols and commands"
             }
             Mode::All => "No matching files, symbols or commands",
+        }
+    }
+}
+
+/// How the sections for what is typed are laid out.
+fn layout_of(query: &Query<'_>) -> Layout {
+    match query.mode {
+        Mode::All => Layout::Mixed,
+        Mode::Symbols if query.symbol_search().1 => Layout::Grouped,
+        Mode::Commands | Mode::Symbols | Mode::Workspace | Mode::Line | Mode::Help => {
+            Layout::Single
         }
     }
 }

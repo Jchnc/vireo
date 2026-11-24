@@ -5,8 +5,8 @@ use vireo_git::Branch;
 use vireo_ui::gpui::assets::IconName;
 
 use super::entries::{
-    CommandEntry, SymbolEntry, WorkspaceEntry, branch_hits, command_hits, prefix_hits,
-    suggested_hits, symbol_hits, workspace_hits,
+    CommandEntry, SymbolEntry, WorkspaceEntry, branch_hits, command_hits, grouped_symbol_hits,
+    prefix_hits, suggested_hits, symbol_hits, workspace_hits,
 };
 use super::list::{Group, Hit, Section, Target};
 use super::query::{Jump, Mode, Query, parse_jump};
@@ -42,10 +42,13 @@ pub(crate) fn assemble(query: &Query<'_>, inputs: &Inputs<'_>) -> Vec<Group> {
             Section::Commands,
             command_hits(inputs.commands, text),
         )],
-        Mode::Symbols => vec![Group::new(
-            Section::Symbols,
-            symbol_hits(inputs.symbols, text),
-        )],
+        Mode::Symbols => match query.symbol_search() {
+            (text, true) => grouped_symbol_hits(inputs.symbols, text),
+            (text, false) => vec![Group::new(
+                Section::Symbols,
+                symbol_hits(inputs.symbols, text),
+            )],
+        },
         Mode::Workspace => vec![Group::new(
             Section::Workspace,
             workspace_hits(inputs.workspace, text),
@@ -114,6 +117,7 @@ mod tests {
     use super::*;
     use crate::go_to::entries::CommandId;
     use crate::go_to::files::file_hit;
+    use crate::go_to::kinds::Family;
 
     struct World {
         recent: Vec<Hit>,
@@ -259,6 +263,19 @@ mod tests {
         assert_eq!(sections("@pars", None, None), [(Section::Symbols, 1)]);
         assert_eq!(sections("#Pars", None, None), [(Section::Workspace, 1)]);
         assert_eq!(sections("?", None, None), [(Section::Prefixes, 4)]);
+    }
+
+    #[test]
+    fn at_colon_lists_the_symbols_of_the_file_grouped_by_kind() {
+        assert_eq!(
+            sections("@:", None, None),
+            [(Section::Kind(Family::Functions), 1)]
+        );
+        assert_eq!(sections("@:zzz", None, None), Vec::new());
+        assert_eq!(
+            sections("@: pars", None, None),
+            [(Section::Kind(Family::Functions), 1)]
+        );
     }
 
     #[test]

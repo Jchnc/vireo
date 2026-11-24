@@ -11,8 +11,8 @@ use vireo_lsp::lsp_types::{self, SymbolKind};
 use vireo_ui::gpui::SharedString;
 use vireo_ui::gpui::assets::IconName;
 
-use super::kinds::describe;
-use super::list::{Hit, Target};
+use super::kinds::{Family, describe};
+use super::list::{Group, Hit, Section, Target};
 use super::query::PREFIXES;
 use crate::breadcrumbs::glyph;
 use crate::quick_input::match_text;
@@ -121,6 +121,34 @@ pub(crate) fn symbol_hits(symbols: &[SymbolEntry], text: &str) -> Vec<Hit> {
             }
         },
     )
+}
+
+/// `symbols` split by the family of their kind, each in the order it had,
+/// the families in listing order and those with no symbol left out.
+fn by_family(symbols: &[SymbolEntry]) -> Vec<(Family, Vec<SymbolEntry>)> {
+    Family::ALL
+        .into_iter()
+        .map(|family| {
+            let members = symbols
+                .iter()
+                .filter(|symbol| Family::of(symbol.kind) == family)
+                .cloned()
+                .collect::<Vec<_>>();
+            (family, members)
+        })
+        .filter(|(_, members)| !members.is_empty())
+        .collect()
+}
+
+/// The symbols matching `text` as one section for each family of kind,
+/// the best first within each, and in the order of the file when nothing is
+/// typed. A family with no match has no section.
+pub(crate) fn grouped_symbol_hits(symbols: &[SymbolEntry], text: &str) -> Vec<Group> {
+    by_family(symbols)
+        .into_iter()
+        .map(|(family, members)| Group::new(Section::Kind(family), symbol_hits(&members, text)))
+        .filter(|group| !group.hits.is_empty())
+        .collect()
 }
 
 /// The workspace symbols matching `text`, best first and the server's order
@@ -395,6 +423,51 @@ mod tests {
         assert_eq!(hits[0].target, Target::Symbol(10));
         assert_eq!(hits[0].label_ranges, vec![0..4]);
         assert_eq!(hits[0].detail, "function");
+    }
+
+    fn of_kind(name: &str, kind: SymbolKind, offset: usize) -> SymbolEntry {
+        SymbolEntry {
+            kind,
+            ..symbol(name, offset)
+        }
+    }
+
+    #[test]
+    fn symbols_group_by_family_in_listing_order_keeping_the_file_order() {
+        let symbols = [
+            of_kind("run", SymbolKind::FUNCTION, 5),
+            of_kind("Parser", SymbolKind::STRUCT, 20),
+            of_kind("parse", SymbolKind::METHOD, 40),
+            of_kind("MAX", SymbolKind::CONSTANT, 60),
+            of_kind("Mode", SymbolKind::ENUM, 80),
+        ];
+        let groups = grouped_symbol_hits(&symbols, "");
+        let sections: Vec<_> = groups.iter().map(|group| group.section).collect();
+        assert_eq!(
+            sections,
+            [
+                Section::Kind(Family::Types),
+                Section::Kind(Family::Functions),
+                Section::Kind(Family::Values)
+            ]
+        );
+        assert_eq!(labels(&groups[0].hits), ["Parser", "Mode"]);
+        assert_eq!(labels(&groups[1].hits), ["run", "parse"]);
+    }
+
+    #[test]
+    fn grouped_symbols_match_within_each_group_and_drop_the_empty_ones() {
+        let symbols = [
+            of_kind("run", SymbolKind::FUNCTION, 5),
+            of_kind("Parser", SymbolKind::STRUCT, 20),
+            of_kind("parse", SymbolKind::METHOD, 40),
+        ];
+        let groups = grouped_symbol_hits(&symbols, "pars");
+        assert_eq!(groups.len(), 2);
+        assert_eq!(labels(&groups[0].hits), ["Parser"]);
+        assert_eq!(labels(&groups[1].hits), ["parse"]);
+        assert!(grouped_symbol_hits(&symbols, "zzz").is_empty());
+        assert!(grouped_symbol_hits(&[], "").is_empty());
     }
 
     #[test]

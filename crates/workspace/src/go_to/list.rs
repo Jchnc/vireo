@@ -12,7 +12,9 @@ use vireo_ui::gpui::SharedString;
 use vireo_ui::gpui::assets::IconName;
 
 use super::entries::CommandId;
+use super::kinds::Family;
 use super::query::Jump;
+use crate::breadcrumbs::glyph;
 
 /// A group of hits of one kind, under a header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,6 +37,8 @@ pub(crate) enum Section {
     Line,
     /// What the prefixes do.
     Prefixes,
+    /// The symbols of one family, as `@:` groups them.
+    Kind(Family),
 }
 
 impl Section {
@@ -50,6 +54,7 @@ impl Section {
             Self::Suggested => "Suggested commands",
             Self::Line => "Go to line",
             Self::Prefixes => "Prefixes",
+            Self::Kind(family) => family.title(),
         }
     }
 
@@ -63,13 +68,14 @@ impl Section {
             Self::Commands | Self::Suggested => IconName::Command,
             Self::Line => IconName::CornerDownRight,
             Self::Prefixes => IconName::Keyboard,
+            Self::Kind(family) => glyph(family.sample()).0,
         }
     }
 
     /// How many hits show before the rest is left to "Show all".
     pub(crate) fn peek(self) -> usize {
         match self {
-            Self::Recent => 8,
+            Self::Recent | Self::Kind(_) => 8,
             Self::Files => 6,
             Self::Symbols | Self::Workspace | Self::Commands | Self::Suggested => 5,
             Self::Line => 1,
@@ -178,20 +184,41 @@ impl Row {
     }
 }
 
+/// How the groups are laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    /// Several kinds of hit: a header over each group, of which a few hits
+    /// show and the rest is left to "Show all".
+    Mixed,
+    /// One kind of hit was asked for: no header, every hit.
+    Single,
+    /// One kind of hit in groups: a header over each, every hit.
+    Grouped,
+}
+
+impl Layout {
+    fn headers(self) -> bool {
+        self != Self::Single
+    }
+
+    fn cuts(self) -> bool {
+        self == Self::Mixed
+    }
+}
+
 /// The lines for `groups`: a header over each, its hits, and "Show all"
-/// when some are left out. Only the sections in `expanded` show every hit.
-/// Empty groups have no lines. `headers` is off when one kind of hit is
-/// asked for.
-pub(crate) fn rows(groups: &[Group], expanded: &HashSet<Section>, headers: bool) -> Vec<Row> {
+/// when some are left out. Only the sections in `expanded` show every hit
+/// of a `layout` that cuts. Empty groups have no lines.
+pub(crate) fn rows(groups: &[Group], expanded: &HashSet<Section>, layout: Layout) -> Vec<Row> {
     let mut rows = Vec::new();
     for (index, group) in groups.iter().enumerate() {
         if group.hits.is_empty() {
             continue;
         }
-        if headers {
+        if layout.headers() {
             rows.push(Row::Header(index));
         }
-        let shown = if expanded.contains(&group.section) || !headers {
+        let shown = if expanded.contains(&group.section) || !layout.cuts() {
             group.hits.len()
         } else {
             group.hits.len().min(group.section.peek())
@@ -315,7 +342,7 @@ mod tests {
             group(Section::Recent, &["c"]),
         ];
         assert_eq!(
-            rows(&groups, &none(), true),
+            rows(&groups, &none(), Layout::Mixed),
             [
                 Row::Header(0),
                 Row::Hit(0, 0),
@@ -330,10 +357,10 @@ mod tests {
     fn empty_groups_have_no_lines_and_one_kind_has_no_header() {
         let groups = [group(Section::Files, &[]), group(Section::Recent, &["c"])];
         assert_eq!(
-            rows(&groups, &none(), true),
+            rows(&groups, &none(), Layout::Mixed),
             [Row::Header(1), Row::Hit(1, 0)]
         );
-        assert_eq!(rows(&groups, &none(), false), [Row::Hit(1, 0)]);
+        assert_eq!(rows(&groups, &none(), Layout::Single), [Row::Hit(1, 0)]);
     }
 
     #[test]
@@ -341,16 +368,27 @@ mod tests {
         let names: Vec<String> = (0..10).map(|n| format!("f{n}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let groups = [group(Section::Files, &names)];
-        let peeked = rows(&groups, &none(), true);
+        let peeked = rows(&groups, &none(), Layout::Mixed);
         assert_eq!(peeked.len(), 1 + Section::Files.peek() + 1);
         assert_eq!(peeked.last(), Some(&Row::More(0)));
 
         let expanded = HashSet::from([Section::Files]);
-        let all = rows(&groups, &expanded, true);
+        let all = rows(&groups, &expanded, Layout::Mixed);
         assert_eq!(all.len(), 1 + 10);
         assert!(!all.contains(&Row::More(0)));
         // Asking for one kind of hit shows them all.
-        assert_eq!(rows(&groups, &none(), false).len(), 10);
+        assert_eq!(rows(&groups, &none(), Layout::Single).len(), 10);
+    }
+
+    #[test]
+    fn grouped_hits_have_headers_and_are_all_shown() {
+        let names: Vec<String> = (0..10).map(|n| format!("f{n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let groups = [group(Section::Kind(Family::Types), &names)];
+        let rows = rows(&groups, &none(), Layout::Grouped);
+        assert_eq!(rows.len(), 1 + 10);
+        assert_eq!(rows[0], Row::Header(0));
+        assert!(!rows.contains(&Row::More(0)));
     }
 
     #[test]
@@ -359,7 +397,7 @@ mod tests {
             group(Section::Files, &["a", "b"]),
             group(Section::Recent, &["c"]),
         ];
-        let rows = rows(&groups, &none(), true);
+        let rows = rows(&groups, &none(), Layout::Mixed);
         assert_eq!(first(&rows), Some(1));
         assert_eq!(step(&rows, 1, 1), Some(2));
         // From the last hit of a group onto the first of the next.
@@ -375,7 +413,7 @@ mod tests {
             group(Section::Files, &["a", "b"]),
             group(Section::Recent, &["c", "d"]),
         ];
-        let rows = rows(&groups, &none(), true);
+        let rows = rows(&groups, &none(), Layout::Mixed);
         // Lines: 0 header, 1 a, 2 b, 3 header, 4 c, 5 d.
         assert_eq!(step_group(&rows, 1, true), Some(4));
         assert_eq!(step_group(&rows, 2, true), Some(4));
@@ -388,17 +426,20 @@ mod tests {
     #[test]
     fn the_selection_stays_on_its_hit_when_the_list_changes() {
         let before = [group(Section::Files, &["a", "b"])];
-        let rows_before = rows(&before, &none(), true);
+        let rows_before = rows(&before, &none(), Layout::Mixed);
         let key = key_of(&rows_before, &before, 2).expect("a hit");
         // Hits arrive above it.
         let after = [
             group(Section::Recent, &["x", "y"]),
             group(Section::Files, &["a", "b"]),
         ];
-        let rows_after = rows(&after, &none(), true);
+        let rows_after = rows(&after, &none(), Layout::Mixed);
         assert_eq!(find(&rows_after, &after, &key), Some(5));
         let gone = [group(Section::Files, &["a"])];
-        assert_eq!(find(&rows(&gone, &none(), true), &gone, &key), None);
+        assert_eq!(
+            find(&rows(&gone, &none(), Layout::Mixed), &gone, &key),
+            None
+        );
     }
 
     #[test]
@@ -406,7 +447,7 @@ mod tests {
         let names: Vec<String> = (0..9).map(|n| format!("f{n}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let groups = [group(Section::Files, &names)];
-        let rows = rows(&groups, &none(), true);
+        let rows = rows(&groups, &none(), Layout::Mixed);
         let last = rows.len() - 1;
         assert_eq!(
             key_of(&rows, &groups, last),
