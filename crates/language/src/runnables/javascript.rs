@@ -1,6 +1,6 @@
 //! JavaScript, TypeScript and TSX: `test(...)`, `it(...)` and `describe(...)`
-//! calls as vitest and jest write them, and the `require.main === module`
-//! guard of a script.
+//! calls as vitest and jest write them, Deno's `Deno.test(...)`, and the
+//! `require.main === module` guard of a script.
 
 use ropey::Rope;
 use tree_sitter as ts;
@@ -102,8 +102,14 @@ fn callee_name(function: ts::Node<'_>, rope: &Rope) -> Option<String> {
             let object = function.child_by_field_name("object")?;
             let property = function.child_by_field_name("property")?;
             let modifier = text(rope, property);
-            (object.kind() == "identifier" && MODIFIERS.contains(&modifier.as_str()))
-                .then(|| text(rope, object))
+            if object.kind() != "identifier" {
+                return None;
+            }
+            let object = text(rope, object);
+            if object == "Deno" && modifier == "test" {
+                return Some(modifier);
+            }
+            MODIFIERS.contains(&modifier.as_str()).then_some(object)
         }
         _ => None,
     }
@@ -193,6 +199,14 @@ describe('math', () => {
             kinds,
             [RunnableKind::Test, RunnableKind::Test, RunnableKind::Group]
         );
+    }
+
+    #[test]
+    fn deno_tests_are_declared_with_deno_test() {
+        let source = "Deno.test('adds', () => {});
+Deno.land('other', () => {});
+";
+        assert_eq!(script(source), [(RunnableKind::Test, 0, "adds".to_owned())]);
     }
 
     #[test]

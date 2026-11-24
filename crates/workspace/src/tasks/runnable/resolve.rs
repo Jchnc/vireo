@@ -177,10 +177,19 @@ fn runner(package_json: &str) -> Option<JsRunner> {
         .and_then(|scripts| scripts.get("test"))
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    if depends("vitest") || script.contains("vitest") {
+    let names = |name: &str| depends(name) || script.contains(name);
+    if names("vitest") {
         Some(JsRunner::Vitest)
-    } else if depends("jest") || script.contains("jest") {
+    } else if names("jest") {
         Some(JsRunner::Jest)
+    } else if names("@playwright/test") || script.contains("playwright test") {
+        Some(JsRunner::Playwright)
+    } else if names("mocha") {
+        Some(JsRunner::Mocha)
+    } else if script.contains("node --test") || script.contains("node:test") {
+        Some(JsRunner::NodeTest)
+    } else if script.contains("bun test") || depends("@types/bun") || depends("bun-types") {
+        Some(JsRunner::Bun)
     } else {
         None
     }
@@ -368,7 +377,23 @@ mod tests {
             runner(r#"{ "scripts": { "test": "vitest run" } }"#),
             Some(JsRunner::Vitest)
         );
-        assert_eq!(runner(r#"{ "scripts": { "test": "mocha" } }"#), None);
+        assert_eq!(
+            runner(r#"{ "scripts": { "test": "mocha" } }"#),
+            Some(JsRunner::Mocha)
+        );
+        assert_eq!(
+            runner(r#"{ "devDependencies": { "@playwright/test": "1" } }"#),
+            Some(JsRunner::Playwright)
+        );
+        assert_eq!(
+            runner(r#"{ "scripts": { "test": "node --test" } }"#),
+            Some(JsRunner::NodeTest)
+        );
+        assert_eq!(
+            runner(r#"{ "scripts": { "test": "bun test" } }"#),
+            Some(JsRunner::Bun)
+        );
+        assert_eq!(runner(r#"{ "scripts": { "test": "tap" } }"#), None);
         assert_eq!(runner("not json"), None);
     }
 

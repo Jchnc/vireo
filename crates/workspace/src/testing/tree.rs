@@ -191,6 +191,7 @@ mod tests {
                 .map(|(kind, label)| Group::new(*kind, *label))
                 .collect(),
             name: name.to_owned(),
+            project: String::new(),
             unit: "core".to_owned(),
             scope: None,
             filter: name.to_owned(),

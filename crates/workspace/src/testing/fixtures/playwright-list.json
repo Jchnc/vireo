@@ -1,0 +1,132 @@
+{
+ "config": {
+  "rootDir": "/work/pw/tests"
+ },
+ "suites": [
+  {
+   "title": "math.spec.js",
+   "file": "math.spec.js",
+   "column": 0,
+   "line": 0,
+   "specs": [],
+   "suites": [
+    {
+     "title": "math",
+     "file": "math.spec.js",
+     "line": 2,
+     "column": 6,
+     "specs": [
+      {
+       "title": "adds",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "",
+         "projectName": "",
+         "results": [],
+         "status": "skipped"
+        }
+       ],
+       "id": "93af9c9a91d1c8d4288c-a15c8514d8484f78a920",
+       "file": "math.spec.js",
+       "line": 3,
+       "column": 3
+      },
+      {
+       "title": "fails on purpose",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "",
+         "projectName": "",
+         "results": [],
+         "status": "skipped"
+        }
+       ],
+       "id": "93af9c9a91d1c8d4288c-5b7cfc8e0f56dd2da0a7",
+       "file": "math.spec.js",
+       "line": 4,
+       "column": 3
+      }
+     ],
+     "suites": [
+      {
+       "title": "division",
+       "file": "math.spec.js",
+       "line": 5,
+       "column": 8,
+       "specs": [
+        {
+         "title": "by zero is infinity",
+         "ok": true,
+         "tags": [],
+         "tests": [
+          {
+           "timeout": 30000,
+           "annotations": [],
+           "expectedStatus": "passed",
+           "projectId": "",
+           "projectName": "",
+           "results": [],
+           "status": "skipped"
+          }
+         ],
+         "id": "93af9c9a91d1c8d4288c-9fe7f520396bf93d4261",
+         "file": "math.spec.js",
+         "line": 6,
+         "column": 5
+        },
+        {
+         "title": "is skipped",
+         "ok": true,
+         "tags": [],
+         "tests": [
+          {
+           "timeout": 30000,
+           "annotations": [
+            {
+             "type": "skip",
+             "location": {
+              "file": "/work/pw/tests/math.spec.js",
+              "line": 7,
+              "column": 10
+             }
+            }
+           ],
+           "expectedStatus": "skipped",
+           "projectId": "",
+           "projectName": "",
+           "results": [],
+           "status": "skipped"
+          }
+         ],
+         "id": "93af9c9a91d1c8d4288c-0536032f74c7d0e8ab8a",
+         "file": "math.spec.js",
+         "line": 7,
+         "column": 10
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "errors": [],
+ "stats": {
+  "startTime": "2026-11-24T21:52:12.919Z",
+  "duration": 605.078,
+  "expected": 0,
+  "skipped": 4,
+  "unexpected": 0,
+  "flaky": 0
+ }
+}

@@ -1,0 +1,31 @@
+
+Running 4 tests using 1 worker
+
+  ok 1 tests\math.spec.js:3:3 › math › adds (6ms)
+  x  2 tests\math.spec.js:4:3 › math › fails on purpose (3ms)
+  ok 3 tests\math.spec.js:6:5 › math › division › by zero is infinity (8ms)
+  -  4 tests\math.spec.js:7:10 › math › division › is skipped
+
+
+  1) tests\math.spec.js:4:3 › math › fails on purpose ──────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 3
+    Received: 2
+
+      2 | test.describe('math', () => {
+      3 |   test('adds', async () => { expect(1 + 1).toBe(2) })
+    > 4 |   test('fails on purpose', async () => { expect(1 + 1).toBe(3) })
+        |                                                        ^
+      5 |   test.describe('division', () => {
+      6 |     test('by zero is infinity', async () => { expect(1 / 0).toBe(Infinity) })
+      7 |     test.skip('is skipped', async () => {})
+        at /work/pw/tests/math.spec.js:4:56
+
+    Error Context: test-results\math-math-fails-on-purpose\error-context.md
+
+  1 failed
+    tests\math.spec.js:4:3 › math › fails on purpose ───────────────────────────────────────────────
+  1 skipped
+  2 passed (3.1s)

@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="69af0a49-5837-4dc8-b8cc-de7bd909d8c0" name="dev@HOST 2026-11-24 16:50:17" runUser="dev" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-24T16:50:17.5523704-05:00" queuing="2026-11-24T16:50:17.5523707-05:00" start="2026-11-24T16:50:15.6920081-05:00" finish="2026-11-24T16:50:17.5953532-05:00" />
+  <TestSettings name="default" id="00293bad-f7ab-4155-a440-52556bace4df">
+    <Deployment runDeploymentRoot="dev_HOST_2026-11-24_16_50_17" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="56a47387-2a72-4d3f-841d-aeb5b9e15c89" testId="1d0f03d5-f886-4f5c-228e-386d2cef06c0" testName="Demo.MathTests.Skipped" computerName="HOST" duration="00:00:00.0010000" startTime="2026-11-24T16:50:17.3239709-05:00" endTime="2026-11-24T16:50:17.3242311-05:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="NotExecuted" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="56a47387-2a72-4d3f-841d-aeb5b9e15c89">
+      <Output>
+        <ErrorInfo>
+          <Message>not now</Message>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="65c6ac35-1089-407e-b5cb-8f7f35aab527" testId="0293acb5-c1aa-ab53-f5ab-38b5c26d7a92" testName="Demo.MathTests.Positive(n: 2)" computerName="HOST" duration="00:00:00.1041065" startTime="2026-11-24T16:50:17.2054668-05:00" endTime="2026-11-24T16:50:17.3165225-05:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="65c6ac35-1089-407e-b5cb-8f7f35aab527" />
+    <UnitTestResult executionId="85f21102-3806-42a6-8eb7-01d71f31323a" testId="d9f3fd2e-5907-a2ad-3514-aa837a2c773b" testName="Demo.MathTests.FailsOnPurpose" computerName="HOST" duration="00:00:00.0053975" startTime="2026-11-24T16:50:17.3261451-05:00" endTime="2026-11-24T16:50:17.3279352-05:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="85f21102-3806-42a6-8eb7-01d71f31323a">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ&#xD;
+Expected: 3&#xD;
+Actual:   2</Message>
+          <StackTrace>   at Demo.MathTests.FailsOnPurpose() in /work/dn/Demo/UnitTest1.cs:line 14&#xD;
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)&#xD;
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="f017ddfb-0c05-4b11-881e-fb54d8c59671" testId="a81e7fa3-6781-55a0-921f-9082ff85cceb" testName="Demo.TextTests.Trims" computerName="HOST" duration="00:00:00.1205360" startTime="2026-11-24T16:50:17.1845420-05:00" endTime="2026-11-24T16:50:17.3125024-05:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f017ddfb-0c05-4b11-881e-fb54d8c59671" />
+    <UnitTestResult executionId="b4470455-4bab-4721-8115-a3107eb7fb14" testId="44235c42-0208-b4b8-b3f3-1582405f2790" testName="Demo.MathTests.Positive(n: 1)" computerName="HOST" duration="00:00:00.0001961" startTime="2026-11-24T16:50:17.3230524-05:00" endTime="2026-11-24T16:50:17.3231022-05:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="b4470455-4bab-4721-8115-a3107eb7fb14" />
+    <UnitTestResult executionId="ca2519e0-6015-4718-97f3-703a874e8180" testId="c85ffb10-c758-9e55-890a-f446384c4eb0" testName="Demo.MathTests.Adds" computerName="HOST" duration="00:00:00.0000950" startTime="2026-11-24T16:50:17.3315898-05:00" endTime="2026-11-24T16:50:17.3316305-05:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ca2519e0-6015-4718-97f3-703a874e8180" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Demo.MathTests.Positive(n: 2)" storage="/work/dn/demo/bin/debug/net10.0/demo.dll" id="0293acb5-c1aa-ab53-f5ab-38b5c26d7a92">
+      <Execution id="65c6ac35-1089-407e-b5cb-8f7f35aab527" />
+      <TestMethod codeBase="/work/dn/Demo/bin/Debug/net10.0/Demo.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.MathTests" name="Positive" />
+    </UnitTest>
+    <UnitTest name="Demo.MathTests.Skipped" storage="/work/dn/demo/bin/debug/net10.0/demo.dll" id="1d0f03d5-f886-4f5c-228e-386d2cef06c0">
+      <Execution id="56a47387-2a72-4d3f-841d-aeb5b9e15c89" />
+      <TestMethod codeBase="/work/dn/Demo/bin/Debug/net10.0/Demo.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.MathTests" name="Skipped" />
+    </UnitTest>
+    <UnitTest name="Demo.MathTests.Positive(n: 1)" storage="/work/dn/demo/bin/debug/net10.0/demo.dll" id="44235c42-0208-b4b8-b3f3-1582405f2790">
+      <Execution id="b4470455-4bab-4721-8115-a3107eb7fb14" />
+      <TestMethod codeBase="/work/dn/Demo/bin/Debug/net10.0/Demo.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.MathTests" name="Positive" />
+    </UnitTest>
+    <UnitTest name="Demo.TextTests.Trims" storage="/work/dn/demo/bin/debug/net10.0/demo.dll" id="a81e7fa3-6781-55a0-921f-9082ff85cceb">
+      <Execution id="f017ddfb-0c05-4b11-881e-fb54d8c59671" />
+      <TestMethod codeBase="/work/dn/Demo/bin/Debug/net10.0/Demo.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.TextTests" name="Trims" />
+    </UnitTest>
+    <UnitTest name="Demo.MathTests.FailsOnPurpose" storage="/work/dn/demo/bin/debug/net10.0/demo.dll" id="d9f3fd2e-5907-a2ad-3514-aa837a2c773b">
+      <Execution id="85f21102-3806-42a6-8eb7-01d71f31323a" />
+      <TestMethod codeBase="/work/dn/Demo/bin/Debug/net10.0/Demo.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.MathTests" name="FailsOnPurpose" />
+    </UnitTest>
+    <UnitTest name="Demo.MathTests.Adds" storage="/work/dn/demo/bin/debug/net10.0/demo.dll" id="c85ffb10-c758-9e55-890a-f446384c4eb0">
+      <Execution id="ca2519e0-6015-4718-97f3-703a874e8180" />
+      <TestMethod codeBase="/work/dn/Demo/bin/Debug/net10.0/Demo.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.MathTests" name="Adds" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="1d0f03d5-f886-4f5c-228e-386d2cef06c0" executionId="56a47387-2a72-4d3f-841d-aeb5b9e15c89" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0293acb5-c1aa-ab53-f5ab-38b5c26d7a92" executionId="65c6ac35-1089-407e-b5cb-8f7f35aab527" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d9f3fd2e-5907-a2ad-3514-aa837a2c773b" executionId="85f21102-3806-42a6-8eb7-01d71f31323a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a81e7fa3-6781-55a0-921f-9082ff85cceb" executionId="f017ddfb-0c05-4b11-881e-fb54d8c59671" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="44235c42-0208-b4b8-b3f3-1582405f2790" executionId="b4470455-4bab-4721-8115-a3107eb7fb14" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c85ffb10-c758-9e55-890a-f446384c4eb0" executionId="ca2519e0-6015-4718-97f3-703a874e8180" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="6" executed="5" passed="4" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.14)&#xD;
+[xUnit.net 00:00:00.13]   Discovering: Demo&#xD;
+[xUnit.net 00:00:00.28]   Discovered:  Demo&#xD;
+[xUnit.net 00:00:00.36]   Starting:    Demo&#xD;
+[xUnit.net 00:00:00.51]       not now&#xD;
+[xUnit.net 00:00:00.52]       Assert.Equal() Failure: Values differ&#xD;
+[xUnit.net 00:00:00.52]       Expected: 3&#xD;
+[xUnit.net 00:00:00.52]       Actual:   2&#xD;
+[xUnit.net 00:00:00.52]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.52]         /work/dn/Demo/UnitTest1.cs(14,0): at Demo.MathTests.FailsOnPurpose()&#xD;
+[xUnit.net 00:00:00.52]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)&#xD;
+[xUnit.net 00:00:00.52]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)&#xD;
+[xUnit.net 00:00:00.52]   Finished:    Demo&#xD;
+Test 'Demo.MathTests.Skipped' was skipped in the test run.&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="HOST" outcome="Warning" timestamp="2026-11-24T16:50:17.3253579-05:00">
+        <Text>[xUnit.net 00:00:00.51]     Demo.MathTests.Skipped [SKIP]</Text>
+      </RunInfo>
+      <RunInfo computerName="HOST" outcome="Error" timestamp="2026-11-24T16:50:17.3298148-05:00">
+        <Text>[xUnit.net 00:00:00.52]     Demo.MathTests.FailsOnPurpose [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

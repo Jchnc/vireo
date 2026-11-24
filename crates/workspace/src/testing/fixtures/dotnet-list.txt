@@ -1,0 +1,11 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Demo -> /work/dn/Demo/bin/Debug/net10.0/Demo.dll
+Test run for /work/dn/Demo/bin/Debug/net10.0/Demo.dll (.NETCoreApp,Version=v10.0)
+The following Tests are available:
+    Demo.MathTests.Adds
+    Demo.MathTests.FailsOnPurpose
+    Demo.MathTests.Skipped
+    Demo.MathTests.Positive(n: 1)
+    Demo.MathTests.Positive(n: 2)
+    Demo.TextTests.Trims

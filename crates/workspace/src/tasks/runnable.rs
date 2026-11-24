@@ -46,6 +46,11 @@ impl Select {
 pub(crate) enum JsRunner {
     Vitest,
     Jest,
+    Mocha,
+    Playwright,
+    /// Node's own `node --test`.
+    NodeTest,
+    Bun,
 }
 
 /// What commands need to know about a file besides the item, by language.
@@ -58,7 +63,7 @@ pub(crate) enum Setup {
         module: Vec<String>,
     },
     JavaScript {
-        /// `None` when the project has neither vitest nor jest.
+        /// `None` when the project has no test runner that is known.
         runner: Option<JsRunner>,
         /// The folder of the `package.json`.
         cwd: PathBuf,
@@ -198,7 +203,8 @@ fn javascript(
         return Ok(Command::new("node", &[file], MatcherKind::Auto).in_dir(cwd));
     }
     let runner = runner.ok_or_else(|| {
-        "Neither vitest nor jest is listed in the package.json of this file.".to_owned()
+        "The package.json of this file lists no test runner that is known: vitest, jest, mocha, Playwright, node --test or bun."
+            .to_owned()
     })?;
     // Test runners match the name of a test with its groups' titles before
     // it, joined by spaces.
@@ -207,13 +213,33 @@ fn javascript(
         RunnableKind::Group => format!("^{name} "),
         _ => format!("^{name}$"),
     };
-    let args: &[&str] = match runner {
-        JsRunner::Vitest => &["vitest", "run"],
-        JsRunner::Jest => &["jest"],
+    let command = match runner {
+        JsRunner::Vitest => Command::new("npx", &["vitest", "run"], MatcherKind::Auto).then([
+            file.to_owned(),
+            "-t".to_owned(),
+            pattern,
+        ]),
+        JsRunner::Jest => Command::new("npx", &["jest"], MatcherKind::Auto).then([
+            file.to_owned(),
+            "-t".to_owned(),
+            pattern,
+        ]),
+        JsRunner::Mocha => Command::new("npx", &["mocha"], MatcherKind::Auto).then([
+            file.to_owned(),
+            "--grep".to_owned(),
+            pattern,
+        ]),
+        JsRunner::Playwright => Command::new("npx", &["playwright", "test"], MatcherKind::Auto)
+            .then([file.to_owned(), "--grep".to_owned(), pattern]),
+        JsRunner::NodeTest => Command::new("node", &["--test"], MatcherKind::Auto)
+            .then([format!("--test-name-pattern={pattern}"), file.to_owned()]),
+        JsRunner::Bun => Command::new("bun", &["test"], MatcherKind::Auto).then([
+            file.to_owned(),
+            "-t".to_owned(),
+            pattern,
+        ]),
     };
-    Ok(Command::new("npx", args, MatcherKind::Auto)
-        .then([file.to_owned(), "-t".to_owned(), pattern])
-        .in_dir(cwd))
+    Ok(command.in_dir(cwd))
 }
 
 fn python(item: &Runnable, file: &str) -> Command {
@@ -345,6 +371,29 @@ mod tests {
         );
         let task = task_for(&test, &js_setup(Some(JsRunner::Jest)), "math.test.ts").expect("task");
         assert_eq!(task.cwd, Some(PathBuf::from("web")));
+    }
+
+    #[test]
+    fn the_other_javascript_runners_take_the_file_and_a_pattern_too() {
+        let test = item(RunnableKind::Test, &["math", "adds"]);
+        let line_of = |runner| line(&test, &js_setup(Some(runner)));
+
+        assert_eq!(
+            line_of(JsRunner::Mocha),
+            "npx mocha src/math.test.ts --grep '^math adds$'"
+        );
+        assert_eq!(
+            line_of(JsRunner::Playwright),
+            "npx playwright test src/math.test.ts --grep '^math adds$'"
+        );
+        assert_eq!(
+            line_of(JsRunner::NodeTest),
+            "node --test '--test-name-pattern=^math adds$' src/math.test.ts"
+        );
+        assert_eq!(
+            line_of(JsRunner::Bun),
+            "bun test src/math.test.ts -t '^math adds$'"
+        );
     }
 
     #[test]

@@ -1,0 +1,42 @@
+[
+  {
+    "name": "math > adds",
+    "file": "/work/vt/src/math.test.ts",
+    "location": {
+      "line": 4,
+      "column": 3
+    }
+  },
+  {
+    "name": "math > fails on purpose",
+    "file": "/work/vt/src/math.test.ts",
+    "location": {
+      "line": 5,
+      "column": 3
+    }
+  },
+  {
+    "name": "math > division > by zero is infinity",
+    "file": "/work/vt/src/math.test.ts",
+    "location": {
+      "line": 7,
+      "column": 5
+    }
+  },
+  {
+    "name": "top level",
+    "file": "/work/vt/src/math.test.ts",
+    "location": {
+      "line": 12,
+      "column": 1
+    }
+  },
+  {
+    "name": "trims",
+    "file": "/work/vt/src/text.test.ts",
+    "location": {
+      "line": 2,
+      "column": 1
+    }
+  }
+]

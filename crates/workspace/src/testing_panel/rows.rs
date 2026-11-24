@@ -18,6 +18,7 @@ use super::{RunRequest, TestEvent, TestPanel};
 use crate::file_icons;
 use crate::tasks::status::duration_text;
 use crate::testing::model::{Counts, GroupKind, Status};
+use crate::testing::runner;
 use crate::testing::tree::{Node, NodeKind};
 use vireo_ui::zoom::zoomed;
 
@@ -150,6 +151,10 @@ impl TestPanel {
         };
         let row = row.disclosure(disclosure);
         let row = match kind {
+            GroupKind::Tool(id) => {
+                let icon = runner::by_id(id).map_or("tests", |tool| tool.icon());
+                row.file_icon(file_icons::of_name(icon, IconName::FlaskConical, cx))
+            }
             GroupKind::Package => row.icon(IconName::Package).icon_color(tint),
             GroupKind::Module => row.icon(IconName::Boxes).icon_color(tint),
             GroupKind::File => {
@@ -159,7 +164,7 @@ impl TestPanel {
         };
         row.label(
             div()
-                .font_weight(if kind == GroupKind::Package {
+                .font_weight(if matches!(kind, GroupKind::Package | GroupKind::Tool(_)) {
                     FontWeight::SEMIBOLD
                 } else {
                     FontWeight::NORMAL

@@ -25,6 +25,7 @@ use vireo_ui::gpui::{
 
 use crate::tasks::runnable::resolve::slashed;
 use crate::testing::model::{Counts, Event, Failure, Place, Status, Suite, TestCase};
+use crate::testing::runner::Error;
 use crate::testing::tree::{Keep, Tree};
 use vireo_ui::zoom::zoomed;
 
@@ -71,12 +72,36 @@ pub(crate) enum Load {
     Ready,
 }
 
+/// Why a tool could not list the tests of a project.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Problem {
+    /// The tool's name, and the project's when it is not the folder itself.
+    pub tool: String,
+    pub reason: String,
+    /// Whether the tool is not installed, which the reason says how to fix.
+    pub missing: bool,
+}
+
+impl Problem {
+    pub fn new(tool: &str, project: &str, error: &Error) -> Self {
+        Self {
+            tool: if project.is_empty() {
+                tool.to_owned()
+            } else {
+                format!("{tool} in {project}")
+            },
+            reason: error.message().to_owned(),
+            missing: matches!(error, Error::Missing(_)),
+        }
+    }
+}
+
 /// What a listing found.
 #[derive(Default)]
 pub(crate) struct Listing {
     pub cases: Vec<TestCase>,
-    /// Why a tool could not list its tests, by the tool's name.
-    pub problems: Vec<(String, String)>,
+    /// Why tools could not list their tests.
+    pub problems: Vec<Problem>,
     /// The tools that have tests in the folder.
     pub tools: Vec<&'static str>,
 }
@@ -90,7 +115,7 @@ pub(crate) struct TestPanel {
     /// The cases of each file, by [`file_key`].
     by_file: HashMap<String, Vec<usize>>,
     load: Load,
-    problems: Vec<(String, String)>,
+    problems: Vec<Problem>,
     tools: Vec<&'static str>,
     /// Keys of the groups folded away.
     folded: HashSet<String>,
@@ -191,6 +216,12 @@ impl TestPanel {
 
     pub(crate) fn suite(&self) -> &Suite {
         &self.suite
+    }
+
+    /// The command of `runner` in `project` runs: its output is about the
+    /// tests of that project.
+    pub(crate) fn focus_run(&mut self, runner: &'static str, project: &str) {
+        self.suite.focus(runner, project);
     }
 
     /// The tools are listing the tests.
@@ -425,5 +456,24 @@ impl Render for TestPanel {
                     .child(body),
             )
             .children(self.render_detail(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_problem_names_the_tool_and_the_project_it_is_in() {
+        let missing = Error::Missing("vitest is not installed.".to_owned());
+
+        let root = Problem::new("Vitest", "", &missing);
+        let below = Problem::new("Vitest", "packages/app", &missing);
+
+        assert_eq!(root.tool, "Vitest");
+        assert_eq!(below.tool, "Vitest in packages/app");
+        assert!(root.missing && below.missing);
+        assert_eq!(root.reason, "vitest is not installed.");
+        assert!(!Problem::new("Go", "", &Error::Failed("x".to_owned())).missing);
     }
 }

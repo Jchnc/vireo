@@ -1,0 +1,27 @@
+test_adds (tests.test_math.TestMath.test_adds) ... ok
+test_errors (tests.test_math.TestMath.test_errors) ... ERROR
+test_fails (tests.test_math.TestMath.test_fails) ... FAIL
+test_skipped (tests.test_math.TestMath.test_skipped) ... skipped 'not now'
+test_trims (tests.test_math.TestText.test_trims) ... ok
+
+======================================================================
+ERROR: test_errors (tests.test_math.TestMath.test_errors)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/ut/tests/test_math.py", line 15, in test_errors
+    raise ValueError("boom")
+ValueError: boom
+
+======================================================================
+FAIL: test_fails (tests.test_math.TestMath.test_fails)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/ut/tests/test_math.py", line 8, in test_fails
+    self.assertEqual(1 + 1, 3)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^
+AssertionError: 2 != 3
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.010s
+
+FAILED (failures=1, errors=1, skipped=1)

@@ -672,7 +672,7 @@ impl Workspace {
                 state: RunState::Running { stopping: false },
                 origin,
                 tests: HashMap::new(),
-                test: runner.and_then(test_runs::TestRun::new),
+                test: runner.and_then(|runner| test_runs::TestRun::new(runner, &cwd)),
             },
         );
         let clear = self.window_settings.tasks.clear_terminal;

@@ -1,0 +1,129 @@
+{
+ "numFailedTestSuites": 1,
+ "numFailedTests": 1,
+ "numPassedTestSuites": 0,
+ "numPassedTests": 3,
+ "numPendingTestSuites": 0,
+ "numPendingTests": 1,
+ "numRuntimeErrorTestSuites": 0,
+ "numTodoTests": 0,
+ "numTotalTestSuites": 1,
+ "numTotalTests": 5,
+ "startTime": 1795557085738,
+ "success": false,
+ "testResults": [
+  {
+   "assertionResults": [
+    {
+     "ancestorTitles": [
+      "math"
+     ],
+     "duration": 2,
+     "failing": false,
+     "failureMessages": [],
+     "fullName": "math adds",
+     "invocations": 1,
+     "location": {
+      "column": 3,
+      "line": 2
+     },
+     "numPassingAsserts": 1,
+     "retryMessages": [],
+     "retryReasons": [],
+     "status": "passed",
+     "title": "adds",
+     "startAt": 1795557088832
+    },
+    {
+     "ancestorTitles": [
+      "math"
+     ],
+     "duration": 2,
+     "failing": false,
+     "failureMessages": [
+      "Error: expect(received).toBe(expected) // Object.is equality\n\nExpected: 3\nReceived: 2\n    at Object.toBe (/work/jt/src/math.test.js:3:48)\n    at Promise.finally.completed (/work/jt/node_modules/jest-circus/build/jestAdapterInit.js:1834:28)"
+     ],
+     "fullName": "math fails on purpose",
+     "invocations": 1,
+     "location": {
+      "column": 3,
+      "line": 3
+     },
+     "numPassingAsserts": 0,
+     "retryMessages": [],
+     "retryReasons": [],
+     "status": "failed",
+     "title": "fails on purpose",
+     "startAt": 1795557088998
+    },
+    {
+     "ancestorTitles": [
+      "math",
+      "division"
+     ],
+     "duration": 0,
+     "failing": false,
+     "failureMessages": [],
+     "fullName": "math division by zero is infinity",
+     "invocations": 1,
+     "location": {
+      "column": 5,
+      "line": 5
+     },
+     "numPassingAsserts": 1,
+     "retryMessages": [],
+     "retryReasons": [],
+     "status": "passed",
+     "title": "by zero is infinity",
+     "startAt": 1795557089001
+    },
+    {
+     "ancestorTitles": [
+      "math",
+      "division"
+     ],
+     "duration": null,
+     "failing": false,
+     "failureMessages": [],
+     "fullName": "math division is skipped",
+     "invocations": 1,
+     "location": {
+      "column": 8,
+      "line": 6
+     },
+     "numPassingAsserts": 0,
+     "retryMessages": [],
+     "retryReasons": [],
+     "status": "pending",
+     "title": "is skipped",
+     "startAt": 1795557089002
+    },
+    {
+     "ancestorTitles": [],
+     "duration": 1,
+     "failing": false,
+     "failureMessages": [],
+     "fullName": "top level",
+     "invocations": 1,
+     "location": {
+      "column": 1,
+      "line": 9
+     },
+     "numPassingAsserts": 1,
+     "retryMessages": [],
+     "retryReasons": [],
+     "status": "passed",
+     "title": "top level",
+     "startAt": 1795557089002
+    }
+   ],
+   "endTime": 1795557089041,
+   "message": "  ● math › fails on purpose\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 3\n    Received: 2\n\n    \u001b[0m \u001b[90m 1 |\u001b[39m describe(\u001b[32m'math'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n     \u001b[90m 2 |\u001b[39m   it(\u001b[32m'adds'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { expect(\u001b[35m1\u001b[39m \u001b[33m+\u001b[39m \u001b[35m1\u001b[39m)\u001b[33m.\u001b[39mtoBe(\u001b[35m2\u001b[39m) })\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 3 |\u001b[39m   it(\u001b[32m'fails on purpose'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { expect(\u001b[35m1\u001b[39m \u001b[33m+\u001b[39m \u001b[35m1\u001b[39m)\u001b[33m.\u001b[39mtoBe(\u001b[35m3\u001b[39m) })\n     \u001b[90m   |\u001b[39m                                                \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 4 |\u001b[39m   describe(\u001b[32m'division'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n     \u001b[90m 5 |\u001b[39m     test(\u001b[32m'by zero is infinity'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { expect(\u001b[35m1\u001b[39m \u001b[33m/\u001b[39m \u001b[35m0\u001b[39m)\u001b[33m.\u001b[39mtoBe(\u001b[33mInfinity\u001b[39m) })\n     \u001b[90m 6 |\u001b[39m     it\u001b[33m.\u001b[39mskip(\u001b[32m'is skipped'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\u001b[0m\n\n      at Object.toBe (src/math.test.js:3:48)\n",
+   "name": "/work/jt/src/math.test.js",
+   "startTime": 1795557087218,
+   "status": "failed",
+   "summary": ""
+  }
+ ],
+ "wasInterrupted": false
+}

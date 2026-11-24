@@ -1,0 +1,110 @@
+{
+ "numTotalTestSuites": 4,
+ "numPassedTestSuites": 2,
+ "numFailedTestSuites": 2,
+ "numPendingTestSuites": 0,
+ "numTotalTests": 6,
+ "numPassedTests": 4,
+ "numFailedTests": 1,
+ "numPendingTests": 1,
+ "numTodoTests": 0,
+ "startTime": 1795557054286,
+ "success": false,
+ "testResults": [
+  {
+   "assertionResults": [
+    {
+     "ancestorTitles": [
+      "math"
+     ],
+     "fullName": "math adds",
+     "status": "passed",
+     "title": "adds",
+     "duration": 1.5258000000000038,
+     "failureMessages": [],
+     "meta": {},
+     "tags": [],
+     "benchmarks": []
+    },
+    {
+     "ancestorTitles": [
+      "math"
+     ],
+     "fullName": "math fails on purpose",
+     "status": "failed",
+     "title": "fails on purpose",
+     "duration": 5.024799999999914,
+     "failureMessages": [
+      "AssertionError: expected 2 to be 3 // Object.is equality\n    at /work/vt/src/math.test.ts:5:48\n    at file:///work/vt/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:1695:35\n    at file:///work/vt/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2864:26\n    at file:///work/vt/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3402:20\n    at new Promise (<anonymous>)"
+     ],
+     "meta": {},
+     "tags": [],
+     "benchmarks": []
+    },
+    {
+     "ancestorTitles": [
+      "math",
+      "division"
+     ],
+     "fullName": "math division by zero is infinity",
+     "status": "passed",
+     "title": "by zero is infinity",
+     "duration": 0.169399999999996,
+     "failureMessages": [],
+     "meta": {},
+     "tags": [],
+     "benchmarks": []
+    },
+    {
+     "ancestorTitles": [
+      "math",
+      "division"
+     ],
+     "fullName": "math division is skipped",
+     "status": "skipped",
+     "title": "is skipped",
+     "failureMessages": [],
+     "meta": {},
+     "tags": [],
+     "benchmarks": []
+    },
+    {
+     "ancestorTitles": [],
+     "fullName": "top level",
+     "status": "passed",
+     "title": "top level",
+     "duration": 0.17629999999996926,
+     "failureMessages": [],
+     "meta": {},
+     "tags": [],
+     "benchmarks": []
+    }
+   ],
+   "startTime": 1795557055419,
+   "endTime": 1795557055426.1763,
+   "status": "failed",
+   "message": "",
+   "name": "/work/vt/src/math.test.ts"
+  },
+  {
+   "assertionResults": [
+    {
+     "ancestorTitles": [],
+     "fullName": "trims",
+     "status": "passed",
+     "title": "trims",
+     "duration": 1.6677999999999429,
+     "failureMessages": [],
+     "meta": {},
+     "tags": [],
+     "benchmarks": []
+    }
+   ],
+   "startTime": 1795557055417,
+   "endTime": 1795557055418.6677,
+   "status": "passed",
+   "message": "",
+   "name": "/work/vt/src/text.test.ts"
+  }
+ ]
+}

@@ -24,8 +24,8 @@ use crate::actions::{
 use crate::scm_panel::state_card;
 use crate::tasks::status::Outcome;
 use crate::testing::model::{Event, TestCase};
-use crate::testing::runner::{self, Batch, Selection};
-use crate::testing_panel::{Listing, RunRequest, TestEvent, TestPanel};
+use crate::testing::runner::{self, Batch, Detected, Error, Selection};
+use crate::testing_panel::{Listing, Problem, RunRequest, TestEvent, TestPanel};
 
 /// What tests reported is kept in the editors under this name, apart from
 /// what tasks and language servers report.
@@ -263,7 +263,12 @@ impl Workspace {
             self.end_test_run(cx);
             return;
         };
-        let task = {
+        let dir = if batch.project.is_empty() {
+            root.clone()
+        } else {
+            root.join(&batch.project)
+        };
+        let mut task = {
             let panel = self.testing.panel.read(cx);
             let cases: Vec<&TestCase> = batch
                 .cases
@@ -271,7 +276,7 @@ impl Workspace {
                 .map(|index| &panel.suite().cases()[*index])
                 .collect();
             runner.command(
-                &root,
+                &dir,
                 &Selection {
                     cases,
                     whole: batch.whole,
@@ -279,6 +284,13 @@ impl Workspace {
                 },
             )
         };
+        if !batch.project.is_empty() {
+            task.cwd = Some(dir);
+            task.name = format!("{} · {}", task.name, batch.project);
+        }
+        self.testing
+            .panel
+            .update(cx, |panel, _| panel.focus_run(runner.id(), &batch.project));
         self.testing.last_key = Some(task.key());
         self.start_test_task(task, runner.id(), window, cx);
     }
@@ -435,19 +447,59 @@ fn line_span(buffer: &Buffer, row: usize) -> Option<Range<usize>> {
     })
 }
 
-/// Lists the tests under `root` with every tool that has some.
+/// How many tools list their tests at once.
+const LISTING_THREADS: usize = 4;
+
+/// Lists the tests under `root` with every tool that has some, in the
+/// folder of each project, a few tools at a time.
 fn list_tests(root: &Path, stop: &AtomicBool) -> Listing {
     let mut listing = Listing::default();
-    for runner in runner::detected(root) {
-        listing.tools.push(runner.label());
-        match runner.discover(root, stop) {
-            Ok(cases) => listing.cases.extend(cases),
-            Err(reason) if stop.load(Ordering::Relaxed) => {
-                tracing::debug!(%reason, "listing tests was stopped");
-                break;
+    let detected = runner::detected(root);
+    for batch in detected.chunks(LISTING_THREADS) {
+        let listed: Vec<Result<Vec<TestCase>, Error>> = std::thread::scope(|scope| {
+            batch
+                .iter()
+                .map(|found| scope.spawn(move || list_project(root, found, stop)))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| {
+                    handle.join().unwrap_or_else(|_| {
+                        Err(Error::Failed("The tool stopped unexpectedly.".to_owned()))
+                    })
+                })
+                .collect()
+        });
+        for (found, result) in batch.iter().zip(listed) {
+            let label = found.runner.label();
+            if !listing.tools.contains(&label) {
+                listing.tools.push(label);
             }
-            Err(reason) => listing.problems.push((runner.label().to_owned(), reason)),
+            match result {
+                Ok(cases) => listing.cases.extend(cases),
+                Err(error) if stop.load(Ordering::Relaxed) => {
+                    tracing::debug!(%error, "listing tests was stopped");
+                    return listing;
+                }
+                Err(error) => listing
+                    .problems
+                    .push(Problem::new(label, &found.project, &error)),
+            }
         }
     }
+    runner::group_by_tool(&mut listing.cases);
     listing
+}
+
+/// The tests of one project of one tool, marked with the project.
+fn list_project(root: &Path, found: &Detected, stop: &AtomicBool) -> Result<Vec<TestCase>, Error> {
+    let dir = if found.project.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(&found.project)
+    };
+    let mut cases = found.runner.discover(&dir, stop)?;
+    for case in &mut cases {
+        case.project.clone_from(&found.project);
+    }
+    Ok(cases)
 }
