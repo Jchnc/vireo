@@ -118,7 +118,8 @@ impl Adapter {
 }
 
 /// Finds the adapter of `kind`: the executable at `configured` when there is one, otherwise
-/// the first the `PATH` has. Looks at the disk and may run `python`, so it belongs in the
+/// the first the `PATH` has. What is missing is named in the error, and
+/// [`AdapterKind::install_hint`] says how to get it. Looks at the disk and may run `python`, so it belongs in the
 /// background.
 pub fn find(kind: AdapterKind, configured: Option<&Path>) -> Result<Adapter, DapError> {
     if let Some(path) = configured {
@@ -133,7 +134,7 @@ pub fn find(kind: AdapterKind, configured: Option<&Path>) -> Result<Adapter, Dap
         .find(|program| kind != AdapterKind::DebugPy || has_debugpy(program));
     program
         .map(|program| Adapter::at(kind, program))
-        .ok_or_else(|| DapError::NotFound(format!("{}. {}", kind.label(), kind.install_hint())))
+        .ok_or_else(|| DapError::NotFound(kind.label().to_owned()))
 }
 
 /// Every adapter that is installed. Runs `python`, so it belongs in the background.

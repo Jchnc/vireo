@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use vireo_editor_core::{Buffer, Point, Selections};
 
+use crate::debug::saved::SavedBreakpoints;
 use crate::go_to::frecency::Frecency;
 use crate::group::SavedGroups;
 use crate::nav_history::NavHistories;
@@ -364,6 +365,7 @@ pub(crate) enum SidebarPane {
     Search,
     SourceControl,
     Testing,
+    Debug,
 }
 
 /// The view the bottom panel shows.
@@ -372,6 +374,7 @@ pub(crate) enum SidebarPane {
 pub(crate) enum BottomPane {
     Problems,
     Terminal,
+    DebugConsole,
 }
 
 /// Whether a tab that is shown once, such as the settings, is open, and the one showing.
@@ -601,6 +604,8 @@ pub(crate) struct State {
     pub frecency: Frecency,
     /// The places Back and Forward lead to in each folder.
     pub navs: NavHistories,
+    /// The breakpoints of each folder.
+    pub breakpoints: SavedBreakpoints,
 }
 
 #[derive(Deserialize)]
@@ -622,6 +627,8 @@ struct Document {
     frecency: Frecency,
     #[serde(default)]
     navs: NavHistories,
+    #[serde(default)]
+    breakpoints: SavedBreakpoints,
 }
 
 #[derive(Serialize)]
@@ -637,6 +644,8 @@ struct DocumentRef<'a> {
     frecency: &'a Frecency,
     #[serde(skip_serializing_if = "NavHistories::is_empty")]
     navs: &'a NavHistories,
+    #[serde(skip_serializing_if = "SavedBreakpoints::is_empty")]
+    breakpoints: &'a SavedBreakpoints,
     files: &'a Files,
 }
 
@@ -681,6 +690,7 @@ impl State {
         document.saved_groups.truncate();
         document.frecency.truncate();
         document.navs.truncate();
+        document.breakpoints.truncate();
         Ok(Self {
             files: document.files,
             layout: document.layout.map(Layout::sanitized),
@@ -688,6 +698,7 @@ impl State {
             saved_groups: document.saved_groups,
             frecency: document.frecency,
             navs: document.navs,
+            breakpoints: document.breakpoints,
         })
     }
 
@@ -699,6 +710,7 @@ impl State {
             saved_groups: &self.saved_groups,
             frecency: &self.frecency,
             navs: &self.navs,
+            breakpoints: &self.breakpoints,
             files: &self.files,
         })
     }
@@ -855,6 +867,32 @@ mod tests {
         assert_eq!(State::parse(&json), Ok(remembered));
         let none = State::default().to_json().expect("serializes");
         assert!(!none.contains("navs"), "{none}");
+    }
+
+    #[test]
+    fn breakpoints_are_saved_and_older_files_still_load() {
+        use vireo_dap::{Breakpoint, Breakpoints};
+
+        let mut breakpoints = Breakpoints::default();
+        breakpoints.set(Path::new("/work/a/src/main.rs"), Breakpoint::new(12));
+        let mut remembered = State::default();
+        assert!(
+            remembered
+                .breakpoints
+                .record(Path::new("/work/a"), &breakpoints)
+        );
+
+        let json = remembered.to_json().expect("serializes");
+
+        assert!(
+            json.contains(r#""breakpoints":[{"folder":"/work/a""#),
+            "{json}"
+        );
+        let loaded = State::parse(&json).expect("loads");
+        assert_eq!(loaded.breakpoints.get(Path::new("/work/a")), breakpoints);
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("breakpoints"), "{none}");
+        assert!(State::parse(r#"{"version":1}"#).is_ok());
     }
 
     #[test]

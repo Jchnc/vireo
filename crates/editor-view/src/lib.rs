@@ -16,6 +16,7 @@ mod censor;
 mod changes;
 mod commands;
 mod conflicts;
+mod debug;
 mod display;
 mod edit_map;
 mod element;
@@ -52,6 +53,7 @@ mod wrap;
 pub use appearance::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Whitespace};
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use changes::Hunk;
+pub use debug::{BreakpointChange, BreakpointKind, BreakpointMark, BreakpointState, ExecutionMark};
 pub use features::{
     Completion, CompletionDocs, CompletionKind, Diagnostic, DiagnosticDetails, Fix, LineChangeKind,
     RelatedPlace, ResolvedCompletion, Severity, code_highlights,

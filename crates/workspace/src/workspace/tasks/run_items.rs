@@ -107,6 +107,15 @@ impl Workspace {
                 };
                 self.start_task_for(task, Some(origin), window, cx);
             }
+            RunAction::Debug => {
+                let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+                    return;
+                };
+                match super::super::debug::launch_for(&runnable, &setup, &file, &root) {
+                    Ok(launch) => self.begin_debug(&launch, window, cx),
+                    Err(message) => notify(window, cx, &message),
+                }
+            }
             RunAction::CopyCommand => {
                 let line = task.command_line(shell_of_tasks(cx));
                 cx.write_to_clipboard(ClipboardItem::new_string(line.clone()));

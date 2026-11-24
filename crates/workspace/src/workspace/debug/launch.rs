@@ -1,0 +1,664 @@
+//! Starting a session: what to debug, building it or running the task that comes first,
+//! finding the adapter, and connecting to it.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use vireo_dap::adapter::{self, Adapter};
+use vireo_dap::session::Plan;
+use vireo_dap::{AdapterKind, Client, DapError, Direction, Events, LaunchConfig, LogSink};
+use vireo_editor_view::{Runnable, RunnableKind};
+use vireo_ui::gpui::component::WindowExt as _;
+use vireo_ui::gpui::{AppContext as _, Context, Window};
+use vireo_ui::toast::Toast;
+
+use crate::actions::{RestartDebugging, StartDebugging, StopDebugging};
+use crate::debug::cargo_build::Build;
+use crate::debug::model::Phase;
+use crate::debug_console::Tone;
+use crate::tasks::detect::{TargetKind, read_targets};
+use crate::tasks::runnable::{Select, Setup, rust_name};
+use crate::tasks::status::Outcome;
+use crate::workspace::Workspace;
+use crate::workspace::tasks::notify;
+
+/// What to debug.
+#[derive(Clone)]
+pub(in crate::workspace) enum Launch {
+    /// An entry of the launch file.
+    Config(Box<LaunchConfig>),
+    /// A Rust program or its tests, which are built first.
+    Cargo(Box<Cargo>),
+}
+
+/// A Rust program or tests, and how to build and run them.
+#[derive(Clone)]
+pub(in crate::workspace) struct Cargo {
+    pub build: Build,
+    /// What the list and the session call it.
+    pub name: String,
+    /// Words passed to the program.
+    pub args: Vec<String>,
+}
+
+impl Launch {
+    pub(in crate::workspace) fn name(&self) -> String {
+        match self {
+            Self::Config(config) => config.name.clone(),
+            Self::Cargo(cargo) => cargo.name.clone(),
+        }
+    }
+}
+
+/// What a session waits for before it starts.
+pub(in crate::workspace) struct Pending {
+    /// The key of the task that has to end well first, until it does.
+    pub task: Option<String>,
+    pub launch: Launch,
+    /// Which attempt it is, so that the answer of one that was given up is dropped.
+    pub id: u64,
+}
+
+/// The programs of the Cargo project at `root`, one for each binary. Runs cargo, so it
+/// belongs in the background.
+pub(in crate::workspace) fn programs_of(root: &Path) -> Vec<Launch> {
+    if !root.join("Cargo.toml").is_file() {
+        return Vec::new();
+    }
+    read_targets(root)
+        .into_iter()
+        .filter(|target| target.kind == TargetKind::Bin)
+        .map(|target| {
+            Launch::Cargo(Box::new(Cargo {
+                build: Build {
+                    package: target.package,
+                    select: Select::Bin(target.name.clone()),
+                    tests: false,
+                },
+                name: format!("Debug {}", target.name),
+                args: Vec::new(),
+            }))
+        })
+        .collect()
+}
+
+/// What debugs the item a run button stands for in the file `file`, which is `setup`.
+pub(in crate::workspace) fn launch_for(
+    runnable: &Runnable,
+    setup: &Setup,
+    file: &Path,
+    root: &Path,
+) -> Result<Launch, String> {
+    let name = file
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    match setup {
+        Setup::Rust {
+            package,
+            select,
+            module,
+        } => {
+            let tests = runnable.kind != RunnableKind::Main;
+            if !tests && !matches!(select, Select::Bin(_) | Select::Example(_)) {
+                return Err(
+                    "Only the main function of a binary or an example can be debugged.".to_owned(),
+                );
+            }
+            let full = rust_name(module, runnable);
+            let args = match runnable.kind {
+                RunnableKind::Main => Vec::new(),
+                RunnableKind::Test => vec![full, "--exact".to_owned(), "--nocapture".to_owned()],
+                RunnableKind::Group => vec![format!("{full}::"), "--nocapture".to_owned()],
+            };
+            let what = runnable.path.join("::");
+            Ok(Launch::Cargo(Box::new(Cargo {
+                build: Build {
+                    package: package.clone(),
+                    select: select.clone(),
+                    tests,
+                },
+                name: if tests {
+                    format!("{what} ({name})")
+                } else {
+                    name
+                },
+                args,
+            })))
+        }
+        Setup::Python { file: script } if runnable.kind == RunnableKind::Main => {
+            let config = LaunchConfig {
+                name,
+                adapter: Some(AdapterKind::DebugPy.id().to_owned()),
+                program: Some(root.join(script).display().to_string()),
+                ..LaunchConfig::default()
+            };
+            Ok(Launch::Config(Box::new(config)))
+        }
+        Setup::Python { .. } => Err("Python tests cannot be debugged yet.".to_owned()),
+        Setup::JavaScript { .. } => Err("JavaScript cannot be debugged yet.".to_owned()),
+        Setup::Go { .. } => Err("Go cannot be debugged yet.".to_owned()),
+    }
+}
+
+impl Workspace {
+    /// F5: starts what is chosen, or lets a stopped program go on.
+    pub(super) fn start_debugging(
+        &mut self,
+        _: &StartDebugging,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_or_continue(window, cx);
+    }
+
+    pub(super) fn start_or_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.debug.phase() {
+            Phase::Stopped => self.debug_resume(cx),
+            Phase::Idle => self.start_selected(window, cx),
+            Phase::Starting | Phase::Running => {}
+        }
+    }
+
+    pub(super) fn stop_debugging(
+        &mut self,
+        _: &StopDebugging,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_debug_session(true, cx);
+    }
+
+    pub(super) fn restart_debugging(
+        &mut self,
+        _: &RestartDebugging,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(launch) = self.debug.last.clone() else {
+            self.start_selected(window, cx);
+            return;
+        };
+        self.end_debug_session(true, cx);
+        self.begin_debug(&launch, window, cx);
+    }
+
+    /// Starts the configuration that is chosen.
+    fn start_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_root(window, cx).is_none() {
+            return;
+        }
+        let chosen = self.debug.selected.clone();
+        let launch = self
+            .debug
+            .configs
+            .iter()
+            .find(|config| Some(&config.name) == chosen.as_ref())
+            .map(|config| Launch::Config(Box::new(config.clone())))
+            .or_else(|| {
+                self.debug
+                    .programs
+                    .iter()
+                    .find(|program| Some(program.name()) == chosen)
+                    .cloned()
+            });
+        let Some(launch) = launch else {
+            self.show_debug_view(window, cx);
+            notify(
+                window,
+                cx,
+                "There is nothing to debug here. Configure Launch adds a configuration, and the \
+                 play buttons of a Rust file have a Debug command.",
+            );
+            return;
+        };
+        self.begin_debug(&launch, window, cx);
+    }
+
+    /// Starts debugging `launch`: first what it needs built or run, then the adapter.
+    pub(in crate::workspace) fn begin_debug(
+        &mut self,
+        launch: &Launch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.task_root(window, cx) else {
+            return;
+        };
+        self.end_debug_session(true, cx);
+        self.debug.next_session += 1;
+        let id = self.debug.next_session;
+        self.debug.last = Some(launch.clone());
+        self.debug.console.update(cx, |console, cx| {
+            console.print(&format!("Debugging {}", launch.name()), Tone::Note, cx);
+        });
+        self.debug_phase(Phase::Starting, None, cx);
+        let mut pending = Pending {
+            task: None,
+            launch: launch.clone(),
+            id,
+        };
+        match launch {
+            Launch::Cargo(cargo) => {
+                let task = cargo.build.task(&cargo.name);
+                pending.task = Some(task.key());
+                self.debug.pending = Some(pending);
+                self.start_task(task, window, cx);
+            }
+            Launch::Config(config) => {
+                self.debug.pending = Some(pending);
+                if let Some(wanted) = &config.pre_launch_task {
+                    self.run_pre_launch_task(wanted, id, window, cx);
+                } else {
+                    self.connect_adapter(config.as_ref().clone().resolved(&root), id, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Runs the task of the folder that `wanted` names, by its key or its name.
+    fn run_pre_launch_task(
+        &mut self,
+        wanted: &str,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wanted = wanted.to_owned();
+        self.read_tasks(window, cx, move |this, window, cx| {
+            let found = this
+                .found_tasks()
+                .into_iter()
+                .find(|task| task.key() == wanted || task.name == wanted || task.label() == wanted);
+            let Some(task) = found else {
+                this.debug_failed(
+                    id,
+                    &format!("The task \"{wanted}\" of preLaunchTask does not exist."),
+                    window,
+                    cx,
+                );
+                return;
+            };
+            if let Some(pending) = this
+                .debug
+                .pending
+                .as_mut()
+                .filter(|pending| pending.id == id)
+            {
+                pending.task = Some(task.key());
+                this.start_task(task, window, cx);
+            }
+        });
+    }
+
+    /// A task ended: the session that waited for it goes on, or is given up.
+    pub(in crate::workspace) fn debug_task_exited(
+        &mut self,
+        key: &str,
+        outcome: Outcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting = self
+            .debug
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.task.as_deref() == Some(key));
+        if !waiting {
+            return;
+        }
+        let Some(mut pending) = self.debug.pending.take() else {
+            return;
+        };
+        if outcome != Outcome::Succeeded {
+            let reason = if outcome == Outcome::Stopped {
+                "The build was stopped."
+            } else {
+                "The build failed, so the program was not started."
+            };
+            self.debug_failed(pending.id, reason, window, cx);
+            return;
+        }
+        pending.task = None;
+        let (id, launch) = (pending.id, pending.launch.clone());
+        self.debug.pending = Some(pending);
+        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+            return;
+        };
+        match launch {
+            Launch::Config(config) => self.connect_adapter(config.resolved(&root), id, window, cx),
+            Launch::Cargo(cargo) => {
+                let at = root.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let build = cargo.build.clone();
+                    let found = cx
+                        .background_spawn(async move { build.executable(&at) })
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| match found {
+                        Ok(program) => {
+                            let config = cargo_config(&cargo, &program, &root);
+                            this.connect_adapter(config, id, window, cx);
+                        }
+                        Err(reason) => this.debug_failed(id, &reason, window, cx),
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Finds the adapter for `config`, starts it, and connects to it.
+    fn connect_adapter(
+        &mut self,
+        config: LaunchConfig,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kinds = match config.adapters() {
+            Ok(kinds) => kinds,
+            Err(error) => {
+                self.debug_failed(id, &error.to_string(), window, cx);
+                return;
+            }
+        };
+        let (sink, traffic) = traffic_log();
+        let path = config.adapter_path.clone().map(PathBuf::from);
+        let log = self.forward_traffic(traffic, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let connected = cx
+                .background_spawn(async move { connect(&kinds, path.as_deref(), sink) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.debug_connected(id, &config, connected, log, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Shows the traffic of the connection in the console, as it comes.
+    fn forward_traffic(
+        &self,
+        mut traffic: mpsc::UnboundedReceiver<(Direction, String)>,
+        cx: &mut Context<Self>,
+    ) -> vireo_ui::gpui::Task<()> {
+        let console = self.debug.console.downgrade();
+        cx.spawn(async move |_, cx| {
+            while let Some((direction, text)) = traffic.next().await {
+                let shown = console.update(cx, |console, cx| {
+                    console.log_traffic(direction, &text, cx);
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// The adapter started, or could not.
+    fn debug_connected(
+        &mut self,
+        id: u64,
+        config: &LaunchConfig,
+        connected: Result<(Client, Events, AdapterKind), DapError>,
+        log: vireo_ui::gpui::Task<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .debug
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.id == id);
+        let (client, events, kind) = match connected {
+            Ok(connected) if current => connected,
+            Ok((client, ..)) => {
+                // The session was given up while the adapter started.
+                client.close(true);
+                return;
+            }
+            Err(error) => {
+                if current {
+                    self.debug_failed(id, &adapter_message(&error), window, cx);
+                }
+                return;
+            }
+        };
+        self.debug.pending = None;
+        let plan = config.arguments(kind).map(|arguments| Plan {
+            adapter_id: kind.id().to_owned(),
+            arguments,
+            attach: config.request == vireo_dap::RequestKind::Attach,
+            breakpoints: self.debug.breakpoints.clone(),
+        });
+        match plan {
+            Ok(plan) => self.attach_session(id, (client, events), plan, log, window, cx),
+            Err(error) => {
+                client.close(true);
+                self.debug_failed(id, &error.to_string(), window, cx);
+            }
+        }
+    }
+
+    /// The session could not start, or its build failed: says so and goes back to idle.
+    pub(super) fn debug_failed(
+        &mut self,
+        id: u64,
+        reason: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .debug
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.id != id)
+        {
+            return;
+        }
+        self.debug.pending = None;
+        self.end_debug_session(false, cx);
+        self.debug.console.update(cx, |console, cx| {
+            console.print(reason, Tone::Failure, cx);
+        });
+        window.push_notification(
+            Toast::error(reason.to_owned()).title("Debugging could not start"),
+            cx,
+        );
+    }
+}
+
+/// The configuration that runs the executable `program`, built from `cargo`.
+fn cargo_config(cargo: &Cargo, program: &Path, root: &Path) -> LaunchConfig {
+    let mut config = LaunchConfig {
+        name: cargo.name.clone(),
+        program: Some(program.display().to_string()),
+        args: cargo.args.clone(),
+        cwd: Some(root.display().to_string()),
+        ..LaunchConfig::default()
+    };
+    // Lets LLDB show Rust values as Rust does.
+    config
+        .extra
+        .insert("sourceLanguages".to_owned(), serde_json::json!(["rust"]));
+    config
+}
+
+/// A log that receives the traffic of a connection from its threads.
+fn traffic_log() -> (LogSink, mpsc::UnboundedReceiver<(Direction, String)>) {
+    let (sender, receiver) = mpsc::unbounded();
+    let sink: LogSink = Arc::new(move |direction, text| {
+        // The window may be gone; nobody reads the traffic then.
+        let _ = sender.unbounded_send((direction, text.to_owned()));
+    });
+    (sink, receiver)
+}
+
+/// Finds the first of `kinds` that is installed and starts it.
+fn connect(
+    kinds: &[AdapterKind],
+    configured: Option<&Path>,
+    log: LogSink,
+) -> Result<(Client, Events, AdapterKind), DapError> {
+    let mut missing = Vec::new();
+    for kind in kinds {
+        match adapter::find(*kind, configured) {
+            Ok(Adapter { kind, command }) => {
+                let (client, events) = Client::spawn(&command, Some(log))?;
+                return Ok((client, events, kind));
+            }
+            Err(DapError::NotFound(what)) if configured.is_some() => {
+                missing.push(format!("`{what}` does not exist."));
+            }
+            Err(_) => missing.push(kind.install_hint().to_owned()),
+        }
+    }
+    Err(DapError::NotFound(missing.join(" ")))
+}
+
+/// What to tell the user about an adapter that could not be started.
+fn adapter_message(error: &DapError) -> String {
+    match error {
+        DapError::NotFound(what) => format!(
+            "No debug adapter was found for this program. {what} Vireo does not download \
+             adapters; \"adapterPath\" in launch.json names one that is not on the PATH."
+        ),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runnable(kind: RunnableKind, path: &[&str]) -> Runnable {
+        Runnable {
+            kind,
+            line: 0,
+            path: path.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
+    fn rust(select: Select) -> Setup {
+        Setup::Rust {
+            package: "demo".to_owned(),
+            select,
+            module: vec!["util".to_owned()],
+        }
+    }
+
+    fn cargo(launch: Result<Launch, String>) -> Cargo {
+        match launch {
+            Ok(Launch::Cargo(cargo)) => *cargo,
+            _ => panic!("a cargo launch"),
+        }
+    }
+
+    #[test]
+    fn a_main_function_is_built_and_run_as_it_is() {
+        let launch = launch_for(
+            &runnable(RunnableKind::Main, &["main"]),
+            &rust(Select::Bin("demo".to_owned())),
+            Path::new("/p/src/main.rs"),
+            Path::new("/p"),
+        );
+
+        let cargo = cargo(launch);
+        assert_eq!(cargo.name, "main.rs");
+        assert!(!cargo.build.tests);
+        assert_eq!(cargo.args.len(), 0);
+    }
+
+    #[test]
+    fn a_test_is_run_alone_with_its_output_kept() {
+        let launch = launch_for(
+            &runnable(RunnableKind::Test, &["tests", "adds"]),
+            &rust(Select::Lib),
+            Path::new("/p/src/util.rs"),
+            Path::new("/p"),
+        );
+
+        let cargo = cargo(launch);
+        assert!(cargo.build.tests);
+        assert_eq!(cargo.args, ["util::tests::adds", "--exact", "--nocapture"]);
+        assert_eq!(cargo.name, "tests::adds (util.rs)");
+    }
+
+    #[test]
+    fn a_module_of_tests_runs_those_below_it() {
+        let launch = launch_for(
+            &runnable(RunnableKind::Group, &["tests"]),
+            &rust(Select::Lib),
+            Path::new("/p/src/util.rs"),
+            Path::new("/p"),
+        );
+
+        assert_eq!(cargo(launch).args, ["util::tests::", "--nocapture"]);
+    }
+
+    #[test]
+    fn what_cannot_be_debugged_says_so() {
+        let main = runnable(RunnableKind::Main, &["main"]);
+        let file = Path::new("/p/src/lib.rs");
+
+        assert!(launch_for(&main, &rust(Select::Lib), file, Path::new("/p")).is_err());
+        let go = Setup::Go {
+            cwd: PathBuf::from("/p"),
+            package: ".".to_owned(),
+        };
+        assert!(launch_for(&main, &go, file, Path::new("/p")).is_err());
+    }
+
+    #[test]
+    fn a_python_script_is_launched_through_debugpy() {
+        let setup = Setup::Python {
+            file: "app/run.py".to_owned(),
+        };
+
+        let launch = launch_for(
+            &runnable(RunnableKind::Main, &["main"]),
+            &setup,
+            Path::new("/p/app/run.py"),
+            Path::new("/p"),
+        );
+
+        let Ok(Launch::Config(config)) = launch else {
+            panic!("a configuration");
+        };
+        assert_eq!(config.adapter.as_deref(), Some("debugpy"));
+        assert!(
+            config
+                .program
+                .as_deref()
+                .is_some_and(|path| path.ends_with("run.py"))
+        );
+    }
+
+    #[test]
+    fn a_program_built_by_cargo_is_launched_with_what_it_needs() {
+        let cargo = Cargo {
+            build: Build {
+                package: "demo".to_owned(),
+                select: Select::Bin("demo".to_owned()),
+                tests: false,
+            },
+            name: "main.rs".to_owned(),
+            args: vec!["--flag".to_owned()],
+        };
+
+        let config = cargo_config(&cargo, Path::new("/p/target/debug/demo"), Path::new("/p"));
+
+        assert_eq!(config.args, ["--flag"]);
+        assert_eq!(config.cwd.as_deref(), Some("/p"));
+        assert_eq!(config.extra["sourceLanguages"], serde_json::json!(["rust"]));
+    }
+
+    #[test]
+    fn a_missing_adapter_is_not_downloaded_and_the_message_says_how_to_get_one() {
+        let message = adapter_message(&DapError::NotFound("CodeLLDB. Install it.".to_owned()));
+
+        assert!(message.contains("does not download"));
+        assert!(message.contains("adapterPath"));
+    }
+}

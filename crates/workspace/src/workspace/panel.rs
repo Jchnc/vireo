@@ -108,6 +108,9 @@ impl Workspace {
         if let Some((terminal, _)) = &self.terminal {
             terminal.update(cx, |terminal, cx| terminal.set_maximized(maximized, cx));
         }
+        self.debug
+            .console
+            .update(cx, |console, cx| console.set_maximized(maximized, cx));
     }
 
     /// Registers the commands and pointer listeners of the sidebar, the

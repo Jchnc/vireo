@@ -85,6 +85,11 @@ On macOS, Cmd replaces Ctrl.
 | Format document | Shift+Alt+F |
 | Problems / terminal panel | Ctrl+Shift+M / Ctrl+` |
 | Run the default build task | Ctrl+Shift+B |
+| Start debugging, or continue | F5 |
+| Step over / into / out | F10 / F11 / Shift+F11 |
+| Stop / restart debugging | Shift+F5 / Ctrl+Shift+F5 |
+| Toggle a breakpoint | F9 |
+| Run and Debug view / Debug Console | Ctrl+Alt+D / Ctrl+Shift+Y |
 | Focus next / previous part (sidebar, editor, panel) | F6 / Shift+F6 |
 | Focus the breadcrumbs | Ctrl+Shift+. |
 
@@ -290,6 +295,23 @@ The Testing view in the sidebar (the flask icon, Testing in the View menu) lists
 - Click a test to open it in its file, a group to fold it. Hover a row for Run (the test, or everything in the group) and Show Output. A failed test, once selected, shows its message under the list, with the place it failed at (the line of the panic for Rust, of the assertion for pytest) to go to. Rust results are read from the lines libtest prints, so the toolchain does not matter; times are shown for pytest, which prints them, and for a whole run.
 - The tests run as one task for each tool, a task named `tests: cargo test`, so Terminate Task, Show Task Output and the status bar work as for any task; what they print goes to the terminal panel as it comes. Only the tests chosen run: a group or a selection runs its tests by exact name, and a whole package or everything is one `cargo test -p package` or `--workspace`. Listing and running never wait on the window.
 - In the editor, the play button of each test in the gutter turns green or red after a run from here as after one of its own, and a failed test gets an error under its line that says why on hover. The panic's own line is marked as for any task.
+
+## Debugging
+
+Vireo debugs through the Debug Adapter Protocol. It starts the adapter of the program, sends it the breakpoints and shows where the program stops. Nothing is downloaded: Vireo uses the adapters that are installed, and says which one is missing, and how to get it, when there is none.
+
+| Adapter | Debugs | Found as |
+| --- | --- | --- |
+| CodeLLDB | Rust, C, C++ | `codelldb` on the `PATH` |
+| LLDB DAP | Rust, C, C++ | `lldb-dap` (or `lldb-vscode`) on the `PATH` |
+| debugpy | Python | an interpreter (`python`, `python3`, `py`) that can `import debugpy` |
+
+- **Breakpoints.** Click in the gutter left of the line numbers to put a red dot on a line and click it again to take it away (F9 does the same at the cursor). Right-click the gutter for Add Conditional Breakpoint (stop only when an expression is true), Edit Hit Count (`5`, `>5`, `%2`), Add Logpoint (print a message with `{expressions}` instead of stopping), Disable and Remove. A dot is filled when the debugger placed it, grey when it could not (the tip says why), a ring when it is turned off, a dot with a hole when it has a condition, and a diamond for a logpoint. Breakpoints follow the lines as the text is edited and are kept for each folder in `state.json`. The line of a play button takes the dot in its place; the button's menu has Toggle Breakpoint.
+- **Starting.** The Run and Debug view (the bug icon, Ctrl+Alt+D) holds the launch configuration and the Start Debugging button. F5 starts the chosen configuration, or lets a stopped program go on. In a Rust project the programs of the project are there without any setting up, and the Debug command in the menu of a gutter play button (right-click it) builds and debugs that `main` or test: the build runs as a task, so its output and problems show as any build's, then cargo is asked for the executable it made. Python scripts debug the same way.
+- **`.vireo/launch.json`** (Configure Launch creates it with a starting point; comments and trailing commas are allowed) lists configurations: `name`, `adapter` (`codelldb`, `lldb-dap` or `debugpy`; chosen by the program when left out), `program`, `args`, `cwd`, `env`, `preLaunchTask` (the key or the name of one of the project's tasks, run first and waited for), `stopOnEntry` and `adapterPath` for an adapter that is not on the `PATH`. `"request": "attach"` with `pid` (LLDB) or `port` (debugpy) attaches instead. `${workspaceFolder}` stands for the folder, and other fields are handed to the adapter as they are.
+- **While stopped** the line is tinted and marked with an arrow, the floating toolbar offers Continue, Step Over (F10), Step Into (F11), Step Out (Shift+F11), Restart and Stop (Shift+F5), and hovering a name in the text shows its value. The view lists the Variables of the frame (open a value to read its children, which stay open as the program steps), the expressions you Watch, the Call Stack by thread (click a frame to look at it) and the Breakpoints with their toggles.
+- **The Debug Console** (Ctrl+Shift+Y, a tab of the bottom panel) shows what the program and the adapter print, and evaluates what is typed in the paused frame. Its server icon switches to the traffic between Vireo and the adapter, which is where to look when an adapter misbehaves.
+- An adapter that exits is reported with the last lines it printed, and the session ends; reading, starting and talking to adapters never happens on the interface thread. The protocol client is the `vireo-dap` crate, the panels are `debug_panel`, `debug_console` and `debug_toolbar` in `vireo-workspace`.
 
 ## Remote folders
 

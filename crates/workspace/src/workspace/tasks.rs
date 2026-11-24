@@ -417,7 +417,7 @@ impl Workspace {
         }
     }
 
-    fn found_tasks(&self) -> Vec<Task> {
+    pub(super) fn found_tasks(&self) -> Vec<Task> {
         self.tasks
             .found
             .as_ref()
@@ -427,7 +427,7 @@ impl Workspace {
 
     /// Runs `then` once the folder's tasks are known: now when they are,
     /// otherwise after reading the manifests off the interface thread.
-    fn read_tasks(
+    pub(super) fn read_tasks(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -600,7 +600,7 @@ impl Workspace {
 
     /// Starts `task` in its terminal session, replacing a run of it that is
     /// still going, and shows the session without taking the focus.
-    fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
         self.start_task_for(task, None, window, cx);
     }
 
@@ -820,6 +820,7 @@ impl Workspace {
         if let Some(events) = events {
             self.test_run_exited(&events, outcome, window, cx);
         }
+        self.debug_task_exited(key, outcome, window, cx);
         cx.notify();
     }
 

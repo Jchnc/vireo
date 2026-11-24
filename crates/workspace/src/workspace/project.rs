@@ -126,6 +126,7 @@ impl Workspace {
         self.scm.0.update(cx, |panel, cx| panel.set_root(None, cx));
         self.refresh_git(cx);
         self.reset_tasks(cx);
+        self.reset_debug(cx);
         self.lsp_restart(window, cx);
         self.drop_folder_settings(window, cx);
         self.save_session(cx);
@@ -326,6 +327,7 @@ impl Workspace {
         self.refresh_git(cx);
         self.reset_tasks(cx);
         self.reset_testing(cx);
+        self.reset_debug(cx);
         self.lsp_restart(window, cx);
         self.reload_folder_settings(false, window, cx);
         self.save_session(cx);

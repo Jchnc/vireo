@@ -20,6 +20,8 @@ use crate::view::{EditorEvent, EditorView};
 pub enum RunAction {
     /// Run the item.
     Run,
+    /// Run it under the debugger.
+    Debug,
     /// Put the command that runs it on the clipboard.
     CopyCommand,
 }
@@ -198,6 +200,12 @@ impl EditorView {
     /// they are not known any more.
     pub(crate) fn changes_since_runnables(&self) -> Option<Vec<TextChange>> {
         self.editor.buffer().changes_since(self.runs.version())
+    }
+
+    /// The line of the item `index` in the text now, when it is known.
+    pub(crate) fn run_item_line(&self, index: usize) -> Option<usize> {
+        let item = self.runs.item(index)?;
+        map_line(item.line, &self.changes_since_runnables()?)
     }
 
     /// The item whose button is at `position`.

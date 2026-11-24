@@ -18,6 +18,7 @@ use crate::actions::{
     GoToDefinition, Paste, RenameSymbol, RevertHunk, ShowHunk, StageHunk, Unfold, UnfoldAll,
 };
 use crate::changes::hunk_at;
+use crate::debug::{BreakpointChange, BreakpointState};
 use crate::folding::FoldOptions;
 use crate::runs::{RunAction, describe};
 use crate::view::{EditorEvent, EditorView};
@@ -248,6 +249,9 @@ pub(crate) fn editor_menu(
     if let Some(index) = view.read(cx).run_hit(at) {
         return run_menu(&view, index, cx);
     }
+    if let Some(line) = view.read(cx).breakpoint_hit(at) {
+        return breakpoint_menu(&view, line, cx);
+    }
     if !view.update(cx, |view, cx| view.prepare_menu(at, window, cx)) {
         return Menu::new();
     }
@@ -270,8 +274,7 @@ pub(crate) fn keyboard_menu_anchor(
     .flatten()
 }
 
-/// The menu of a run button: running the item, which debugging will join, and the command that
-/// runs it.
+/// The menu of a run button: running the item, debugging it, and the command that runs it.
 fn run_menu(view: &Entity<EditorView>, index: usize, cx: &App) -> Menu {
     let Some(item) = view.read(cx).runs.item(index) else {
         return Menu::new();
@@ -288,16 +291,98 @@ fn run_menu(view: &Entity<EditorView>, index: usize, cx: &App) -> Menu {
                 }),
         )
         .item(
-            MenuItem::new("Debug (coming later)")
+            MenuItem::new("Debug")
                 .icon(Lucide::Bug)
-                .disabled(true),
+                .on_view(&weak, move |this, _, cx| {
+                    this.run_item(index, RunAction::Debug, cx);
+                }),
         )
         .separator()
+        .when_some(view.read(cx).run_item_line(index), |menu, line| {
+            menu.item(
+                MenuItem::new("Toggle Breakpoint")
+                    .icon(Lucide::CircleDot)
+                    .on_view(&weak, move |this, _, cx| {
+                        this.change_breakpoint(line, BreakpointChange::Toggle, cx);
+                    }),
+            )
+        })
         .item(MenuItem::new("Copy Command").icon(Lucide::Copy).on_view(
             &weak,
             move |this, _, cx| {
                 this.run_item(index, RunAction::CopyCommand, cx);
             },
+        ))
+}
+
+/// The menu of the gutter beside `line`: putting a breakpoint there, or changing the one that is
+/// there, in what it waits for and what it does.
+fn breakpoint_menu(view: &Entity<EditorView>, line: usize, cx: &App) -> Menu {
+    let weak = view.downgrade();
+    let mark = view.read(cx).mark_on(line);
+    let change = move |label: &'static str, icon: Lucide, change: BreakpointChange| {
+        MenuItem::new(label)
+            .icon(icon)
+            .on_view(&weak, move |this, _, cx| {
+                this.change_breakpoint(line, change, cx);
+            })
+    };
+    let header = format!("Line {}", line + 1);
+    let Some(mark) = mark else {
+        return Menu::new()
+            .header(header)
+            .item(change(
+                "Add Breakpoint",
+                Lucide::CircleDot,
+                BreakpointChange::Toggle,
+            ))
+            .item(change(
+                "Add Conditional Breakpoint\u{2026}",
+                Lucide::Pencil,
+                BreakpointChange::EditCondition,
+            ))
+            .item(change(
+                "Add Logpoint\u{2026}",
+                Lucide::Diamond,
+                BreakpointChange::EditLogMessage,
+            ));
+    };
+    let toggle = if mark.state == BreakpointState::Disabled {
+        change(
+            "Enable Breakpoint",
+            Lucide::Eye,
+            BreakpointChange::SetEnabled(true),
+        )
+    } else {
+        change(
+            "Disable Breakpoint",
+            Lucide::EyeOff,
+            BreakpointChange::SetEnabled(false),
+        )
+    };
+    Menu::new()
+        .header(header)
+        .item(change(
+            "Remove Breakpoint",
+            Lucide::Trash,
+            BreakpointChange::Toggle,
+        ))
+        .item(toggle)
+        .separator()
+        .item(change(
+            "Edit Condition\u{2026}",
+            Lucide::Pencil,
+            BreakpointChange::EditCondition,
+        ))
+        .item(change(
+            "Edit Hit Count\u{2026}",
+            Lucide::Hash,
+            BreakpointChange::EditHitCount,
+        ))
+        .item(change(
+            "Edit Log Message\u{2026}",
+            Lucide::Diamond,
+            BreakpointChange::EditLogMessage,
         ))
 }
 

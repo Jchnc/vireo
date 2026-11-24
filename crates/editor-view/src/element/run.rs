@@ -1,6 +1,7 @@
 //! Run buttons in the gutter: a play icon beside each program and test, which
 //! shows how the last run went.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -126,7 +127,12 @@ impl EditorView {
         // not known, and no button is better than one on the wrong line.
         let changes = self.changes_since_runnables().unwrap_or_default();
         let hovered = self.runs.hovered;
+        // A breakpoint takes the slot of the line it is on.
+        let marked: HashSet<usize> = self.current_marks().iter().map(|mark| mark.line).collect();
         for item in self.runs.shown(rows, &changes) {
+            if marked.contains(&item.line) {
+                continue;
+            }
             let Some(runnable) = self.runs.item(item.index) else {
                 continue;
             };

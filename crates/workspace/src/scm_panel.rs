@@ -692,7 +692,10 @@ pub(crate) fn status_letter(kind: &FileChange) -> &'static str {
 }
 
 /// The small capitals over a section of the panel.
-fn section_title(title: &str, theme: &vireo_ui::gpui::component::Theme) -> impl IntoElement {
+pub(crate) fn section_title(
+    title: &str,
+    theme: &vireo_ui::gpui::component::Theme,
+) -> impl IntoElement {
     div()
         .text_size(zoomed(11.0))
         .font_weight(FontWeight::SEMIBOLD)

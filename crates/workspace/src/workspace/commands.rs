@@ -13,26 +13,28 @@ use super::groups::TabKey;
 use super::remote::QuickInputHooks;
 use super::{Then, Workspace};
 use crate::actions::{
-    CancelClone, CheckoutBranch, CloneRepository, CloseAllTabs, CloseBottomPanel, CloseFolder,
-    CloseOtherTabs, CloseTab, CloseTabsToRight, CloseWindow, CollapseAllFolders, CommandPalette,
-    CompareActiveFileWith, ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit, ExplainError,
-    FocusActiveEditor, FocusBreadcrumbs, FocusNextPart, FocusPreviousPart, FocusProblems,
-    FocusTerminal, GitFetch, GitPublish, GitPull, GitPush, GitStash, GitStashApply, GitStashBranch,
-    GitStashDrop, GitStashIncludeUntracked, GitStashKeepIndex, GitStashPop, GitStashShowChanges,
-    GitStashStaged, GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace,
-    InsertSnippet, NavigateBack, NavigateForward, NewFile, NewTerminal, NewWindow, NextProblem,
-    NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow,
-    OpenFolderSettingsJson, OpenKeybindingsFile, OpenSettings, OpenSettingsJson, PreviousProblem,
-    PreviousTab, RefreshExplorer, RefreshTests, ReloadExtensions, ResetZoom,
-    RestartLanguageServers, RestartTask, RevealActiveFile, RunAllTests, RunBuildTask,
-    RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectIconTheme,
-    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowAbout, ShowCommitGraph,
-    ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowOnboarding, ShowReplace, ShowSearch,
-    ShowSourceControl, ShowTaskOutput, ShowTesting, StopTests, SwitchWindow, TerminateTask,
-    ToggleAutoSave, ToggleBreadcrumbs, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel,
-    ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar,
-    ToggleStickyScroll, ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn,
-    ZoomOut,
+    AddWatchExpression, CancelClone, CheckoutBranch, CloneRepository, CloseAllTabs,
+    CloseBottomPanel, CloseFolder, CloseOtherTabs, CloseTab, CloseTabsToRight, CloseWindow,
+    CollapseAllFolders, CommandPalette, CompareActiveFileWith, ConfigureLaunch, ConfigureSnippets,
+    ConfigureTasks, ConnectToHost, Exit, ExplainError, FocusActiveEditor, FocusBreadcrumbs,
+    FocusNextPart, FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull,
+    GitPush, GitStash, GitStashApply, GitStashBranch, GitStashDrop, GitStashIncludeUntracked,
+    GitStashKeepIndex, GitStashPop, GitStashShowChanges, GitStashStaged, GitSync, GoToFile,
+    GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, InsertSnippet, NavigateBack,
+    NavigateForward, NewFile, NewTerminal, NewWindow, NextProblem, NextTab, Open, OpenChanges,
+    OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson,
+    OpenKeybindingsFile, OpenSettings, OpenSettingsJson, PauseDebugging, PreviousProblem,
+    PreviousTab, RefreshExplorer, RefreshTests, ReloadExtensions, RemoveAllBreakpoints, ResetZoom,
+    RestartDebugging, RestartLanguageServers, RestartTask, RevealActiveFile, RunAllTests,
+    RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectIconTheme,
+    SelectIndentation, SelectLanguage, SelectLaunchConfiguration, SelectLineEnding, SelectTheme,
+    ShowAbout, ShowCommitGraph, ShowDebug, ShowExplorer, ShowKeybindings, ShowLocalHistory,
+    ShowOnboarding, ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting,
+    StartDebugging, StepInto, StepOut, StepOver, StopDebugging, StopTests, SwitchWindow,
+    TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole,
+    ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
+    ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
 use crate::file_icons;
 use crate::go_to::{CommandEntry, CommandId};
@@ -79,6 +81,7 @@ fn commands() -> Vec<Command> {
         merge_commands(),
         task_commands(),
         testing_commands(),
+        debug_commands(),
         snippet_commands(),
         editor_commands(),
     ]
@@ -281,6 +284,29 @@ fn testing_commands() -> Vec<Command> {
         command!("Testing: Stop Running Tests", StopTests),
         command!("Testing: Toggle Watch Mode", ToggleTestWatch),
         command!("Testing: Refresh Tests", RefreshTests),
+    ]
+}
+
+/// Breakpoints and the debugging session.
+fn debug_commands() -> Vec<Command> {
+    vec![
+        command!("Debug: Show Run and Debug", ShowDebug),
+        command!("Debug: Start Debugging", StartDebugging),
+        command!("Debug: Stop Debugging", StopDebugging),
+        command!("Debug: Restart Debugging", RestartDebugging),
+        command!("Debug: Pause", PauseDebugging),
+        command!("Debug: Step Over", StepOver),
+        command!("Debug: Step Into", StepInto),
+        command!("Debug: Step Out", StepOut),
+        command!("Debug: Toggle Breakpoint", ToggleBreakpoint),
+        command!("Debug: Remove All Breakpoints", RemoveAllBreakpoints),
+        command!("Debug: Add Watch Expression", AddWatchExpression),
+        command!(
+            "Debug: Select Launch Configuration",
+            SelectLaunchConfiguration
+        ),
+        command!("Debug: Configure Launch", ConfigureLaunch),
+        command!("Debug: Show Debug Console", ToggleDebugConsole),
     ]
 }
 

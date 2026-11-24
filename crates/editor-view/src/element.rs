@@ -33,6 +33,7 @@ use crate::rows::Visible;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
 mod conflicts;
+mod debug;
 mod ghost;
 mod inline;
 mod marks;
@@ -41,6 +42,7 @@ mod run;
 mod sticky;
 
 use conflicts::ConflictMarks;
+use debug::DebugMarks;
 use ghost::Ghost;
 use inline::Inline;
 use marks::FoldMarks;
@@ -135,6 +137,8 @@ pub(crate) struct Frame {
     inline: Inline,
     /// The play buttons in the gutter.
     run: RunButtons,
+    /// The dots of breakpoints and the line the program stopped on.
+    debug: DebugMarks,
     /// Merge conflicts: tints, links and scrollbar marks.
     conflicts: ConflictMarks,
     /// The overview along the right edge.
@@ -161,6 +165,8 @@ struct Hitboxes {
     inline: Vec<Hitbox>,
     /// Where a click runs something.
     runs: Vec<Hitbox>,
+    /// Where a click sets a breakpoint.
+    breakpoints: Vec<Hitbox>,
     /// Over the links of merge conflicts.
     conflicts: Vec<Hitbox>,
 }
@@ -168,7 +174,7 @@ struct Hitboxes {
 impl Hitboxes {
     fn new(
         (folds, changes): (&Hits, &Hits),
-        (inline, runs, conflicts): (&Inline, &RunButtons, &ConflictMarks),
+        (inline, runs, conflicts, breakpoints): (&Inline, &RunButtons, &ConflictMarks, &DebugMarks),
         window: &mut Window,
     ) -> Self {
         Self {
@@ -176,6 +182,7 @@ impl Hitboxes {
             changes: hitboxes(changes, window),
             inline: hitboxes(&inline.hits, window),
             runs: hitboxes(&runs.hits, window),
+            breakpoints: hitboxes(&breakpoints.hits, window),
             conflicts: hitboxes(&conflicts.hits, window),
         }
     }
@@ -230,6 +237,7 @@ impl Element for EditorElement {
             })
             .collect()
         });
+        frame.debug.prepaint_tips(window, cx);
         frame.run_tips = frame
             .run
             .tips
@@ -270,6 +278,7 @@ impl Element for EditorElement {
             .iter()
             .chain(&boxes.changes)
             .chain(&boxes.runs)
+            .chain(&boxes.breakpoints)
             .chain(&boxes.conflicts)
         {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
@@ -281,6 +290,9 @@ impl Element for EditorElement {
         window.paint_quad(fill(frame.bounds, frame.background));
         for row in &frame.active_rows {
             window.paint_quad(fill(*row, frame.active_line));
+        }
+        for (band, tint) in &frame.debug.bands {
+            window.paint_quad(fill(*band, *tint));
         }
         if let Some((band, tint)) = frame.peek {
             window.paint_quad(fill(band, tint));
@@ -320,11 +332,13 @@ impl Element for EditorElement {
                 }
                 frame.folds.paint_chevrons(window, cx);
                 frame.run.paint(window, cx);
+                frame.debug.paint(window, cx);
             },
         );
         for tip in &mut frame.run_tips {
             tip.paint(window, cx);
         }
+        frame.debug.paint_tips(window, cx);
         if let Some(sticky) = &frame.sticky {
             sticky.paint(window, cx);
         }
@@ -591,6 +605,7 @@ impl EditorView {
         let inline = self.inline_messages(&rows, &shaped, &grid, &style, (window, cx));
         let ghost = self.blame_ghost(&rows, &shaped, &grid, &style, &inline, (window, cx));
         let run = self.run_buttons(&rows, &grid, cx);
+        let debug = self.debug_marks(&rows, &grid, cx);
         let conflicts = self.conflict_marks(&rows, &shaped, &grid, &style, (window, cx));
         self.changes.hits.clone_from(&annotations.markers.hits);
 
@@ -650,7 +665,7 @@ impl EditorView {
             bars,
             hitboxes: Hitboxes::new(
                 (&marks.hits, &annotations.markers.hits),
-                (&inline, &run, &conflicts),
+                (&inline, &run, &conflicts, &debug),
                 window,
             ),
             annotations,
@@ -659,6 +674,7 @@ impl EditorView {
             ghost,
             inline,
             run,
+            debug,
             conflicts,
             minimap,
             hint_tips: Vec::new(),
@@ -809,7 +825,7 @@ impl EditorView {
     }
 
     /// The line of the newest cursor.
-    fn newest_row(&self) -> usize {
+    pub(crate) fn newest_row(&self) -> usize {
         let head = self.editor().selections().newest().head;
         self.editor.buffer().offset_to_point(head).row
     }
