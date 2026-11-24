@@ -29,8 +29,10 @@ use vireo_ui::list::{Disclosure, ListRow};
 
 use crate::file_icons;
 
+mod filters;
 mod replace;
 
+use filters::Filters;
 pub(crate) use replace::{ReplaceReport, ReplaceRequest, ReplaceScope, describe};
 
 const KEY_CONTEXT: &str = "SearchPanel";
@@ -154,6 +156,7 @@ pub(crate) struct SearchPanel {
     query: Entity<InputState>,
     replacement: Entity<InputState>,
     show_replace: bool,
+    filters: Filters,
     options: Options,
     // The query that found the current results.
     searched: Option<SearchQuery>,
@@ -169,7 +172,7 @@ pub(crate) struct SearchPanel {
     scroll: UniformListScrollHandle,
     debounce: Option<Task<()>>,
     run: Option<Run>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<SearchPanelEvent> for SearchPanel {}
@@ -188,12 +191,14 @@ impl SearchPanel {
                 this.refresh_replacer(cx);
             }
         });
+        let (filters, [include_events, exclude_events]) = Filters::new(window, cx);
         Self {
             root: None,
             index: IndexHandle::default(),
             query,
             replacement,
             show_replace: false,
+            filters,
             options: Options::default(),
             searched: None,
             replacer: None,
@@ -206,7 +211,12 @@ impl SearchPanel {
             scroll: UniformListScrollHandle::new(),
             debounce: None,
             run: None,
-            _subscriptions: [query_events, replacement_events],
+            _subscriptions: [
+                query_events,
+                replacement_events,
+                include_events,
+                exclude_events,
+            ],
         }
     }
 
@@ -261,6 +271,11 @@ impl SearchPanel {
         self.schedule(true, cx);
     }
 
+    fn toggle_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters.shown = !self.filters.shown;
+        cx.notify();
+    }
+
     // Replaces whatever search is pending or running with one for the
     // current query: right away, or after the typing pause.
     fn schedule(&mut self, immediate: bool, cx: &mut Context<Self>) {
@@ -296,6 +311,12 @@ impl SearchPanel {
             cx.notify();
             return;
         }
+        let globs = self.filters.globs(cx);
+        // The filter fields say what is wrong; there is nothing to search yet.
+        if !globs.is_valid() {
+            cx.notify();
+            return;
+        }
         self.status = Status::Searching;
 
         let query = SearchQuery {
@@ -310,11 +331,16 @@ impl SearchPanel {
         let (sender, receiver) = mpsc::channel();
         let worker_cancel = Arc::clone(&cancel);
         let index = self.index.clone();
+        let options = SearchOptions {
+            include: globs.include,
+            exclude: globs.exclude,
+            ..SearchOptions::default()
+        };
         cx.background_spawn(async move {
             let result = vireo_search::search_indexed(
                 &root,
                 &query,
-                &SearchOptions::default(),
+                &options,
                 &index,
                 &worker_cancel,
                 |file| {
@@ -479,19 +505,24 @@ impl SearchPanel {
             .icon(false)
             .toggle(self.render_toggle(Toggle::CaseSensitive, cx))
             .toggle(self.render_toggle(Toggle::WholeWord, cx))
-            .toggle(self.render_toggle(Toggle::Regex, cx));
-        let fields =
-            v_flex()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap_1()
-                .child(query)
-                .when(self.show_replace, |el| {
-                    el.child(
-                        TextField::new("search-replacement", &self.replacement)
-                            .trailing(self.render_replace_all(cx)),
-                    )
-                });
+            .toggle(self.render_toggle(Toggle::Regex, cx))
+            .trailing(filters::render_toggle(
+                self.filters.shown,
+                self.filters.is_active(cx),
+                cx,
+            ));
+        let fields = v_flex()
+            .flex_1()
+            .min_w(px(0.0))
+            .gap_1()
+            .child(query)
+            .when(self.show_replace, |el| {
+                el.child(
+                    TextField::new("search-replacement", &self.replacement)
+                        .trailing(self.render_replace_all(cx)),
+                )
+            })
+            .when(self.filters.shown, |el| el.child(self.filters.render(cx)));
         h_flex()
             .items_stretch()
             .gap_1()

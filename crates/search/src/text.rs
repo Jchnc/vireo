@@ -260,6 +260,52 @@ fn search_with(
     })
 }
 
+/// Splits a comma separated glob list as typed into a filter field.
+///
+/// Whitespace around a glob and empty entries are dropped. Commas inside
+/// braces or a character class belong to the glob, so `*.{rs,toml}` is one
+/// entry.
+#[must_use]
+pub fn parse_globs(text: &str) -> Vec<String> {
+    let mut globs = Vec::new();
+    let mut current = String::new();
+    let (mut braces, mut in_class) = (0_usize, false);
+    for ch in text.chars() {
+        match ch {
+            '{' if !in_class => braces += 1,
+            '}' if !in_class => braces = braces.saturating_sub(1),
+            '[' => in_class = true,
+            ']' => in_class = false,
+            ',' if braces == 0 && !in_class => {
+                push_glob(&mut globs, &current);
+                current.clear();
+                continue;
+            }
+            _ => {}
+        }
+        current.push(ch);
+    }
+    push_glob(&mut globs, &current);
+    globs
+}
+
+fn push_glob(globs: &mut Vec<String>, glob: &str) {
+    let glob = glob.trim();
+    if !glob.is_empty() {
+        globs.push(glob.to_owned());
+    }
+}
+
+/// Checks that `glob` parses, so a filter field can report a typo while it
+/// is typed instead of when the search starts.
+///
+/// # Errors
+/// [`SearchError::InvalidGlob`] describes what is wrong with the glob.
+pub fn check_glob(glob: &str) -> Result<(), SearchError> {
+    OverrideBuilder::new("").add(glob)?;
+    Ok(())
+}
+
 /// The walk over the files a search looks at.
 pub(crate) fn walk_builder(
     root: &Path,
@@ -738,6 +784,34 @@ mod tests {
         };
         let (_, files) = run(dir.path(), &query("needle"), &options);
         assert_eq!(names(&files), ["src/a.rs"]);
+    }
+
+    #[test]
+    fn globs_are_split_at_commas_and_trimmed() {
+        assert_eq!(
+            parse_globs("src/**, *.rs ,docs/"),
+            ["src/**", "*.rs", "docs/"]
+        );
+        assert_eq!(parse_globs(""), Vec::<String>::new());
+        assert_eq!(parse_globs(" , ,, "), Vec::<String>::new());
+        assert_eq!(parse_globs("*.rs,"), ["*.rs"]);
+    }
+
+    #[test]
+    fn commas_inside_braces_and_classes_stay_in_the_glob() {
+        assert_eq!(
+            parse_globs("*.{rs,toml}, src/**"),
+            ["*.{rs,toml}", "src/**"]
+        );
+        assert_eq!(parse_globs("[a,b].txt,x"), ["[a,b].txt", "x"]);
+        assert_eq!(parse_globs("}, a"), ["}", "a"]);
+    }
+
+    #[test]
+    fn check_glob_accepts_good_globs_and_rejects_bad_ones() {
+        assert!(check_glob("src/**/*.rs").is_ok());
+        assert!(check_glob("*.{rs,toml}").is_ok());
+        assert!(matches!(check_glob("["), Err(SearchError::InvalidGlob(_))));
     }
 
     #[test]
