@@ -8,23 +8,24 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    MouseMoveEvent, ParentElement as _, Pixels, Point, Render, SharedString,
+    Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, DismissEvent,
+    Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, anchored, canvas,
     deferred, div, hsla, point, px,
 };
 
 use super::intent::{Area, Trail, Xy, heading_into};
 use super::item::{
-    Entry, Menu, MenuItem, Stop, Swatch, has_icon_column, next_stop, resolve_shortcut, step, stops,
+    Entry, Menu, MenuItem, Stop, Swatch, has_icon_column, next_stop, quick_land, quick_step,
+    resolve_shortcut, step, stops,
 };
 use super::{
     CONTEXT, CloseSubmenu, Confirm, Dismiss, Lookup, NextStop, OpenSubmenu, PreviousStop,
     SelectFirst, SelectLast, SelectNext, SelectPrevious, ShortcutLookup,
 };
 use crate::Shortcut;
-use crate::tip;
+use crate::tip::{self, Tip};
 
 const MIN_WIDTH: f32 = 220.0;
 const MAX_WIDTH: f32 = 380.0;
@@ -37,6 +38,9 @@ const ICON_SIZE: f32 = 14.0;
 const TEXT_SIZE: f32 = 13.0;
 const SWATCH_SIZE: f32 = 18.0;
 const DOT_SIZE: f32 = 10.0;
+/// The height of a quick row's buttons, which divide its width evenly.
+const QUICK_HEIGHT: f32 = 36.0;
+const QUICK_ICON_SIZE: f32 = 16.0;
 /// How long the pointer rests on a row before its submenu opens, or before a row it crossed
 /// over to takes the place of an open submenu it was heading for.
 const INTENT_DELAY: Duration = Duration::from_millis(200);
@@ -59,12 +63,16 @@ pub(super) struct MenuView {
     entries: Vec<Entry>,
     /// The keys drawn for each entry, resolved when the menu opens.
     keys: Vec<Option<SharedString>>,
+    /// The keys drawn in the tip of each button of a quick row, by the entry of the row.
+    quick_keys: Vec<Vec<Option<SharedString>>>,
     icon_column: bool,
     /// The width the menu was given, if it was.
     width: Option<f32>,
     /// Whether the menu has closed, which its sections hear of once.
     closed: bool,
     selected: Option<usize>,
+    /// The button of a quick row that the selection is on, when it is on one.
+    quick: usize,
     /// The row the pointer is on.
     hovered: Option<usize>,
     /// Where each row was last drawn, which a submenu opens beside.
@@ -109,9 +117,21 @@ impl MenuView {
             .iter()
             .map(|entry| match entry {
                 Entry::Item(item) => shortcut_of(item, lookup, cx),
-                Entry::Separator | Entry::Header(_) | Entry::Swatches(_) | Entry::Section(_) => {
-                    None
-                }
+                Entry::Quick(_)
+                | Entry::Separator
+                | Entry::Header(_)
+                | Entry::Swatches(_)
+                | Entry::Section(_) => None,
+            })
+            .collect();
+        let quick_keys = entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::Quick(row) => row
+                    .iter()
+                    .map(|button| shortcut_of(button, lookup, cx))
+                    .collect(),
+                _ => Vec::new(),
             })
             .collect();
         let view = Self {
@@ -121,7 +141,9 @@ impl MenuView {
             rows: entries.iter().map(|_| Rc::default()).collect(),
             entries,
             keys,
+            quick_keys,
             selected: None,
+            quick: 0,
             hovered: None,
             frame: Rc::default(),
             child: None,
@@ -186,9 +208,13 @@ impl MenuView {
     /// and an item that moves the focus keeps its choice. An item that opens
     /// a submenu opens it instead.
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Entry::Item(item)) = self.entries.get(ix).filter(|entry| entry.selectable())
-        else {
-            return;
+        let item = match self.entries.get(ix) {
+            Some(Entry::Item(item)) if !item.disabled => item,
+            Some(Entry::Quick(row)) => match row.get(self.quick) {
+                Some(button) if !button.disabled => button,
+                _ => return,
+            },
+            _ => return,
         };
         if item.submenu.is_some() {
             self.open_submenu(ix, true, window, cx);
@@ -286,6 +312,9 @@ impl MenuView {
 
     /// Selects row `ix`, closing the submenu of any other row.
     fn select_row(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Entry::Quick(row)) = ix.and_then(|ix| self.entries.get(ix)) {
+            self.quick = quick_land(row, self.quick).unwrap_or_default();
+        }
         self.selected = ix;
         if self
             .child
@@ -295,6 +324,20 @@ impl MenuView {
             self.close_child(window, cx);
         }
         cx.notify();
+    }
+
+    /// Moves the selection to the next or previous button of the quick row it is on, when it is
+    /// on one and there is a button to go to.
+    fn step_quick(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(Entry::Quick(row)) = self.selected.and_then(|ix| self.entries.get(ix)) else {
+            return false;
+        };
+        let Some(next) = quick_step(row, self.quick, forward) else {
+            return false;
+        };
+        self.quick = next;
+        cx.notify();
+        true
     }
 
     fn hover(&mut self, ix: usize, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -482,6 +525,103 @@ impl MenuView {
     }
 }
 
+impl MenuView {
+    /// One line of the menu as an element.
+    fn render_entry(
+        &self,
+        ix: usize,
+        entry: &Entry,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match entry {
+            Entry::Item(item) => self.render_item(ix, item, theme, cx).into_any_element(),
+            Entry::Separator => div()
+                .flex_none()
+                .h(px(1.0))
+                .mx(px(4.0))
+                .my(px(4.0))
+                .bg(theme.border)
+                .into_any_element(),
+            Entry::Header(text) => header(text, ix == 0, theme.muted_foreground).into_any_element(),
+            Entry::Swatches(row) => swatch_row(ix, row, theme, window, cx).into_any_element(),
+            Entry::Quick(row) => self
+                .quick_row(ix, row, theme, window, cx)
+                .into_any_element(),
+            Entry::Section(section) => div()
+                .flex_none()
+                .child(section.view.clone())
+                .into_any_element(),
+        }
+    }
+
+    /// A row of icon buttons dividing the width of the menu evenly; the label and keys of each
+    /// are in its tip.
+    fn quick_row(
+        &self,
+        ix: usize,
+        row: &[MenuItem],
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let rest = theme.popover_foreground.opacity(0.05);
+        let active = theme.list_active;
+        let buttons: Vec<_> = row
+            .iter()
+            .enumerate()
+            .map(|(at, button)| {
+                let selected = self.selected == Some(ix) && self.quick == at && !button.disabled;
+                let (tone, highlight) = if button.danger {
+                    (theme.danger, theme.danger.opacity(0.16))
+                } else {
+                    (theme.popover_foreground, theme.list_hover)
+                };
+                let id = gpui_kit::ElementId::from(("menu-quick", ix * 64 + at));
+                let mut tip = Tip::new(button.label.clone());
+                if let Some(keys) = self.quick_keys[ix][at].clone() {
+                    tip = tip.keys(keys);
+                }
+                let face = div()
+                    .id(id.clone())
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .h(px(QUICK_HEIGHT))
+                    .rounded(px(ROW_RADIUS))
+                    .cursor_default()
+                    .text_color(tone)
+                    .bg(if selected { highlight } else { rest })
+                    .when(button.disabled, |face| face.opacity(0.4))
+                    .when(!button.disabled, |face| {
+                        face.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                            if *hovered {
+                                this.quick = at;
+                            }
+                            this.hover(ix, *hovered, window, cx);
+                        }))
+                        .active(move |style| style.bg(active))
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.quick = at;
+                                this.activate(ix, window, cx);
+                            },
+                        ))
+                    })
+                    .children(
+                        button
+                            .icon
+                            .map(|icon| Icon::new(icon).with_size(px(QUICK_ICON_SIZE))),
+                    );
+                tip::attach(face, &id, tip, window, cx)
+            })
+            .collect();
+        div().flex().flex_none().gap(px(3.0)).children(buttons)
+    }
+}
+
 /// A point of the window as the pointer logic knows it.
 fn xy(at: Point<Pixels>) -> Xy {
     Xy::new(at.x.as_f32(), at.y.as_f32())
@@ -623,24 +763,7 @@ impl Render for MenuView {
             .entries
             .iter()
             .enumerate()
-            .map(|(ix, entry)| match entry {
-                Entry::Item(item) => self.render_item(ix, item, &theme, cx).into_any_element(),
-                Entry::Separator => div()
-                    .flex_none()
-                    .h(px(1.0))
-                    .mx(px(4.0))
-                    .my(px(4.0))
-                    .bg(theme.border)
-                    .into_any_element(),
-                Entry::Header(text) => {
-                    header(text, ix == 0, theme.muted_foreground).into_any_element()
-                }
-                Entry::Swatches(row) => swatch_row(ix, row, &theme, window, cx).into_any_element(),
-                Entry::Section(section) => div()
-                    .flex_none()
-                    .child(section.view.clone())
-                    .into_any_element(),
-            })
+            .map(|(ix, entry)| self.render_entry(ix, entry, &theme, window, cx))
             .collect();
         let open = self
             .child
@@ -672,11 +795,17 @@ impl Render for MenuView {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSubmenu, window, cx| {
+                if this.step_quick(true, cx) {
+                    return;
+                }
                 if let Some(ix) = this.selected {
                     this.open_submenu(ix, true, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseSubmenu, window, cx| {
+                if this.step_quick(false, cx) {
+                    return;
+                }
                 if this.parent.is_some() {
                     this.leave(window, cx);
                 }

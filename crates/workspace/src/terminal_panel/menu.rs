@@ -38,19 +38,23 @@ fn then_focus(
 }
 
 impl TerminalPanel {
-    /// The items of the menu; copying needs a selection.
-    pub(super) fn build_menu(panel: &WeakEntity<Self>, has_selection: bool) -> Menu {
+    /// The items of the menu; copying needs a selection, and pasting text on the clipboard and
+    /// a shell to type it into.
+    pub(super) fn build_menu(
+        panel: &WeakEntity<Self>,
+        has_selection: bool,
+        can_paste: bool,
+    ) -> Menu {
         let item = |label, icon, keys| MenuItem::new(label).icon(icon).keys(keys);
         Menu::new()
-            .item(
+            .quick_actions([
                 item("Copy", Lucide::Copy, COPY)
                     .disabled(!has_selection)
                     .on_view(panel, then_focus(|this, _, cx| this.copy_selection(cx))),
-            )
-            .item(
                 item("Paste", Lucide::ClipboardPaste, PASTE)
+                    .disabled(!can_paste)
                     .on_view(panel, then_focus(|this, _, cx| this.paste_clipboard(cx))),
-            )
+            ])
             .item(
                 item("Select All", Lucide::ScanText, SELECT_ALL)
                     .on_view(panel, then_focus(|this, _, cx| this.select_all(cx))),

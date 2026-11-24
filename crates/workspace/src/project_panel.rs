@@ -1245,7 +1245,7 @@ fn build_menu(panel: &WeakEntity<ProjectPanel>, target: &Target, remote: bool) -
             })
     };
     let path = target.path.clone();
-    let rename = MenuItem::new("Rename…")
+    let rename = MenuItem::new("Rename")
         .icon(Lucide::Pencil)
         .hint(Rename)
         .keys("F2")
@@ -1274,12 +1274,10 @@ fn build_menu(panel: &WeakEntity<ProjectPanel>, target: &Target, remote: bool) -
             cx.emit(ProjectPanelEvent::ViewHistory(path.clone()));
         });
     Menu::new()
+        .when(!target.is_root, |menu| menu.quick_actions([rename, delete]))
         .item(new_item("New File…", Lucide::FilePlus, NewKind::File))
         .item(new_item("New Folder…", Lucide::FolderPlus, NewKind::Folder))
         .separator()
-        .when(!target.is_root, |menu| {
-            menu.item(rename).item(delete).separator()
-        })
         .when(!target.is_dir, |menu| {
             menu.item(open_with_menu(panel, &target.path, remote))
         })

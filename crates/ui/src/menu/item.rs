@@ -287,6 +287,8 @@ pub(super) enum Entry {
     Header(SharedString),
     /// A row of colors, which the pointer chooses from.
     Swatches(Vec<Swatch>),
+    /// A row of equal icon buttons, as one stop of the arrow keys.
+    Quick(Vec<MenuItem>),
     /// A view of the caller's, with its own focus.
     Section(Section),
 }
@@ -294,7 +296,11 @@ pub(super) enum Entry {
 impl Entry {
     /// Whether the keyboard and pointer can land on the entry.
     pub(super) fn selectable(&self) -> bool {
-        matches!(self, Self::Item(item) if !item.disabled)
+        match self {
+            Self::Item(item) => !item.disabled,
+            Self::Quick(row) => row.iter().any(|button| !button.disabled),
+            _ => false,
+        }
     }
 }
 
@@ -349,6 +355,29 @@ impl Menu {
         self.entries
             .push(Entry::Swatches(swatches.into_iter().collect()));
         self
+    }
+
+    /// Adds a row of icon buttons, such as Cut, Copy and Paste, above a hairline.
+    ///
+    /// Each button is a [`MenuItem`] drawn as an icon alone, in a square the row divides
+    /// evenly; its label, and its keys, show in a tip. An item without an icon has nothing to
+    /// draw, so every one needs [`MenuItem::icon`]. The row belongs at the top of the menu, and
+    /// the arrow keys walk it: Left and Right between its buttons, Up and Down out of it.
+    ///
+    /// ```ignore
+    /// Menu::new().quick_actions([
+    ///     MenuItem::action("Cut", Cut).icon(IconName::Scissors),
+    ///     MenuItem::action("Copy", Copy).icon(IconName::Copy),
+    /// ])
+    /// ```
+    #[must_use]
+    pub fn quick_actions(mut self, buttons: impl IntoIterator<Item = MenuItem>) -> Self {
+        let row: Vec<_> = buttons.into_iter().collect();
+        if row.is_empty() {
+            return self;
+        }
+        self.entries.push(Entry::Quick(row));
+        self.separator()
     }
 
     /// Adds a section the caller draws.
@@ -476,6 +505,24 @@ pub(super) fn has_icon_column(entries: &[Entry]) -> bool {
 /// ones written down with the item.
 pub(super) fn resolve_shortcut(live: Option<String>, fallback: Option<&str>) -> Option<String> {
     live.or_else(|| fallback.map(str::to_owned))
+}
+
+/// The button of a quick row the selection lands on when it enters the row: `preferred` when it
+/// can be chosen, so that Up and Down keep the column, else the nearest one that can.
+pub(super) fn quick_land(row: &[MenuItem], preferred: usize) -> Option<usize> {
+    (0..row.len())
+        .filter(|&at| !row[at].disabled)
+        .min_by_key(|&at| at.abs_diff(preferred))
+}
+
+/// The button a step from `from` reaches in a quick row, skipping the ones that cannot be
+/// chosen; `None` at the end of the row, which does not wrap.
+pub(super) fn quick_step(row: &[MenuItem], from: usize, forward: bool) -> Option<usize> {
+    if forward {
+        (from + 1..row.len()).find(|&at| !row[at].disabled)
+    } else {
+        (0..from).rev().find(|&at| !row[at].disabled)
+    }
 }
 
 /// The entry the selection moves to from `current`, skipping what cannot
@@ -641,6 +688,54 @@ mod tests {
         assert_eq!(step(&entries, None, false), Some(4));
         assert_eq!(step(&entries, Some(4), false), Some(0));
         assert_eq!(step(&entries, Some(0), false), Some(4));
+    }
+
+    fn clipboard() -> Vec<MenuItem> {
+        vec![
+            MenuItem::new("Cut"),
+            MenuItem::new("Copy").disabled(true),
+            MenuItem::new("Paste"),
+        ]
+    }
+
+    #[test]
+    fn a_quick_row_closes_with_a_hairline_and_is_one_stop() {
+        let entries = Menu::new()
+            .quick_actions(clipboard())
+            .item(MenuItem::new("a"))
+            .into_entries();
+        assert!(matches!(entries[1], Entry::Separator));
+        // The row is one entry whatever its buttons, selectable while one can be chosen.
+        assert_eq!(step(&entries, None, true), Some(0));
+        assert_eq!(step(&entries, Some(0), true), Some(2));
+        assert_eq!(step(&entries, Some(2), true), Some(0));
+        assert_eq!(stops(entries.iter().map(Entry::part)), [Stop::Rows]);
+        let spent = Menu::new().quick_actions([MenuItem::new("Cut").disabled(true)]);
+        assert!(!spent.into_entries()[0].selectable());
+        assert!(Menu::new().quick_actions([]).is_empty());
+    }
+
+    #[test]
+    fn the_selection_lands_on_the_nearest_button_that_can_be_chosen() {
+        let row = clipboard();
+        assert_eq!(quick_land(&row, 0), Some(0));
+        assert_eq!(quick_land(&row, 2), Some(2));
+        // Copy is off: the neighbour on the left is nearer than none, ties go to the left.
+        assert_eq!(quick_land(&row, 1), Some(0));
+        assert_eq!(quick_land(&row, 9), Some(2));
+        let off = [MenuItem::new("Cut").disabled(true)];
+        assert_eq!(quick_land(&off, 0), None);
+        assert_eq!(quick_land(&[], 0), None);
+    }
+
+    #[test]
+    fn the_arrows_walk_a_quick_row_past_disabled_buttons_without_wrapping() {
+        let row = clipboard();
+        assert_eq!(quick_step(&row, 0, true), Some(2));
+        assert_eq!(quick_step(&row, 2, false), Some(0));
+        assert_eq!(quick_step(&row, 2, true), None);
+        assert_eq!(quick_step(&row, 0, false), None);
+        assert_eq!(quick_step(&[], 0, true), None);
     }
 
     #[test]
