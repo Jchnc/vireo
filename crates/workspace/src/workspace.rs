@@ -32,6 +32,7 @@ mod recent;
 mod refactor;
 mod remote;
 mod saved_groups;
+mod search_index;
 mod search_replace;
 mod settings_tab;
 mod sidebar;
@@ -255,6 +256,7 @@ impl Workspace {
             close_confirmed: false,
         };
         Self::report_key_problems(window, cx);
+        Self::watch_search_settings(cx);
         this.start_autofetch(cx);
         this.watch_snippets(window, cx);
         Self::load_recent_folders(cx);

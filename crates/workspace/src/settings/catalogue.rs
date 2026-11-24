@@ -22,6 +22,8 @@ pub enum Section {
     Workbench,
     /// The copies of files kept for restoring.
     LocalHistory,
+    /// How the contents of the folder are searched.
+    Search,
 }
 
 impl Section {
@@ -37,6 +39,7 @@ impl Section {
             Self::Window => "window",
             Self::Workbench => "workbench",
             Self::LocalHistory => "local_history",
+            Self::Search => "search",
         }
     }
 
@@ -51,6 +54,7 @@ impl Section {
             Self::Window => "Window",
             Self::Workbench => "Workbench",
             Self::LocalHistory => "Local History",
+            Self::Search => "Search",
         }
     }
 
@@ -65,6 +69,7 @@ impl Section {
             Self::Window => "How the window starts.",
             Self::Workbench => "How the tabs and panels around the editors look.",
             Self::LocalHistory => "The copies of files kept for restoring, without git.",
+            Self::Search => "How the text of the open folder is searched.",
         }
     }
 }
@@ -589,6 +594,26 @@ pub const CATALOGUE: &[SettingSpec] = &[
         },
     },
     SettingSpec {
+        key: "search.index",
+        section: Section::Search,
+        group: "Index",
+        title: "Index the Folder",
+        description: "Keep the text of the folder in an index in memory, so a search opens only the files that can match. The results are the same with or without it; remote folders are never indexed.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "search.index_max_size_mb",
+        section: Section::Search,
+        group: "Index",
+        title: "Most Text Indexed (MB)",
+        description: "Files past this much text are searched without the index. The index takes about half of it in memory.",
+        kind: Kind::Number {
+            min: 16.0,
+            max: 8192.0,
+            step: 64.0,
+        },
+    },
+    SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
         group: "Startup",
@@ -700,6 +725,7 @@ mod tests {
             Section::Window,
             Section::Workbench,
             Section::LocalHistory,
+            Section::Search,
         ] {
             let listed = groups(section);
             let titles: Vec<_> = listed.iter().map(|group| group.title).collect();

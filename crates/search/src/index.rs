@@ -39,7 +39,7 @@ pub struct IndexLimits {
     /// Files larger than this many bytes are left out.
     pub max_file_bytes: u64,
     /// Once the files in the index add up to this many bytes, the rest are
-    /// left out. The index takes about a third of this in memory.
+    /// left out. The index takes about half of this in memory.
     pub max_total_bytes: u64,
 }
 
@@ -47,7 +47,7 @@ impl Default for IndexLimits {
     fn default() -> Self {
         Self {
             max_file_bytes: 1024 * 1024,
-            max_total_bytes: 512 * 1024 * 1024,
+            max_total_bytes: 256 * 1024 * 1024,
         }
     }
 }
@@ -746,13 +746,17 @@ impl IndexHandle {
     /// and installs it, unless [`IndexHandle::clear`] was called meanwhile.
     pub fn build(&self, root: &Path, limits: IndexLimits) {
         let generation = self.0.generation.load(Ordering::SeqCst);
+        let current = || self.0.generation.load(Ordering::SeqCst) != generation;
         {
             let mut slot = self.write();
+            // Cleared since the call was made: there is nothing to build for.
+            if current() {
+                return;
+            }
             slot.building = true;
             slot.index = None;
             slot.pending.clear();
         }
-        let current = || self.0.generation.load(Ordering::SeqCst) != generation;
         let mut index = TrigramIndex::build(root, limits, &current);
         let mut slot = self.write();
         if current() {
