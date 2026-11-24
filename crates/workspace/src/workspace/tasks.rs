@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use vireo_editor_view::{Diagnostic, EditorView, Severity};
+use vireo_editor_core::{Buffer, Edit};
+use vireo_editor_view::{Diagnostic, DiagnosticDetails, EditorView, RelatedPlace, Severity};
 use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types::{Position, Range};
 use vireo_terminal::{ShellKind, TerminalOptions, shell_kind};
@@ -25,9 +26,11 @@ use crate::bottom_tabs::Tab;
 use crate::problems_panel::{Level, Problem};
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::settings::settings;
+use crate::tasks::cargo_task::{self, Sidecar};
 use crate::tasks::config;
 use crate::tasks::detect::{self, CrateTarget, Detected};
-use crate::tasks::matcher::{self, Finding, ProblemMatcher};
+use crate::tasks::matcher::{self, CargoJson, Finding, MatcherKind, ProblemMatcher};
+use crate::tasks::merge;
 use crate::tasks::pick::{self, Choice};
 use crate::tasks::place;
 use crate::tasks::runnable::results;
@@ -69,12 +72,34 @@ struct Run {
     task: Task,
     cwd: PathBuf,
     matcher: ProblemMatcher,
+    /// How the matcher reads, to make it again when the output starts over.
+    matcher_kind: MatcherKind,
+    /// The problems of the compiler, which cargo tells as JSON in a file of
+    /// its own, when the task runs that way.
+    messages: Option<Messages>,
     started: Instant,
     state: RunState,
     /// The item of a file's gutter the run was started for, if any.
     origin: Option<Origin>,
     /// How the tests of a Rust run went, by their full names.
     tests: HashMap<String, bool>,
+}
+
+/// The JSON messages of a cargo run, which are read as the run keeps them.
+struct Messages {
+    file: Sidecar,
+    parser: CargoJson,
+}
+
+impl Messages {
+    /// The problems the messages kept since the last call tell.
+    fn read(&mut self) -> Vec<Finding> {
+        self.file
+            .lines()
+            .iter()
+            .filter_map(|line| self.parser.read(line))
+            .collect()
+    }
 }
 
 /// The program or test a run button started a task for.
@@ -139,13 +164,81 @@ fn problem_of(finding: &Finding, source: &str) -> Problem {
         message: finding.message.clone(),
         source: Some(source.to_owned()),
         code: finding.code.clone(),
-        code_url: None,
+        code_url: finding.code_url.clone(),
         range: Range::new(
             place(finding.column),
             place(finding.end_column.unwrap_or(finding.column)),
         ),
         encoding: PositionEncoding::Utf16,
     }
+}
+
+/// What the editor adds to a problem's message on hover: the other places
+/// it points at, the notes and the fixes that fit the text of `buffer`,
+/// which is the file at `path`. Places are shown relative to `root`.
+fn details_of(
+    buffer: &Buffer,
+    path: &Path,
+    root: Option<&Path>,
+    finding: &Finding,
+) -> DiagnosticDetails {
+    let shown = |printed: &str| {
+        root.and_then(|root| Path::new(printed).strip_prefix(root).ok())
+            .map_or_else(
+                || printed.to_owned(),
+                |relative| relative.to_string_lossy().into_owned(),
+            )
+    };
+    DiagnosticDetails {
+        related: finding
+            .related
+            .iter()
+            .map(|related| RelatedPlace {
+                message: related.message.clone(),
+                place: format!(
+                    "{}:{}:{}",
+                    shown(&related.path),
+                    related.line,
+                    related.column
+                ),
+                target: format!("{}#L{},{}", related.path, related.line, related.column),
+            })
+            .collect(),
+        notes: finding.notes.clone(),
+        fixes: finding
+            .fixes
+            .iter()
+            .filter_map(|fix| fix_of(buffer, path, fix))
+            .collect(),
+    }
+}
+
+/// The fix as edits of `buffer`, the text of the file at `path`; `None`
+/// when it changes another file or the text is not what the tool saw.
+fn fix_of(buffer: &Buffer, path: &Path, fix: &matcher::Fix) -> Option<vireo_editor_view::Fix> {
+    let edits = fix
+        .edits
+        .iter()
+        .map(|edit| {
+            if Path::new(&edit.path) != path {
+                return None;
+            }
+            let start = place::offset(buffer, edit.line, edit.column)?;
+            let end = place::offset(buffer, edit.end_line, edit.end_column)?.max(start);
+            let unchanged = edit
+                .original
+                .as_deref()
+                .is_none_or(|original| buffer.slice(start..end) == original);
+            unchanged.then(|| Edit {
+                range: start..end,
+                text: edit.text.clone(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(vireo_editor_view::Fix {
+        title: fix.title.clone(),
+        edits,
+    })
 }
 
 impl Workspace {
@@ -484,12 +577,27 @@ impl Workspace {
         self.tasks.store.clear(&key);
         self.remember_task(&key, cx);
         self.tasks.last = Some(key.clone());
+        // A cargo task reports its problems as JSON, in a file of its own,
+        // while its terminal shows what cargo would have printed.
+        let messages = std::env::current_exe().ok().and_then(|exe| {
+            let file = Sidecar::new();
+            cargo_task::json_task(&task, &exe, file.path()).map(|launched| {
+                let parser = CargoJson::new(&cwd);
+                (launched, Messages { file, parser })
+            })
+        });
+        let (launched, messages) = match messages {
+            Some((launched, messages)) => (launched, Some(messages)),
+            None => (task.clone(), None),
+        };
         self.tasks.runs.insert(
             key,
             Run {
-                task: task.clone(),
+                task,
                 cwd: cwd.clone(),
-                matcher: ProblemMatcher::new(task.matcher),
+                matcher: ProblemMatcher::new(launched.matcher),
+                matcher_kind: launched.matcher,
+                messages,
                 started: Instant::now(),
                 state: RunState::Running { stopping: false },
                 origin,
@@ -498,7 +606,7 @@ impl Workspace {
         );
         let clear = settings(cx).tasks.clear_terminal;
         if let Some((terminal, _)) = &self.terminal {
-            terminal.update(cx, |panel, cx| panel.run_task(task, &cwd, clear, cx));
+            terminal.update(cx, |panel, cx| panel.run_task(launched, &cwd, clear, cx));
         }
         self.bottom = Some(Tab::Terminal);
         self.sync_task_problems(cx);
@@ -544,7 +652,7 @@ impl Workspace {
         };
         if restarted {
             // The lines come again from the top.
-            run.matcher = ProblemMatcher::new(run.task.matcher);
+            run.matcher = ProblemMatcher::new(run.matcher_kind);
             run.tests.clear();
             self.tasks.store.clear(key);
         }
@@ -554,10 +662,11 @@ impl Workspace {
                 tested |= run.tests.insert(name, passed) != Some(passed);
             }
         }
-        let found: Vec<Finding> = lines
+        let mut found: Vec<Finding> = lines
             .iter()
             .flat_map(|line| run.matcher.feed(line))
             .collect();
+        found.extend(run.messages.iter_mut().flat_map(Messages::read));
         if self.tasks.store.add(key, &run.cwd, found) {
             self.sync_task_problems(cx);
         }
@@ -573,7 +682,8 @@ impl Workspace {
             return;
         };
         let stopping = matches!(run.state, RunState::Running { stopping: true });
-        let rest = run.matcher.finish();
+        let mut rest = run.matcher.finish();
+        rest.extend(run.messages.iter_mut().flat_map(Messages::read));
         run.state = RunState::Done {
             outcome: Outcome::of_exit(code, stopping),
             took: run.started.elapsed(),
@@ -642,34 +752,33 @@ impl Workspace {
         }
     }
 
-    /// The problems tasks reported, by file.
+    /// The problems tasks reported, by file, without those a language
+    /// server shows as well.
     pub(super) fn task_problems(&self) -> BTreeMap<PathBuf, Vec<Problem>> {
         let mut files: BTreeMap<PathBuf, Vec<Problem>> = BTreeMap::new();
         for (key, reported) in self.tasks.store.all() {
-            files
-                .entry(reported.path.clone())
-                .or_default()
-                .push(problem_of(
-                    &reported.finding,
-                    &self.source_of(key, &reported.finding),
-                ));
+            let problem = problem_of(&reported.finding, &self.source_of(key, &reported.finding));
+            if !merge::is_served(&problem, self.served_problems(&reported.path)) {
+                files
+                    .entry(reported.path.clone())
+                    .or_default()
+                    .push(problem);
+            }
         }
         files
     }
 
     /// How many errors and warnings tasks reported.
     pub(super) fn task_counts(&self) -> (usize, usize) {
-        let count = |severity| {
-            self.tasks
-                .store
-                .all()
-                .filter(|(_, reported)| reported.finding.severity == severity)
+        let problems = self.task_problems();
+        let count = |level| {
+            problems
+                .values()
+                .flatten()
+                .filter(|problem| problem.level == level)
                 .count()
         };
-        (
-            count(matcher::Severity::Error),
-            count(matcher::Severity::Warning),
-        )
+        (count(Level::Error), count(Level::Warning))
     }
 
     /// Shows what tasks reported in the Problems panel and in the editors.
@@ -691,18 +800,24 @@ impl Workspace {
         let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
             return;
         };
-        let reported: Vec<(&str, &Reported)> = self.tasks.store.in_file(&path).collect();
-        let sources: Vec<String> = reported
-            .iter()
-            .map(|(key, reported)| self.source_of(key, &reported.finding))
+        let served = self.served_problems(&path);
+        let root = self.project.as_ref().map(|project| project.root.as_path());
+        // What a language server shows as well is left to it.
+        let reported: Vec<(&Reported, String)> = self
+            .tasks
+            .store
+            .in_file(&path)
+            .map(|(key, reported)| (reported, self.source_of(key, &reported.finding)))
+            .filter(|(reported, source)| {
+                !merge::is_served(&problem_of(&reported.finding, source), served)
+            })
             .collect();
         editor.update(cx, |view, cx| {
             let buffer = view.editor().buffer();
             let version = buffer.version();
             let diagnostics = reported
-                .iter()
-                .zip(sources)
-                .filter_map(|((_, reported), source)| {
+                .into_iter()
+                .filter_map(|(reported, source)| {
                     let finding = &reported.finding;
                     Some(Diagnostic {
                         range: place::underline(
@@ -719,7 +834,8 @@ impl Workspace {
                         message: finding.message.clone(),
                         source: Some(source),
                         code: finding.code.clone(),
-                        code_url: None,
+                        code_url: finding.code_url.clone(),
+                        details: details_of(&buffer, &path, root, finding),
                     })
                 })
                 .collect();
@@ -743,6 +859,10 @@ mod tests {
             message: "mismatched types\nexpected `u32`".to_owned(),
             code: Some("E0308".to_owned()),
             source: "cargo",
+            code_url: None,
+            related: Vec::new(),
+            notes: Vec::new(),
+            fixes: Vec::new(),
         }
     }
 
@@ -769,5 +889,118 @@ mod tests {
             Level::Info,
             "notes are information"
         );
+    }
+
+    #[test]
+    fn a_problem_carries_the_page_of_its_code() {
+        let mut found = finding(matcher::Severity::Error, None);
+        found.code_url = Some("https://doc.rust-lang.org/error_codes/E0308.html".to_owned());
+
+        let problem = problem_of(&found, "rustc");
+
+        assert_eq!(
+            problem.code_url.as_deref(),
+            Some("https://doc.rust-lang.org/error_codes/E0308.html")
+        );
+    }
+
+    fn fix(path: &str, original: Option<&str>, text: &str) -> matcher::Fix {
+        matcher::Fix {
+            title: "Use is_empty".to_owned(),
+            certain: true,
+            edits: vec![matcher::FixEdit {
+                path: path.to_owned(),
+                line: 2,
+                column: 8,
+                end_line: 2,
+                end_column: 24,
+                original: original.map(str::to_owned),
+                text: text.to_owned(),
+            }],
+        }
+    }
+
+    const SOURCE: &str = "fn f(items: &[u8]) {\n    if items.len() == 0 {}\n}\n";
+
+    #[test]
+    fn a_fix_is_edits_of_the_buffer_when_it_has_the_text_the_tool_saw() {
+        let buffer = Buffer::new(SOURCE);
+        let file = Path::new("/p/src/main.rs");
+
+        let fix = fix_of(
+            &buffer,
+            file,
+            &fix(
+                "/p/src/main.rs",
+                Some("items.len() == 0"),
+                "items.is_empty()",
+            ),
+        )
+        .expect("a fix");
+
+        assert_eq!(fix.title, "Use is_empty");
+        assert_eq!(fix.edits.len(), 1);
+        assert_eq!(
+            buffer.slice(fix.edits[0].range.clone()).to_string(),
+            "items.len() == 0"
+        );
+        assert_eq!(fix.edits[0].text, "items.is_empty()");
+    }
+
+    #[test]
+    fn a_fix_is_left_out_when_the_text_changed_or_it_is_for_another_file() {
+        let buffer = Buffer::new(SOURCE);
+        let file = Path::new("/p/src/main.rs");
+
+        let moved_on = fix(
+            "/p/src/main.rs",
+            Some("items.len() > 0"),
+            "items.is_empty()",
+        );
+        let elsewhere = fix("/p/src/lib.rs", None, "items.is_empty()");
+        let past_the_end = matcher::Fix {
+            edits: vec![matcher::FixEdit {
+                line: 40,
+                end_line: 40,
+                ..fix("/p/src/main.rs", None, "x").edits[0].clone()
+            }],
+            ..fix("/p/src/main.rs", None, "x")
+        };
+
+        assert_eq!(fix_of(&buffer, file, &moved_on), None);
+        assert_eq!(fix_of(&buffer, file, &elsewhere), None);
+        assert_eq!(fix_of(&buffer, file, &past_the_end), None);
+        // Without what the tool saw, there is nothing to compare.
+        assert!(fix_of(&buffer, file, &fix("/p/src/main.rs", None, "x")).is_some());
+    }
+
+    #[test]
+    fn other_places_are_shown_from_the_folder_and_link_to_the_file() {
+        let buffer = Buffer::new(SOURCE);
+        let mut found = finding(matcher::Severity::Error, None);
+        found.related.push(matcher::Related {
+            path: "/p/src/lib.rs".to_owned(),
+            line: 10,
+            column: 16,
+            message: "value moved here".to_owned(),
+        });
+        found.notes.push("help: consider borrowing".to_owned());
+
+        let details = details_of(
+            &buffer,
+            Path::new("/p/src/main.rs"),
+            Some(Path::new("/p")),
+            &found,
+        );
+
+        assert_eq!(details.related.len(), 1);
+        assert_eq!(details.related[0].message, "value moved here");
+        assert_eq!(
+            details.related[0].place.replace('\\', "/"),
+            "src/lib.rs:10:16"
+        );
+        assert_eq!(details.related[0].target, "/p/src/lib.rs#L10,16");
+        assert_eq!(details.notes, ["help: consider borrowing"]);
+        assert_eq!(details.fixes, Vec::new());
     }
 }

@@ -52,6 +52,7 @@ use vireo_ui::{ActiveVireoTheme as _, window_background};
 
 pub use extensions::{extensions_dir, load_extensions};
 pub use settings::{Settings, settings_path};
+pub use tasks::cargo_task::run as run_cargo_task;
 pub use workspace::Workspace;
 
 /// Registers workspace and editor key bindings. Call once at startup.

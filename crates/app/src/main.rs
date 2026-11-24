@@ -16,13 +16,20 @@ const STARTUP_TIME_FLAG: &str = "--startup-time";
 fn main() -> Result<()> {
     let started = Instant::now();
 
+    // Cargo tasks run this program once more, to show cargo's output and
+    // keep its problems apart; it has no window.
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(code) = vireo_workspace::run_cargo_task(&args) {
+        std::process::exit(code);
+    }
+
     init_tracing();
     record_crashes();
 
     let Args {
         print_startup_only,
         path,
-    } = parse_args(std::env::args_os().skip(1))?;
+    } = parse_args(args.into_iter())?;
 
     let phase = Phases(started);
     let themes = phase.time("themes loaded", || {

@@ -2,7 +2,8 @@
 //! manifests or written in `.vireo/tasks.json`, and the problems their
 //! output reports.
 //!
-//! Everything here is plain data and parsing, without windows or processes:
+//! Everything here is plain data and parsing, without windows, and processes
+//! only in `cargo_task`, which runs as one:
 //! `detect` reads the manifests, `config` reads the project's own tasks,
 //! `matcher` finds problems in output and `store` keeps them by task; `pick`
 //! orders lists and chooses the default tasks, `place` finds a problem's
@@ -14,9 +15,11 @@ use std::path::{Path, PathBuf};
 use vireo_terminal::ShellKind;
 
 pub(crate) mod ansi;
+pub mod cargo_task;
 pub(crate) mod config;
 pub(crate) mod detect;
 pub(crate) mod matcher;
+pub(crate) mod merge;
 pub(crate) mod pick;
 pub(crate) mod place;
 pub(crate) mod runnable;
@@ -130,6 +133,7 @@ const PROGRAM_WORDS: usize = 8;
 /// path of a file with spaces in it, such as `C:\Program Files\Git\bin\git.exe
 /// status`. `is_file` says whether a path is a file. A command that starts
 /// with a quote, or whose first word is already the program, needs nothing.
+/// Of several prefixes that are files, the longest is the program.
 fn spaced_program(command: &str, is_file: impl Fn(&str) -> bool) -> Option<usize> {
     if command.starts_with(['"', '\'']) {
         return None;
@@ -139,12 +143,13 @@ fn spaced_program(command: &str, is_file: impl Fn(&str) -> bool) -> Option<usize
         .map(|(end, _)| end)
         .chain(std::iter::once(command.len()))
         .take(PROGRAM_WORDS);
-    for end in ends {
-        if end > 0 && is_file(&command[..end]) {
-            return command[..end].contains(char::is_whitespace).then_some(end);
-        }
-    }
-    None
+    // The longest one that is a file: a folder's first word may be one too.
+    let program = ends
+        .filter(|&end| end > 0 && is_file(&command[..end]))
+        .last()?;
+    command[..program]
+        .contains(char::is_whitespace)
+        .then_some(program)
 }
 
 #[cfg(test)]
@@ -189,6 +194,18 @@ mod tests {
             task.command_line(ShellKind::Cmd),
             r#"cargo test "two words" -- "it's""#
         );
+    }
+
+    #[test]
+    fn a_shorter_path_that_is_a_file_does_not_end_the_program_early() {
+        // The first word of a user folder can name a file of its own.
+        let files =
+            |path: &str| matches!(path, r"C:\Users\Ada" | r"C:\Users\Ada Doe\app\vireo.exe");
+        let command = r"C:\Users\Ada Doe\app\vireo.exe --flag";
+
+        let end = spaced_program(command, files).expect("the program has spaces");
+
+        assert_eq!(&command[..end], r"C:\Users\Ada Doe\app\vireo.exe");
     }
 
     #[test]

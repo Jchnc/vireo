@@ -6,6 +6,7 @@
 //! over several lines, so a matcher may hold one back until a later line,
 //! or [`ProblemMatcher::finish`], completes it.
 
+mod cargo_json;
 mod eslint;
 mod gcc;
 mod generic;
@@ -14,6 +15,8 @@ mod rustc;
 mod tsc;
 
 use super::ansi;
+
+pub(crate) use cargo_json::CargoJson;
 
 /// How serious a problem is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +47,54 @@ pub(crate) struct Finding {
     /// The tool that reported it, such as `cargo`; empty when the matcher
     /// cannot tell.
     pub source: &'static str,
+    /// A page that documents the code, when the tool knows one.
+    pub code_url: Option<String>,
+    /// Other places the problem points at.
+    pub related: Vec<Related>,
+    /// What the tool adds in words: `help: consider borrowing here`.
+    pub notes: Vec<String>,
+    /// Changes the tool suggests, the ones it trusts most first.
+    pub fixes: Vec<Fix>,
+}
+
+/// Another place a problem points at, with what the tool says of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Related {
+    /// As in [`Finding::path`].
+    pub path: String,
+    /// One-based line.
+    pub line: u32,
+    /// One-based column.
+    pub column: u32,
+    /// What it says there, such as `value moved here`.
+    pub message: String,
+}
+
+/// A change to the files that a tool suggests as the answer to a problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Fix {
+    /// What it does, such as `Use is_empty`.
+    pub title: String,
+    /// Whether the tool is sure that it keeps the code meaning what it did.
+    pub certain: bool,
+    pub edits: Vec<FixEdit>,
+}
+
+/// One replacement of a [`Fix`]: the text from a place up to another is
+/// swapped for `text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FixEdit {
+    /// As in [`Finding::path`].
+    pub path: String,
+    /// One-based line and column where the replaced text starts.
+    pub line: u32,
+    pub column: u32,
+    /// One-based line and column just after the replaced text.
+    pub end_line: u32,
+    pub end_column: u32,
+    /// What the tool saw there, to be sure the file has not changed since.
+    pub original: Option<String>,
+    pub text: String,
 }
 
 impl Finding {
@@ -61,6 +112,10 @@ impl Finding {
             message: String::new(),
             code: None,
             source: "",
+            code_url: None,
+            related: Vec::new(),
+            notes: Vec::new(),
+            fixes: Vec::new(),
         }
     }
 
@@ -86,6 +141,9 @@ trait LineMatcher {
 pub(crate) enum MatcherKind {
     /// `rustc`, `cargo` and `clippy`, with test panics.
     Rustc,
+    /// Only the test panics of `Rustc`, for tasks whose compiler problems
+    /// are read from cargo's JSON.
+    RustcPanics,
     /// The TypeScript compiler, plain or pretty.
     Tsc,
     /// `ESLint`'s stylish and unix formats.
@@ -132,6 +190,7 @@ impl ProblemMatcher {
     pub fn new(kind: MatcherKind) -> Self {
         let engines: Vec<Box<dyn LineMatcher>> = match kind {
             MatcherKind::Rustc => vec![Box::new(rustc::Rustc::default())],
+            MatcherKind::RustcPanics => vec![Box::new(rustc::Rustc::panics_only())],
             MatcherKind::Tsc => vec![Box::new(tsc::Tsc::default())],
             MatcherKind::Eslint => vec![Box::new(eslint::Eslint::default())],
             MatcherKind::Gcc => vec![Box::new(gcc::Gcc)],

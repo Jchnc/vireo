@@ -21,7 +21,7 @@ use vireo_ui::gpui::{
 use vireo_ui::{OnLink, popup_scrollbar};
 
 pub(crate) use self::content::Content;
-pub(crate) use self::render::{Painter, Tone, explain_index};
+pub(crate) use self::render::{Painter, Tone, explain_index, fix_index};
 use crate::actions::{
     CollapseSelections, Copy as CopyAction, End, Home, MoveDown, MoveUp, PageDown, PageUp,
     ShowHover,
@@ -537,15 +537,25 @@ impl EditorView {
     }
 
     /// Opens a link of the popup: the workspace decides what it means.
-    pub(crate) fn open_link(&mut self, target: &str, cx: &mut Context<Self>) {
-        let explained = explain_index(target).and_then(|index| {
-            self.features
+    pub(crate) fn open_link(&mut self, target: &str, window: &Window, cx: &mut Context<Self>) {
+        let hovered = |this: &Self, index: usize| {
+            this.features
                 .hover
                 .hover
                 .as_ref()
                 .and_then(|hover| hover.diagnostics.get(index))
                 .cloned()
-        });
+        };
+        if let Some((index, fix)) = fix_index(target) {
+            let fix = hovered(self, index)
+                .and_then(|diagnostic| diagnostic.details.fixes.get(fix).cloned());
+            self.dismiss_popups(cx);
+            if let Some(fix) = fix {
+                self.apply_fix(&fix, window, cx);
+            }
+            return;
+        }
+        let explained = explain_index(target).and_then(|index| hovered(self, index));
         self.dismiss_popups(cx);
         if let Some(diagnostic) = explained {
             cx.emit(EditorEvent::ExplainRequested { diagnostic });
@@ -582,8 +592,8 @@ impl EditorView {
         let view = cx.entity().downgrade();
         let on_link: OnLink = Rc::new({
             let view = view.clone();
-            move |target, _, cx| {
-                let _ = view.update(cx, |this, cx| this.open_link(target, cx));
+            move |target, window, cx| {
+                let _ = view.update(cx, |this, cx| this.open_link(target, window, cx));
             }
         });
         let sections = Painter::new("hover-text", on_link, cx).sections(

@@ -16,7 +16,7 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use ropey::Rope;
-use vireo_editor_view::{Diagnostic, EditorView, Severity};
+use vireo_editor_view::{Diagnostic, DiagnosticDetails, EditorView, Severity};
 use vireo_lsp::lsp_types::{self, DiagnosticSeverity, NumberOrString};
 use vireo_lsp::{
     LanguageServer, PositionEncoding, ServerEvent, ServerRegistry, hover_markdown, offset_from_lsp,
@@ -725,6 +725,15 @@ impl Workspace {
         let all = self.all_problems();
         self.refresh_problems(all, cx);
         self.apply_diagnostics(language, &path, version, diagnostics, cx);
+        // What a task reported that the server now shows too is left to it.
+        let editors: Vec<_> = self
+            .hosts()
+            .filter(|editor| editor.read(cx).path() == Some(path.as_path()))
+            .cloned()
+            .collect();
+        for editor in &editors {
+            self.apply_task_diagnostics(editor, cx);
+        }
     }
 
     fn server_event(
@@ -847,6 +856,7 @@ impl Workspace {
                         .code_description
                         .as_ref()
                         .map(|description| description.href.as_str().to_owned()),
+                    details: DiagnosticDetails::default(),
                 })
                 .collect();
             let buffer_version = *buffer_version;
@@ -854,6 +864,11 @@ impl Workspace {
                 view.set_diagnostics(buffer_version, converted, cx);
             });
         }
+    }
+
+    /// The problems the language servers report for `path`.
+    pub(super) fn served_problems(&self, path: &Path) -> &[crate::problems_panel::Problem] {
+        self.lsp.problems.get(path).map_or(&[], Vec::as_slice)
     }
 
     /// Every problem the language servers and the tasks reported, by file.

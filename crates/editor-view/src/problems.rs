@@ -105,6 +105,7 @@ mod tests {
             source: None,
             code: None,
             code_url: None,
+            details: crate::features::DiagnosticDetails::default(),
         }
     }
 

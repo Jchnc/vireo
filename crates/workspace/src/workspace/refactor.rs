@@ -329,11 +329,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.lsp_changed(editor, cx);
+        // Tasks suggest fixes of their own, which need no language server.
+        let fixes = editor.read(cx).fixes_in(&range);
         let Some((path, server)) = self.document_server(editor) else {
-            window.push_notification(
-                Toast::warning("No language server offers actions for this file."),
-                cx,
-            );
+            if fixes.is_empty() {
+                window.push_notification(
+                    Toast::warning("No language server offers actions for this file."),
+                    cx,
+                );
+            } else {
+                self.choose_code_action(Vec::new(), fixes, None, editor.clone(), window, cx);
+            }
             return;
         };
         let buffer = editor.read(cx).editor().buffer();
@@ -358,24 +364,29 @@ impl Workspace {
             })
             .unwrap_or_default();
         let request = server.code_actions(&path, buffer.rope(), from..to, diagnostics);
+        let editor = editor.clone();
         cx.spawn_in(window, async move |this, cx| {
             let actions = request.await.unwrap_or_default();
             let _ = this.update_in(cx, |this, window, cx| {
-                this.choose_code_action(actions, server, window, cx);
+                this.choose_code_action(actions, fixes, Some(server), editor, window, cx);
             });
         })
         .detach();
     }
 
+    /// Offers the actions of the language server and the fixes tasks
+    /// suggested, and carries out the one chosen.
     fn choose_code_action(
         &mut self,
         mut actions: Vec<lsp_types::CodeAction>,
-        server: std::sync::Arc<vireo_lsp::LanguageServer>,
+        fixes: Vec<vireo_editor_view::Fix>,
+        server: Option<std::sync::Arc<vireo_lsp::LanguageServer>>,
+        editor: Entity<EditorView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         actions.retain(|action| action.disabled.is_none());
-        if actions.is_empty() {
+        if actions.is_empty() && fixes.is_empty() {
             window.push_notification(Toast::info("No code actions available here."), cx);
             return;
         }
@@ -387,6 +398,7 @@ impl Workspace {
                 .is_some_and(|kind| kind.as_str().starts_with("quickfix"));
             (!action.is_preferred.unwrap_or(false), !quick_fix)
         });
+        let from_server = actions.len();
         let items = actions
             .iter()
             .map(|action| QuickItem {
@@ -399,6 +411,11 @@ impl Workspace {
                     .into(),
                 ..QuickItem::default()
             })
+            .chain(fixes.iter().map(|fix| QuickItem {
+                label: fix.title.clone().into(),
+                detail: "quick fix".into(),
+                ..QuickItem::default()
+            }))
             .collect();
         let options = QuickInputOptions {
             placeholder: "Choose an action".into(),
@@ -406,13 +423,22 @@ impl Workspace {
             ..QuickInputOptions::default()
         };
         self.show_quick_input(options, window, cx, move |_, _, item, _, window, cx| {
-            let Some(action) = item.and_then(|index| actions.get(index)).cloned() else {
+            if let Some(fix) = item
+                .and_then(|index| index.checked_sub(from_server))
+                .and_then(|index| fixes.get(index))
+            {
+                editor.update(cx, |view, cx| view.apply_fix(fix, window, cx));
+                return;
+            }
+            let (Some(action), Some(server)) = (
+                item.and_then(|index| actions.get(index)).cloned(),
+                server.clone(),
+            ) else {
                 return;
             };
             let encoding = server.position_encoding();
             let resolve = (action.edit.is_none() && action.data.is_some())
                 .then(|| server.resolve_code_action(action.clone()));
-            let server = std::sync::Arc::clone(&server);
             cx.spawn_in(window, async move |this, cx| {
                 let action = match resolve {
                     Some(request) => request.await.unwrap_or(action),

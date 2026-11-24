@@ -315,3 +315,17 @@ fn error_codes_are_the_letter_and_four_digits() {
     assert!(!rust::is_error_code("TS2304"));
     assert!(!rust::is_error_code("e0425"));
 }
+
+#[test]
+fn error_codes_and_clippy_lints_have_a_documentation_page() {
+    assert_eq!(
+        docs_page("E0425").as_deref(),
+        Some("https://doc.rust-lang.org/error_codes/E0425.html")
+    );
+    assert_eq!(
+        docs_page("clippy::len_zero").as_deref(),
+        Some("https://rust-lang.github.io/rust-clippy/master/index.html#len_zero")
+    );
+    assert_eq!(docs_page("unused_variables"), None);
+    assert_eq!(docs_page("E04"), None);
+}

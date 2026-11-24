@@ -132,6 +132,7 @@ impl EditorView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::DiagnosticDetails;
 
     fn diagnostic(start: usize, severity: Severity, message: &str) -> Diagnostic {
         Diagnostic {
@@ -141,6 +142,7 @@ mod tests {
             source: None,
             code: None,
             code_url: None,
+            details: DiagnosticDetails::default(),
         }
     }
 
