@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
+use vireo_git::Branch;
 use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types;
 use vireo_ui::gpui::SharedString;
@@ -24,6 +25,8 @@ pub(crate) enum Section {
     Symbols,
     /// Commands matching what is typed.
     Commands,
+    /// Branches of the repository.
+    Branches,
     /// Symbols the language servers find anywhere in the workspace.
     Workspace,
     /// Commands to start from, before anything is typed.
@@ -40,6 +43,7 @@ impl Section {
             Self::Files => "Files",
             Self::Symbols => "Symbols in file",
             Self::Commands => "Commands",
+            Self::Branches => "Branches",
             Self::Workspace => "Symbols in workspace",
             Self::Suggested => "Suggested commands",
             Self::Line => "Go to line",
@@ -51,6 +55,7 @@ impl Section {
             Self::Recent => IconName::Clock,
             Self::Files => IconName::File,
             Self::Symbols => IconName::Braces,
+            Self::Branches => IconName::GitBranch,
             Self::Workspace => IconName::Boxes,
             Self::Commands | Self::Suggested => IconName::Command,
             Self::Line => IconName::CornerDownRight,
@@ -62,6 +67,7 @@ impl Section {
         match self {
             Self::Recent => 8,
             Self::Files => 6,
+            Self::Branches => 4,
             Self::Symbols | Self::Workspace | Self::Commands | Self::Suggested => 5,
             Self::Line => 1,
         }
@@ -79,6 +85,8 @@ pub(crate) enum Target {
     Symbol(usize),
     /// Runs a command.
     Command(CommandId),
+    /// Switches to a branch.
+    Branch(Branch),
     /// Opens a file at a place a language server named.
     Location {
         path: PathBuf,

@@ -11,6 +11,7 @@ use vireo_lsp::{PositionEncoding, Symbol};
 use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, WeakEntity, Window};
 
 use super::Workspace;
+use super::branches::order;
 use super::groups::TabKey;
 use super::lsp::lsp_range_to_offsets;
 use super::symbols::offered;
@@ -20,6 +21,7 @@ use crate::go_to::query::Jump;
 use crate::go_to::standing;
 use crate::go_to::{GoTo, GoToEvent, Sources, SymbolEntry, Target};
 use crate::group::{GroupId, Side};
+use crate::scm_panel;
 use crate::workspace::file_name;
 
 /// How many files and places the picker offers before anything is typed.
@@ -74,6 +76,7 @@ impl Workspace {
                 .then(|| file_name(path.as_deref()).to_string()),
             symbols: known.clone().unwrap_or_default(),
             commands: self.command_entries(cx),
+            branches: Vec::new(),
             workspace: !self.workspace_symbol_servers().is_empty(),
             root,
             paths,
@@ -102,8 +105,34 @@ impl Workspace {
         if let (None, Some(editor)) = (known, editor) {
             self.request_symbols(&editor, picker.downgrade(), window, cx);
         }
+        self.request_branches(picker.downgrade(), window, cx);
         self.go_to = Some((picker, events));
         cx.notify();
+    }
+
+    /// Reads the branches of the repository in the background and gives them
+    /// to `picker`, when the folder is in one.
+    fn request_branches(
+        &self,
+        picker: WeakEntity<GoTo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.git_root() else {
+            return;
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            let read = cx
+                .background_spawn(
+                    async move { scm_panel::open(&root).and_then(|repo| repo.branches()) },
+                )
+                .await;
+            // A folder that is no repository has no branches to offer.
+            if let Ok(branches) = read {
+                let _ = picker.update(cx, |picker, cx| picker.set_branches(order(branches), cx));
+            }
+        })
+        .detach();
     }
 
     /// The symbols of `editor`'s file, as the outline last listed them.
@@ -177,6 +206,7 @@ impl Workspace {
                 self.focus_active(window, cx);
             }
             Target::Command(id) => self.run_command(id, window, cx),
+            Target::Branch(branch) => self.switch_to(branch, window, cx),
             Target::Location {
                 path,
                 range,

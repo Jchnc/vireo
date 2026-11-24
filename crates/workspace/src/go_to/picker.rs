@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use vireo_git::Branch;
 use vireo_search::{Boost, PathSearch};
 use vireo_ui::form::FieldSize;
 use vireo_ui::gpui;
@@ -23,8 +24,8 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{CountBadge, ListRow};
 
 use super::entries::{
-    CommandEntry, SymbolEntry, WorkspaceEntry, command_hits, suggested_hits, symbol_hits,
-    workspace_hits,
+    CommandEntry, SymbolEntry, WorkspaceEntry, branch_hits, command_hits, suggested_hits,
+    symbol_hits, workspace_hits,
 };
 use super::files::file_hit;
 use super::list::{self, Group, Hit, Key, Row, Section, Target};
@@ -119,6 +120,8 @@ pub(crate) struct Sources {
     pub symbols: Vec<SymbolEntry>,
     /// The commands that can be run.
     pub commands: Vec<CommandEntry>,
+    /// The branches of the repository, once read; empty outside one.
+    pub branches: Vec<Branch>,
     /// Whether a language server can list the symbols of the workspace.
     pub workspace: bool,
     /// What the box starts with, such as a prefix.
@@ -342,6 +345,12 @@ impl GoTo {
         self.workspace.wanted.is_some() && self.workspace.wanted != self.workspace.answered
     }
 
+    /// Lists the branches of the repository, as they are read.
+    pub(crate) fn set_branches(&mut self, branches: Vec<Branch>, cx: &mut Context<Self>) {
+        self.sources.branches = branches;
+        self.rebuild(cx);
+    }
+
     /// Replaces the symbols of the file being edited, as they arrive.
     pub(crate) fn set_symbols(&mut self, symbols: Vec<SymbolEntry>, cx: &mut Context<Self>) {
         self.sources.symbols = symbols;
@@ -393,6 +402,10 @@ impl GoTo {
                     groups.push(Group::new(
                         Section::Commands,
                         command_hits(&self.sources.commands, text),
+                    ));
+                    groups.push(Group::new(
+                        Section::Branches,
+                        branch_hits(&self.sources.branches, text),
                     ));
                     groups.push(Group::new(
                         Section::Workspace,

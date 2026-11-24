@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use std::path::PathBuf;
 
+use vireo_git::Branch;
 use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types::{self, SymbolKind};
 use vireo_ui::gpui::SharedString;
@@ -148,6 +149,45 @@ pub(crate) fn workspace_hits(symbols: &[WorkspaceEntry], text: &str) -> Vec<Hit>
                     describe(symbol.kind, Some(&symbol.place)),
                 )
             }
+        },
+    )
+}
+
+/// What a branch row says after its name: that it is the current one, then
+/// the subject and age of its last commit.
+pub(crate) fn branch_detail(branch: &Branch) -> String {
+    let mut detail = Vec::new();
+    if branch.current {
+        detail.push("Current");
+    }
+    detail.extend([branch.subject.as_str(), branch.date.as_str()]);
+    detail
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The branches matching `text`, best first; all of them, in the order
+/// given, when nothing is typed.
+pub(crate) fn branch_hits(branches: &[Branch], text: &str) -> Vec<Hit> {
+    ranked(
+        branches,
+        text,
+        |branch, text| {
+            if text.trim().is_empty() {
+                return Some((0, Vec::new()));
+            }
+            match_text(text, &branch.name)
+        },
+        |branch, ranges| Hit {
+            label_ranges: ranges,
+            ..Hit::new(
+                Target::Branch(branch.clone()),
+                IconName::GitBranch,
+                branch.name.clone(),
+                branch_detail(branch),
+            )
         },
     )
 }
@@ -352,6 +392,48 @@ mod tests {
         assert_eq!(labels(&hits), ["Parser", "ParserError"]);
         assert_eq!(hits[0].detail, "struct · src/parser.rs");
         assert_eq!(labels(&workspace_hits(&entries, "")).len(), 3);
+    }
+
+    fn branch(name: &str, current: bool) -> Branch {
+        Branch {
+            name: name.to_owned(),
+            kind: vireo_git::BranchKind::Local,
+            current,
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            id: "abc1234".into(),
+            subject: "Fix the parser".into(),
+            date: "2 hours ago".into(),
+        }
+    }
+
+    #[test]
+    fn branches_say_which_is_current_and_what_they_last_did() {
+        assert_eq!(
+            branch_detail(&branch("main", true)),
+            "Current · Fix the parser · 2 hours ago"
+        );
+        assert_eq!(
+            branch_detail(&branch("wip", false)),
+            "Fix the parser · 2 hours ago"
+        );
+    }
+
+    #[test]
+    fn branches_are_found_by_name_and_listed_in_order_without_a_query() {
+        let branches = [
+            branch("main", true),
+            branch("feat/parser", false),
+            branch("wip", false),
+        ];
+        assert_eq!(
+            labels(&branch_hits(&branches, "")),
+            ["main", "feat/parser", "wip"]
+        );
+        let hits = branch_hits(&branches, "pars");
+        assert_eq!(labels(&hits), ["feat/parser"]);
+        assert_eq!(hits[0].label_ranges, vec![5..9]);
     }
 
     #[test]
