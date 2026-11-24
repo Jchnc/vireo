@@ -17,6 +17,7 @@ use vireo_fs::Fs;
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list_dir_with};
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::FileIcon;
+use vireo_ui::confirm::{Prompt, alert, confirm};
 use vireo_ui::form::{FieldSize, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName as Lucide;
@@ -26,9 +27,9 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
     FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
-    ParentElement as _, PromptLevel, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
-    WeakEntity, Window, actions, deferred, div, px, uniform_list,
+    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, UniformListScrollHandle, WeakEntity, Window, actions, deferred, div,
+    px, uniform_list,
 };
 use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
@@ -800,7 +801,7 @@ impl ProjectPanel {
                     EditKind::New { .. } => "created",
                     EditKind::Rename { .. } => "renamed",
                 };
-                report(
+                alert(
                     window,
                     cx,
                     &format!("\"{name}\" could not be {what}."),
@@ -875,15 +876,16 @@ impl ProjectPanel {
         };
         // gpui has no way to move files to the recycle bin or trash.
         let detail = format!("{kind} You can't undo this action.");
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Delete \"{name}\"?"),
-            Some(&detail),
-            &["Delete", "Cancel"],
+        let answer = confirm(
+            window,
             cx,
+            Prompt::new(format!("Delete \"{name}\"?"))
+                .message(detail)
+                .destructive()
+                .primary("Delete"),
         );
         cx.spawn_in(window, async move |this, cx| {
-            if !matches!(answer.await, Ok(0)) {
+            if !answer.await.accepted() {
                 return;
             }
             let _ = this.update_in(cx, |this, window, cx| {
@@ -903,7 +905,7 @@ impl ProjectPanel {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => this.apply_delete(path, cx),
-                Err(err) => report(
+                Err(err) => alert(
                     window,
                     cx,
                     &format!("\"{}\" could not be deleted.", file_name(&path)),
@@ -1385,15 +1387,6 @@ async fn ensure_absent(fs: &dyn Fs, path: &Path) -> Result<(), OpError> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.into()),
     }
-}
-
-fn report(window: &mut Window, cx: &mut Context<ProjectPanel>, message: &str, detail: &str) {
-    let answer = window.prompt(PromptLevel::Critical, message, Some(detail), &["OK"], cx);
-    cx.background_executor()
-        .spawn(async move {
-            let _ = answer.await;
-        })
-        .detach();
 }
 
 fn file_name(path: &Path) -> String {

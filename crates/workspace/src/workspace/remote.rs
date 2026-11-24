@@ -16,9 +16,8 @@ use vireo_remote::{
     ConnectOptions, HostConfig, KeyringStore, PasswordAnswer, Prompts, RemoteFs, Session,
     default_config_path, resolve, ssh_config_hosts,
 };
-use vireo_ui::gpui::{
-    AppContext as _, Context, Entity, Focusable as _, PromptLevel, SharedString, Window,
-};
+use vireo_ui::confirm::{Kind, Prompt, alert, confirm};
+use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, SharedString, Window};
 
 use super::Workspace;
 use super::project::ProjectSource;
@@ -290,7 +289,7 @@ impl Workspace {
                 cx.notify();
                 match result {
                     Ok(session) => this.choose_remote_folder(session, home, window, cx),
-                    Err(err) => super::report(
+                    Err(err) => alert(
                         window,
                         cx,
                         &format!("Could not connect to {label}."),
@@ -324,12 +323,13 @@ impl Workspace {
                          intercepting the connection, or the host was reinstalled. Remove the old \
                          entry from known_hosts if you trust the new key."
                     );
-                    let answer = window.prompt(
-                        PromptLevel::Critical,
-                        &format!("The identity of {target} has changed."),
-                        Some(&detail),
-                        &["OK"],
+                    let answer = confirm(
+                        window,
                         cx,
+                        Prompt::new(format!("The identity of {target} has changed."))
+                            .kind(Kind::Danger)
+                            .message(detail)
+                            .without_cancel(),
                     );
                     cx.background_spawn(async move {
                         let _ = answer.await;
@@ -343,16 +343,15 @@ impl Workspace {
                      fingerprint SHA256:{fingerprint}. Connect only if it matches what the \
                      host's administrator gave you."
                 );
-                let answer = window.prompt(
-                    PromptLevel::Warning,
-                    &format!("Do you trust {target}?"),
-                    Some(&detail),
-                    &["Connect", "Cancel"],
+                let answer = confirm(
+                    window,
                     cx,
+                    Prompt::new(format!("Do you trust {target}?"))
+                        .message(detail)
+                        .primary("Connect"),
                 );
                 cx.background_spawn(async move {
-                    let accepted = matches!(answer.await, Ok(0));
-                    let _ = reply.send(accepted);
+                    let _ = reply.send(answer.await.accepted());
                 })
                 .detach();
             }
@@ -450,13 +449,13 @@ impl Workspace {
                         };
                         this.open_project(root, source, window, cx);
                     }
-                    Ok(_) => super::report(
+                    Ok(_) => alert(
                         window,
                         cx,
                         "That is not a folder.",
                         &format!("{path} on {label} is a file."),
                     ),
-                    Err(err) => super::report(
+                    Err(err) => alert(
                         window,
                         cx,
                         &format!("Could not open {path} on {label}."),

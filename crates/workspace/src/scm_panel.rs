@@ -9,6 +9,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use vireo_git::{Change, Changes, FileChange, GitError, Repository};
+use vireo_ui::confirm::{Prompt, confirm};
 use vireo_ui::form::{CheckField, FieldSize, IconButton, TextArea};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, TextareaState};
@@ -17,8 +18,8 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PromptLevel, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px, uniform_list,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use vireo_ui::list::{CountBadge, ListRow, StatusItem};
 use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
@@ -298,15 +299,16 @@ impl ScmPanel {
             ),
             paths => format!("Discard the changes in {} files?", paths.len()),
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &what,
-            Some("Untracked files are deleted. You can't undo this action."),
-            &["Discard", "Cancel"],
+        let answer = confirm(
+            window,
             cx,
+            Prompt::new(what)
+                .message("Untracked files are deleted. You can't undo this action.")
+                .destructive()
+                .primary("Discard"),
         );
         cx.spawn_in(window, async move |this, cx| {
-            if matches!(answer.await, Ok(0)) {
+            if answer.await.accepted() {
                 let _ = this.update_in(cx, |this, window, cx| {
                     let limits = local_history::limits(&settings::local_history_settings(cx));
                     this.run(

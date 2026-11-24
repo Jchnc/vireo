@@ -100,6 +100,7 @@ icon_assets!(
         MessageSquare,
         Minimize2,
         Minus,
+        OctagonAlert,
         Package,
         PackageOpen,
         PanelTop,

@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use vireo_ui::gpui::{AppContext as _, Context, Div, InteractiveElement as _, PromptLevel, Window};
+use vireo_ui::confirm::{Kind, Prompt, confirm};
+use vireo_ui::gpui::{AppContext as _, Context, Div, InteractiveElement as _, Window};
 
 use super::Workspace;
 use super::operations::Operation;
@@ -68,7 +69,7 @@ impl Workspace {
     ) {
         let status = &self.git.sync;
         if let (true, None, Some(branch)) = (status.has_remote, &status.upstream, &status.branch) {
-            Self::confirm_publish(&branch.clone(), window, cx);
+            self.confirm_publish(&branch.clone(), window, cx);
             return;
         }
         self.run_git(operation, window, cx, move |repo| match operation {
@@ -86,18 +87,36 @@ impl Workspace {
         });
     }
 
-    /// Asks before creating the branch on the remote, as pushing it would.
-    fn confirm_publish(branch: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = window.prompt(
-            PromptLevel::Info,
-            &format!("The branch '{branch}' has no upstream branch."),
-            Some("Publish it to the remote repository?"),
-            &["Publish Branch", "Cancel"],
+    /// Asks before creating the branch on the remote, as pushing it would, unless the user
+    /// asked not to be.
+    fn confirm_publish(&mut self, branch: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !settings(cx).git.confirm_publish {
+            self.publish(window, cx);
+            return;
+        }
+        let answer = confirm(
+            window,
             cx,
+            Prompt::new(format!("The branch '{branch}' has no upstream branch."))
+                .kind(Kind::Info)
+                .message("Publish it to the remote repository?")
+                .primary("Publish Branch")
+                .dont_ask_again("Don't ask again"),
         );
         cx.spawn_in(window, async move |this, cx| {
-            if matches!(answer.await, Ok(0)) {
-                let _ = this.update_in(cx, Self::publish);
+            let answer = answer.await;
+            if answer.accepted() {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if answer.dont_ask_again {
+                        Self::stop_asking(
+                            "git.confirm_publish",
+                            |settings| settings.git.confirm_publish = false,
+                            window,
+                            cx,
+                        );
+                    }
+                    this.publish(window, cx);
+                });
             }
         })
         .detach();

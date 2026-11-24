@@ -9958,6 +9958,7 @@ dependencies = [
 name = "vireo-ui"
 version = "0.0.0"
 dependencies = [
+ "futures",
  "gpui-kit",
  "serde_json",
  "vireo-theme",

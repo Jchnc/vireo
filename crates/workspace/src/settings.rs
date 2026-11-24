@@ -304,12 +304,20 @@ impl Default for TaskSettings {
 /// Version control.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each switch is a setting of its own in the settings file"
+)]
 pub struct GitSettings {
     /// Fetch from the remote every few minutes, so the status bar and the branch list show what
     /// is new there.
     pub autofetch: bool,
     /// Show who last changed the line at the cursor, as muted text after it.
     pub inline_blame: bool,
+    /// Ask before publishing a branch that has no upstream branch yet.
+    pub confirm_publish: bool,
+    /// Ask before checking out a commit, which detaches `HEAD`.
+    pub confirm_checkout: bool,
 }
 
 impl Default for GitSettings {
@@ -317,6 +325,8 @@ impl Default for GitSettings {
         Self {
             autofetch: true,
             inline_blame: true,
+            confirm_publish: true,
+            confirm_checkout: true,
         }
     }
 }
@@ -893,6 +903,15 @@ mod tests {
         assert!(!off.git.inline_blame);
         assert!(off.git.autofetch);
         assert!(Settings::parse(r#"{ "git": { "inline_blame": "yes" } }"#).is_err());
+    }
+
+    #[test]
+    fn git_questions_are_asked_unless_turned_off() {
+        let defaults = Settings::default().git;
+        assert!(defaults.confirm_publish && defaults.confirm_checkout);
+        let off = Settings::parse(r#"{ "git": { "confirm_publish": false } }"#).expect("valid");
+        assert!(!off.git.confirm_publish);
+        assert!(off.git.confirm_checkout);
     }
 
     #[test]
