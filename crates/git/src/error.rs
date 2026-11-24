@@ -41,6 +41,9 @@ pub enum GitError {
     /// A network operation was refused for lack of valid credentials. Carries git's own text.
     #[error("{0}")]
     AuthenticationFailed(String),
+    /// The user stopped a long operation, such as a clone.
+    #[error("cancelled")]
+    Cancelled,
     /// A pull or push needs a remote, and the repository has none.
     #[error("this repository has no remote")]
     NoRemote,

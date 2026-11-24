@@ -86,7 +86,7 @@ impl Workspace {
                 .folders()
                 .iter()
                 .map(|folder| {
-                    let (workspace, folder) = (workspace.clone(), folder.clone());
+                    let (workspace, folder) = (workspace.clone(), folder.path.clone());
                     Recent {
                         folder: folder.clone(),
                         open: Rc::new(move |window, cx| {

@@ -52,6 +52,14 @@ pub fn theme_names(cx: &App) -> Vec<(String, Appearance)> {
     names
 }
 
+/// The installed theme called `name`, for drawing a preview of it.
+pub fn theme_named(name: &str, cx: &App) -> Option<Arc<Theme>> {
+    cx.try_global::<ThemeState>()?
+        .registry
+        .get(name)
+        .map(Arc::clone)
+}
+
 /// The theme showing now.
 pub fn active_theme_name(cx: &App) -> Option<String> {
     cx.try_global::<ThemeState>()

@@ -14,16 +14,17 @@ use vireo_ui::gpui::{Action, App, Window};
 use vireo_ui::menu::{Build, Menu, MenuItem, Title};
 
 use crate::actions::{
-    CloseAllTabs, CloseBottomPanel, CloseFolder, CloseTab, CommandPalette, CompareActiveFileWith,
-    ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit, ExplainError, FocusTerminal, GoToFile,
-    GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile,
-    NewTerminal, NextProblem, NextTab, Open, OpenExtensionsFolder, OpenFolder, OpenSettings,
-    OpenSettingsJson, PreviousProblem, PreviousTab, ReloadExtensions, ResetZoom, RestartTask,
-    RunBuildTask, RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectTheme, ShowAbout,
-    ShowExplorer, ShowKeybindings, ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput,
-    TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel,
-    ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar,
-    ToggleStickyScroll, ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
+    CloneRepository, CloseAllTabs, CloseBottomPanel, CloseFolder, CloseTab, CommandPalette,
+    CompareActiveFileWith, ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit, ExplainError,
+    FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NavigateBack,
+    NavigateForward, NewFile, NewTerminal, NextProblem, NextTab, Open, OpenExtensionsFolder,
+    OpenFolder, OpenSettings, OpenSettingsJson, PreviousProblem, PreviousTab, ReloadExtensions,
+    ResetZoom, RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectTheme,
+    ShowAbout, ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch,
+    ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs,
+    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
+    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleWordWrap, ZoomIn,
+    ZoomOut,
 };
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
@@ -166,6 +167,7 @@ const FILE: &[Node] = &[
     Node::Separator,
     Node::Item(command!("Open File…", Open)),
     Node::Item(command!("Open Folder…", OpenFolder)),
+    Node::Item(command!("Clone Repository…", CloneRepository)),
     Node::Recent("Open Recent"),
     Node::Item(command!("Connect to Host…", ConnectToHost)),
     Node::Separator,
@@ -353,6 +355,7 @@ const TERMINAL: &[Node] = &[
 const HELP: &[Node] = &[
     Node::Item(command!("Show All Commands", CommandPalette)),
     Node::Item(command!("Keyboard Shortcuts Reference", ShowKeybindings)),
+    Node::Item(command!("Welcome & Setup", ShowOnboarding)),
     Node::Separator,
     Node::Item(command!("Explain Error at Cursor", ExplainError).when(When::Editor)),
     Node::Submenu("Extensions", EXTENSIONS),

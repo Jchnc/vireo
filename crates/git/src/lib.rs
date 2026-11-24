@@ -13,6 +13,7 @@ mod changes;
 mod cli;
 #[cfg(test)]
 mod cli_tests;
+mod clone;
 mod commit_info;
 #[cfg(test)]
 mod commit_info_tests;
@@ -22,6 +23,7 @@ mod graph;
 #[cfg(test)]
 mod graph_tests;
 mod graph_walk;
+mod head;
 mod history;
 #[cfg(test)]
 mod history_tests;
@@ -54,11 +56,13 @@ mod testutil;
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use branch::{Branch, BranchKind};
 pub use changes::{Change, Changes, FileChange};
+pub use clone::{CloneProgress, clone, repository_name};
 pub use commit_info::{CommitInfo, Person};
 pub use diff::{ChangeKind, Hunk, LineChange, hunks, line_changes};
 pub use error::GitError;
 pub use graph::{GraphCommit, GraphPage, GraphQuery, GraphRef, GraphScope, RefKind};
 pub use graph_walk::GraphWalk;
+pub use head::current_branch;
 pub use history::FileCommit;
 pub use lanes::{Edge, GraphRow, LaneLayout, PALETTE};
 pub use ops::HeadCommit;

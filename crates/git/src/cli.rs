@@ -122,7 +122,7 @@ fn spawn<S: AsRef<OsStr>>(
     })
 }
 
-fn spawn_error(err: &std::io::Error) -> GitError {
+pub(crate) fn spawn_error(err: &std::io::Error) -> GitError {
     if err.kind() == ErrorKind::NotFound {
         GitError::GitNotFound
     } else {
