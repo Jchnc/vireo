@@ -290,7 +290,14 @@ impl RenderOnce for IconButton {
         };
         button
             .when_some(self.on_click.filter(|_| !disabled), |el, handler| {
-                el.on_click(move |event, window, cx| handler(event, window, cx))
+                // The row under a row's button must not take its click for its own.
+                let in_row = self.fit == Fit::Row;
+                el.on_click(move |event, window, cx| {
+                    if in_row {
+                        cx.stop_propagation();
+                    }
+                    handler(event, window, cx);
+                })
             })
             .refine_style(&self.style)
     }

@@ -8,6 +8,7 @@ use gpui_kit::{
     div, px,
 };
 
+use crate::focus::FocusRing as _;
 use crate::form::FieldSize;
 use crate::tip::{self, Tip};
 use crate::zoom::zoomed;
@@ -35,6 +36,7 @@ pub struct StatusItem {
     icon: Option<Icon>,
     icon_color: Option<Hsla>,
     chip: bool,
+    focusable: bool,
     tooltip: Option<Tip>,
     on_click: Option<Handler>,
     style: StyleRefinement,
@@ -49,6 +51,7 @@ impl StatusItem {
             icon: None,
             icon_color: None,
             chip: false,
+            focusable: false,
             tooltip: None,
             on_click: None,
             style: StyleRefinement::default(),
@@ -75,6 +78,13 @@ impl StatusItem {
     #[must_use]
     pub fn chip(mut self) -> Self {
         self.chip = true;
+        self
+    }
+
+    /// Lets Tab reach the entry, which then rings when focused from the keyboard.
+    #[must_use]
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
         self
     }
 
@@ -113,6 +123,7 @@ impl RenderOnce for StatusItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (hover, active, foreground) = (theme.list_hover, theme.list_active, theme.foreground);
+        let ring = theme.ring;
         let color = self.icon_color.unwrap_or(theme.muted_foreground);
         let radius = (theme.radius - px(2.0)).max(px(2.0));
         let clickable = self.on_click.is_some();
@@ -133,6 +144,7 @@ impl RenderOnce for StatusItem {
                     .hover(move |style| style.bg(hover).text_color(foreground))
                     .active(move |style| style.bg(active))
             })
+            .when(self.focusable, |el| el.tab_index(0).focus_ring(ring))
             .when_some(self.icon, |el, icon| {
                 el.child(icon.with_size(px(ICON)).flex_none().text_color(color))
             })

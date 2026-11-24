@@ -54,6 +54,8 @@ impl Edges {
 pub(super) enum Chrome {
     #[default]
     Framed,
+    /// A soft tint with no border until the pointer or the focus asks for one.
+    Quiet,
     Bare,
 }
 
@@ -129,6 +131,14 @@ impl FieldFrame {
         self
     }
 
+    /// Draws the frame as a soft tint that blends with the surface it sits on, bordered only
+    /// while it has the focus, for a field in a dense panel that should not read as a box.
+    #[must_use]
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.chrome = if quiet { Chrome::Quiet } else { Chrome::Framed };
+        self
+    }
+
     /// Lets the frame grow with its content, from its height at least.
     #[must_use]
     pub fn auto_height(mut self, auto_height: bool) -> Self {
@@ -187,7 +197,8 @@ impl RenderOnce for FieldFrame {
             self.disabled,
         );
         let height = zoomed(self.size.height());
-        let (framed, grows) = (self.chrome == Chrome::Framed, self.growth == Growth::Grows);
+        let (chrome, grows) = (self.chrome, self.growth == Growth::Grows);
+        let (tint, tint_hover) = (theme.list_hover, theme.list_active);
         let disabled = self.disabled;
         div()
             .id(self.id)
@@ -200,7 +211,7 @@ impl RenderOnce for FieldFrame {
             .when(!grows, |el| el.h(height))
             .text_size(zoomed(self.size.text()))
             .text_color(theme.foreground)
-            .when(framed, |el| {
+            .when(chrome == Chrome::Framed, |el| {
                 el.rounded(theme.radius)
                     .border_1()
                     .border_color(edges.rest)
@@ -208,6 +219,14 @@ impl RenderOnce for FieldFrame {
                     .when(!disabled, |el| {
                         el.hover(move |style| style.border_color(edges.hover))
                     })
+                    .when(focused, |el| el.border_color(edges.focus))
+            })
+            .when(chrome == Chrome::Quiet, |el| {
+                el.rounded(theme.radius)
+                    .border_1()
+                    .border_color(Hsla::transparent_black())
+                    .bg(tint)
+                    .when(!disabled, |el| el.hover(move |style| style.bg(tint_hover)))
                     .when(focused, |el| el.border_color(edges.focus))
             })
             .when(disabled, |el| el.opacity(edges.opacity))

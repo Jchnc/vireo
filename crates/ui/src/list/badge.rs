@@ -2,6 +2,7 @@
 
 use crate::zoom::zoomed;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, px};
 
 /// A count in a pill, as at the end of a file's row in the problems list or
@@ -13,12 +14,23 @@ use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Wi
 #[derive(IntoElement)]
 pub struct CountBadge {
     count: usize,
+    quiet: bool,
 }
 
 impl CountBadge {
     /// A pill showing `count`.
     pub fn new(count: usize) -> Self {
-        Self { count }
+        Self {
+            count,
+            quiet: false,
+        }
+    }
+
+    /// Draws the count as plain muted text, without the pill.
+    #[must_use]
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
     }
 }
 
@@ -29,7 +41,7 @@ impl RenderOnce for CountBadge {
             .flex_none()
             .px_1p5()
             .rounded(px(8.0))
-            .bg(theme.secondary)
+            .when(!self.quiet, |el| el.bg(theme.secondary))
             .text_size(zoomed(11.0))
             .text_color(theme.muted_foreground)
             .child(self.count.to_string())

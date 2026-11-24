@@ -36,6 +36,7 @@ type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 pub struct SplitButton {
     id: ElementId,
     label: SharedString,
+    size: FieldSize,
     icon: Option<Icon>,
     disabled: bool,
     busy: bool,
@@ -52,6 +53,7 @@ impl SplitButton {
         Self {
             id: id.into(),
             label: label.into(),
+            size: FieldSize::Medium,
             icon: None,
             disabled: false,
             busy: false,
@@ -61,6 +63,13 @@ impl SplitButton {
             menu: None,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// As tall as a field of `size`: 24, 28 (the default) or 32 px.
+    #[must_use]
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
     }
 
     /// An icon before the label.
@@ -127,7 +136,7 @@ impl Styled for SplitButton {
 impl RenderOnce for SplitButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let size = FieldSize::Medium;
+        let size = self.size;
         let radius = theme.radius;
         let (fill, text) = (theme.primary, theme.primary_foreground);
         // What lights the part under the pointer, and the seam between the two.
