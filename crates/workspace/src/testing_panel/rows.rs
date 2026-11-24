@@ -1,0 +1,241 @@
+//! The tree of groups and tests.
+
+use std::ops::Range;
+use std::time::Duration;
+
+use vireo_ui::form::IconButton;
+use vireo_ui::gpui::StatefulInteractiveElement as _;
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::spinner::Spinner;
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex};
+use vireo_ui::gpui::{
+    AnyElement, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Styled as _, div, px,
+    uniform_list,
+};
+use vireo_ui::list::{Disclosure, ListRow};
+
+use super::{RunRequest, TestEvent, TestPanel};
+use crate::file_icons;
+use crate::tasks::status::duration_text;
+use crate::testing::model::{Counts, GroupKind, Status};
+use crate::testing::tree::{Node, NodeKind};
+
+/// How far each level of the tree is set in.
+const INDENT: f32 = 12.0;
+
+/// The icon and color that tell how a test went.
+fn look(status: Status, theme: &Theme) -> (IconName, Hsla) {
+    match status {
+        Status::Passed => (IconName::CircleCheck, theme.success),
+        Status::Failed => (IconName::CircleX, theme.danger),
+        Status::Skipped => (IconName::CircleSlash, theme.muted_foreground),
+        Status::Running => (IconName::LoaderCircle, theme.primary),
+        Status::NotRun => (IconName::CircleDashed, theme.muted_foreground.opacity(0.7)),
+    }
+}
+
+/// How long a test took: milliseconds under a second, as the status bar
+/// words longer times.
+fn took_text(took: Duration) -> String {
+    if took < Duration::from_secs(1) {
+        format!("{} ms", took.as_millis())
+    } else {
+        duration_text(took)
+    }
+}
+
+/// How far a node of the tree at `depth` is set in.
+fn indent(depth: usize) -> f32 {
+    #[expect(clippy::cast_precision_loss, reason = "a tree is a few levels deep")]
+    let depth = depth as f32;
+    depth * INDENT
+}
+
+fn row_button(id: &'static str, icon: IconName, tip: &'static str) -> IconButton {
+    IconButton::new(id, icon).row().tooltip(tip)
+}
+
+impl TestPanel {
+    pub(super) fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        uniform_list(
+            "test-rows",
+            self.rows.len(),
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|row| this.render_row(row, cx))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .flex_1()
+        .into_any_element()
+    }
+
+    fn render_row(&self, row: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let index = *self.rows.get(row)?;
+        let node = self.tree.node(index)?.clone();
+        let theme = cx.theme().clone();
+        let listed = ListRow::new(("test-row", row))
+            .w_full()
+            .indent(indent(node.depth))
+            .selected(self.selected.as_deref() == Some(&node.key));
+        let row = match node.kind {
+            NodeKind::Test => self.test_row(listed, &node, &theme),
+            NodeKind::Group(kind) => self.group_row(listed, &node, kind, index, &theme, cx),
+        };
+        let cases = node.cases.clone();
+        let key = node.key.clone();
+        let buttons = [
+            row_button("test-run", IconName::Play, "Run").on_click(cx.listener({
+                let cases = cases.clone();
+                move |_, _, _, cx| {
+                    cx.emit(TestEvent::Run(RunRequest::Cases(cases.clone())));
+                }
+            })),
+            row_button("test-output", IconName::SquareTerminal, "Show Output")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvent::ShowOutput))),
+        ];
+        Some(
+            row.actions(buttons)
+                .on_click(cx.listener(move |this, _, _, cx| this.click_node(&key, cx)))
+                .into_any_element(),
+        )
+    }
+
+    /// A test: its status as the icon, its time at the end.
+    fn test_row(&self, row: ListRow, node: &Node, theme: &Theme) -> ListRow {
+        let case = node.cases.start;
+        let outcome = self.suite.outcome(case);
+        let (icon, color) = look(outcome.status, theme);
+        let row = if outcome.status == Status::Running {
+            row.disclosure(Disclosure::Leaf).field(
+                div()
+                    .flex_none()
+                    .child(Spinner::new().with_size(px(14.0)).color(color)),
+            )
+        } else {
+            row.disclosure(Disclosure::Leaf)
+                .icon(icon)
+                .icon_color(color)
+        };
+        let row = row.label(node.label.clone());
+        match outcome.took {
+            Some(took) => row.detail(took_text(took)).detail_end().keep_detail(),
+            None => row,
+        }
+    }
+
+    /// A package, file or module: its counts at the end.
+    fn group_row(
+        &self,
+        row: ListRow,
+        node: &Node,
+        kind: GroupKind,
+        index: usize,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> ListRow {
+        let counts = self.counts.get(index).copied().unwrap_or_default();
+        let tint = match counts.status() {
+            Status::Failed => theme.danger,
+            Status::Passed => theme.success,
+            _ => theme.muted_foreground,
+        };
+        let folded = self.folded.contains(&node.key);
+        let disclosure = if folded {
+            Disclosure::Collapsed
+        } else {
+            Disclosure::Expanded
+        };
+        let row = row.disclosure(disclosure);
+        let row = match kind {
+            GroupKind::Package => row.icon(IconName::Package).icon_color(tint),
+            GroupKind::Module => row.icon(IconName::Boxes).icon_color(tint),
+            GroupKind::File => {
+                let name = node.label.rsplit('/').next().unwrap_or(&node.label);
+                row.file_icon(file_icons::of_name(name, IconName::FileCode, cx))
+            }
+        };
+        row.label(
+            div()
+                .font_weight(if kind == GroupKind::Package {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .child(node.label.clone()),
+        )
+        .trailing(group_tally(&counts, theme))
+    }
+
+    /// A click on a node: a group folds or unfolds, a test is shown in its
+    /// file.
+    fn click_node(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.select(Some(key.to_owned()), cx);
+        let Some(node) = self.tree.find(key).and_then(|index| self.tree.node(index)) else {
+            return;
+        };
+        if node.is_group() {
+            self.toggle_folded(key, cx);
+        } else if let Some(location) = &self.suite.cases()[node.cases.start].location {
+            cx.emit(TestEvent::Open {
+                path: location.file.clone(),
+                line: location.line + 1,
+                column: 1,
+            });
+        }
+    }
+}
+
+/// How a group's tests stand: a red count while any failed, a check when
+/// all passed, otherwise how many ran.
+fn group_tally(counts: &Counts, theme: &Theme) -> impl IntoElement + use<> {
+    let muted = theme.muted_foreground;
+    let text = |color: Hsla, text: String| {
+        div()
+            .text_size(px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color)
+            .child(text)
+    };
+    let line = h_flex().gap_1p5().items_center();
+    if counts.running > 0 {
+        return line.child(Spinner::new().with_size(px(12.0)).color(theme.primary));
+    }
+    if counts.failed > 0 {
+        return line
+            .child(
+                div()
+                    .px_1p5()
+                    .rounded(px(8.0))
+                    .bg(theme.danger.opacity(0.16))
+                    .child(text(theme.danger, format!("{} failed", counts.failed))),
+            )
+            .child(text(muted, format!("{}/{}", counts.done(), counts.total)));
+    }
+    if counts.done() == 0 {
+        return line.child(text(muted.opacity(0.8), counts.total.to_string()));
+    }
+    if counts.passed == counts.total {
+        return line
+            .child(text(theme.success, counts.total.to_string()))
+            .child(
+                Icon::new(IconName::Check)
+                    .with_size(px(12.0))
+                    .text_color(theme.success),
+            );
+    }
+    line.child(text(muted, format!("{}/{}", counts.done(), counts.total)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_test_takes_milliseconds_and_a_long_one_seconds() {
+        assert_eq!(took_text(Duration::from_millis(7)), "7 ms");
+        assert_eq!(took_text(Duration::from_millis(999)), "999 ms");
+        assert_eq!(took_text(Duration::from_secs(12)), "12s");
+    }
+}

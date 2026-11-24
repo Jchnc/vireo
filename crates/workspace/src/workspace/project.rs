@@ -306,6 +306,7 @@ impl Workspace {
             .update(cx, |panel, cx| panel.set_root(scm_root, cx));
         self.refresh_git(cx);
         self.reset_tasks(cx);
+        self.reset_testing(cx);
         self.lsp_restart(window, cx);
         self.save_session(cx);
         self.sync_window_title(window, cx);

@@ -55,6 +55,7 @@ impl Workspace {
             SidebarView::Explorer => Mark::Explorer,
             SidebarView::Search => Mark::Search,
             SidebarView::SourceControl => Mark::SourceControl,
+            SidebarView::Testing => Mark::Testing,
         });
         let panel = self.bottom.map(|tab| match tab {
             Tab::Terminal => Mark::Terminal,

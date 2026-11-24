@@ -21,14 +21,15 @@ use crate::actions::{
     GitStashStaged, GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace,
     InsertSnippet, NavigateBack, NavigateForward, NewFile, NewTerminal, NextProblem, NextTab, Open,
     OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings,
-    OpenSettingsJson, PreviousProblem, PreviousTab, RefreshExplorer, ReloadExtensions, ResetZoom,
-    RestartLanguageServers, RestartTask, RevealActiveFile, RunBuildTask, RunTask, RunTestTask,
-    Save, SaveAll, SaveAs, SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme,
-    ShowAbout, ShowCommitGraph, ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowOnboarding,
-    ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleAutoSave,
+    OpenSettingsJson, PreviousProblem, PreviousTab, RefreshExplorer, RefreshTests,
+    ReloadExtensions, ResetZoom, RestartLanguageServers, RestartTask, RevealActiveFile,
+    RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs,
+    SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowAbout, ShowCommitGraph,
+    ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowOnboarding, ShowReplace, ShowSearch,
+    ShowSourceControl, ShowTaskOutput, ShowTesting, StopTests, TerminateTask, ToggleAutoSave,
     ToggleBreadcrumbs, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
-    ToggleTerminal, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
+    ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
 use crate::go_to::{CommandEntry, CommandId};
 use crate::group::Batch;
@@ -73,6 +74,7 @@ fn commands() -> Vec<Command> {
         workbench_commands(),
         merge_commands(),
         task_commands(),
+        testing_commands(),
         snippet_commands(),
         editor_commands(),
     ]
@@ -254,6 +256,18 @@ fn task_commands() -> Vec<Command> {
         command!("Tasks: Terminate Task", TerminateTask),
         command!("Tasks: Show Task Terminal", ShowTaskOutput),
         command!("Tasks: Configure Tasks", ConfigureTasks),
+    ]
+}
+
+/// Listing and running the tests of the folder.
+fn testing_commands() -> Vec<Command> {
+    vec![
+        command!("Testing: Show Test Explorer", ShowTesting),
+        command!("Testing: Run All Tests", RunAllTests),
+        command!("Testing: Run Failed Tests", RunFailedTests),
+        command!("Testing: Stop Running Tests", StopTests),
+        command!("Testing: Toggle Watch Mode", ToggleTestWatch),
+        command!("Testing: Refresh Tests", RefreshTests),
     ]
 }
 

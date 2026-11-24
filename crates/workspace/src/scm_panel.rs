@@ -38,6 +38,7 @@ mod states;
 
 pub(crate) use stashes::StashRequest;
 use stashes::{StashRow, Stashes};
+pub(crate) use states::state_card;
 use vireo_ui::zoom::zoomed;
 
 /// How far a file's row is set in under the header of its section.
@@ -691,7 +692,7 @@ fn section_title(title: &str, theme: &vireo_ui::gpui::component::Theme) -> impl 
 }
 
 /// A small rounded tile that holds an icon, tinted with its color.
-fn icon_tile(icon: IconName, color: Hsla) -> impl IntoElement {
+pub(crate) fn icon_tile(icon: IconName, color: Hsla) -> impl IntoElement {
     div()
         .flex_none()
         .size(zoomed(24.0))

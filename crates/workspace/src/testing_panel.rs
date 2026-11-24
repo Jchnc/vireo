@@ -1,0 +1,428 @@
+//! The Testing view in the sidebar: the tests of the folder as a tree of
+//! packages, files and modules, how their last runs went, and the buttons
+//! that run them.
+//!
+//! The panel owns what is known about the tests ([`Suite`]) and draws it;
+//! listing tests and running them is up to the workspace, which the panel
+//! asks through [`TestEvent`] and which answers with [`TestPanel::discovered`],
+//! [`TestPanel::apply`] and [`TestPanel::run_ended`].
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use vireo_editor_view::RunState;
+use vireo_ui::form::{FieldSize, IconButton};
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
+use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
+use vireo_ui::gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    UniformListScrollHandle, Window, div, px,
+};
+
+use crate::tasks::runnable::resolve::slashed;
+use crate::testing::model::{Counts, Event, Failure, Place, Status, Suite, TestCase};
+use crate::testing::tree::{Keep, Tree};
+
+mod detail;
+mod rows;
+mod states;
+mod summary;
+
+/// What the panel asks of the workspace.
+pub(crate) enum TestEvent {
+    /// List the tests again.
+    Discover,
+    /// Run some tests.
+    Run(RunRequest),
+    /// End the run that is going on.
+    Stop,
+    /// Show a place in a file: lines and columns count from 1.
+    Open {
+        path: PathBuf,
+        line: usize,
+        column: usize,
+    },
+    /// Show the output of the last run.
+    ShowOutput,
+}
+
+/// Which tests to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RunRequest {
+    All,
+    /// Those that failed the last time.
+    Failed,
+    /// The cases at these positions of the suite.
+    Cases(Range<usize>),
+}
+
+/// What the panel has of the listing of tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Load {
+    /// Nothing asked for yet.
+    Idle,
+    /// The tools are building and listing.
+    Listing,
+    Ready,
+}
+
+/// What a listing found.
+#[derive(Default)]
+pub(crate) struct Listing {
+    pub cases: Vec<TestCase>,
+    /// Why a tool could not list its tests, by the tool's name.
+    pub problems: Vec<(String, String)>,
+    /// The tools that have tests in the folder.
+    pub tools: Vec<&'static str>,
+}
+
+pub(crate) struct TestPanel {
+    root: Option<PathBuf>,
+    suite: Suite,
+    tree: Tree,
+    /// How many tests of each node are in each status.
+    counts: Vec<Counts>,
+    /// The cases of each file, by [`file_key`].
+    by_file: HashMap<String, Vec<usize>>,
+    load: Load,
+    problems: Vec<(String, String)>,
+    tools: Vec<&'static str>,
+    /// Keys of the groups folded away.
+    folded: HashSet<String>,
+    /// The key of the node the detail is about.
+    selected: Option<String>,
+    filter: Entity<InputState>,
+    only_failed: bool,
+    /// The nodes listed, as indices of the tree.
+    rows: Vec<usize>,
+    /// Whether the rows and counts must be worked out again.
+    stale: bool,
+    watching: bool,
+    /// When the run that is going on started.
+    started: Option<Instant>,
+    /// How long the last run took.
+    took: Option<Duration>,
+    scroll: UniformListScrollHandle,
+    focus_handle: FocusHandle,
+    _filter_changes: Subscription,
+}
+
+impl EventEmitter<TestEvent> for TestPanel {}
+
+impl Focusable for TestPanel {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.filter.focus_handle(cx)
+    }
+}
+
+/// What names a file in [`TestPanel::by_file`] and compares equal however
+/// the path was written.
+pub(crate) fn file_key(path: &Path) -> String {
+    let text = slashed(path);
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+impl TestPanel {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter tests"));
+        let changes = cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.stale = true;
+                cx.notify();
+            }
+        });
+        Self {
+            root: None,
+            suite: Suite::default(),
+            tree: Tree::default(),
+            counts: Vec::new(),
+            by_file: HashMap::new(),
+            load: Load::Idle,
+            problems: Vec::new(),
+            tools: Vec::new(),
+            folded: HashSet::new(),
+            selected: None,
+            filter,
+            only_failed: false,
+            rows: Vec::new(),
+            stale: true,
+            watching: false,
+            started: None,
+            took: None,
+            scroll: UniformListScrollHandle::new(),
+            focus_handle: cx.focus_handle(),
+            _filter_changes: changes,
+        }
+    }
+
+    /// Shows the tests of the folder `root`, none yet.
+    pub(crate) fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.root = root;
+        self.install(Suite::default(), cx);
+        self.load = Load::Idle;
+        self.problems.clear();
+        self.tools.clear();
+        self.started = None;
+        self.took = None;
+        self.selected = None;
+    }
+
+    /// Whether the tests were never listed.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.load == Load::Idle
+    }
+
+    pub(crate) fn watching(&self) -> bool {
+        self.watching
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.started.is_some()
+    }
+
+    pub(crate) fn suite(&self) -> &Suite {
+        &self.suite
+    }
+
+    /// The tools are listing the tests.
+    pub(crate) fn listing(&mut self, cx: &mut Context<Self>) {
+        self.load = Load::Listing;
+        cx.notify();
+    }
+
+    /// The tools listed their tests, keeping what the last runs showed.
+    pub(crate) fn discovered(&mut self, listing: Listing, cx: &mut Context<Self>) {
+        let suite = Suite::new(listing.cases, &self.suite);
+        self.problems = listing.problems;
+        self.tools = listing.tools;
+        self.install(suite, cx);
+        self.load = Load::Ready;
+    }
+
+    fn install(&mut self, suite: Suite, cx: &mut Context<Self>) {
+        self.tree = Tree::build(suite.cases());
+        self.by_file.clear();
+        for (index, case) in suite.cases().iter().enumerate() {
+            if let Some(location) = &case.location {
+                self.by_file
+                    .entry(file_key(&location.file))
+                    .or_default()
+                    .push(index);
+            }
+        }
+        self.suite = suite;
+        self.stale = true;
+        cx.notify();
+    }
+
+    /// Takes in what a run's output said.
+    pub(crate) fn apply(&mut self, events: &[Event], cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        for event in events {
+            changed |= self.suite.apply(event);
+        }
+        if changed {
+            self.stale = true;
+            cx.notify();
+        }
+        changed
+    }
+
+    /// A run starts for the cases at `indices`.
+    pub(crate) fn run_started(&mut self, indices: &[usize], cx: &mut Context<Self>) {
+        self.suite.mark(indices.iter().copied(), Status::Running);
+        self.started = Some(Instant::now());
+        self.stale = true;
+        cx.notify();
+    }
+
+    /// The last run ended; the cases it left running did not report.
+    pub(crate) fn run_ended(&mut self, cx: &mut Context<Self>) {
+        self.suite.settle();
+        self.took = self.started.take().map(|started| started.elapsed());
+        self.stale = true;
+        cx.notify();
+    }
+
+    /// The positions in the suite of the cases `request` names.
+    pub(crate) fn cases_of(&self, request: &RunRequest) -> Vec<usize> {
+        match request {
+            RunRequest::All => (0..self.suite.len()).collect(),
+            RunRequest::Failed => self.suite.failed(),
+            RunRequest::Cases(range) => range.clone().collect(),
+        }
+    }
+
+    /// The cases declared in the file at `path`.
+    pub(crate) fn cases_in(&self, path: &Path) -> &[usize] {
+        self.by_file.get(&file_key(path)).map_or(&[], Vec::as_slice)
+    }
+
+    /// How the last runs of the tests in the file at `path` went, as the
+    /// editor's gutter keys them.
+    pub(crate) fn run_states(&self, path: &Path) -> HashMap<String, RunState> {
+        self.cases_in(path)
+            .iter()
+            .filter_map(|index| {
+                let key = self.suite.cases()[*index].location.as_ref()?.key.clone()?;
+                let state = match self.suite.status(*index) {
+                    Status::Running => RunState::Running,
+                    Status::Passed => RunState::Passed,
+                    Status::Failed => RunState::Failed,
+                    Status::NotRun | Status::Skipped => return None,
+                };
+                Some((key, state))
+            })
+            .collect()
+    }
+
+    /// The tests of the file at `path` that failed, with the line each is
+    /// declared on (from 0) and why it failed.
+    pub(crate) fn failures_in(&self, path: &Path) -> Vec<(usize, &Failure)> {
+        self.cases_in(path)
+            .iter()
+            .filter_map(|index| {
+                let line = self.suite.cases()[*index].location.as_ref()?.line;
+                let failure = self.suite.outcome(*index).failure.as_ref()?;
+                (self.suite.status(*index) == Status::Failed).then_some((line, failure))
+            })
+            .collect()
+    }
+
+    /// Whether to run the tests of a file again when it is saved.
+    pub(crate) fn toggle_watching(&mut self, cx: &mut Context<Self>) {
+        self.watching = !self.watching;
+        cx.notify();
+    }
+
+    /// The path a place of a failure names, in the folder when relative.
+    pub(crate) fn path_of(&self, place: &Place) -> PathBuf {
+        let path = PathBuf::from(&place.path);
+        match (&self.root, path.is_relative()) {
+            (Some(root), true) => root.join(path),
+            _ => path,
+        }
+    }
+
+    fn filter_text(&self, cx: &App) -> String {
+        self.filter.read(cx).value().trim().to_lowercase()
+    }
+
+    /// Works out the rows and the counts again after a change.
+    fn refresh(&mut self, cx: &App) {
+        if !self.stale {
+            return;
+        }
+        self.stale = false;
+        let query = self.filter_text(cx);
+        let keep: Option<Keep> = (!query.is_empty() || self.only_failed).then(|| {
+            self.tree.matching(&query, |index| {
+                !self.only_failed || self.suite.status(index) == Status::Failed
+            })
+        });
+        self.rows = self.tree.visible(&self.folded, keep.as_ref());
+        self.counts = (0..self.tree.len())
+            .map(|index| {
+                let node = self.tree.node(index).map(|node| node.cases.clone());
+                Counts::of(
+                    node.into_iter()
+                        .flatten()
+                        .map(|case| self.suite.status(case)),
+                )
+            })
+            .collect();
+    }
+
+    fn select(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        self.selected = key;
+        cx.notify();
+    }
+
+    /// Folds a group away, or unfolds it.
+    fn toggle_folded(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.folded.remove(key) {
+            self.folded.insert(key.to_owned());
+        }
+        self.stale = true;
+        cx.notify();
+    }
+
+    /// Folds every group away.
+    pub(crate) fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.folded = self.tree.group_keys().map(str::to_owned).collect();
+        self.stale = true;
+        cx.notify();
+    }
+
+    fn toggle_only_failed(&mut self, cx: &mut Context<Self>) {
+        self.only_failed = !self.only_failed;
+        self.stale = true;
+        cx.notify();
+    }
+}
+
+/// The tools over the tree, for the sidebar's header: listing the tests
+/// again and folding the groups.
+pub(crate) fn tools(panel: &Entity<TestPanel>) -> impl IntoElement + use<> {
+    let button = |id: &'static str,
+                  icon: IconName,
+                  tip: &'static str,
+                  run: fn(&mut TestPanel, &mut Context<TestPanel>)| {
+        let panel = panel.clone();
+        IconButton::new(id, icon)
+            .size(FieldSize::Small)
+            .tooltip(tip)
+            .on_click(move |_, _, cx| panel.update(cx, run))
+    };
+    h_flex()
+        .gap_0p5()
+        .child(button(
+            "tests-refresh",
+            IconName::RefreshCw,
+            "List the Tests Again",
+            |_, cx| cx.emit(TestEvent::Discover),
+        ))
+        .child(button(
+            "tests-collapse",
+            IconName::ChevronsDownUp,
+            "Collapse All",
+            TestPanel::collapse_all,
+        ))
+}
+
+impl Render for TestPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh(cx);
+        let theme = cx.theme().clone();
+        let body: AnyElement = match self.state(cx) {
+            Some(state) => state.into_any_element(),
+            None => self.render_tree(cx),
+        };
+        v_flex()
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .text_size(px(13.0))
+            .text_color(theme.sidebar_foreground)
+            .child(self.render_summary(cx))
+            .child(self.render_filter(cx))
+            .children(self.render_problems(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .px_1()
+                    .child(body),
+            )
+            .children(self.render_detail(cx))
+    }
+}

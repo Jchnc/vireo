@@ -37,6 +37,8 @@ mod status_bar;
 mod tab_bar;
 mod tasks;
 mod terminal_panel;
+mod testing;
+mod testing_panel;
 mod view_state;
 mod workspace;
 

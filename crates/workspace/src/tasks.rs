@@ -49,6 +49,8 @@ pub(crate) enum Source {
     Just,
     /// A play button in an editor's gutter.
     Run,
+    /// The Test Explorer.
+    Test,
 }
 
 impl Source {
@@ -63,6 +65,7 @@ impl Source {
             Self::Make => "make",
             Self::Just => "just",
             Self::Run => "run",
+            Self::Test => "tests",
         }
     }
 }
