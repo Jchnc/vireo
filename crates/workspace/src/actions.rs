@@ -27,6 +27,7 @@ actions!(
         ShowSearch,
         ShowReplace,
         GoToFile,
+        CompareActiveFileWith,
         NavigateBack,
         NavigateForward,
         ConnectToHost,

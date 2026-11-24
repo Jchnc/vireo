@@ -8,13 +8,15 @@ use ropey::Rope;
 use vireo_editor_core::Point;
 use vireo_editor_view::EditorView;
 use vireo_lsp::{PositionEncoding, Symbol};
+use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, WeakEntity, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use super::branches::order;
 use super::lsp::lsp_range_to_offsets;
 use super::symbols::offered;
-use crate::actions::{GoToFile, Open};
+use crate::actions::{CompareActiveFileWith, GoToFile, Open};
 use crate::go_to::files::recent_hits;
 use crate::go_to::query::Jump;
 use crate::go_to::standing;
@@ -38,6 +40,38 @@ impl Workspace {
         self.show_go_to(String::new(), window, cx);
     }
 
+    /// Asks for the file to compare the active one with, from the picker of
+    /// the folder's files, and shows the two side by side.
+    pub(super) fn compare_active_file_with(
+        &mut self,
+        _: &CompareActiveFileWith,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(base) = self
+            .active_editor()
+            .and_then(|editor| editor.read(cx).path().map(Path::to_path_buf))
+        else {
+            window.push_notification(
+                Toast::info("Open the file you want to compare first.")
+                    .title("There is no file to compare"),
+                cx,
+            );
+            return;
+        };
+        if self.project.is_none() {
+            window.push_notification(
+                Toast::info("Open the folder that holds the other file first.")
+                    .title("There is no folder to pick from"),
+                cx,
+            );
+            return;
+        }
+        self.show_go_to(String::new(), window, cx);
+        // After the picker opened, which forgets any comparison asked before.
+        self.comparing = Some(base);
+    }
+
     /// Opens the picker with `query` in its box, such as a prefix.
     pub(super) fn show_go_to(
         &mut self,
@@ -59,6 +93,7 @@ impl Workspace {
     ) {
         // A picker still open is replaced: its editor goes back as it was.
         self.finish_preview(false, cx);
+        self.comparing = None;
         let (root, paths): (PathBuf, Arc<[Arc<str>]>) = match &self.project {
             Some(project) => (
                 project.root.clone(),
@@ -109,7 +144,13 @@ impl Workspace {
                 GoToEvent::Chosen { target, beside } => {
                     this.go_to = None;
                     this.finish_preview(true, cx);
+                    let comparing = this.comparing.take();
                     match (this.area.joining.take(), target) {
+                        (_, Target::File { path, .. }) if comparing.is_some() => {
+                            if let Some(base) = comparing {
+                                this.compare_files(base, path.clone(), window, cx);
+                            }
+                        }
                         (Some((group, id)), Target::File { path, jump }) => {
                             this.open_in_tab_group(path, *jump, (group, id), window, cx);
                         }
@@ -118,6 +159,7 @@ impl Workspace {
                 }
                 GoToEvent::Dismissed => {
                     this.go_to = None;
+                    this.comparing = None;
                     this.finish_preview(false, cx);
                     this.area.joining = None;
                     this.focus_active(window, cx);

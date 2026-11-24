@@ -187,6 +187,8 @@ pub struct Workspace {
     diff_share: f32,
     /// The open comparison, shown while its tab is active.
     diff: Option<(Entity<crate::diff_view::DiffView>, Subscription)>,
+    /// The file the go-to picker is choosing the other side of a comparison for.
+    comparing: Option<PathBuf>,
     /// The settings tab, after the files' tabs, while it is open.
     settings: Option<SettingsTab>,
     /// The Commits tab, while it is open.
@@ -268,6 +270,7 @@ impl Workspace {
             preview_resizing: false,
             diff_share: DIFF_SHARE_DEFAULT,
             diff: None,
+            comparing: None,
             settings: None,
             commit_graph: None,
             commit_details_height: COMMIT_DETAILS_HEIGHT_DEFAULT,
@@ -1496,6 +1499,7 @@ impl Workspace {
             .on_action(cx.listener(Self::show_replace))
             .on_action(cx.listener(Self::show_source_control))
             .on_action(cx.listener(Self::go_to_file))
+            .on_action(cx.listener(Self::compare_active_file_with))
             .on_action(cx.listener(Self::navigate_back))
             .on_action(cx.listener(Self::navigate_forward))
             .on_action(cx.listener(Self::connect_to_host))

@@ -14,12 +14,12 @@ use vireo_ui::gpui::{Action, App, Window};
 use vireo_ui::menu::{Build, Menu, MenuItem, Title};
 
 use crate::actions::{
-    CloseAllTabs, CloseBottomPanel, CloseTab, CommandPalette, ConfigureSnippets, ConfigureTasks,
-    ConnectToHost, Exit, ExplainError, FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile,
-    GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile, NewTerminal, NextTab, Open,
-    OpenExtensionsFolder, OpenFolder, OpenSettings, OpenSettingsJson, PreviousTab,
-    ReloadExtensions, RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAll, SaveAs,
-    SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowReplace, ShowSearch,
+    CloseAllTabs, CloseBottomPanel, CloseTab, CommandPalette, CompareActiveFileWith,
+    ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit, ExplainError, FocusTerminal, GoToFile,
+    GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile,
+    NewTerminal, NextTab, Open, OpenExtensionsFolder, OpenFolder, OpenSettings, OpenSettingsJson,
+    PreviousTab, ReloadExtensions, RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAll,
+    SaveAs, SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowReplace, ShowSearch,
     ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs,
     ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
     ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleWordWrap,
@@ -171,6 +171,8 @@ const FILE: &[Node] = &[
     Node::Item(command!("Save", Save).when(When::Editor)),
     Node::Item(command!("Save As…", SaveAs).when(When::Editor)),
     Node::Item(command!("Save All", SaveAll).when(When::Unsaved)),
+    Node::Separator,
+    Node::Item(command!("Compare Active File With…", CompareActiveFileWith).when(When::Editor)),
     Node::Separator,
     Node::Item(command!("Auto Save", ToggleAutoSave).marked(Mark::AutoSave)),
     Node::Separator,
