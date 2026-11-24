@@ -6,6 +6,7 @@
 //! [`highlights`](Syntax::highlights) for the visible byte range.
 
 mod docs;
+mod dotenv;
 mod folds;
 mod highlight;
 mod language;
@@ -14,6 +15,7 @@ mod runnables;
 mod syntax;
 
 pub use docs::{Documentation, SYMBOL_LINK};
+pub use dotenv::{Secret, secrets};
 pub use folds::{FoldKind, FoldRange, from_indentation, normalize};
 pub use highlight::{Highlight, HighlightSpan};
 pub use language::{Language, QueryCompileError};

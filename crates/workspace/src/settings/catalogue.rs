@@ -440,6 +440,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "files.env_censor",
+        section: Section::Files,
+        group: "Secrets",
+        title: "Hide .env Values",
+        description: "Draw the values in .env files as bullets until they are shown with the eye button above the editor. The text and the saved file stay as they are.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "terminal.shell",
         section: Section::Terminal,
         group: "Shell",

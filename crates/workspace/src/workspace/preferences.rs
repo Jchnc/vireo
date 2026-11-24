@@ -49,9 +49,9 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let (config, git) = {
+        let (config, git, hide_values) = {
             let settings = settings::settings(cx);
-            (settings.editor, settings.git)
+            (settings.editor, settings.git, settings.files.env_censor)
         };
         editor.update(cx, |view, cx| {
             let detected = config
@@ -73,6 +73,7 @@ impl Workspace {
             view.set_soft_wrap(config.word_wrap.is_on(), cx);
             view.set_appearance(config.appearance(), window, cx);
             view.set_inline_blame(git.inline_blame, cx);
+            view.set_hides_values(hide_values, cx);
         });
     }
 
@@ -117,11 +118,17 @@ impl Workspace {
         settings.editor.completion_docs = visible;
         cx.set_global(settings);
         self.apply_view_settings(window, cx);
+        Self::save_flag("editor.completion_docs", visible, window, cx);
+    }
+
+    /// Writes the switch `key` into the settings file, so a choice made from
+    /// a button outlives the session.
+    pub(super) fn save_flag(key: &str, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         let saved = settings_path().ok_or_else(|| "there is no configuration folder".to_owned());
         let saved = saved.and_then(|path| {
-            let spec = catalogue::spec("editor.completion_docs")
-                .ok_or_else(|| "the setting is not listed".to_owned())?;
-            document::save_value(&path, spec, serde_json::Value::Bool(visible))
+            let spec =
+                catalogue::spec(key).ok_or_else(|| "the setting is not listed".to_owned())?;
+            document::save_value(&path, spec, serde_json::Value::Bool(on))
         });
         if let Err(err) = saved {
             window.push_notification(
@@ -133,9 +140,9 @@ impl Workspace {
 
     /// Wraps every open editor and gives it the look the settings say.
     pub(super) fn apply_view_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (config, git) = {
+        let (config, git, hide_values) = {
             let settings = settings::settings(cx);
-            (settings.editor, settings.git)
+            (settings.editor, settings.git, settings.files.env_censor)
         };
         // Every view, a host out of sight too: it decides what the others show.
         for editor in self.items.iter().map(|item| &item.editor) {
@@ -143,6 +150,7 @@ impl Workspace {
                 view.set_soft_wrap(config.word_wrap.is_on(), cx);
                 view.set_appearance(config.appearance(), window, cx);
                 view.set_inline_blame(git.inline_blame, cx);
+                view.set_hides_values(hide_values, cx);
             });
         }
         self.apply_folding(window, cx);

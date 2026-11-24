@@ -82,17 +82,25 @@ impl LanguageRegistry {
             let added = associations()
                 .read()
                 .unwrap_or_else(PoisonError::into_inner);
-            let matches = |names: &[String], candidate: Option<&str>| {
+            let matches = |names: &[String], candidate: Option<&str>, pattern: bool| {
                 candidate.is_some_and(|candidate| {
-                    names
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case(candidate))
+                    names.iter().any(|name| {
+                        if pattern {
+                            name_matches(name, candidate)
+                        } else {
+                            name.eq_ignore_ascii_case(candidate)
+                        }
+                    })
                 })
             };
             if let Some(found) = added
                 .iter()
-                .find(|a| matches(&a.file_names, file_name))
-                .or_else(|| added.iter().find(|a| matches(&a.extensions, extension)))
+                .find(|a| matches(&a.file_names, file_name, true))
+                .or_else(|| {
+                    added
+                        .iter()
+                        .find(|a| matches(&a.extensions, extension, false))
+                })
             {
                 return Some(Arc::clone(&found.language));
             }
@@ -102,7 +110,7 @@ impl LanguageRegistry {
             && let Some(found) = self.find(|d| {
                 d.file_names
                     .iter()
-                    .any(|candidate| candidate.eq_ignore_ascii_case(name))
+                    .any(|pattern| name_matches(pattern, name))
             })
         {
             return Some(found);
@@ -169,6 +177,23 @@ impl LanguageRegistry {
     }
 }
 
+/// Whether the file name `name` is `pattern`, ignoring case. A `*` in the
+/// pattern stands for any run of characters, none included; a pattern holds
+/// at most one, which covers the families of names tools use: `.env.*`,
+/// `Dockerfile.*`, `*.env`.
+fn name_matches(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern.eq_ignore_ascii_case(name),
+        Some((prefix, suffix)) => {
+            name.len() >= prefix.len() + suffix.len()
+                && name.is_char_boundary(prefix.len())
+                && name.is_char_boundary(name.len() - suffix.len())
+                && name[..prefix.len()].eq_ignore_ascii_case(prefix)
+                && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        }
+    }
+}
+
 /// Interpreter named by a `#!` line, without directory or version suffix:
 /// `#!/usr/bin/env -S python3.12 -u` gives `python`.
 fn interpreter(first_line: &str) -> Option<String> {
@@ -202,6 +227,14 @@ mod tests {
                 .is_none()
         );
         assert!(registry.associate("Rust", &["vireotestrs".to_owned()], &[]));
+        assert!(registry.associate("Rust", &[], &["vireo-test-*.cfg".to_owned()]));
+        assert_eq!(
+            registry
+                .for_path(Path::new("Vireo-Test-1.cfg"), None)
+                .map(|l| l.name().to_owned())
+                .as_deref(),
+            Some("Rust")
+        );
         assert!(!registry.associate("No Such Language", &[], &[]));
         let found = registry
             .for_path(Path::new("A.VIREOTESTRS"), None)
@@ -223,7 +256,12 @@ mod tests {
             ("src/main.rs", "Rust"),
             ("Cargo.toml", "TOML"),
             ("a.json", "JSON"),
-            ("a.jsonc", "JSON"),
+            ("a.jsonc", "JSONC"),
+            ("a.properties", "Properties"),
+            ("a.ini", "INI"),
+            ("a.cfg", "INI"),
+            ("a.dockerfile", "Dockerfile"),
+            ("rules.mk", "Makefile"),
             ("a.js", "JavaScript"),
             ("a.mjs", "JavaScript"),
             ("a.cjs", "JavaScript"),
@@ -312,7 +350,8 @@ mod tests {
     fn unknown_input_is_plain_text() {
         assert_eq!(detect("notes.txt", None), None);
         assert_eq!(detect("README", None), None);
-        assert_eq!(detect("Makefile", None), None);
+        assert_eq!(detect("LICENSE", None), None);
+        assert_eq!(detect(".nvmrc", None), None);
         assert_eq!(detect("script", Some("not a shebang")), None);
         assert_eq!(detect("script", Some("#!/usr/bin/env ruby")), None);
         assert_eq!(detect("script", Some("#!")), None);
@@ -324,7 +363,7 @@ mod tests {
         let registry = LanguageRegistry::new();
         assert!(registry.names().all(|n| n != "Markdown Inline"));
         assert!(registry.by_name("markdown_inline").is_some());
-        assert_eq!(registry.names().count(), 16);
+        assert_eq!(registry.names().count(), 25);
     }
 
     #[test]

@@ -221,9 +221,13 @@ impl InlayHints {
     }
 }
 
-/// What happens when files are saved.
+/// What happens when files are saved, and how some kinds of file are shown.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each switch is a setting of its own in the settings file"
+)]
 pub struct FileSettings {
     /// `off`, `after_delay` (a second after typing stops) or
     /// `on_focus_change` (when the window loses focus).
@@ -234,6 +238,8 @@ pub struct FileSettings {
     pub insert_final_newline: bool,
     /// Format the file with its language server before saving.
     pub format_on_save: bool,
+    /// Draw the values in `.env` files as bullets until they are shown.
+    pub env_censor: bool,
 }
 
 /// When files save themselves.
@@ -559,6 +565,7 @@ impl Default for FileSettings {
             trim_trailing_whitespace: false,
             insert_final_newline: false,
             format_on_save: false,
+            env_censor: true,
         }
     }
 }
@@ -694,6 +701,14 @@ mod tests {
         assert!(settings.editor.breadcrumbs);
         let hidden = Settings::parse(r#"{ "editor": { "breadcrumbs": false } }"#).expect("valid");
         assert!(!hidden.editor.breadcrumbs);
+    }
+
+    #[test]
+    fn env_values_are_hidden_unless_the_setting_says_otherwise() {
+        assert!(Settings::default().files.env_censor);
+        let shown = Settings::parse(r#"{ "files": { "env_censor": false } }"#).expect("valid");
+        assert!(!shown.files.env_censor);
+        assert_eq!(shown.files.auto_save, AutoSave::Off);
     }
 
     #[test]

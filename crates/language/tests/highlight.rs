@@ -370,3 +370,95 @@ fn registry_languages_and_syntax_can_be_shared_between_threads() {
         }
     });
 }
+
+#[test]
+fn dotenv_keys_values_and_comments() {
+    let found = highlighted(
+        "dotenv",
+        "# secrets\nDB_URL=postgres://u:p@h/db?x=1&y=2\nexport TOKEN=\"a b\"\nEMPTY=\n",
+    );
+    assert_has(&found, "# secrets", Highlight::Comment);
+    assert_has(&found, "DB_URL", Highlight::Constant);
+    assert_has(&found, "postgres://u:p@h/db?x=1&y=2", Highlight::String);
+    assert_has(&found, "export", Highlight::Keyword);
+    assert_has(&found, "EMPTY", Highlight::Constant);
+}
+
+#[test]
+fn ignore_files_comment_with_a_hash_and_negate_with_a_bang() {
+    let found = highlighted("ignore", "# build\n*.log\n!keep.log\n/dist/\n");
+    assert_has(&found, "# build", Highlight::Comment);
+    assert_has(&found, "*.log", Highlight::String);
+    assert_has(&found, "/dist/", Highlight::String);
+    // Properties files comment with `!`; an ignore file negates with it.
+    assert_has(&found, "!keep.log", Highlight::Keyword);
+    assert!(!has(&found, "!keep.log", Highlight::Comment));
+}
+
+#[test]
+fn gitattributes_and_codeowners_split_pattern_and_value() {
+    let found = highlighted("gitattributes", "# c\n*.png binary\n* text=auto eol=lf\n");
+    assert_has(&found, "*.png", Highlight::String);
+    assert_has(&found, "binary", Highlight::Attribute);
+    assert_has(&found, "text=auto eol=lf", Highlight::Attribute);
+
+    let found = highlighted("codeowners", "/docs/ @org/docs @me\n");
+    assert_has(&found, "/docs/", Highlight::String);
+    assert_has(&found, "@org/docs @me", Highlight::Function);
+}
+
+#[test]
+fn ini_sections_settings_and_values() {
+    let found = highlighted(
+        "ini",
+        "; c\n[core]\nautocrlf = true\nindent = 4\nname = x\n",
+    );
+    assert_has(&found, "core", Highlight::Type);
+    assert_has(&found, "autocrlf", Highlight::Property);
+    assert_has(&found, " true", Highlight::Constant);
+    assert_has(&found, " 4", Highlight::Number);
+    assert_has(&found, " x", Highlight::String);
+}
+
+#[test]
+fn dockerfile_instructions_and_makefile_rules() {
+    let found = highlighted(
+        "dockerfile",
+        "FROM rust:1.80 AS build
+ENV A=b
+# c
+",
+    );
+    assert_has(&found, "FROM", Highlight::Keyword);
+    assert_has(&found, "ENV", Highlight::Keyword);
+    assert_has(&found, "A", Highlight::Property);
+    assert_has(
+        &found,
+        "# c
+",
+        Highlight::Comment,
+    );
+
+    let found = highlighted(
+        "makefile",
+        "CC := gcc
+.PHONY: all
+all: main.o
+	$(CC) -o $@
+# c
+",
+    );
+    assert_has(&found, "CC", Highlight::Constant);
+    assert_has(&found, ":=", Highlight::Operator);
+    assert_has(&found, "all", Highlight::Function);
+    assert_has(&found, ".PHONY", Highlight::Constant);
+    assert_has(&found, "# c", Highlight::Comment);
+}
+
+#[test]
+fn jsonc_reads_comments() {
+    let found = highlighted("jsonc", "{\n  // c\n  \"a\": 1 /* n */\n}\n");
+    assert_has(&found, "// c", Highlight::Comment);
+    assert_has(&found, "/* n */", Highlight::Comment);
+    assert_has(&found, "\"a\"", Highlight::Property);
+}

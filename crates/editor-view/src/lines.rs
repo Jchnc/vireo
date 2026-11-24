@@ -99,6 +99,11 @@ impl TextStyle {
         }
     }
 
+    /// The run of the bullets that stand for a hidden value.
+    fn bullet_run(&self, len: usize) -> TextRun {
+        self.hint_run(len)
+    }
+
     fn styled_run(&self, len: usize, highlight: Option<Highlight>) -> TextRun {
         let syntax = highlight
             .and_then(|highlight| Highlight::ALL.iter().position(|h| *h == highlight))
@@ -136,6 +141,9 @@ pub(crate) struct RowSource {
     pub highlights: Vec<HighlightSpan>,
     /// Inlay hints inserted into the row.
     pub hints: Vec<LineHint>,
+    /// Byte columns of the line drawn as bullets instead of their text. A
+    /// line with some shows no hints.
+    pub hidden: Option<Range<usize>>,
 }
 
 /// A shaped line, in one piece per row, with the mapping back to buffer
@@ -274,6 +282,7 @@ pub(crate) struct LineCache {
     version: u64,
     syntax_generation: u64,
     hints_generation: u64,
+    hidden_generation: u64,
     style: Option<TextStyle>,
     rows: HashMap<usize, Rc<ShapedRow>>,
 }
@@ -288,6 +297,7 @@ impl LineCache {
         version: u64,
         syntax_generation: u64,
         hints_generation: u64,
+        hidden_generation: u64,
         style: &TextStyle,
     ) -> bool {
         let style_changed = self.style.as_ref() != Some(style);
@@ -295,12 +305,14 @@ impl LineCache {
             || self.version != version
             || self.syntax_generation != syntax_generation
             || self.hints_generation != hints_generation
+            || self.hidden_generation != hidden_generation
             || self.rows.len() > MAX_CACHED_ROWS
         {
             self.rows.clear();
             self.version = version;
             self.syntax_generation = syntax_generation;
             self.hints_generation = hints_generation;
+            self.hidden_generation = hidden_generation;
             if style_changed {
                 self.style = Some(style.clone());
             }
@@ -367,8 +379,16 @@ fn shape(
         start..to_display(columns.end).max(start)
     });
     let runs = runs(style, text.len(), segments, marked.as_ref());
-    let (text, map) = DisplayMap::new(text, tabs, &input.hints);
-    let runs = with_hint_runs(style, runs, &map);
+    let hints: &[LineHint] = if input.hidden.is_some() {
+        &[]
+    } else {
+        &input.hints
+    };
+    let (text, map) = match input.hidden.clone() {
+        Some(hidden) => DisplayMap::hiding(&text, tabs, hidden),
+        None => DisplayMap::new(text, tabs, hints),
+    };
+    let runs = with_bullet_runs(style, with_hint_runs(style, runs, &map), &map);
 
     if text.is_empty() {
         return ShapedRow::new(
@@ -382,7 +402,8 @@ fn shape(
     let starts = piece_starts(
         source.slice(..limit).chars(),
         style,
-        &input.hints,
+        hints,
+        &map,
         text.len(),
     );
     let text_system = window.text_system();
@@ -410,19 +431,23 @@ fn shape(
 }
 
 /// Display bytes where the rows after the first start, for the line with
-/// characters `chars` and `hints`, or none when not wrapping. A row cannot
-/// start past the end of the `len` bytes shown.
+/// characters `chars` and `hints`, shown as `map` says, or none when not
+/// wrapping. A row cannot start past the end of the `len` bytes shown.
 fn piece_starts(
     chars: impl Iterator<Item = char>,
     style: &TextStyle,
     hints: &[LineHint],
+    map: &DisplayMap,
     len: usize,
 ) -> Vec<usize> {
     style.wrap_columns.map_or_else(Vec::new, |columns| {
-        breaks(chars, style.tab_width, columns, hints)
+        let mut starts: Vec<usize> = breaks(chars, style.tab_width, columns, hints)
             .iter()
-            .map(|at| at.display.min(len))
-            .collect()
+            .map(|at| map.after_hiding(at.display).min(len))
+            .collect();
+        // Bullets can stand where several characters were.
+        starts.dedup();
+        starts
     })
 }
 
@@ -455,6 +480,35 @@ fn with_hint_runs(style: &TextStyle, runs: Vec<TextRun>, map: &DisplayMap) -> Ve
         at = end;
     }
     out.extend(hints.map(|hint| style.hint_run(hint.range.len())));
+    out
+}
+
+/// `runs`, which cover the tab-expanded text, with the bullets of the hidden
+/// value in one run in place of the runs of the text it replaces.
+fn with_bullet_runs(style: &TextStyle, runs: Vec<TextRun>, map: &DisplayMap) -> Vec<TextRun> {
+    let Some((source, shown)) = map.hidden_range() else {
+        return runs;
+    };
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    let mut at = 0;
+    for run in runs {
+        let end = at + run.len;
+        let keep = |range: Range<usize>| TextRun {
+            len: range.len(),
+            ..run.clone()
+        };
+        if at < source.start {
+            out.push(keep(at..end.min(source.start)));
+        }
+        // The bullets go in where the last run of the value ends.
+        if end >= source.end && at < source.end {
+            out.push(style.bullet_run(shown.len()));
+        }
+        if end > source.end {
+            out.push(keep(at.max(source.end)..end));
+        }
+        at = end;
+    }
     out
 }
 
@@ -649,7 +703,7 @@ mod tests {
                 let hints = inlays.line(buffer.rope(), row);
                 let (expanded, tabs) = expand_tabs(source, style.tab_width);
                 let (shown, display) = DisplayMap::new(expanded, tabs, &hints);
-                let starts = piece_starts(source.chars(), &style, &hints, shown.len());
+                let starts = piece_starts(source.chars(), &style, &hints, &display, shown.len());
                 assert_eq!(
                     map.rows_of(row),
                     starts.len() + 1,
@@ -668,6 +722,39 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn bullet_runs_replace_the_runs_of_the_hidden_text() {
+        let style = style(None);
+        let (text, tabs) = expand_tabs("K=abcdef!", 4);
+        let (shown, map) = DisplayMap::hiding(&text, tabs, 2..8);
+        // The text is three runs, the value spanning the last two.
+        let runs = [
+            style.styled_run(4, None),
+            style.styled_run(3, Some(Highlight::String)),
+            style.styled_run(2, None),
+        ];
+        let runs = with_bullet_runs(&style, runs.to_vec(), &map);
+        let spans: Vec<_> = runs
+            .iter()
+            .map(|run| (run.len, run.color == style.hint_color))
+            .collect();
+        assert_eq!(spans, [(2, false), (18, true), (1, false)]);
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), shown.len());
+    }
+
+    #[test]
+    fn rows_of_a_wrapped_hidden_value_start_on_bullets() {
+        let style = style(Some(8));
+        let line = "KEY=0123456789abcdef";
+        let (text, tabs) = expand_tabs(line, 4);
+        let (shown, map) = DisplayMap::hiding(&text, tabs, 4..20);
+        let starts = piece_starts(line.chars(), &style, &[], &map, shown.len());
+        assert_eq!(starts.len(), 2);
+        for start in starts {
+            assert!(shown.is_char_boundary(start), "{start}");
         }
     }
 }

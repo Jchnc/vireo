@@ -23,8 +23,9 @@ use crate::actions::{
     RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAs, SelectIndentation,
     SelectLanguage, SelectLineEnding, SelectTheme, ShowCommitGraph, ShowExplorer, ShowKeybindings,
     ShowLocalHistory, ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask,
-    ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel, TogglePerformanceOverlay,
-    TogglePreview, ToggleProblems, ToggleSidebar, ToggleTerminal, ToggleWordWrap, ViewFileHistory,
+    ToggleBreadcrumbs, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel,
+    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleTerminal,
+    ToggleWordWrap, ViewFileHistory,
 };
 use crate::go_to::{CommandEntry, CommandId};
 use crate::group_actions::{
@@ -127,6 +128,7 @@ fn workbench_commands() -> Vec<Command> {
         command!("View: Toggle Breadcrumbs", ToggleBreadcrumbs),
         command!("View: Focus Breadcrumbs", FocusBreadcrumbs),
         command!("View: Toggle Inlay Hints", ToggleInlayHints),
+        command!("View: Toggle Hidden .env Values", ToggleEnvValues),
         command!("View: Show Explorer", ShowExplorer),
         command!("View: Search in Folder", ShowSearch),
         command!("Replace in Folder…", ShowReplace),

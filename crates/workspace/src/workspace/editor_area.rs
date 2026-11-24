@@ -12,6 +12,7 @@ use vireo_ui::gpui::{
 };
 
 use super::dnd::Payload;
+use super::env_values;
 use super::groups::{Divider, DropTarget, Spot, TabKey};
 use super::{Workspace, is_markdown};
 use vireo_ui::{Edge, Press, ResizeHandle};
@@ -358,14 +359,37 @@ fn render_editor(
     } else {
         width
     };
-    // The way to the preview sits at the end of the bar above the file.
-    let trailing = (diff.is_none() && is_markdown(editor, cx)).then(|| Trailing {
-        element: markdown_preview::toggle::button(editor.entity_id().as_u64(), previewing, cx),
-        width: markdown_preview::toggle::WIDTH,
+    // What sits at the end of the bar above the file: the way to the
+    // Markdown preview, or the pill that shows the values of a `.env` file.
+    let trailing = diff.is_none().then(|| {
+        if is_markdown(editor, cx) {
+            Some(Trailing {
+                element: markdown_preview::toggle::button(
+                    editor.entity_id().as_u64(),
+                    previewing,
+                    cx,
+                ),
+                width: markdown_preview::toggle::WIDTH,
+            })
+        } else {
+            env_values::pill(editor, cx).map(|element| Trailing {
+                element,
+                width: env_values::WIDTH,
+            })
+        }
     });
     let crumbs = diff
         .is_none()
-        .then(|| breadcrumbs::render(workspace, editor, focused, editor_width, trailing, cx))
+        .then(|| {
+            breadcrumbs::render(
+                workspace,
+                editor,
+                focused,
+                editor_width,
+                trailing.flatten(),
+                cx,
+            )
+        })
         .flatten();
     let preview = previewing.then(|| render_preview(workspace, cx)).flatten();
     h_flex()
@@ -376,6 +400,7 @@ fn render_editor(
             None => el
                 .child(
                     v_flex()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .h_full()
