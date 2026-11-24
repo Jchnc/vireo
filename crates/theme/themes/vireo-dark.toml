@@ -103,3 +103,13 @@ incoming_header = "#6e9bf538"
 incoming_edge = "#6e9bf5"
 ancestor = "#9097a81a"
 ancestor_header = "#9097a82e"
+
+[graph]
+lane_1 = "#7a9fe6"
+lane_2 = "#82bb85"
+lane_3 = "#b192e0"
+lane_4 = "#df9468"
+lane_5 = "#5fb8a8"
+lane_6 = "#d98bb0"
+lane_7 = "#d9b86a"
+lane_8 = "#69b3d6"

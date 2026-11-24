@@ -393,6 +393,8 @@ The icons of files take their hues from an optional `[file_icons]` table of nine
 
 Merge conflicts take their tints from an optional `[merge]` table: `current`, `incoming` and `ancestor` for the lines of each side, `current_header`, `incoming_header` and `ancestor_header` for their marker lines (`=======` takes the current side's), and the opaque `current_edge` and `incoming_edge` for the edge along each side and the marks on the scrollbar. The tints are translucent and meant to be muted; a theme that leaves the table out gets tints of its `success`, `info` and `text_muted` colors.
 
+The lanes of the commit graph take their colors from an optional `[graph]` table of eight muted colors, `lane_1` to `lane_8`, which the lanes use in turn; a theme that leaves it out gets the hues of its `[file_icons]` table.
+
 Vireo writes `theme.schema.json` next to your themes so editors with TOML schema support validate and complete them. Saving a theme file applies it immediately.
 
 ## Disk maintenance

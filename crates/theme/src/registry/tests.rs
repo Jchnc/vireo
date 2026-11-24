@@ -233,6 +233,61 @@ current = \"#ff000020\"
 }
 
 #[test]
+fn builtin_graph_lanes_are_distinct_and_readable() {
+    let registry = ThemeRegistry::with_builtins();
+    for name in registry.names() {
+        let theme = registry.get(name).expect("listed");
+        let graph = theme.graph.expect("built-ins define the graph colors");
+        let lanes = graph.lanes();
+        for (at, lane) in lanes.iter().enumerate() {
+            assert_eq!(lane.a, 255, "{name}: lane {at} is not opaque");
+            assert!(
+                contrast(*lane, theme.colors.editor_background) >= 2.2,
+                "{name}: lane {at} is too faint"
+            );
+            assert!(
+                !lanes[..at].contains(lane),
+                "{name}: lane {at} repeats an earlier one"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_theme_without_graph_colors_borrows_the_icon_hues() {
+    let text = DARK_SOURCE
+        .split("[graph]")
+        .next()
+        .expect("the graph colors follow the other tables");
+    let theme = Theme::from_toml(text).expect("a theme from before the graph");
+    assert!(theme.graph.is_none());
+    let lanes = theme.graph_colors().lanes();
+    let icons = theme.file_icon_colors();
+    assert_eq!(lanes[0], icons.blue);
+    assert_eq!(lanes[1], icons.green);
+}
+
+#[test]
+fn extending_a_theme_overrides_single_graph_lanes() {
+    let dir = TempDir::new().expect("temp dir");
+    write(
+        &dir,
+        "a.toml",
+        "name = \"A\"
+extends = \"Vireo Dark\"
+[graph]
+lane_1 = \"#ff0000\"
+",
+    );
+    let mut registry = ThemeRegistry::with_builtins();
+    assert!(registry.load_dir(dir.path()).is_empty());
+    let dark = registry.get("Vireo Dark").expect("built-in").graph_colors();
+    let a = registry.get("A").expect("loaded").graph_colors();
+    assert_eq!(a.lane_1, Color::rgb(255, 0, 0));
+    assert_eq!(a.lane_2, dark.lane_2);
+}
+
+#[test]
 fn dark_theme_is_not_pure_black() {
     let registry = ThemeRegistry::with_builtins();
     let colors = &registry.default_for(Appearance::Dark).colors;

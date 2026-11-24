@@ -67,6 +67,69 @@ pub struct Theme {
     /// muted text colors.
     #[serde(default)]
     pub merge: Option<MergeColors>,
+    /// Lane colors of the commit graph. Themes written before the graph existed leave it out;
+    /// [`Theme::graph_colors`] then borrows the file icon colors.
+    #[serde(default)]
+    pub graph: Option<GraphColors>,
+}
+
+/// The colors the lanes of the commit graph are drawn in, one per lane in turn.
+///
+/// They are meant to be muted so that a long history reads as a calm weave, and to stay apart
+/// from each other next to one another.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphColors {
+    /// First lane, usually the main line.
+    pub lane_1: Color,
+    /// Second lane.
+    pub lane_2: Color,
+    /// Third lane.
+    pub lane_3: Color,
+    /// Fourth lane.
+    pub lane_4: Color,
+    /// Fifth lane.
+    pub lane_5: Color,
+    /// Sixth lane.
+    pub lane_6: Color,
+    /// Seventh lane.
+    pub lane_7: Color,
+    /// Eighth lane.
+    pub lane_8: Color,
+}
+
+impl GraphColors {
+    /// How many lane colors there are before they repeat.
+    pub const COUNT: usize = 8;
+
+    /// The lane colors in order.
+    #[must_use]
+    pub fn lanes(&self) -> [Color; Self::COUNT] {
+        [
+            self.lane_1,
+            self.lane_2,
+            self.lane_3,
+            self.lane_4,
+            self.lane_5,
+            self.lane_6,
+            self.lane_7,
+            self.lane_8,
+        ]
+    }
+
+    /// The lanes in the file icon hues, which are muted and sit together already.
+    fn from_icons(icons: &FileIconColors) -> Self {
+        Self {
+            lane_1: icons.blue,
+            lane_2: icons.green,
+            lane_3: icons.violet,
+            lane_4: icons.orange,
+            lane_5: icons.teal,
+            lane_6: icons.pink,
+            lane_7: icons.yellow,
+            lane_8: icons.cyan,
+        }
+    }
 }
 
 /// The colors of a merge conflict: the side that was checked out (current), the side being
@@ -410,6 +473,13 @@ impl Theme {
     pub fn merge_colors(&self) -> MergeColors {
         self.merge
             .unwrap_or_else(|| MergeColors::from_ui(&self.colors))
+    }
+
+    /// The colors of the commit graph's lanes: the theme's own, or the file icon colors when it
+    /// defines none.
+    pub fn graph_colors(&self) -> GraphColors {
+        self.graph
+            .unwrap_or_else(|| GraphColors::from_icons(&self.file_icon_colors()))
     }
 
     /// Parses a standalone theme that does not use `extends`.
