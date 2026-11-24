@@ -1,0 +1,36 @@
+[package]
+name = "vireo-update"
+description = "Checking for, downloading and applying Vireo updates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["http"]
+# The client that reads the feed and downloads the files. Tools that only
+# sign or describe releases leave it out.
+http = ["dep:ureq"]
+# A web server for tests of code that uses the client.
+testing = []
+
+[dependencies]
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+ureq = { workspace = true, optional = true }
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+vireo-update = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true

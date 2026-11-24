@@ -28,6 +28,7 @@ vireo-search = { path = "crates/search" }
 vireo-terminal = { path = "crates/terminal" }
 vireo-theme = { path = "crates/theme" }
 vireo-ui = { path = "crates/ui" }
+vireo-update = { path = "crates/update", default-features = false }
 vireo-workspace = { path = "crates/workspace" }
 
 anyhow = "1.0.104"
@@ -65,6 +66,14 @@ russh = { version = "0.65.4", default-features = false, features = ["flate2", "r
 russh-sftp = "4.0.0"
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "process"] }
 which = "8.0.6"
+ureq = "3.5.2"
+semver = { version = "1.0.28", features = ["serde"] }
+sha2 = "0.11.1"
+ed25519-dalek = "3.0.0"
+getrandom = "0.3.4"
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
+url = "2.5.9"
+embed-resource = "3.0.12"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
 tree-sitter-c = "0.24.2"
