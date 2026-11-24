@@ -1,6 +1,7 @@
 //! Menus that open at the pointer, drawn in one style everywhere.
 //!
-//! A [`Menu`] lists items, separators and headers; [`ContextMenuExt`] opens
+//! A [`Menu`] lists items, separators, headers and [`Section`]s of the caller's own, which
+//! the Tab key stops at; [`ContextMenuExt`] opens
 //! it on a right click and [`DropdownMenuExt`] below a button on a left one.
 //! Items that dispatch an action show the keys the keymap currently gives
 //! it, through the lookup installed with [`set_shortcut_lookup`]. An item made
@@ -27,7 +28,7 @@ mod trigger;
 mod view;
 
 pub use dropdown::{DropdownMenu, DropdownMenuExt};
-pub use item::{Menu, MenuItem, Swatch};
+pub use item::{Closer, Menu, MenuItem, Section, Swatch};
 pub use trigger::{ContextMenu, ContextMenuExt};
 
 const CONTEXT: &str = "VireoMenu";
@@ -46,14 +47,16 @@ mod commands {
             Confirm,
             Dismiss,
             OpenSubmenu,
-            CloseSubmenu
+            CloseSubmenu,
+            NextStop,
+            PreviousStop
         ]
     );
 }
 
 use commands::{
-    CloseSubmenu, Confirm, Dismiss, OpenSubmenu, SelectFirst, SelectLast, SelectNext,
-    SelectPrevious,
+    CloseSubmenu, Confirm, Dismiss, NextStop, OpenSubmenu, PreviousStop, SelectFirst, SelectLast,
+    SelectNext, SelectPrevious,
 };
 
 /// Finds the keys of an action, as `Ctrl+Shift+P`.
@@ -83,5 +86,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, context),
         KeyBinding::new("right", OpenSubmenu, context),
         KeyBinding::new("left", CloseSubmenu, context),
+        KeyBinding::new("tab", NextStop, context),
+        KeyBinding::new("shift-tab", PreviousStop, context),
     ]);
 }

@@ -103,7 +103,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::group::{Axis, Branch, TabGroupColor, TabGroupShape};
+    use crate::group::{Axis, Branch, GroupIcon, TabGroupColor, TabGroupShape};
 
     fn files(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
@@ -166,7 +166,9 @@ mod tests {
             tab_groups: vec![TabGroupShape {
                 name: "core".to_owned(),
                 color: TabGroupColor::Orange,
+                icon: Some(GroupIcon::Terminal),
                 collapsed: true,
+                locked: true,
                 start: 1,
                 len: 2,
             }],
@@ -179,6 +181,19 @@ mod tests {
         let text = serde_json::to_string(&session).expect("serializes");
         let back = Session::parse(&text).expect("parses");
         assert_eq!(back.shape(), grouped());
+    }
+
+    #[test]
+    fn tab_groups_written_before_icons_and_locks_load_without_them() {
+        let session = Session::parse(
+            r#"{ "groups": { "kind": "group", "tabs": ["a.rs", "b.rs"], "active": 0, "focused": true,
+                "tab_groups": [{ "name": "core", "color": "red", "collapsed": true, "start": 0, "len": 2 }] } }"#,
+        )
+        .expect("an older session");
+        let shape = session.shape();
+        let group = &shape.tab_groups()[0][0];
+        assert_eq!((group.icon, group.locked), (None, false));
+        assert_eq!((group.name.as_str(), group.collapsed), ("core", true));
     }
 
     #[test]

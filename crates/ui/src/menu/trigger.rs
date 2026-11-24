@@ -115,7 +115,7 @@ pub(super) fn open_at(
                 }
             })
             .detach();
-        let focus = view.read(cx).focus.clone();
+        let focus = view.read(cx).initial_focus();
         focus.focus(window, cx);
         slot.update(cx, |slot, cx| {
             slot.open = Some(Open { at, view });

@@ -25,6 +25,7 @@ mod project;
 mod recent;
 mod refactor;
 mod remote;
+mod saved_groups;
 mod search_replace;
 mod settings_tab;
 mod sidebar;
@@ -821,8 +822,11 @@ impl Workspace {
         let events = cx.subscribe_in(&finder, window, |this, _, event, window, cx| {
             this.finder = None;
             match event {
-                FileFinderEvent::Confirmed(path) => this.open_path(path.clone(), window, cx),
-                FileFinderEvent::Dismissed => this.focus_active(window, cx),
+                FileFinderEvent::Confirmed(path) => this.open_picked(path, window, cx),
+                FileFinderEvent::Dismissed => {
+                    this.area.joining = None;
+                    this.focus_active(window, cx);
+                }
             }
             cx.notify();
         });

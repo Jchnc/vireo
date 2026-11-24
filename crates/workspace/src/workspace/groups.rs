@@ -18,7 +18,7 @@ use vireo_ui::gpui::{
 
 use super::Workspace;
 use super::tab_groups::TabGroupRename;
-use crate::group::{Group, GroupId, Groups, Shape, Side, TabGroupId, TabGroups, Zone};
+use crate::group::{Group, GroupId, Groups, History, Shape, Side, TabGroupId, TabGroups, Zone};
 use crate::group_actions::{
     CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup, FocusPreviousGroup,
     JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup, SplitDown, SplitRight,
@@ -98,6 +98,10 @@ pub(super) struct EditorArea {
     pub(super) marked: Vec<TabKey>,
     /// The tab group whose name is being typed.
     pub(super) rename: Option<TabGroupRename>,
+    /// The last change made to a tab group, which can be taken back.
+    pub(super) history: History<TabKey>,
+    /// The tab group a file asked for in the quick open panel joins.
+    pub(super) joining: Option<(GroupId, TabGroupId)>,
     pub(super) measured: Measured,
 }
 
@@ -405,6 +409,7 @@ impl Workspace {
             .on_action(cx.listener(Self::add_tab_to_new_group))
             .on_action(cx.listener(Self::remove_tab_from_group))
             .on_action(cx.listener(Self::toggle_tab_group_command))
+            .on_action(cx.listener(Self::reopen_saved_group))
             .on_action(cx.listener(Self::cancel_tab_group_rename))
     }
 
@@ -533,7 +538,7 @@ impl Workspace {
             self.close_settings(window, cx);
         }
         self.close_group_if_empty(id);
-        let editors = self.group_editors(id);
+        let editors = self.without_locked(self.group_editors(id));
         if editors.is_empty() {
             self.groups_changed(window, cx);
         } else {
@@ -557,7 +562,7 @@ impl Workspace {
 impl Workspace {
     /// Where each of `files` is among the tabs of group `id`, for those that
     /// are open there.
-    fn positions_of_files(
+    pub(super) fn positions_of_files(
         &self,
         id: GroupId,
         files: &[PathBuf],

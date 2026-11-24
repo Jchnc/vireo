@@ -7,17 +7,22 @@
 //! Sizes are weights: a child takes its weight's share of its branch.
 
 mod arrange;
+mod history;
+mod saved;
 mod shape;
 mod tab_group;
 mod zone;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::history::{Change, History};
+pub(crate) use self::saved::{SavedGroup, SavedGroups};
 #[cfg(test)]
 pub(crate) use self::shape::Branch;
 pub(crate) use self::shape::Shape;
 pub(crate) use self::tab_group::{
-    Entry, TabGroup, TabGroupColor, TabGroupId, TabGroupShape, TabGroups, landing,
+    Entry, GroupIcon, Kept, Look, TabGroup, TabGroupColor, TabGroupId, TabGroupShape, TabGroups,
+    landing,
 };
 pub(crate) use self::zone::Zone;
 
@@ -428,6 +433,17 @@ impl<T> Groups<T> {
         }
     }
 
+    /// Whether `tab` is in a locked tab group.
+    pub(crate) fn is_locked(&self, tab: &T) -> bool
+    where
+        T: PartialEq,
+    {
+        self.locate(tab).is_some_and(|(id, at)| {
+            self.get(id)
+                .is_some_and(|group| group.tab_groups.is_locked(at))
+        })
+    }
+
     /// Where `tab` is: its group and index.
     pub(crate) fn locate(&self, tab: &T) -> Option<(GroupId, usize)>
     where
@@ -549,6 +565,28 @@ mod tests {
                 "{actual} is not {expected}"
             );
         }
+    }
+
+    #[test]
+    fn bulk_commands_leave_the_tabs_of_locked_tab_groups() {
+        let (mut groups, first, _) = two();
+        let tab_group = {
+            let group = groups.get_mut(first).expect("a group");
+            group.group_tabs(&[0, 1], None).expect("grouped")
+        };
+        let tabs = |groups: &Groups<u32>| -> Vec<u32> {
+            (1..=3).filter(|tab| !groups.is_locked(tab)).collect()
+        };
+        assert_eq!(tabs(&groups), [1, 2, 3]);
+        let group = groups.get_mut(first).expect("a group");
+        group
+            .tab_groups
+            .get_mut(tab_group)
+            .expect("tab group")
+            .locked = true;
+        assert_eq!(tabs(&groups), [3]);
+        // A tab that is not open anywhere is not locked.
+        assert!(!groups.is_locked(&9));
     }
 
     #[test]

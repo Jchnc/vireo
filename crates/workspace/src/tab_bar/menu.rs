@@ -1,4 +1,4 @@
-//! The right-click menus of a tab and of the label of a tab group.
+//! The right-click menu of a tab.
 
 use std::path::PathBuf;
 
@@ -6,22 +6,13 @@ use vireo_editor_view::EditorView;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{App, ClipboardItem, Entity, WeakEntity, Window};
-use vireo_ui::menu::{Menu, MenuItem, Swatch};
+use vireo_ui::menu::{Menu, MenuItem};
 
 use super::palette;
 use crate::actions::{CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, TogglePreview};
-use crate::group::{GroupId, Side, TabGroup, TabGroupColor, TabGroupId};
-use crate::group_actions::{RemoveTabFromGroup, SplitDown, SplitRight};
+use crate::group::{Side, TabGroup};
+use crate::group_actions::{RemoveTabFromGroup, ReopenSavedGroup, SplitDown, SplitRight};
 use crate::workspace::{TabKey, Workspace, is_markdown};
-
-/// The name a tab group goes by in a menu: its own, or its color.
-pub(super) fn title(group: &TabGroup) -> String {
-    if group.name.is_empty() {
-        format!("{} group", group.color.label())
-    } else {
-        group.name.clone()
-    }
-}
 
 /// The right-click menu of one tab.
 #[derive(Clone)]
@@ -104,7 +95,7 @@ impl TabMenu {
                     let group = this
                         .group_of(editor)
                         .unwrap_or_else(|| this.focused_group());
-                    let all = this.group_editors(group);
+                    let all = this.without_locked(this.group_editors(group));
                     this.close_many(all, window, cx);
                 })
                 .hint(CloseAllTabs),
@@ -186,6 +177,7 @@ impl TabMenu {
                     }),
             )
         })
+        .item(MenuItem::action("Reopen Saved Group…", ReopenSavedGroup).icon(Lucide::Bookmark))
     }
 
     /// Puts `keys` in a new tab group, or in one of `groups` through a
@@ -223,7 +215,7 @@ impl TabMenu {
                 |menu, group| {
                     let (id, keys) = (group.id, keys.clone());
                     menu.item(
-                        MenuItem::new(title(group))
+                        MenuItem::new(group.title())
                             .swatch(palette::color(group.color, dark))
                             .on_view(&workspace, move |this, window, cx| {
                                 this.add_to_tab_group(&keys, id, window, cx);
@@ -247,73 +239,6 @@ impl TabMenu {
                     window.dispatch_action(Box::new(TogglePreview), cx);
                 }
             })
-    }
-}
-
-/// The right-click menu of the label of a tab group.
-#[derive(Clone)]
-pub(super) struct LabelMenu {
-    pub(super) workspace: WeakEntity<Workspace>,
-    pub(super) group: GroupId,
-    pub(super) id: TabGroupId,
-}
-
-impl LabelMenu {
-    pub(super) fn build(&self, cx: &App) -> Menu {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return Menu::new();
-        };
-        let Some(tab_group) = workspace.read(cx).tab_group(self.group, self.id).cloned() else {
-            return Menu::new();
-        };
-        let (group, id) = (self.group, self.id);
-        let dark = cx.theme().is_dark();
-        let swatches = TabGroupColor::ALL.map(|color| {
-            let fill = palette::color(color, dark);
-            Swatch::new(fill)
-                .mark(palette::ink_on(fill))
-                .tooltip(color.label())
-                .checked(color == tab_group.color)
-                .on_view(&self.workspace, move |this, _, cx| {
-                    this.set_tab_group_color(group, id, color, cx);
-                })
-        });
-        let (toggle, icon) = if tab_group.collapsed {
-            ("Expand Group", Lucide::ChevronsUpDown)
-        } else {
-            ("Collapse Group", Lucide::ChevronsDownUp)
-        };
-        Menu::new()
-            .item(MenuItem::new("Rename Group").icon(Lucide::Pencil).on_view(
-                &self.workspace,
-                move |this, window, cx| {
-                    this.begin_rename_tab_group(group, id, window, cx);
-                },
-            ))
-            .header("Color")
-            .swatches(swatches)
-            .separator()
-            .item(MenuItem::new(toggle).icon(icon).on_view(
-                &self.workspace,
-                move |this, window, cx| {
-                    this.toggle_tab_group(group, id, window, cx);
-                },
-            ))
-            .item(MenuItem::new("Ungroup").icon(Lucide::Ungroup).on_view(
-                &self.workspace,
-                move |this, window, cx| {
-                    this.ungroup_tab_group(group, id, window, cx);
-                },
-            ))
-            .separator()
-            .item(
-                MenuItem::new("Close Group")
-                    .icon(Lucide::X)
-                    .danger()
-                    .on_view(&self.workspace, move |this, window, cx| {
-                        this.close_tab_group(group, id, window, cx);
-                    }),
-            )
     }
 }
 

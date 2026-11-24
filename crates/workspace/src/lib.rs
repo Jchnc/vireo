@@ -56,6 +56,7 @@ pub fn init(cx: &mut App) {
     vireo_editor_view::init(cx);
     actions::init(cx);
     group_actions::init(cx);
+    tab_bar::init(cx);
     project_panel::init(cx);
     file_finder::init(cx);
     search_panel::init(cx);

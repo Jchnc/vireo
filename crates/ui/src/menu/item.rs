@@ -1,9 +1,14 @@
-//! What a menu holds: items, separators and headers.
+//! What a menu holds: items, separators, headers and sections of its own.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::{Action, App, Context, Hsla, SharedString, WeakEntity, Window};
+use gpui_kit::{
+    Action, AnyView, App, Context, FocusHandle, Hsla, SharedString, WeakEntity, Window,
+};
+
+use super::view::MenuView;
 
 /// What an item does when it is chosen.
 pub(super) type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -211,6 +216,70 @@ impl Swatch {
     }
 }
 
+/// A view a menu hosts between its rows: a text field, a grid of choices,
+/// anything that brings its own widgets and keys.
+///
+/// A section is a stop of the Tab key and keeps the focus handle given to it;
+/// the menu moves the focus there itself, and the arrows leave it at its
+/// edges. It is built before the menu opens, so it can read the state of the
+/// window it belongs to.
+///
+/// ```ignore
+/// Menu::new().section(Section::new(field_view, field_focus).autofocus())
+/// ```
+pub struct Section {
+    pub(super) view: AnyView,
+    pub(super) focus: FocusHandle,
+    pub(super) autofocus: bool,
+    pub(super) on_close: Option<Handler>,
+}
+
+impl Section {
+    /// A section drawing `view`, whose keyboard focus is `focus`.
+    pub fn new(view: impl Into<AnyView>, focus: FocusHandle) -> Self {
+        Self {
+            view: view.into(),
+            focus,
+            autofocus: false,
+            on_close: None,
+        }
+    }
+
+    /// Gives the section the focus when the menu opens, instead of the rows.
+    #[must_use]
+    pub fn autofocus(mut self) -> Self {
+        self.autofocus = true;
+        self
+    }
+
+    /// Runs `run` as the menu closes, however it closes and before what an
+    /// item chosen does, such as to keep what was typed.
+    #[must_use]
+    pub fn on_close(mut self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(run));
+        self
+    }
+}
+
+/// Closes a menu from outside of it, for what it hosts.
+#[derive(Clone, Default)]
+pub struct Closer(Rc<RefCell<Option<WeakEntity<MenuView>>>>);
+
+impl Closer {
+    /// Closes the menu, if it is open.
+    pub fn close(&self, window: &mut Window, cx: &mut App) {
+        let open = self.0.borrow().as_ref().and_then(WeakEntity::upgrade);
+        if let Some(view) = open {
+            view.update(cx, |view, cx| view.close(window, cx));
+        }
+    }
+
+    /// Ties the closer to the menu it closes.
+    pub(super) fn bind(&self, view: WeakEntity<MenuView>) {
+        *self.0.borrow_mut() = Some(view);
+    }
+}
+
 /// One line of a menu.
 pub(super) enum Entry {
     Item(MenuItem),
@@ -218,6 +287,8 @@ pub(super) enum Entry {
     Header(SharedString),
     /// A row of colors, which the pointer chooses from.
     Swatches(Vec<Swatch>),
+    /// A view of the caller's, with its own focus.
+    Section(Section),
 }
 
 impl Entry {
@@ -238,6 +309,8 @@ impl Entry {
 #[derive(Default)]
 pub struct Menu {
     entries: Vec<Entry>,
+    pub(super) width: Option<f32>,
+    pub(super) closer: Closer,
 }
 
 impl Menu {
@@ -278,6 +351,25 @@ impl Menu {
         self
     }
 
+    /// Adds a section the caller draws.
+    #[must_use]
+    pub fn section(mut self, section: Section) -> Self {
+        self.entries.push(Entry::Section(section));
+        self
+    }
+
+    /// Gives the menu a fixed width in pixels, instead of fitting its rows.
+    #[must_use]
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// A handle that closes this menu once it is open, for sections.
+    pub fn closer(&self) -> Closer {
+        self.closer.clone()
+    }
+
     /// Applies `build` when `condition` holds.
     #[must_use]
     pub fn when(self, condition: bool, build: impl FnOnce(Self) -> Self) -> Self {
@@ -308,6 +400,67 @@ impl Menu {
         }
         self.entries
     }
+}
+
+/// Where the Tab key can stop in a menu: its rows, as one, and each section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stop {
+    Rows,
+    /// The section at this entry.
+    Section(usize),
+}
+
+/// What a line of a menu is to the Tab key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Part {
+    Section,
+    /// Can be chosen.
+    Row,
+    Other,
+}
+
+impl Entry {
+    pub(super) fn part(&self) -> Part {
+        if matches!(self, Self::Section(_)) {
+            Part::Section
+        } else if self.selectable() {
+            Part::Row
+        } else {
+            Part::Other
+        }
+    }
+}
+
+/// The stops of a menu in the order they are shown; the rows stand where the
+/// first one that can be chosen is.
+pub(super) fn stops(parts: impl IntoIterator<Item = Part>) -> Vec<Stop> {
+    let mut stops = Vec::new();
+    let mut rows = false;
+    for (ix, part) in parts.into_iter().enumerate() {
+        match part {
+            Part::Section => stops.push(Stop::Section(ix)),
+            Part::Row if !rows => {
+                rows = true;
+                stops.push(Stop::Rows);
+            }
+            Part::Row | Part::Other => {}
+        }
+    }
+    stops
+}
+
+/// The stop after or before `current`, wrapping around; the first or last
+/// when there is no current one.
+pub(super) fn next_stop(stops: &[Stop], current: Option<Stop>, forward: bool) -> Option<Stop> {
+    let len = stops.len();
+    let at = current.and_then(|current| stops.iter().position(|stop| *stop == current));
+    let next = match (at, forward) {
+        (Some(at), true) => (at + 1) % len.max(1),
+        (Some(at), false) => (at + len.max(1) - 1) % len.max(1),
+        (None, true) => 0,
+        (None, false) => len.checked_sub(1)?,
+    };
+    stops.get(next).copied()
 }
 
 /// Whether rows reserve room for an icon: when any of them has one, so
@@ -433,6 +586,39 @@ mod tests {
             .item(MenuItem::submenu("More", |menu| menu).disabled(true))
             .into_entries();
         assert!(!disabled[0].selectable());
+    }
+
+    fn sectioned() -> Vec<Part> {
+        vec![
+            Part::Section,
+            Part::Other,
+            Part::Row,
+            Part::Row,
+            Part::Section,
+        ]
+    }
+
+    #[test]
+    fn rows_are_one_stop_among_the_sections() {
+        assert_eq!(
+            stops(sectioned()),
+            [Stop::Section(0), Stop::Rows, Stop::Section(4)]
+        );
+        assert_eq!(stops(menu().iter().map(Entry::part)), [Stop::Rows]);
+        assert_eq!(stops([]), Vec::<Stop>::new());
+    }
+
+    #[test]
+    fn the_tab_key_cycles_through_the_stops() {
+        let stops = stops(sectioned());
+        let next = |from, forward| next_stop(&stops, from, forward);
+        assert_eq!(next(None, true), Some(Stop::Section(0)));
+        assert_eq!(next(None, false), Some(Stop::Section(4)));
+        assert_eq!(next(Some(Stop::Section(0)), true), Some(Stop::Rows));
+        assert_eq!(next(Some(Stop::Section(4)), true), Some(Stop::Section(0)));
+        assert_eq!(next(Some(Stop::Section(0)), false), Some(Stop::Section(4)));
+        assert_eq!(next(Some(Stop::Rows), false), Some(Stop::Section(0)));
+        assert_eq!(next_stop(&[], None, true), None);
     }
 
     #[test]

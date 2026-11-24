@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use vireo_editor_core::{Buffer, Point, Selections};
 
+use crate::group::SavedGroups;
 use crate::persist;
 
 const STATE_FILE: &str = "state.json";
@@ -186,7 +187,7 @@ struct Entry {
 }
 
 /// Whether two paths name the same file, as the file system sees it.
-fn same_path(a: &str, b: &str) -> bool {
+pub(crate) fn same_path(a: &str, b: &str) -> bool {
     if cfg!(windows) {
         a.eq_ignore_ascii_case(b)
     } else {
@@ -433,6 +434,8 @@ pub(crate) struct State {
     pub layout: Option<Layout>,
     /// The order the tasks of each folder were run in.
     pub tasks: RecentTasks,
+    /// The tab groups kept by name in each folder.
+    pub saved_groups: SavedGroups,
 }
 
 #[derive(Deserialize)]
@@ -448,6 +451,8 @@ struct Document {
     layout: Option<Layout>,
     #[serde(default)]
     tasks: RecentTasks,
+    #[serde(default)]
+    saved_groups: SavedGroups,
 }
 
 #[derive(Serialize)]
@@ -457,6 +462,8 @@ struct DocumentRef<'a> {
     layout: Option<&'a Layout>,
     #[serde(skip_serializing_if = "RecentTasks::is_empty")]
     tasks: &'a RecentTasks,
+    #[serde(skip_serializing_if = "SavedGroups::is_empty")]
+    saved_groups: &'a SavedGroups,
     files: &'a Files,
 }
 
@@ -498,10 +505,12 @@ impl State {
         let mut document: Document = serde_json::from_str(text).map_err(|err| err.to_string())?;
         document.files.entries.truncate(MAX_FILES);
         document.tasks.truncate();
+        document.saved_groups.truncate();
         Ok(Self {
             files: document.files,
             layout: document.layout.map(Layout::sanitized),
             tasks: document.tasks,
+            saved_groups: document.saved_groups,
         })
     }
 
@@ -510,6 +519,7 @@ impl State {
             version: VERSION,
             layout: self.layout.as_ref(),
             tasks: &self.tasks,
+            saved_groups: &self.saved_groups,
             files: &self.files,
         })
     }
@@ -599,6 +609,31 @@ mod tests {
         let none = State::default().to_json().expect("serializes");
         assert!(!none.contains("tasks"), "{none}");
         assert_eq!(State::parse(r#"{"version":1}"#), Ok(State::default()));
+    }
+
+    #[test]
+    fn saved_groups_are_written_with_the_state_and_older_files_still_load() {
+        use crate::group::{GroupIcon, SavedGroup, TabGroupColor};
+
+        let mut remembered = State::default();
+        remembered.saved_groups.save(
+            Path::new("/work/a"),
+            SavedGroup {
+                name: "api".to_owned(),
+                color: TabGroupColor::Cyan,
+                icon: Some(GroupIcon::Server),
+                files: vec![PathBuf::from("/work/a/src/api.rs")],
+            },
+        );
+        let json = remembered.to_json().expect("serializes");
+        assert!(
+            json.contains(r#""saved_groups":[{"folder":"/work/a""#),
+            "{json}"
+        );
+        assert_eq!(State::parse(&json), Ok(remembered));
+        // Without any, nothing is said.
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("saved_groups"), "{none}");
     }
 
     #[test]

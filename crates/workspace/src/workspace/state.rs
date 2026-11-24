@@ -12,6 +12,7 @@ use vireo_ui::gpui::{Context, Entity, Task, Window, px};
 use super::sidebar::SidebarView;
 use super::{Workspace, is_markdown};
 use crate::bottom_tabs::Tab;
+use crate::group::SavedGroup;
 use crate::view_state::{BottomPane, FileState, Layout, SettingsTab, SidebarPane, State};
 
 /// Pause after the first change before the state is written.
@@ -38,6 +39,23 @@ impl Workspace {
     /// The keys of the tasks last run in `folder`, the latest first.
     pub(super) fn remembered_tasks(&mut self, folder: &Path) -> &[String] {
         self.remembered_state().tasks.get(folder)
+    }
+
+    /// The tab groups kept in `folder`, the latest first.
+    pub(super) fn remembered_groups(&mut self, folder: &Path) -> Vec<SavedGroup> {
+        self.remembered_state().saved_groups.get(folder).to_vec()
+    }
+
+    /// Keeps a tab group in `folder`, to be written soon.
+    pub(super) fn remember_group(
+        &mut self,
+        folder: &Path,
+        group: SavedGroup,
+        cx: &mut Context<Self>,
+    ) {
+        self.remembered_state().saved_groups.save(folder, group);
+        self.remembered.unsaved = true;
+        self.remember_soon(cx);
     }
 
     /// Notes that the task `key` was run in `folder`, to be written soon.
