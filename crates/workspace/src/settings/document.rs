@@ -3,6 +3,8 @@
 //! Only values that differ from the defaults are kept, and everything else
 //! the file holds is left as it was.
 
+use std::io::ErrorKind;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use serde_json::{Map, Value};
@@ -143,6 +145,23 @@ impl Document {
     }
 }
 
+/// Writes `value` as the setting `spec` into the settings file at `path`,
+/// which is created when there is none. The rest of the file is kept; a file
+/// that has mistakes is left alone and the error says what they are.
+pub fn save_value(path: &Path, spec: &SettingSpec, value: Value) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err.to_string()),
+    };
+    let mut document = Document::parse(&text)?;
+    document.set(spec, value);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+    }
+    std::fs::write(path, document.to_text()).map_err(|err| err.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -236,6 +255,50 @@ mod tests {
         assert!(Document::parse("[]").is_err());
         let err = Document::parse(r#"{ "editor": { "tab_sise": 2 } }"#).expect_err("typo");
         assert!(err.contains("tab_sise"), "{err}");
+    }
+
+    #[test]
+    fn saving_a_value_keeps_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("config").join("settings.json");
+        let docs = spec("editor.completion_docs");
+
+        // No file yet: it is created with that setting alone.
+        save_value(&path, docs, json!(false)).expect("saved");
+        let text = std::fs::read_to_string(&path).expect("written");
+        assert_eq!(
+            text,
+            "{\n  \"editor\": {\n    \"completion_docs\": false\n  }\n}\n"
+        );
+
+        std::fs::write(
+            &path,
+            r#"{ "editor": { "tab_size": 2 }, "git": { "autofetch": false } }"#,
+        )
+        .expect("written");
+        save_value(&path, docs, json!(false)).expect("saved");
+        let settings =
+            Settings::parse(&std::fs::read_to_string(&path).expect("read")).expect("valid");
+        assert_eq!(settings.editor.tab_size, 2);
+        assert!(!settings.git.autofetch);
+        assert!(!settings.editor.completion_docs);
+
+        // The default is not written down: the key goes away.
+        save_value(&path, docs, json!(true)).expect("saved");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("completion_docs"), "{text}");
+        assert!(text.contains("tab_size"), "{text}");
+    }
+
+    #[test]
+    fn a_file_with_mistakes_is_not_overwritten() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("settings.json");
+        let broken = r#"{ "editor": { "tab_sise": 2 } }"#;
+        std::fs::write(&path, broken).expect("written");
+        let err = save_value(&path, spec("editor.tab_size"), json!(8)).expect_err("a typo");
+        assert!(err.contains("tab_sise"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), broken);
     }
 
     #[test]

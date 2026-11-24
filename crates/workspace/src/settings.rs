@@ -96,6 +96,9 @@ pub struct EditorSettings {
     /// Show a play button in the gutter beside programs and tests, which
     /// runs them as a task.
     pub run_buttons: bool,
+    /// Show the signature and documentation of the selected completion in a
+    /// panel beside the list; Ctrl+Space toggles it while the list is open.
+    pub completion_docs: bool,
 }
 
 /// How the cursor is drawn.
@@ -416,6 +419,7 @@ impl Default for EditorSettings {
             inline_diagnostics: InlineDiagnosticStyle::Warnings,
             diagnostic_line_highlight: true,
             run_buttons: true,
+            completion_docs: true,
         }
     }
 }
@@ -454,6 +458,7 @@ impl EditorSettings {
             },
             diagnostic_line_highlight: self.diagnostic_line_highlight,
             run_buttons: self.run_buttons,
+            completion_docs: self.completion_docs,
         }
     }
 }
@@ -636,7 +641,8 @@ mod tests {
                 "sticky_scroll_max_lines": 99,
                 "inline_diagnostics": "all",
                 "diagnostic_line_highlight": false,
-                "run_buttons": false
+                "run_buttons": false,
+                "completion_docs": false
             } }"#,
         )
         .expect("valid")
@@ -658,6 +664,7 @@ mod tests {
                 inline_diagnostics: InlineDiagnostics::All,
                 diagnostic_line_highlight: false,
                 run_buttons: false,
+                completion_docs: false,
             }
         );
         for bad in [

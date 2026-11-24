@@ -2,6 +2,7 @@ mod blame;
 mod bottom;
 mod branches;
 mod commands;
+mod completion;
 mod copies;
 mod crumbs;
 mod definition_peek;
@@ -303,6 +304,9 @@ impl Workspace {
             }
             EditorEvent::CompletionRequested { offset, trigger } => {
                 self.lsp_complete(editor, offset, trigger, window, cx);
+            }
+            EditorEvent::CompletionDocsToggled { visible } => {
+                self.completion_docs_toggled(visible, window, cx);
             }
             EditorEvent::HoverRequested { offset } => {
                 self.lsp_hover(editor, offset, window, cx);

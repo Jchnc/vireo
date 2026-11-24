@@ -122,7 +122,7 @@ impl Painter {
 
     /// The popup's sections, separated by hairlines: diagnostics first,
     /// then the signature, then the documentation.
-    pub(super) fn sections(
+    pub(crate) fn sections(
         &self,
         diagnostics: &[Diagnostic],
         content: &Content,

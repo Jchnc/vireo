@@ -347,6 +347,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "editor.completion_docs",
+        section: Section::Editor,
+        group: "Suggestions",
+        title: "Suggestion Details",
+        description: "Show the signature and documentation of the selected completion beside the list. Ctrl+Space shows or hides them while the list is open.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "files.auto_save",
         section: Section::Files,
         group: "Auto Save",
@@ -538,6 +546,11 @@ pub const CATALOGUE: &[SettingSpec] = &[
     },
 ];
 
+/// The setting at the dotted `key`.
+pub fn spec(key: &str) -> Option<&'static SettingSpec> {
+    CATALOGUE.iter().find(|spec| spec.key == key)
+}
+
 /// The settings of `section`, in listing order.
 pub fn in_section(section: Section) -> impl Iterator<Item = &'static SettingSpec> {
     CATALOGUE.iter().filter(move |spec| spec.section == section)
@@ -662,7 +675,8 @@ mod tests {
                 "Indentation",
                 "Display",
                 "Cursor",
-                "Language Features"
+                "Language Features",
+                "Suggestions"
             ]
         );
         let font: Vec<_> = editor[0].settings.iter().map(|spec| spec.key).collect();

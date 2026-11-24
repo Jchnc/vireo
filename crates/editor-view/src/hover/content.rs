@@ -6,7 +6,7 @@ use vireo_markdown::{Block, Document, Inline, Span};
 
 /// Parsed hover text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Content {
+pub(crate) struct Content {
     /// Where the item lives, such as `core::option::Option<T>`, when the
     /// server sent it as a code block of its own ahead of the signature.
     pub path: Option<String>,
@@ -22,7 +22,7 @@ pub(super) type Resolve<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 impl Content {
     /// Content for `text`, with references that name nothing left as code.
-    pub(super) fn parse(text: &str) -> Self {
+    pub(crate) fn parse(text: &str) -> Self {
         Self::parse_with(text, &|_| None)
     }
 
@@ -56,7 +56,7 @@ impl Content {
     }
 
     /// Whether more than a signature is said: prose, a list, an example.
-    pub(super) fn has_docs(&self) -> bool {
+    pub(crate) fn has_docs(&self) -> bool {
         self.blocks
             .iter()
             .any(|block| !matches!(block, Block::Code { .. } | Block::Rule { .. }))

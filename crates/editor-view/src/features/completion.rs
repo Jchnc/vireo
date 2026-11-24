@@ -2,22 +2,24 @@
 //! language server sent, accepting one, and filling in the snippets some
 //! of them are.
 
+mod layout;
+mod panel;
+
 use std::ops::Range;
 
 use vireo_editor_core::TextChange;
-use vireo_ui::gpui::component::ActiveTheme as _;
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Point, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle,
-    Window, anchored, deferred, div, px, uniform_list,
+    Point, ScrollHandle, ScrollStrategy, StatefulInteractiveElement as _, Styled as _,
+    UniformListScrollHandle, Window, anchored, deferred, div, point, px, uniform_list,
 };
 use vireo_ui::list::ListRow;
-use vireo_ui::tip::Tipped;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use self::layout::{Line, Viewport, place_menu, place_panel};
 use super::word_at;
-use crate::completion_tip::completion_tip;
 use crate::syntax::map_forward;
 use crate::view::{EditorEvent, EditorView};
 
@@ -46,6 +48,24 @@ pub enum CompletionKind {
     Other,
 }
 
+/// What is written about a completion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompletionDocs {
+    /// Markdown, drawn with its formatting.
+    Markdown(String),
+    /// Plain text, drawn as it is written.
+    Plain(String),
+}
+
+impl CompletionDocs {
+    /// The text, as it was given.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Markdown(text) | Self::Plain(text) => text,
+        }
+    }
+}
+
 /// One entry of the completion menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
@@ -53,9 +73,9 @@ pub struct Completion {
     pub label: String,
     /// Extra information shown beside the label, such as a signature.
     pub detail: Option<String>,
-    /// What the entry does, in plain text, shown with the whole signature in a
-    /// tip when the pointer rests on the entry.
-    pub documentation: Option<String>,
+    /// What the entry does, shown with its whole signature in the panel
+    /// beside the menu while the entry is selected.
+    pub documentation: Option<CompletionDocs>,
     /// What the entry is.
     pub kind: CompletionKind,
     /// Text matched against what was typed.
@@ -88,6 +108,28 @@ pub(super) struct CompletionMenu {
     /// Start of the word being completed.
     pub(super) start: usize,
     pub(super) scroll: UniformListScrollHandle,
+    /// How far the panel beside the menu is scrolled.
+    pub(super) panel_scroll: ScrollHandle,
+}
+
+impl CompletionMenu {
+    /// The place in `items` of the item the selection is on.
+    pub(super) fn selected_index(&self) -> Option<usize> {
+        self.visible.get(self.selected).copied()
+    }
+
+    /// The item the selection is on.
+    pub(super) fn selected_item(&self) -> Option<&Completion> {
+        self.items.get(self.selected_index()?)
+    }
+
+    /// Moves the selection to `row`, which shows in the list and, from its
+    /// top, in the panel.
+    fn select(&mut self, row: usize, strategy: ScrollStrategy) {
+        self.selected = row;
+        self.scroll.scroll_to_item(row, strategy);
+        self.panel_scroll.set_offset(point(px(0.0), px(0.0)));
+    }
 }
 
 /// Where a snippet stop lies after `changes`: text typed at either edge
@@ -180,6 +222,20 @@ impl EditorView {
         cx.emit(EditorEvent::CompletionRequested { offset, trigger });
     }
 
+    /// What Ctrl+Space does: asks for completions, or, with the list open,
+    /// shows or hides the panel beside it.
+    pub(crate) fn complete_or_toggle_docs(&mut self, cx: &mut Context<Self>) {
+        if !self.features.menu_open() {
+            self.request_completions(None, cx);
+            return;
+        }
+        self.appearance.completion_docs = !self.appearance.completion_docs;
+        cx.emit(EditorEvent::CompletionDocsToggled {
+            visible: self.appearance.completion_docs,
+        });
+        cx.notify();
+    }
+
     /// Shows completions for the word at the newest cursor; an empty list
     /// closes the menu.
     pub fn show_completions(&mut self, items: Vec<Completion>, cx: &mut Context<Self>) {
@@ -199,6 +255,7 @@ impl EditorView {
                 selected: 0,
                 start,
                 scroll: UniformListScrollHandle::new(),
+                panel_scroll: ScrollHandle::new(),
             });
             self.refilter();
         }
@@ -217,8 +274,7 @@ impl EditorView {
         let typed = self.editor().buffer().slice(start..head).to_string();
         if let Some(menu) = self.features.menu.as_mut() {
             menu.visible = filter(&menu.items, &typed);
-            menu.selected = 0;
-            menu.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            menu.select(0, ScrollStrategy::Top);
             if menu.visible.is_empty() {
                 self.features.menu = None;
             }
@@ -242,11 +298,10 @@ impl EditorView {
             return;
         };
         let len = menu.visible.len().cast_signed();
-        menu.selected = (menu.selected.cast_signed() + delta)
+        let row = (menu.selected.cast_signed() + delta)
             .rem_euclid(len)
             .cast_unsigned();
-        menu.scroll
-            .scroll_to_item(menu.selected, ScrollStrategy::Nearest);
+        menu.select(row, ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -400,6 +455,43 @@ impl EditorView {
         self.features.snippet.take().is_some()
     }
 
+    /// The completion menu and, beside it, the panel with the documentation
+    /// of the selected item, for the line at `line`; both stay clear of it.
+    pub(super) fn render_completion(
+        &mut self,
+        line: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(layout) = self.layout else {
+            return Vec::new();
+        };
+        let size = window.viewport_size();
+        let viewport = Viewport {
+            width: size.width.as_f32(),
+            height: size.height.as_f32(),
+        };
+        let line = Line {
+            x: line.x.as_f32(),
+            y: line.y.as_f32(),
+            height: layout.line_height,
+        };
+        let place = place_menu(line, (MENU_WIDTH, self.menu_height()), viewport);
+        let at = point(px(place.frame.x), px(place.frame.y));
+        let mut popups = vec![self.render_menu(at, cx)];
+        if self.appearance.completion_docs {
+            let colors = kind_colors(cx);
+            let tint = self
+                .features
+                .menu
+                .as_ref()
+                .and_then(CompletionMenu::selected_item)
+                .and_then(|item| colors(item.kind));
+            popups.extend(self.render_panel(place_panel(place, viewport), tint, cx));
+        }
+        popups
+    }
+
     /// Height of the completion menu for its current items.
     pub(super) fn menu_height(&self) -> f32 {
         let rows = self
@@ -440,10 +532,12 @@ impl EditorView {
                         let item = &menu.items[*menu.visible.get(row)?];
                         let selected = row == menu.selected;
                         let label_color = colors(item.kind).unwrap_or(theme.foreground);
-                        let tip = completion_tip(item);
-                        let row_element = ListRow::new(("completion", row))
+                        let tint = colors(item.kind);
+                        let element = ListRow::new(("completion", row))
                             .mx_1()
                             .selected(selected)
+                            .icon(Icon::new(item.kind.icon()))
+                            .when_some(tint, ListRow::icon_color)
                             .label(div().text_color(label_color).child(item.label.clone()))
                             .when_some(
                                 item.detail.clone().filter(|detail| *detail != item.label),
@@ -455,19 +549,7 @@ impl EditorView {
                                 }
                                 this.accept_completion(window, cx);
                             }));
-                        Some(match tip {
-                            // The row cuts the text off or never had room for it.
-                            Some(tip) => Tipped::new(
-                                ("completion-tip", row),
-                                tip,
-                                div()
-                                    .id(("completion-row", row))
-                                    .relative()
-                                    .child(row_element),
-                            )
-                            .into_any_element(),
-                            None => row_element.into_any_element(),
-                        })
+                        Some(element.into_any_element())
                     })
                     .collect()
             }),

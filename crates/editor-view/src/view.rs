@@ -79,6 +79,12 @@ pub enum EditorEvent {
         /// The character just typed, when that prompted the request.
         trigger: Option<char>,
     },
+    /// The panel beside the completion list was shown or hidden from the
+    /// keyboard; the setting should follow.
+    CompletionDocsToggled {
+        /// Whether the panel is shown now.
+        visible: bool,
+    },
     /// Information about the symbol at `offset` is wanted; answer with
     /// [`EditorView::show_hover`].
     HoverRequested {
@@ -1313,7 +1319,7 @@ impl Render for EditorView {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
-                this.request_completions(None, cx);
+                this.complete_or_toggle_docs(cx);
             }));
         let root = edit_actions!(root, cx, {
             MoveLeft => |e| e.move_cursors(Motion::Left, false),

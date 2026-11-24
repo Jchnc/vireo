@@ -16,10 +16,8 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use ropey::Rope;
-use vireo_editor_view::{Completion, CompletionKind, Diagnostic, EditorView, Severity};
-use vireo_lsp::lsp_types::{
-    self, CompletionItemKind, CompletionTextEdit, DiagnosticSeverity, Documentation, NumberOrString,
-};
+use vireo_editor_view::{Diagnostic, EditorView, Severity};
+use vireo_lsp::lsp_types::{self, DiagnosticSeverity, NumberOrString};
 use vireo_lsp::{
     LanguageServer, PositionEncoding, ServerEvent, ServerRegistry, hover_markdown, offset_from_lsp,
     path_from_uri,
@@ -99,33 +97,6 @@ pub(crate) struct LspSummary {
     pub branch: Option<crate::branch_summary::BranchSummary>,
     /// The task that ran last.
     pub task: Option<super::tasks::TaskStatus>,
-}
-
-fn completion_kind(kind: Option<CompletionItemKind>) -> CompletionKind {
-    match kind {
-        Some(
-            CompletionItemKind::FUNCTION
-            | CompletionItemKind::METHOD
-            | CompletionItemKind::CONSTRUCTOR,
-        ) => CompletionKind::Function,
-        Some(
-            CompletionItemKind::CLASS
-            | CompletionItemKind::STRUCT
-            | CompletionItemKind::ENUM
-            | CompletionItemKind::INTERFACE
-            | CompletionItemKind::TYPE_PARAMETER,
-        ) => CompletionKind::Type,
-        Some(CompletionItemKind::MODULE) => CompletionKind::Module,
-        Some(CompletionItemKind::FIELD | CompletionItemKind::PROPERTY) => CompletionKind::Property,
-        Some(CompletionItemKind::VARIABLE) => CompletionKind::Variable,
-        Some(
-            CompletionItemKind::CONSTANT
-            | CompletionItemKind::ENUM_MEMBER
-            | CompletionItemKind::VALUE,
-        ) => CompletionKind::Constant,
-        Some(CompletionItemKind::KEYWORD) => CompletionKind::Keyword,
-        _ => CompletionKind::Other,
-    }
 }
 
 fn severity(severity: Option<DiagnosticSeverity>) -> Severity {
@@ -477,109 +448,6 @@ impl Workspace {
             .collect();
         servers.sort_by(|a, b| a.name().cmp(b.name()));
         servers
-    }
-
-    pub(super) fn lsp_complete(
-        &mut self,
-        editor: &Entity<EditorView>,
-        offset: usize,
-        trigger: Option<char>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.lsp_changed(editor, cx);
-        let Some((path, server)) = self.document_server(editor) else {
-            return;
-        };
-        if let Some(trigger) = trigger {
-            let triggers = server
-                .capabilities()
-                .and_then(|capabilities| capabilities.completion_provider.as_ref())
-                .and_then(|provider| provider.trigger_characters.clone())
-                .unwrap_or_default();
-            if !triggers.iter().any(|t| t.starts_with(trigger)) {
-                return;
-            }
-        }
-        let buffer = editor.read(cx).editor().buffer();
-        let rope = buffer.rope().clone();
-        let point = buffer.offset_to_point(offset);
-        let encoding = server.position_encoding();
-        let request = server.completion(&path, &rope, point, trigger);
-        let editor = editor.clone();
-        cx.spawn_in(window, async move |_, cx| {
-            let Ok(result) = request.await else {
-                return;
-            };
-            let word_start = {
-                let mut start = offset;
-                let mut chars = rope.chars_at(rope.byte_to_char(offset)).reversed();
-                while let Some(c) = chars.next()
-                    && (c.is_alphanumeric() || c == '_')
-                {
-                    start -= c.len_utf8();
-                }
-                start
-            };
-            let mut items: Vec<(String, Completion)> = result
-                .items
-                .into_iter()
-                .map(|item| {
-                    let (insert_text, replace) = match item.text_edit {
-                        Some(CompletionTextEdit::Edit(edit)) => (
-                            edit.new_text,
-                            lsp_range_to_offsets(&rope, edit.range, encoding),
-                        ),
-                        Some(CompletionTextEdit::InsertAndReplace(edit)) => (
-                            edit.new_text,
-                            lsp_range_to_offsets(&rope, edit.insert, encoding),
-                        ),
-                        None => (
-                            item.insert_text
-                                .clone()
-                                .unwrap_or_else(|| item.label.clone()),
-                            word_start..offset,
-                        ),
-                    };
-                    // Snippets insert their default text with the first
-                    // placeholder selected.
-                    let (insert_text, tab_stops) =
-                        if item.insert_text_format == Some(lsp_types::InsertTextFormat::SNIPPET) {
-                            vireo_lsp::expand_snippet(&insert_text)
-                        } else {
-                            (insert_text, Vec::new())
-                        };
-                    let detail = item
-                        .label_details
-                        .as_ref()
-                        .and_then(|details| details.detail.clone().or(details.description.clone()))
-                        .or(item.detail.clone());
-                    let sort = item.sort_text.clone().unwrap_or_else(|| item.label.clone());
-                    (
-                        sort,
-                        Completion {
-                            filter_text: item.filter_text.unwrap_or_else(|| item.label.clone()),
-                            label: item.label,
-                            detail: detail.map(|detail| detail.trim().to_owned()),
-                            documentation: item.documentation.map(|documentation| {
-                                match documentation {
-                                    Documentation::String(text) => text,
-                                    Documentation::MarkupContent(markup) => markup.value,
-                                }
-                            }),
-                            kind: completion_kind(item.kind),
-                            insert_text,
-                            replace,
-                            tab_stops,
-                        },
-                    )
-                })
-                .collect();
-            items.sort_by(|a, b| a.0.cmp(&b.0));
-            let items = items.into_iter().map(|(_, item)| item).collect();
-            editor.update(cx, |view, cx| view.show_completions(items, cx));
-        })
-        .detach();
     }
 
     pub(super) fn lsp_hover(

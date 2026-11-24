@@ -21,7 +21,7 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 
 mod completion;
 
-pub use self::completion::{Completion, CompletionKind};
+pub use self::completion::{Completion, CompletionDocs, CompletionKind};
 use self::completion::{CompletionMenu, Snippet};
 use crate::hover::HoverState;
 use crate::rows::Visible;
@@ -371,19 +371,8 @@ impl EditorView {
         let mut popups = Vec::new();
         if let Some(start) = self.features.menu.as_ref().map(|menu| menu.start)
             && let Some(origin) = self.position_of(start, window)
-            && let Some(layout) = self.layout
         {
-            // Below the line when the menu fits there, otherwise above it:
-            // the menu must never cover what is being typed.
-            let height = px(self.menu_height());
-            let below = origin.y + px(layout.line_height) + px(2.0);
-            let room_below = window.viewport_size().height - below - px(8.0);
-            let y = if height > room_below && origin.y - height - px(2.0) > px(8.0) {
-                origin.y - height - px(2.0)
-            } else {
-                below
-            };
-            popups.push(self.render_menu(point(origin.x - px(8.0), y), cx));
+            popups.extend(self.render_completion(origin, window, cx));
         }
         if let Some(offset) = self
             .features
