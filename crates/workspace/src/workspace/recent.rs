@@ -70,6 +70,13 @@ enum Change {
 fn apply(list: &mut Vec<Folder>, change: &Change) {
     match change {
         Change::Opened(path, at) => {
+            // Another window opened it later, as a list read again shows.
+            if list
+                .iter()
+                .any(|folder| folder.path == *path && folder.opened > Some(*at))
+            {
+                return;
+            }
             let mut folder = take(list, path).unwrap_or_else(|| Folder::new(path.clone()));
             folder.opened = Some(*at);
             list.insert(0, folder);
@@ -309,6 +316,17 @@ mod tests {
         }];
         apply(&mut list, &opened("a", 5));
         assert_eq!(list[0].branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn an_older_opening_does_not_move_a_folder_another_window_opened_later() {
+        let mut list = vec![folder("b", 9, false), folder("a", 5, false)];
+        apply(&mut list, &opened("a", 3));
+        assert_eq!(names(&list), ["b", "a"]);
+        assert_eq!(list[1].opened, Some(5));
+        // Opened again at the same moment it is still moved to the front.
+        apply(&mut list, &opened("a", 5));
+        assert_eq!(names(&list), ["a", "b"]);
     }
 
     #[test]

@@ -9886,6 +9886,12 @@ dependencies = [
 [[package]]
 name = "vireo-platform"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "vireo-project"

@@ -64,7 +64,7 @@ pub(super) fn render(
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(active))
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.set_project(open.clone(), window, cx);
+            this.open_chosen_folder(&open, window, cx);
         }))
         .child(tile(icon, folder.pinned, cx))
         .child(labels(folder, words, cx))

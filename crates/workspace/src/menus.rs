@@ -14,15 +14,16 @@ use vireo_ui::gpui::{Action, App, Window};
 use vireo_ui::menu::{Build, Menu, MenuItem, Title};
 
 use crate::actions::{
-    CloneRepository, CloseAllTabs, CloseBottomPanel, CloseFolder, CloseTab, CommandPalette,
-    CompareActiveFileWith, ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit, ExplainError,
-    FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, NavigateBack,
-    NavigateForward, NewFile, NewTerminal, NextProblem, NextTab, Open, OpenExtensionsFolder,
-    OpenFolder, OpenSettings, OpenSettingsJson, PreviousProblem, PreviousTab, ReloadExtensions,
-    ResetZoom, RestartTask, RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save,
-    SaveAll, SaveAs, SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowOnboarding,
-    ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, TerminateTask,
-    ToggleAutoSave, ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    CloneRepository, CloseAllTabs, CloseBottomPanel, CloseFolder, CloseTab, CloseWindow,
+    CommandPalette, CompareActiveFileWith, ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit,
+    ExplainError, FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace,
+    NavigateBack, NavigateForward, NewFile, NewTerminal, NewWindow, NextProblem, NextTab, Open,
+    OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow, OpenSettings, OpenSettingsJson,
+    PreviousProblem, PreviousTab, ReloadExtensions, ResetZoom, RestartTask, RunAllTests,
+    RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SelectTheme,
+    ShowAbout, ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch,
+    ShowSourceControl, ShowTaskOutput, ShowTesting, SwitchWindow, TerminateTask, ToggleAutoSave,
+    ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
     ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
@@ -165,9 +166,14 @@ pub(crate) static GROUPS: &[Group] = &[
 
 const FILE: &[Node] = &[
     Node::Item(command!("New File", NewFile)),
+    Node::Item(command!("New Window", NewWindow)),
     Node::Separator,
     Node::Item(command!("Open File…", Open)),
     Node::Item(command!("Open Folder…", OpenFolder)),
+    Node::Item(command!(
+        "Open Folder in New Window…",
+        OpenFolderInNewWindow
+    )),
     Node::Item(command!("Clone Repository…", CloneRepository)),
     Node::Recent("Open Recent"),
     Node::Item(command!("Connect to Host…", ConnectToHost)),
@@ -186,6 +192,8 @@ const FILE: &[Node] = &[
     Node::Item(command!("Close All Editors", CloseAllTabs).when(When::Tab)),
     Node::Item(command!("Close Editor Group", CloseGroup).when(When::Tab)),
     Node::Item(command!("Close Folder", CloseFolder).when(When::Folder)),
+    Node::Item(command!("Close Window", CloseWindow)),
+    Node::Item(command!("Switch Window…", SwitchWindow)),
     Node::Separator,
     Node::Item(command!("Exit", Exit)),
 ];

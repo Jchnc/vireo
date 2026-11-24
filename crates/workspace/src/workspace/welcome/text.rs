@@ -38,7 +38,7 @@ pub(super) fn relative_time(now: u64, then: u64) -> String {
 /// `path` as the page shows it: the home folder written `~`, and a long path
 /// cut in the middle, `~\dev\…\app`, so that its start and the folder's own
 /// name both stay in view. `max` counts characters.
-pub(super) fn display_path(path: &Path, home: Option<&Path>, max: usize) -> String {
+pub(in crate::workspace) fn display_path(path: &Path, home: Option<&Path>, max: usize) -> String {
     let text = path.display().to_string();
     let separator = if text.contains('\\') { '\\' } else { '/' };
     let text = match home.and_then(|home| path.strip_prefix(home).ok()) {

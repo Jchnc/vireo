@@ -20,6 +20,7 @@ use crate::settings::{
     self, AutoSave, InlayHints, Settings, WordWrap, catalogue, detect_indentation, document,
     settings_path,
 };
+use crate::view_state::Layout;
 
 /// Pause after typing before a file saves itself with `after_delay`.
 const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -390,7 +391,8 @@ impl Workspace {
         }
     }
 
-    /// Records the folder and files open now, for the next start.
+    /// Records the folder and files open now, for the next start, and
+    /// lists them with the other windows' for choosing among windows.
     pub(super) fn save_session(&self, cx: &Context<Self>) {
         if self.restoring {
             return;
@@ -399,23 +401,36 @@ impl Workspace {
             let path = self.editor_for(key)?.read(cx).path()?;
             Some(path.to_path_buf())
         });
-        Session::new(
+        let session = Session::new(
             self.project.as_ref().map(|project| project.root.clone()),
             groups,
         )
-        .save();
+        .with_layout(self.layout(cx));
+        crate::windows::report(
+            self.window,
+            session,
+            self.window_label(cx),
+            self.is_blank(),
+            cx,
+        );
     }
 
-    /// Reopens the last session's folder and files, and lays the window out
-    /// as it was.
-    pub(super) fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !settings::settings(cx).window.restore_session {
-            return;
+    /// Reopens what a window had open, as `session` says, and lays the
+    /// window out as it was. With none the window opens empty, laid out as
+    /// the last one used was.
+    pub(super) fn restore_session(
+        &mut self,
+        session: Option<&Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = session {
+            self.reopen_session(session, window, cx);
         }
-        if let Some(session) = Session::load() {
-            self.reopen_session(&session, window, cx);
-        }
-        self.restore_layout(window, cx);
+        let layout = session
+            .and_then(|session| session.layout.clone())
+            .map(Layout::sanitized);
+        self.restore_layout(layout, window, cx);
     }
 
     fn reopen_session(&mut self, session: &Session, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,4 +1,6 @@
-//! The folder and files open when Vireo last closed, reopened at startup.
+//! The windows open when Vireo last closed, reopened at startup: each
+//! with its folder, files, how they were split and how the window was laid
+//! out.
 
 use std::path::{Path, PathBuf};
 
@@ -6,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::group::Shape;
 use crate::persist;
+use crate::view_state::Layout;
 
 const SESSION_FILE: &str = "session.json";
 
@@ -20,6 +23,9 @@ pub(crate) struct Session {
     pub files: Vec<PathBuf>,
     pub active: usize,
     pub groups: Option<Shape<PathBuf>>,
+    /// How the window was laid out, when it was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Layout>,
 }
 
 fn session_path() -> Option<PathBuf> {
@@ -44,7 +50,21 @@ impl Session {
             files,
             active,
             groups,
+            layout: None,
         }
+    }
+
+    /// The session with the window laid out as `layout`.
+    pub(crate) fn with_layout(self, layout: Layout) -> Self {
+        Self {
+            layout: Some(layout),
+            ..self
+        }
+    }
+
+    /// Whether the window had nothing open, so there is nothing to bring back.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.folder.is_none() && self.files.is_empty()
     }
 
     /// How the files are split in groups: as written, or all in one.
@@ -52,16 +72,6 @@ impl Session {
         self.groups
             .clone()
             .unwrap_or_else(|| Shape::single(self.files.clone(), self.active))
-    }
-
-    /// The last session, keeping only what still exists on this machine.
-    pub(crate) fn load() -> Option<Self> {
-        let text = std::fs::read_to_string(session_path()?).ok()?;
-        Self::parse(&text)?.existing(Path::is_dir, Path::is_file)
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        serde_json::from_str(text).ok()
     }
 
     /// The session without the folder or files `is_dir` and `is_file` do
@@ -75,19 +85,10 @@ impl Session {
             .shape()
             .filter_map(&mut |file: PathBuf| is_file(&file).then_some(file));
         let folder = self.folder.filter(|folder| is_dir(folder));
-        (folder.is_some() || groups.is_some()).then(|| Self::new(folder, groups))
-    }
-
-    /// Writes the session in the background; remote files are left out
-    /// since their host may not be reachable at the next start.
-    pub(crate) fn save(&self) {
-        let Some(path) = session_path() else {
-            return;
-        };
-        let session = self.local();
-        persist::write(path, move || {
-            serde_json::to_vec_pretty(&session).map_err(std::io::Error::other)
-        });
+        (folder.is_some() || groups.is_some()).then(|| Self {
+            layout: self.layout,
+            ..Self::new(folder, groups)
+        })
     }
 
     /// The session without what lives on a remote host.
@@ -96,7 +97,81 @@ impl Session {
         let groups = self
             .shape()
             .filter_map(&mut |file: PathBuf| local(&file).then_some(file));
-        Self::new(self.folder.clone().filter(|folder| local(folder)), groups)
+        Self {
+            layout: self.layout.clone(),
+            ..Self::new(self.folder.clone().filter(|folder| local(folder)), groups)
+        }
+    }
+}
+
+/// The sessions of all the windows, in the order they were opened.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub(crate) struct Sessions {
+    pub windows: Vec<Session>,
+}
+
+/// The two shapes of the file: one list of windows, or the single session
+/// older versions wrote for their one window.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Stored {
+    Windows { windows: Vec<Session> },
+    One(Box<Session>),
+}
+
+impl Sessions {
+    /// The windows of the last run, keeping only what still exists on
+    /// this machine.
+    pub(crate) fn load() -> Self {
+        let text = session_path().and_then(|path| std::fs::read_to_string(path).ok());
+        text.and_then(|text| Self::parse(&text))
+            .map(|sessions| sessions.existing(Path::is_dir, Path::is_file))
+            .unwrap_or_default()
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let windows = match serde_json::from_str(text).ok()? {
+            Stored::Windows { windows } => windows,
+            Stored::One(session) => vec![*session],
+        };
+        Some(Self { windows })
+    }
+
+    /// The sessions without the folders and files `is_dir` and `is_file`
+    /// do not accept; a window with nothing left is dropped.
+    fn existing(self, is_dir: impl Fn(&Path) -> bool, is_file: impl Fn(&Path) -> bool) -> Self {
+        Self {
+            windows: self
+                .windows
+                .into_iter()
+                .filter_map(|session| session.existing(&is_dir, &is_file))
+                .collect(),
+        }
+    }
+
+    /// Writes the sessions in the background. Windows with nothing open
+    /// are left out, and so is what lives on a remote host, since its
+    /// host may not be reachable at the next start.
+    pub(crate) fn save(&self) {
+        let Some(path) = session_path() else {
+            return;
+        };
+        let sessions = self.local();
+        persist::write(path, move || {
+            serde_json::to_vec_pretty(&sessions).map_err(std::io::Error::other)
+        });
+    }
+
+    /// The sessions as `save` writes them.
+    fn local(&self) -> Self {
+        Self {
+            windows: self
+                .windows
+                .iter()
+                .map(Session::local)
+                .filter(|session| !session.is_empty())
+                .collect(),
+        }
     }
 }
 
@@ -104,6 +179,10 @@ impl Session {
 mod tests {
     use super::*;
     use crate::group::{Axis, Branch, GroupIcon, TabGroupColor, TabGroupShape};
+
+    fn parse_one(text: &str) -> Option<Session> {
+        serde_json::from_str(text).ok()
+    }
 
     fn files(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
@@ -137,7 +216,7 @@ mod tests {
     #[test]
     fn a_session_without_groups_loads_as_one() {
         let session =
-            Session::parse(r#"{ "folder": "/p", "files": ["a.rs", "b.rs", "c.rs"], "active": 1 }"#)
+            parse_one(r#"{ "folder": "/p", "files": ["a.rs", "b.rs", "c.rs"], "active": 1 }"#)
                 .expect("an old session");
         assert_eq!(session.groups, None);
         assert_eq!(
@@ -153,7 +232,7 @@ mod tests {
         // The focused group's active file is the active one.
         assert_eq!(session.active, 2);
         let text = serde_json::to_string(&session).expect("serializes");
-        let back = Session::parse(&text).expect("parses");
+        let back = parse_one(&text).expect("parses");
         assert_eq!(back, session);
         assert_eq!(back.shape(), two_groups());
     }
@@ -179,13 +258,13 @@ mod tests {
     fn tab_groups_are_written_with_the_session() {
         let session = Session::new(None, Some(grouped()));
         let text = serde_json::to_string(&session).expect("serializes");
-        let back = Session::parse(&text).expect("parses");
+        let back = parse_one(&text).expect("parses");
         assert_eq!(back.shape(), grouped());
     }
 
     #[test]
     fn tab_groups_written_before_icons_and_locks_load_without_them() {
-        let session = Session::parse(
+        let session = parse_one(
             r#"{ "groups": { "kind": "group", "tabs": ["a.rs", "b.rs"], "active": 0, "focused": true,
                 "tab_groups": [{ "name": "core", "color": "red", "collapsed": true, "start": 0, "len": 2 }] } }"#,
         )
@@ -198,7 +277,7 @@ mod tests {
 
     #[test]
     fn a_session_written_before_tab_groups_has_none() {
-        let session = Session::parse(
+        let session = parse_one(
             r#"{ "groups": { "kind": "group", "tabs": ["a.rs", "b.rs"], "active": 1, "focused": true } }"#,
         )
         .expect("an older session");
@@ -248,7 +327,7 @@ mod tests {
     fn a_file_shown_in_two_groups_is_written_and_read_back_in_both() {
         let session = Session::new(Some(PathBuf::from("/p")), Some(shown_twice()));
         let text = serde_json::to_string(&session).expect("serializes");
-        let back = Session::parse(&text).expect("parses");
+        let back = parse_one(&text).expect("parses");
         assert_eq!(back, session);
         assert_eq!(back.shape(), shown_twice());
         // The flat list older versions read has the file once for each view.
@@ -310,11 +389,109 @@ mod tests {
 
     #[test]
     fn an_old_session_prunes_like_a_new_one() {
-        let session = Session::parse(r#"{ "files": ["a.rs", "b.rs"], "active": 1 }"#)
+        let session = parse_one(r#"{ "files": ["a.rs", "b.rs"], "active": 1 }"#)
             .expect("an old session")
             .existing(|_| true, |file| file != Path::new("b.rs"))
             .expect("a file remains");
         assert_eq!(session.files, files(&["a.rs"]));
         assert_eq!(session.active, 0);
+    }
+
+    fn window(folder: &str, names: &[&str]) -> Session {
+        Session::new(Some(PathBuf::from(folder)), Some(group(names, 0, true)))
+    }
+
+    fn three_windows() -> Sessions {
+        Sessions {
+            windows: vec![
+                window("/work/api", &["a.rs"]),
+                window("/work/web", &["b.rs", "c.rs"]),
+                Session::new(None, None),
+            ],
+        }
+    }
+
+    #[test]
+    fn the_windows_are_written_in_order_and_read_back() {
+        let sessions = Sessions {
+            windows: three_windows().windows.into_iter().take(2).collect(),
+        };
+        let text = serde_json::to_string(&sessions).expect("serializes");
+        assert_eq!(Sessions::parse(&text), Some(sessions));
+    }
+
+    #[test]
+    fn the_session_an_older_version_wrote_is_one_window() {
+        let sessions =
+            Sessions::parse(r#"{ "folder": "/p", "files": ["a.rs", "b.rs"], "active": 1 }"#)
+                .expect("an old session");
+        assert_eq!(sessions.windows.len(), 1);
+        assert_eq!(sessions.windows[0].folder, Some(PathBuf::from("/p")));
+        assert_eq!(sessions.windows[0].active, 1);
+    }
+
+    #[test]
+    fn text_that_is_not_a_session_reads_as_none() {
+        assert_eq!(Sessions::parse("not json"), None);
+        // An empty object is a window with nothing open.
+        assert_eq!(
+            Sessions::parse("{}"),
+            Some(Sessions {
+                windows: vec![Session::default()]
+            })
+        );
+    }
+
+    #[test]
+    fn a_window_with_nothing_open_is_not_written() {
+        let local = three_windows().local();
+        assert_eq!(local.windows.len(), 2);
+        assert!(local.windows.iter().all(|session| !session.is_empty()));
+    }
+
+    #[test]
+    fn a_window_that_loses_all_it_had_is_dropped_on_load() {
+        let kept = three_windows().existing(
+            |folder| folder == Path::new("/work/web"),
+            |file| file == Path::new("c.rs"),
+        );
+        assert_eq!(kept.windows.len(), 1);
+        assert_eq!(kept.windows[0].folder, Some(PathBuf::from("/work/web")));
+        assert_eq!(kept.windows[0].files, files(&["c.rs"]));
+    }
+
+    #[test]
+    fn what_lives_on_a_remote_host_is_left_out_of_every_window() {
+        let remote = vireo_remote::root_for("box");
+        let sessions = Sessions {
+            windows: vec![
+                Session::new(Some(remote.clone()), Some(group(&[], 0, true))),
+                window("/work/api", &["a.rs"]),
+            ],
+        };
+        let local = sessions.local();
+        assert_eq!(local.windows.len(), 1);
+        assert_eq!(local.windows[0].folder, Some(PathBuf::from("/work/api")));
+    }
+
+    #[test]
+    fn the_layout_of_a_window_travels_with_its_session() {
+        let layout = Layout {
+            sidebar_width: 321.0,
+            ..Layout::default()
+        };
+        let session = window("/work/api", &["a.rs"]).with_layout(layout.clone());
+        let text = serde_json::to_string(&Sessions {
+            windows: vec![session],
+        })
+        .expect("serializes");
+        let back = Sessions::parse(&text).expect("parses");
+        assert_eq!(back.windows[0].layout, Some(layout));
+        // It survives pruning and the filtering of remote files.
+        let kept = back.clone().existing(|_| true, |_| true);
+        assert_eq!(kept.windows[0].layout, back.windows[0].layout);
+        assert_eq!(back.local().windows[0].layout, back.windows[0].layout);
+        // A window recorded without one has none.
+        assert_eq!(three_windows().windows[0].layout, None);
     }
 }

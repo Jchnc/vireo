@@ -60,6 +60,7 @@ mod testing;
 mod views;
 mod visits;
 mod welcome;
+mod windowing;
 mod zoom;
 
 use std::ops::Range;
@@ -73,9 +74,9 @@ use vireo_editor_view::{EditorEvent, EditorView};
 use vireo_ui::gpui::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, AppContext as _, Context, Div, Entity, EntityId, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, PathPromptOptions,
-    Pixels, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, AnyWindowHandle, AppContext as _, Context, Div, Entity, EntityId, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _,
+    PathPromptOptions, Pixels, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use vireo_ui::confirm::{Choice, Prompt, alert, confirm};
@@ -89,6 +90,7 @@ pub(crate) use self::groups::TabKey;
 use self::lsp::Lsp;
 pub(crate) use self::lsp::LspSummary;
 use self::outline::Outlines;
+pub(crate) use self::project::strip_verbatim;
 use self::project::{Project, ProjectSource};
 use self::settings_tab::SettingsTab;
 use self::sidebar::Sidebar;
@@ -105,6 +107,8 @@ use crate::markdown_preview::MarkdownPreview;
 use crate::perf_overlay::PerfOverlay;
 use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
+use crate::session::Session;
+use crate::settings::{self, Settings};
 use crate::status_bar;
 use crate::terminal_panel::TerminalPanel;
 use crate::view_state::{
@@ -120,6 +124,16 @@ const TITLE_BAR_HEIGHT: f32 = 34.0;
 // Continuation run once a save or a confirmation completes. Boxed so that
 // chained confirmations (saving several files in turn) have a nameable type.
 type Then = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+/// What a new window opens.
+pub(crate) enum Start {
+    /// Nothing: the welcome page, laid out as the last window was.
+    Blank,
+    /// A folder as the project, or a file.
+    Path(PathBuf),
+    /// What a window had open when the application last closed.
+    Restored(Box<Session>),
+}
 
 struct Item {
     editor: Entity<EditorView>,
@@ -214,15 +228,17 @@ pub struct Workspace {
     menu_bar: Entity<vireo_ui::menu::MenuBar>,
     _search_events: Subscription,
     close_confirmed: bool,
+    /// The window this workspace is shown in.
+    window: AnyWindowHandle,
 }
 
 impl Workspace {
-    /// Creates the workspace, opening `path` when given: a directory opens
+    /// Creates the workspace, opening what `start` says: a directory opens
     /// as the project folder, anything else as a file.
     ///
     /// A file path that does not exist yet opens as an empty file saved
     /// there.
-    pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::watch_window(window, cx);
         let search_panel = cx.new(|cx| SearchPanel::new(window, cx));
         let search_events = cx.subscribe_in(
@@ -295,6 +311,7 @@ impl Workspace {
             focus_handle,
             menu_bar,
             close_confirmed: false,
+            window: window.window_handle(),
         };
         Self::report_key_problems(window, cx);
         Self::watch_search_settings(cx);
@@ -302,40 +319,55 @@ impl Workspace {
         this.watch_snippets(window, cx);
         Self::load_recent_folders(cx);
         Self::start_tip_rotation(cx);
-        if Self::is_first_run() {
+        // Only the first window of the run walks through the setup.
+        if Self::is_first_run() && crate::windows::count(cx) == 1 {
             Self::show_onboarding_soon(window, cx);
         }
-        match path {
-            Some(path) if path.is_dir() => {
-                this.set_project(path, window, cx);
-                this.focus_active(window, cx);
-            }
-            Some(path) => this.open_path(path, window, cx),
-            None => {
-                let started = std::time::Instant::now();
-                this.restore_session(window, cx);
-                tracing::debug!(
-                    took_ms = started.elapsed().as_secs_f64() * 1000.0,
-                    "session restored"
-                );
-                this.focus_active(window, cx);
-            }
-        }
+        this.open_start(start, window, cx);
         this.sync_window_title(window, cx);
+        this.save_session(cx);
         this
     }
 
-    /// Saves on leaving the window when auto save asks for it, asks before
-    /// the window closes, and points extensions at this workspace.
+    /// Opens what a new window starts with.
+    fn open_start(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
+        match start {
+            Start::Path(path) if path.is_dir() => {
+                self.set_project(path, window, cx);
+                self.focus_active(window, cx);
+            }
+            Start::Path(path) => self.open_path(path, window, cx),
+            Start::Restored(session) => {
+                self.restore_session(Some(&session), window, cx);
+                self.focus_active(window, cx);
+            }
+            Start::Blank => {
+                if settings::settings(cx).window.restore_session {
+                    self.restore_session(None, window, cx);
+                }
+                self.focus_active(window, cx);
+            }
+        }
+    }
+
+    /// Lists the window among the application's, notes when it is used,
+    /// saves on leaving it when auto save asks for it, applies settings
+    /// another window changed, and asks before the window closes.
     fn watch_window(window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = cx.entity().downgrade();
+        crate::windows::register(window.window_handle(), workspace.clone(), cx);
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                crate::windows::activated(window.window_handle(), cx);
+                // Another window may have opened folders meanwhile.
+                Self::load_recent_folders(cx);
+            } else {
                 this.save_all_on_blur(window, cx);
             }
         })
         .detach();
-        let workspace = cx.entity().downgrade();
-        crate::extensions::set_target(window.window_handle(), workspace.clone(), cx);
+        cx.observe_global_in::<Settings>(window, Self::settings_changed)
+            .detach();
         window.on_window_should_close(cx, move |window, cx| {
             workspace
                 .update(cx, |this, cx| this.should_close(window, cx))
@@ -415,7 +447,7 @@ impl Workspace {
             }
             EditorEvent::FormatRequested => self.lsp_format(editor, window, cx, None),
             EditorEvent::Pasted { range, version } => {
-                if crate::settings::settings(cx).editor.format_on_paste {
+                if settings::settings(cx).editor.format_on_paste {
                     self.lsp_format_pasted(editor, range, version, window, cx);
                 }
             }
@@ -1067,7 +1099,7 @@ impl Workspace {
         then: Then,
     ) {
         // Formatting first, when asked for and a server can, then the save.
-        if crate::settings::settings(cx).files.format_on_save && editor.read(cx).path().is_some() {
+        if settings::settings(cx).files.format_on_save && editor.read(cx).path().is_some() {
             let target = editor.clone();
             self.lsp_format(
                 editor,
@@ -1090,7 +1122,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: Then,
     ) {
-        let files = crate::settings::settings(cx).files;
+        let files = settings::settings(cx).files;
         editor.update(cx, |view, cx| {
             view.prepare_for_save(
                 files.trim_trailing_whitespace,
@@ -1237,26 +1269,64 @@ impl Workspace {
         );
     }
 
+    /// Whether the window may close now. With unsaved files it asks first
+    /// and closes the window itself once they are dealt with.
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.flush_settings(cx);
         self.remember_before_close(cx);
         if self.close_confirmed {
             return true;
         }
+        let close: Then = Box::new(|this, window, cx| {
+            this.close_confirmed = true;
+            crate::windows::closing(window.window_handle(), cx);
+            window.remove_window();
+        });
+        if self.ask_to_close(window, cx, close).is_some() {
+            crate::windows::closing(window.window_handle(), cx);
+            return true;
+        }
+        false
+    }
+
+    /// Asks about the unsaved files before the application quits, then
+    /// runs `then`; nothing runs when the answer is Cancel. The window
+    /// stays open, since quitting closes them all.
+    pub(crate) fn confirm_quit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Box<dyn FnOnce(&mut vireo_ui::gpui::App)>,
+    ) {
+        self.flush_settings(cx);
+        self.remember_before_close(cx);
+        if self.hosts().any(|editor| is_dirty(editor, cx)) {
+            window.activate_window();
+        }
+        let proceed: Then = Box::new(move |_, _, cx| then(cx));
+        if let Some(proceed) = self.ask_to_close(window, cx, proceed) {
+            proceed(self, window, cx);
+        }
+    }
+
+    /// Asks what to do with the unsaved files and runs `then` once each is
+    /// saved or given up. With none it gives `then` back, unrun.
+    fn ask_to_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Then,
+    ) -> Option<Then> {
         let dirty: Vec<_> = self
             .hosts()
             .filter(|editor| is_dirty(editor, cx))
             .cloned()
             .collect();
-        let close: Then = Box::new(|this, window, _| {
-            this.close_confirmed = true;
-            window.remove_window();
-        });
         match dirty.as_slice() {
-            [] => return true,
+            [] => return Some(then),
             [editor] => {
                 let editor = editor.clone();
-                self.ask_to_save(&editor, window, cx, close);
+                self.ask_to_save(&editor, window, cx, then);
             }
             _ => {
                 let names = dirty
@@ -1278,15 +1348,15 @@ impl Workspace {
                 cx.spawn_in(window, async move |this, cx| {
                     let answer = answer.await;
                     let _ = this.update_in(cx, |this, window, cx| match answer.choice {
-                        Choice::Primary => this.save_all_then(dirty, window, cx, close),
-                        Choice::Secondary => close(this, window, cx),
+                        Choice::Primary => this.save_all_then(dirty, window, cx, then),
+                        Choice::Secondary => then(this, window, cx),
                         Choice::Cancel => {}
                     });
                 })
                 .detach();
             }
         }
-        false
+        None
     }
 
     // --- Rendering -------------------------------------------------------
@@ -1313,7 +1383,7 @@ impl Workspace {
             },
         );
         self.menu_bar.update(cx, |bar, cx| {
-            bar.set_layout(crate::settings::menu_bar_style(cx).layout(), cx);
+            bar.set_layout(settings::menu_bar_style(cx).layout(), cx);
         });
         let theme = cx.theme();
         let title = h_flex()
@@ -1394,6 +1464,10 @@ impl Workspace {
         root.on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_folder))
+            .on_action(cx.listener(Self::open_folder_in_new_window))
+            .on_action(cx.listener(Self::new_window))
+            .on_action(cx.listener(Self::close_window))
+            .on_action(cx.listener(Self::switch_window))
             .on_action(cx.listener(Self::clone_repository))
             .on_action(cx.listener(Self::cancel_clone_action))
             .on_action(cx.listener(Self::show_onboarding))

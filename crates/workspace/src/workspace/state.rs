@@ -4,6 +4,7 @@
 //! after its tab was closed.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use vireo_editor_view::EditorView;
@@ -19,12 +20,23 @@ use crate::view_state::{BottomPane, FileState, Layout, OpenTab, SidebarPane, Sta
 /// Pause after the first change before the state is written.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
 
+/// How files were left, read from the disk when first needed. Every
+/// window shares it: each writes the whole file, so a copy of its own
+/// would drop what another window noted.
+static SHARED: OnceLock<Mutex<State>> = OnceLock::new();
+
+fn shared() -> MutexGuard<'static, State> {
+    SHARED
+        .get_or_init(|| Mutex::new(State::load()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 /// What a window keeps of how files were left.
 #[derive(Default)]
 pub(super) struct Remembered {
-    /// Read from the disk when first needed.
-    state: Option<State>,
-    /// Whether `state` holds changes that are not written yet.
+    /// Whether the shared state holds changes this window made that are
+    /// not written yet.
     unsaved: bool,
     /// The layout last seen while drawing, to tell when it changes.
     watched: Option<Layout>,
@@ -33,13 +45,15 @@ pub(super) struct Remembered {
 }
 
 impl Workspace {
-    fn remembered_state(&mut self) -> &mut State {
-        self.remembered.state.get_or_insert_with(State::load)
+    /// The state all windows share, locked while the guard lives.
+    #[expect(clippy::unused_self, reason = "kept with the other accessors")]
+    fn remembered_state(&self) -> MutexGuard<'static, State> {
+        shared()
     }
 
     /// The keys of the tasks last run in `folder`, the latest first.
-    pub(super) fn remembered_tasks(&mut self, folder: &Path) -> &[String] {
-        self.remembered_state().tasks.get(folder)
+    pub(super) fn remembered_tasks(&mut self, folder: &Path) -> Vec<String> {
+        self.remembered_state().tasks.get(folder).to_vec()
     }
 
     /// The tab groups kept in `folder`, the latest first.
@@ -150,15 +164,23 @@ impl Workspace {
             self.remember_file(editor, cx);
         }
         let layout = self.layout(cx);
-        let state = self.remembered_state();
-        if state.layout.as_ref() != Some(&layout) {
-            state.layout = Some(layout);
+        let changed = {
+            let mut state = self.remembered_state();
+            let changed = state.layout.as_ref() != Some(&layout);
+            if changed {
+                state.layout = Some(layout);
+            }
+            changed
+        };
+        if changed {
             self.remembered.unsaved = true;
+            // The session of the window holds its layout too.
+            self.save_session(cx);
         }
     }
 
     /// How the window is laid out now.
-    fn layout(&self, cx: &App) -> Layout {
+    pub(super) fn layout(&self, cx: &App) -> Layout {
         Layout {
             sidebar_visible: self.sidebar.visible,
             sidebar_width: self.sidebar.width.as_f32(),
@@ -215,8 +237,13 @@ impl Workspace {
     }
 
     /// Lays the window out as it was when it was last used.
-    pub(super) fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(layout) = self.remembered_state().layout.clone() else {
+    pub(super) fn restore_layout(
+        &mut self,
+        layout: Option<Layout>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(layout) = layout.or_else(|| self.remembered_state().layout.clone()) else {
             return;
         };
         self.sidebar.visible = layout.sidebar_visible;
@@ -259,9 +286,7 @@ impl Workspace {
         if !self.remembered.unsaved {
             return;
         }
-        let Some(state) = self.remembered.state.clone() else {
-            return;
-        };
+        let state = self.remembered_state().clone();
         self.remembered.unsaved = false;
         state.save();
     }
@@ -287,10 +312,13 @@ impl Workspace {
         let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
             return;
         };
-        let Some(saved) = self.remembered_state().files.get(&path) else {
-            return;
+        let restored = {
+            let state = self.remembered_state();
+            let Some(saved) = state.files.get(&path) else {
+                return;
+            };
+            saved.fit(&editor.read(cx).editor().buffer())
         };
-        let restored = saved.fit(&editor.read(cx).editor().buffer());
         editor.update(cx, |view, cx| {
             view.restore_folds(&restored.folds, cx);
             if !restored.selections.is_empty() {

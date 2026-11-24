@@ -8,8 +8,12 @@ actions!(
     workspace,
     [
         NewFile,
+        NewWindow,
+        CloseWindow,
+        SwitchWindow,
         Open,
         OpenFolder,
+        OpenFolderInNewWindow,
         Save,
         SaveAs,
         SaveAll,
@@ -146,6 +150,8 @@ pub(crate) fn init(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
         KeyBinding::new(secondary!("n"), NewFile, context),
+        KeyBinding::new(secondary!("shift-n"), NewWindow, context),
+        KeyBinding::new(secondary!("shift-w"), CloseWindow, context),
         KeyBinding::new(secondary!("o"), Open, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {

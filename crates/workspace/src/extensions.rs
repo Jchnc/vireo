@@ -14,9 +14,7 @@ use futures::channel::mpsc;
 use vireo_extensions::{
     CommandContext, Event, Extension, Host, Request, ServerContribution, load_dir,
 };
-use vireo_ui::gpui::{AnyWindowHandle, App, Global, WeakEntity};
-
-use crate::workspace::Workspace;
+use vireo_ui::gpui::{App, Global};
 
 /// Everything loaded from the extension folder.
 pub(crate) struct Extensions {
@@ -25,8 +23,6 @@ pub(crate) struct Extensions {
     /// Command palette entries as title and command id.
     pub(crate) commands: Vec<(String, String)>,
     pub(crate) servers: Vec<ServerContribution>,
-    /// The window extensions act in: the one used last.
-    target: Option<(AnyWindowHandle, WeakEntity<Workspace>)>,
 }
 
 impl Global for Extensions {}
@@ -42,9 +38,6 @@ pub fn load_extensions(cx: &mut App) {
     if let Some(old) = cx.try_global::<Extensions>() {
         old.host.deactivate_all();
     }
-    let target = cx
-        .try_global::<Extensions>()
-        .and_then(|extensions| extensions.target.clone());
     let Some(dir) = extensions_dir() else {
         return;
     };
@@ -114,7 +107,6 @@ pub fn load_extensions(cx: &mut App) {
         list,
         commands,
         servers,
-        target,
     });
 
     cx.spawn(async move |cx| {
@@ -123,22 +115,6 @@ pub fn load_extensions(cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// Makes `workspace` the window extensions act in.
-pub(crate) fn set_target(window: AnyWindowHandle, workspace: WeakEntity<Workspace>, cx: &mut App) {
-    if cx.has_global::<Extensions>() {
-        cx.global_mut::<Extensions>().target = Some((window, workspace));
-    } else {
-        // Before extensions load, remember it for when they do.
-        cx.set_global(Extensions {
-            host: Arc::new(Host::new(|_| {})),
-            list: Vec::new(),
-            commands: Vec::new(),
-            servers: Vec::new(),
-            target: Some((window, workspace)),
-        });
-    }
 }
 
 pub(crate) fn run_command(id: &str, context: CommandContext, cx: &App) -> Result<(), String> {
@@ -157,16 +133,12 @@ pub(crate) fn emit(event: Event, cx: &App) {
     }
 }
 
+/// Does what a script asked, in the window used last.
 fn carry_out(request: Request, cx: &mut App) {
-    let Some((window, workspace)) = cx
-        .try_global::<Extensions>()
-        .and_then(|extensions| extensions.target.clone())
-    else {
+    let Some(target) = crate::windows::last_used(cx) else {
         return;
     };
-    let _ = window.update(cx, |_, window, cx| {
-        let _ = workspace.update(cx, |workspace, cx| {
-            workspace.extension_request(request, window, cx);
-        });
+    target.update(cx, |workspace, window, cx| {
+        workspace.extension_request(request, window, cx);
     });
 }
