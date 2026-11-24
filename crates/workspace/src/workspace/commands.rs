@@ -516,7 +516,6 @@ impl Workspace {
                         window.refresh();
                     }
                 })),
-                typed: None,
             },
         );
     }

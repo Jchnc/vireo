@@ -74,18 +74,26 @@ impl Workspace {
                 .then(|| file_name(path.as_deref()).to_string()),
             symbols: known.clone().unwrap_or_default(),
             commands: self.command_entries(cx),
+            workspace: !self.workspace_symbol_servers().is_empty(),
             root,
             paths,
             query,
         };
         let picker = cx.new(|cx| GoTo::new(sources, window, cx));
-        let events = cx.subscribe_in(&picker, window, |this, _, event, window, cx| {
-            this.go_to = None;
+        let events = cx.subscribe_in(&picker, window, |this, picker, event, window, cx| {
             match event {
+                GoToEvent::SearchWorkspace(query) => {
+                    this.search_workspace_symbols(&picker.downgrade(), query.clone(), window, cx);
+                    return;
+                }
                 GoToEvent::Chosen { target, beside } => {
+                    this.go_to = None;
                     this.go_to_target(target, *beside, window, cx);
                 }
-                GoToEvent::Dismissed => this.focus_active(window, cx),
+                GoToEvent::Dismissed => {
+                    this.go_to = None;
+                    this.focus_active(window, cx);
+                }
             }
             cx.notify();
         });
@@ -169,6 +177,16 @@ impl Workspace {
                 self.focus_active(window, cx);
             }
             Target::Command(id) => self.run_command(id, window, cx),
+            Target::Location {
+                path,
+                range,
+                encoding,
+            } => {
+                if beside {
+                    self.open_beside(path, window, cx);
+                }
+                self.open_lsp_location(path, *range, *encoding, window, cx);
+            }
         }
     }
 
@@ -225,6 +243,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_beside(path, window, cx);
+        self.open_jump(path, jump, window, cx);
+    }
+
+    /// Readies the group after the focused one for the file at `path`: the
+    /// file's tab moves there if it is open, otherwise the group is focused
+    /// for the file to open in.
+    fn open_beside(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let beside = self.group_beside();
         if let Some(editor) = self.open_editor(path, cx) {
             let at = self.group(beside).map_or(0, |group| group.tabs.len());
@@ -232,7 +258,6 @@ impl Workspace {
         } else {
             self.focus_group(beside, window, cx);
         }
-        self.open_jump(path, jump, window, cx);
     }
 
     /// The group after the focused one, made when there is none.

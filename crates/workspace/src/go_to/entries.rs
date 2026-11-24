@@ -3,7 +3,10 @@
 
 use std::ops::Range;
 
-use vireo_lsp::lsp_types::SymbolKind;
+use std::path::PathBuf;
+
+use vireo_lsp::PositionEncoding;
+use vireo_lsp::lsp_types::{self, SymbolKind};
 use vireo_ui::gpui::SharedString;
 use vireo_ui::gpui::assets::IconName;
 
@@ -58,6 +61,18 @@ pub(crate) struct SymbolEntry {
     pub offset: usize,
 }
 
+/// A symbol a language server found in the workspace.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkspaceEntry {
+    pub name: SharedString,
+    pub kind: SymbolKind,
+    /// The file it is in, as it is shown: relative to the folder when inside.
+    pub place: SharedString,
+    pub path: PathBuf,
+    pub range: lsp_types::Range,
+    pub encoding: PositionEncoding,
+}
+
 /// The hits of `entries` for `text`, best first, with how many matched.
 fn ranked<T>(
     entries: &[T],
@@ -100,6 +115,37 @@ pub(crate) fn symbol_hits(symbols: &[SymbolEntry], text: &str) -> Vec<Hit> {
                     icon,
                     symbol.name.clone(),
                     describe(symbol.kind, symbol.container.as_deref()),
+                )
+            }
+        },
+    )
+}
+
+/// The workspace symbols matching `text`, best first and the server's order
+/// among equals; all of them when nothing is typed.
+pub(crate) fn workspace_hits(symbols: &[WorkspaceEntry], text: &str) -> Vec<Hit> {
+    ranked(
+        symbols,
+        text,
+        |symbol, text| {
+            if text.trim().is_empty() {
+                return Some((0, Vec::new()));
+            }
+            match_text(text, &symbol.name)
+        },
+        |symbol, ranges| {
+            let (icon, _) = glyph(symbol.kind);
+            Hit {
+                label_ranges: ranges,
+                ..Hit::new(
+                    Target::Location {
+                        path: symbol.path.clone(),
+                        range: symbol.range,
+                        encoding: symbol.encoding,
+                    },
+                    icon,
+                    symbol.name.clone(),
+                    describe(symbol.kind, Some(&symbol.place)),
                 )
             }
         },
@@ -289,6 +335,23 @@ mod tests {
         assert_eq!(hits[0].target, Target::Symbol(10));
         assert_eq!(hits[0].label_ranges, vec![0..4]);
         assert_eq!(hits[0].detail, "function");
+    }
+
+    #[test]
+    fn workspace_symbols_say_where_they_are_and_keep_the_servers_order() {
+        let entry = |name: &str| WorkspaceEntry {
+            name: name.to_owned().into(),
+            kind: SymbolKind::STRUCT,
+            place: "src/parser.rs".into(),
+            path: PathBuf::from("src/parser.rs"),
+            range: lsp_types::Range::default(),
+            encoding: PositionEncoding::default(),
+        };
+        let entries = [entry("Parser"), entry("ParserError"), entry("Lexer")];
+        let hits = workspace_hits(&entries, "pars");
+        assert_eq!(labels(&hits), ["Parser", "ParserError"]);
+        assert_eq!(hits[0].detail, "struct · src/parser.rs");
+        assert_eq!(labels(&workspace_hits(&entries, "")).len(), 3);
     }
 
     #[test]

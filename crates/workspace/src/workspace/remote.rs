@@ -29,8 +29,6 @@ use crate::quick_input::{QuickInput, QuickInputEvent, QuickInputOptions, QuickIt
 type DismissedHook = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 /// Runs with the index of the choice that became highlighted.
 type HighlightedHook = Box<dyn Fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)>;
-/// Runs with the text typed so far.
-pub(super) type TypedHook = Box<dyn Fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)>;
 
 /// What a quick input reports besides its answer.
 #[derive(Default)]
@@ -39,8 +37,6 @@ pub(super) struct QuickInputHooks {
     pub dismissed: Option<DismissedHook>,
     /// The highlighted choice changed, for live previews.
     pub highlighted: Option<HighlightedHook>,
-    /// The typed text changed, for choices that depend on it.
-    pub typed: Option<TypedHook>,
 }
 
 /// A question from an SSH session waiting for the user.
@@ -203,19 +199,12 @@ impl Workspace {
         let QuickInputHooks {
             mut dismissed,
             highlighted,
-            typed,
         } = hooks;
         let events = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
             match event {
                 QuickInputEvent::Highlighted(item) => {
                     if let Some(highlighted) = &highlighted {
                         highlighted(this, *item, window, cx);
-                    }
-                    return;
-                }
-                QuickInputEvent::Changed(text) => {
-                    if let Some(typed) = &typed {
-                        typed(this, text, window, cx);
                     }
                     return;
                 }
@@ -237,7 +226,7 @@ impl Workspace {
                         dismissed(this, window, cx);
                     }
                 }
-                QuickInputEvent::Highlighted(_) | QuickInputEvent::Changed(_) => {}
+                QuickInputEvent::Highlighted(_) => {}
             }
             if this.quick_input.is_none() {
                 this.focus_active(window, cx);

@@ -10,7 +10,7 @@ mod picker;
 pub(crate) mod query;
 pub(crate) mod standing;
 
-pub(crate) use entries::{CommandEntry, CommandId, SymbolEntry};
+pub(crate) use entries::{CommandEntry, CommandId, SymbolEntry, WorkspaceEntry};
 pub(crate) use kinds::{describe, kind_label};
 pub(crate) use list::Target;
 pub(crate) use picker::{GoTo, GoToEvent, Sources, init};

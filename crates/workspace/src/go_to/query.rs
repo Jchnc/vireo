@@ -16,6 +16,8 @@ pub(crate) enum Mode {
     Commands,
     /// Symbols of the file being edited only: `@`.
     Symbols,
+    /// Symbols of the whole workspace only: `#`.
+    Workspace,
     /// A line of the file being edited: `:42`.
     Line,
 }
@@ -36,6 +38,7 @@ impl<'a> Query<'a> {
         let mode = match input.chars().next() {
             Some('>') => Mode::Commands,
             Some('@') => Mode::Symbols,
+            Some('#') => Mode::Workspace,
             Some(':') => Mode::Line,
             _ => {
                 return Self {
@@ -51,6 +54,26 @@ impl<'a> Query<'a> {
         }
     }
 }
+
+impl Query<'_> {
+    /// What to ask the language servers for symbols, when the box wants
+    /// them: whatever follows `#`, or a longer word of a plain query.
+    pub(crate) fn workspace_search(&self) -> Option<&str> {
+        let text = self.text.trim();
+        match self.mode {
+            Mode::Workspace => (!text.is_empty()).then_some(text),
+            // One letter matches too much to ask for; a line asked for
+            // belongs to a file.
+            Mode::All => (text.chars().count() >= MIN_WORKSPACE_SEARCH
+                && split_jump(text).1.is_none())
+            .then_some(text),
+            _ => None,
+        }
+    }
+}
+
+/// The fewest characters of a plain query that search the workspace's symbols.
+const MIN_WORKSPACE_SEARCH: usize = 2;
 
 /// `12` or `12:5` (1-based, `,` works too) as a jump. Line and column zero
 /// are read as the first, so that typing `0` on the way to `05` is no error.
@@ -125,9 +148,23 @@ mod tests {
         assert_eq!(Query::parse("> save").text, "save");
         assert_eq!(Query::parse("@").mode, Mode::Symbols);
         assert_eq!(Query::parse("@ parse").text, "parse");
+        assert_eq!(Query::parse("#Parser").mode, Mode::Workspace);
         // A colon later on belongs to the file, as in `main.rs:42`.
         assert_eq!(Query::parse("main.rs:42").mode, Mode::All);
         assert_eq!(Query::parse("").mode, Mode::All);
+    }
+
+    #[test]
+    fn the_workspace_is_searched_for_longer_words_and_after_a_hash() {
+        let search = |input: &str| Query::parse(input).workspace_search().map(str::to_owned);
+        assert_eq!(search("#Parser"), Some("Parser".to_owned()));
+        assert_eq!(search("# "), None);
+        assert_eq!(search("pa"), Some("pa".to_owned()));
+        assert_eq!(search("p"), None);
+        assert_eq!(search("main.rs:42"), None);
+        assert_eq!(search(">save"), None);
+        assert_eq!(search("@parse"), None);
+        assert_eq!(search(""), None);
     }
 
     #[test]

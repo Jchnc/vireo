@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
+use vireo_lsp::PositionEncoding;
+use vireo_lsp::lsp_types;
 use vireo_ui::gpui::SharedString;
 use vireo_ui::gpui::assets::IconName;
 
@@ -22,6 +24,8 @@ pub(crate) enum Section {
     Symbols,
     /// Commands matching what is typed.
     Commands,
+    /// Symbols the language servers find anywhere in the workspace.
+    Workspace,
     /// Commands to start from, before anything is typed.
     Suggested,
     /// The line a `:42` names.
@@ -36,6 +40,7 @@ impl Section {
             Self::Files => "Files",
             Self::Symbols => "Symbols in file",
             Self::Commands => "Commands",
+            Self::Workspace => "Symbols in workspace",
             Self::Suggested => "Suggested commands",
             Self::Line => "Go to line",
         }
@@ -46,6 +51,7 @@ impl Section {
             Self::Recent => IconName::Clock,
             Self::Files => IconName::File,
             Self::Symbols => IconName::Braces,
+            Self::Workspace => IconName::Boxes,
             Self::Commands | Self::Suggested => IconName::Command,
             Self::Line => IconName::CornerDownRight,
         }
@@ -56,7 +62,7 @@ impl Section {
         match self {
             Self::Recent => 8,
             Self::Files => 6,
-            Self::Symbols | Self::Commands | Self::Suggested => 5,
+            Self::Symbols | Self::Workspace | Self::Commands | Self::Suggested => 5,
             Self::Line => 1,
         }
     }
@@ -73,6 +79,12 @@ pub(crate) enum Target {
     Symbol(usize),
     /// Runs a command.
     Command(CommandId),
+    /// Opens a file at a place a language server named.
+    Location {
+        path: PathBuf,
+        range: lsp_types::Range,
+        encoding: PositionEncoding,
+    },
 }
 
 /// One choice in the list.

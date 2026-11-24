@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use vireo_search::{Boost, PathSearch};
 use vireo_ui::form::FieldSize;
@@ -21,7 +22,10 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{CountBadge, ListRow};
 
-use super::entries::{CommandEntry, SymbolEntry, command_hits, suggested_hits, symbol_hits};
+use super::entries::{
+    CommandEntry, SymbolEntry, WorkspaceEntry, command_hits, suggested_hits, symbol_hits,
+    workspace_hits,
+};
 use super::files::file_hit;
 use super::list::{self, Group, Hit, Key, Row, Section, Target};
 use super::query::{Jump, Mode, Query, split_jump};
@@ -39,6 +43,9 @@ const PAGE: isize = 10;
 
 /// The most files one search keeps.
 const FILE_LIMIT: usize = 200;
+
+/// How long typing pauses before the language servers are asked for symbols.
+const WORKSPACE_DEBOUNCE: Duration = Duration::from_millis(180);
 
 actions!(
     go_to,
@@ -88,6 +95,10 @@ pub(crate) fn init(cx: &mut App) {
 pub(crate) enum GoToEvent {
     /// The user chose a hit. `beside` opens it in another editor group.
     Chosen { target: Target, beside: bool },
+    /// The box wants the workspace's symbols for this text; answer with
+    /// [`GoTo::set_workspace_symbols`] and hand the request to
+    /// [`GoTo::hold_lookup`], so a newer one cancels it.
+    SearchWorkspace(String),
     /// The picker lost focus or was cancelled.
     Dismissed,
 }
@@ -108,6 +119,8 @@ pub(crate) struct Sources {
     pub symbols: Vec<SymbolEntry>,
     /// The commands that can be run.
     pub commands: Vec<CommandEntry>,
+    /// Whether a language server can list the symbols of the workspace.
+    pub workspace: bool,
     /// What the box starts with, such as a prefix.
     pub query: String,
 }
@@ -121,12 +134,23 @@ struct Found {
     total: usize,
 }
 
+/// What is known of the workspace's symbols.
+#[derive(Default)]
+struct WorkspaceFound {
+    /// What the box asks the servers for now, if anything.
+    wanted: Option<String>,
+    /// What the symbols were found for.
+    answered: Option<String>,
+    entries: Vec<WorkspaceEntry>,
+}
+
 /// The picker over sections of hits.
 pub(crate) struct GoTo {
     sources: Sources,
     input: Entity<InputState>,
     search: Arc<Mutex<PathSearch>>,
     files: Found,
+    workspace: WorkspaceFound,
     /// Where the typed file query says to land, as in `main.rs:42`.
     jump: Option<Jump>,
     groups: Vec<Group>,
@@ -145,6 +169,10 @@ pub(crate) struct GoTo {
     // Replacing the task cancels the previous search, so only the latest
     // query ever delivers results.
     ranking: Task<()>,
+    // Pauses before the servers are asked, and holds the request once they
+    // are; replacing either cancels it.
+    debounce: Task<()>,
+    lookup: Task<()>,
     // Set once an event is out; a confirmed picker loses focus right after
     // and must not also report a dismissal.
     finished: bool,
@@ -181,6 +209,7 @@ impl GoTo {
             input,
             search: Arc::new(Mutex::new(PathSearch::new())),
             files: Found::default(),
+            workspace: WorkspaceFound::default(),
             jump: None,
             groups: Vec::new(),
             rows: Vec::new(),
@@ -191,6 +220,8 @@ impl GoTo {
             expanded: HashSet::new(),
             scroll: UniformListScrollHandle::new(),
             ranking: Task::ready(()),
+            debounce: Task::ready(()),
+            lookup: Task::ready(()),
             finished: false,
             _subscriptions: [changed, blurred],
         };
@@ -214,12 +245,13 @@ impl GoTo {
                 self.jump = jump;
                 self.search_files(file.trim().to_owned(), cx);
             }
-            Mode::Commands | Mode::Symbols | Mode::Line => {
+            Mode::Commands | Mode::Symbols | Mode::Workspace | Mode::Line => {
                 self.ranking = Task::ready(());
                 self.files = Found::default();
                 self.jump = None;
             }
         }
+        self.sync_workspace(&query, cx);
         self.rebuild(cx);
     }
 
@@ -255,6 +287,61 @@ impl GoTo {
         });
     }
 
+    /// Asks for the workspace's symbols once typing pauses, when what is
+    /// typed wants them; the ones found for the last text stay listed,
+    /// narrowed to the new one, until the answer comes.
+    fn sync_workspace(&mut self, query: &Query<'_>, cx: &mut Context<Self>) {
+        let wanted = self
+            .sources
+            .workspace
+            .then(|| query.workspace_search().map(str::to_owned))
+            .flatten();
+        if wanted == self.workspace.wanted {
+            return;
+        }
+        self.workspace.wanted.clone_from(&wanted);
+        // A request for what was typed before is of no use now.
+        self.lookup = Task::ready(());
+        let Some(text) = wanted else {
+            self.debounce = Task::ready(());
+            self.workspace.answered = None;
+            self.workspace.entries.clear();
+            return;
+        };
+        self.debounce = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(WORKSPACE_DEBOUNCE).await;
+            this.update(cx, |_, cx| cx.emit(GoToEvent::SearchWorkspace(text)))
+                .ok();
+        });
+    }
+
+    /// Keeps `lookup`, the request for the workspace's symbols, until a
+    /// newer one replaces it.
+    pub(crate) fn hold_lookup(&mut self, lookup: Task<()>) {
+        self.lookup = lookup;
+    }
+
+    /// Lists the symbols found in the workspace for `text`, unless the box
+    /// has moved on to something else.
+    pub(crate) fn set_workspace_symbols(
+        &mut self,
+        text: &str,
+        symbols: Vec<WorkspaceEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.wanted.as_deref() != Some(text) {
+            return;
+        }
+        self.workspace.answered = Some(text.to_owned());
+        self.workspace.entries = symbols;
+        self.rebuild(cx);
+    }
+
+    /// Whether the workspace's symbols for what is typed are still to come.
+    fn looking(&self) -> bool {
+        self.workspace.wanted.is_some() && self.workspace.wanted != self.workspace.answered
+    }
+
     /// Replaces the symbols of the file being edited, as they arrive.
     pub(crate) fn set_symbols(&mut self, symbols: Vec<SymbolEntry>, cx: &mut Context<Self>) {
         self.sources.symbols = symbols;
@@ -276,6 +363,10 @@ impl GoTo {
             Mode::Symbols => vec![Group::new(
                 Section::Symbols,
                 symbol_hits(&self.sources.symbols, text),
+            )],
+            Mode::Workspace => vec![Group::new(
+                Section::Workspace,
+                workspace_hits(&self.workspace.entries, text),
             )],
             Mode::All if text.is_empty() => vec![
                 Group::new(Section::Recent, self.sources.recent.clone()),
@@ -302,6 +393,10 @@ impl GoTo {
                     groups.push(Group::new(
                         Section::Commands,
                         command_hits(&self.sources.commands, text),
+                    ));
+                    groups.push(Group::new(
+                        Section::Workspace,
+                        workspace_hits(&self.workspace.entries, text),
                     ));
                 }
                 groups
@@ -522,7 +617,10 @@ impl GoTo {
             Mode::Line => "Type a line number, or line:column",
             Mode::Commands => "No matching commands",
             Mode::Symbols if self.sources.symbols.is_empty() => "No symbols in this file",
-            Mode::Symbols => "No matching symbols",
+            Mode::Workspace if !self.sources.workspace => "No language server is running",
+            Mode::Workspace if query.text.trim().is_empty() => "Type the name of a symbol",
+            Mode::Workspace if self.looking() => "Searching…",
+            Mode::Symbols | Mode::Workspace => "No matching symbols",
             Mode::All if self.searching(query) => "",
             Mode::All if query.text.trim().is_empty() => {
                 "Type to search files, symbols and commands"

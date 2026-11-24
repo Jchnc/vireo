@@ -113,10 +113,6 @@ pub(crate) struct QuickInputOptions {
     pub empty_text: Option<SharedString>,
     /// Choice highlighted when the panel opens, when nothing is typed.
     pub highlighted: Option<usize>,
-    /// The caller supplies the choices for what is typed, through
-    /// [`QuickInput::set_items`], and ranks them: none is filtered out here,
-    /// and the characters matching the text are still emphasized.
-    pub live: bool,
 }
 
 /// How the panel closed.
@@ -132,8 +128,6 @@ pub(crate) enum QuickInputEvent {
     Dismissed,
     /// The highlighted choice changed, for pickers that preview it.
     Highlighted(usize),
-    /// The typed text changed, for pickers whose choices depend on it.
-    Changed(String),
 }
 
 enum Row {
@@ -291,19 +285,6 @@ fn filter(items: &[QuickItem], query: &str) -> Vec<(usize, Vec<Range<usize>>)> {
         .collect()
 }
 
-/// Every choice in the given order, with the characters of its label that
-/// match `query`.
-fn emphasize_all(items: &[QuickItem], query: &str) -> Vec<(usize, Vec<Range<usize>>)> {
-    items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let ranges = match_text(query, &item.label).map(|(_, ranges)| ranges);
-            (index, ranges.unwrap_or_default())
-        })
-        .collect()
-}
-
 impl QuickInput {
     pub(crate) fn new(
         options: QuickInputOptions,
@@ -320,7 +301,6 @@ impl QuickInput {
         let changed = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.refresh(cx);
-                cx.emit(QuickInputEvent::Changed(this.text(cx)));
             }
         });
         let handle = input.focus_handle(cx);
@@ -352,26 +332,9 @@ impl QuickInput {
         self.input.read(cx).value().to_string()
     }
 
-    /// Replaces the choices of a [`QuickInputOptions::live`] panel.
-    pub(crate) fn set_items(&mut self, items: Vec<QuickItem>, cx: &mut Context<Self>) {
-        self.options.items = items;
-        self.refresh(cx);
-    }
-
-    /// Changes what is shown when nothing matches, such as while still
-    /// searching.
-    pub(crate) fn set_empty_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.options.empty_text = Some(text.into());
-        cx.notify();
-    }
-
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
-        let matches = if self.options.live {
-            emphasize_all(&self.options.items, &text)
-        } else {
-            filter(&self.options.items, &text)
-        };
+        let matches = filter(&self.options.items, &text);
         let exact = matches
             .iter()
             .any(|(index, _)| self.options.items[*index].label.as_ref() == text.trim());
@@ -568,8 +531,7 @@ pub(crate) fn label_text(label: &SharedString, matched: &[Range<usize>], cx: &Ap
 impl QuickInput {
     fn render_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let has_list =
-            !self.options.items.is_empty() || self.options.free_text.is_some() || self.options.live;
+        let has_list = !self.options.items.is_empty() || self.options.free_text.is_some();
         if self.rows.is_empty() {
             (has_list && !self.text(cx).trim().is_empty()).then(|| {
                 div()
@@ -752,14 +714,6 @@ mod tests {
         assert!(!order.contains(&0));
         let all: Vec<usize> = filter(&items, "").into_iter().map(|(i, _)| i).collect();
         assert_eq!(all, [0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn live_choices_keep_their_order_and_emphasize_matches() {
-        let items = [item("xyz", ""), item("alpha beta", "")];
-        let all = emphasize_all(&items, "ab");
-        assert_eq!(all[0], (0, Vec::new()));
-        assert_eq!(all[1].1, [0..1, 6..7]);
     }
 
     #[test]

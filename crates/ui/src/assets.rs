@@ -17,6 +17,7 @@ icon_assets!(
         ArrowRightToLine,
         ArrowUp,
         BookOpenText,
+        Boxes,
         Braces,
         CaseSensitive,
         Check,
