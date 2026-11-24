@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use vireo_fs::{FileKind, Fs};
 use vireo_git::{Repository, RowKind, aligned_rows};
 
 pub(crate) use age::{ago, now_seconds};
@@ -127,6 +128,29 @@ pub(crate) fn keep_file(path: &Path, reason: Reason, limits: Limits) {
             tracing::debug!(path = %path.display(), "cannot read the file to keep it: {err}");
         }
     }
+}
+
+/// Like [`keep_file`] for a file on another machine, which `fs` reads. Meant for the save that is
+/// about to replace it: the copy is read before the save is sent.
+pub(crate) async fn keep_remote_file(fs: &dyn Fs, path: &Path, reason: Reason, limits: Limits) {
+    if let Some(bytes) = read_to_keep(fs, path, &limits).await {
+        keep(path, move || bytes, reason, limits);
+    }
+}
+
+/// What the file at `path` holds, when it is a regular file small enough to keep. The size is
+/// checked first so a big file is not read.
+async fn read_to_keep(fs: &dyn Fs, path: &Path, limits: &Limits) -> Option<Vec<u8>> {
+    let metadata = fs.metadata(path).await.ok()?;
+    if metadata.kind != FileKind::File || !fits(metadata.len, limits) {
+        return None;
+    }
+    fs.read(path)
+        .await
+        .inspect_err(|err| {
+            tracing::debug!(path = %path.display(), "cannot read the file to keep it: {err}");
+        })
+        .ok()
 }
 
 /// Keeps what the files on disk hold that git sees as changed and that are
@@ -244,6 +268,33 @@ mod tests {
         assert_eq!(line_changes("a\nb\nc\n", "a\n"), (0, 2));
         // A line edited in place is one added and one removed.
         assert_eq!(line_changes("a\nb\n", "a\nB\n"), (1, 1));
+    }
+
+    #[test]
+    fn files_of_two_hosts_with_the_same_path_have_their_own_copies() {
+        let on = |host: &str| path_key(&vireo_remote::root_for(host).join("home").join("a.rs"));
+        assert_ne!(on("box"), on("other"));
+        assert!(on("box").contains("box"));
+        assert_ne!(on("box"), path_key(Path::new("a.rs")));
+    }
+
+    #[test]
+    fn a_file_is_read_to_be_kept_only_when_it_is_a_small_regular_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let small = dir.path().join("small.txt");
+        std::fs::write(&small, "kept").expect("write");
+        let big = dir.path().join("big.txt");
+        std::fs::write(&big, vec![b'x'; 100]).expect("write");
+        let limits = Limits {
+            bytes: 10,
+            ..Limits::default()
+        };
+        let fs = vireo_fs::local();
+        let read = |path: &Path| futures::executor::block_on(read_to_keep(&*fs, path, &limits));
+        assert_eq!(read(&small), Some(b"kept".to_vec()));
+        assert_eq!(read(&big), None);
+        assert_eq!(read(dir.path()), None);
+        assert_eq!(read(&dir.path().join("missing")), None);
     }
 
     #[test]

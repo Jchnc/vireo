@@ -94,12 +94,12 @@ impl Workspace {
             return;
         };
         if self.history_limits(&path).is_none() {
-            let reason = if self.remote_fs(&path).is_some() || Self::is_remote_file(&path) {
-                "Local history is not kept for files on remote hosts."
-            } else {
-                "Local history is turned off. Turn it on with local_history.enabled in the settings."
-            };
-            window.push_notification(Toast::info(reason), cx);
+            window.push_notification(
+                Toast::info(
+                    "Local history is turned off. Turn it on with local_history.enabled in the settings.",
+                ),
+                cx,
+            );
             return;
         }
         let current = editor.read(cx).editor().buffer().rope().clone();

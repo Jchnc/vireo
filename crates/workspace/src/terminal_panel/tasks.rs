@@ -5,10 +5,10 @@
 //! Lines go out as [`TerminalPanelEvent::TaskOutput`] while the task runs and
 //! its end as [`TerminalPanelEvent::TaskExited`], once.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use vireo_terminal::{OutputReader, TerminalOptions, shell_kind};
+use vireo_terminal::{OutputReader, ShellKind, Terminal, TerminalOptions, shell_kind};
 use vireo_ui::gpui::{Context, SharedString, Task as Spawned, Window};
 
 use super::{Session, TerminalPanel, TerminalPanelEvent};
@@ -75,8 +75,16 @@ pub(super) fn exit_notice(task: &TaskSession, session: &Session) -> SharedString
 impl TerminalPanel {
     /// Runs `task` in `cwd`, in the session an earlier run of it has, or in
     /// a new one, and shows that session. A run still going is replaced.
-    /// `clear` empties the session first instead of keeping its output.
-    pub(crate) fn run_task(&mut self, task: Task, cwd: &Path, clear: bool, cx: &mut Context<Self>) {
+    /// `clear` empties the session first instead of keeping its output. A cargo task on a host
+    /// keeps its JSON messages in the file `json`.
+    pub(crate) fn run_task(
+        &mut self,
+        task: Task,
+        cwd: &Path,
+        clear: bool,
+        json: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         let options = self.task_options(&task, cwd);
         let key = task.key();
         let existing = self.sessions.iter().position(|session| {
@@ -86,10 +94,10 @@ impl TerminalPanel {
                 .is_some_and(|run| run.task.key() == key)
         });
         let index = if let Some(index) = existing {
-            self.start_again(index, task, &options, clear, cx);
+            self.start_again(index, task, &options, clear, json, cx);
             index
         } else {
-            let mut session = self.spawn_with(&options, cx);
+            let mut session = self.spawn_session(&options, json, cx);
             session.task = Some(TaskSession::new(task, OutputReader::default()));
             self.sessions.push(session);
             self.sessions.len() - 1
@@ -106,7 +114,12 @@ impl TerminalPanel {
         let mut options = self.session_options();
         options.working_dir = Some(cwd.to_path_buf());
         options.env.clone_from(&task.env);
-        options.command = Some(task.launch_line(shell_kind(&options), cwd));
+        // The shell of a host is POSIX, whatever the one of this machine is.
+        options.command = Some(if self.host_for(&options).is_some() {
+            task.command_line(ShellKind::Posix)
+        } else {
+            task.launch_line(shell_kind(&options), cwd)
+        });
         options
     }
 
@@ -117,8 +130,23 @@ impl TerminalPanel {
         task: Task,
         options: &TerminalOptions,
         clear: bool,
+        json: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        // A program on a host is started over, as there is no shell here to start again.
+        let linked = self.sessions[index]
+            .terminal
+            .as_ref()
+            .is_some_and(Terminal::is_linked);
+        if linked || self.host_for(options).is_some() {
+            if let Some(terminal) = self.sessions[index].terminal.as_mut() {
+                terminal.kill();
+            }
+            let mut session = self.spawn_session(options, json, cx);
+            session.task = Some(TaskSession::new(task, OutputReader::default()));
+            self.sessions[index] = session;
+            return;
+        }
         let respawned = self.sessions[index].terminal.as_mut().map(|terminal| {
             terminal
                 .respawn(options, clear)

@@ -35,7 +35,7 @@ pub use lsp_types;
 pub use position::{
     PositionEncoding, lsp_position, lsp_range, offset_from_lsp, point_from_lsp, range_from_lsp,
 };
-pub use registry::{LanguageEntry, ServerRegistry};
+pub use registry::{LanguageEntry, ServerRegistry, install_hint};
 pub use server::{
     CompletionResult, FileEdits, LanguageServer, ServerConfig, ServerEvent, file_edits,
 };

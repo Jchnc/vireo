@@ -179,6 +179,29 @@ impl Spec {
     }
 }
 
+/// How to install the server called `name`, as a command or a place to read about it; `None` for
+/// a server that is not one of the built-in ones.
+pub fn install_hint(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "rust-analyzer" => "rustup component add rust-analyzer",
+        "typescript-language-server" => "npm install -g typescript-language-server typescript",
+        "basedpyright" => "pip install basedpyright",
+        "pyright" => "npm install -g pyright",
+        "pylsp" => "pip install python-lsp-server",
+        "gopls" => "go install golang.org/x/tools/gopls@latest",
+        "clangd" => "your package manager's clangd package, such as apt install clangd",
+        "lua-language-server" => "the release for the host from luals.github.io",
+        "bash-language-server" => "npm install -g bash-language-server",
+        "vscode-json-language-server"
+        | "vscode-css-language-server"
+        | "vscode-html-language-server" => "npm install -g vscode-langservers-extracted",
+        "yaml-language-server" => "npm install -g yaml-language-server",
+        "taplo" => "cargo install taplo-cli --locked",
+        "marksman" => "the release for the host from github.com/artempyanykh/marksman",
+        _ => return None,
+    })
+}
+
 /// Which language servers exist for each language, and which of them are installed.
 ///
 /// The table is plain data so user settings can replace entries with [`set`](Self::set).
@@ -364,6 +387,16 @@ mod tests {
             assert_eq!(registry.language_id(language), Some(id), "{language}");
         }
         assert_eq!(registry.language_id("Brainfuck"), None);
+    }
+
+    #[test]
+    fn every_builtin_server_says_how_to_install_it() {
+        for entry in ServerRegistry::builtin().entries() {
+            for server in &entry.servers {
+                assert!(install_hint(&server.name).is_some(), "{}", server.name);
+            }
+        }
+        assert_eq!(install_hint("my-own-server"), None);
     }
 
     #[test]

@@ -13,8 +13,8 @@ use futures::{FutureExt as _, StreamExt as _};
 use vireo_editor_view::EditorView;
 use vireo_fs::Fs;
 use vireo_remote::{
-    ConnectOptions, HostConfig, KeyringStore, PasswordAnswer, Prompts, Proxy, RemoteFs, Session,
-    default_config_path, resolve, ssh_config_hosts,
+    ConnectOptions, HostConfig, KeyringStore, PasswordAnswer, Prompts, Proxy, RemoteFs, RemoteGit,
+    Session, default_config_path, resolve, ssh_config_hosts,
 };
 use vireo_ui::confirm::{Kind, Prompt, alert, confirm};
 use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, SharedString, Window};
@@ -441,11 +441,13 @@ impl Workspace {
                 let result = check.await;
                 let _ = this.update_in(cx, |this, window, cx| match result {
                     Ok(metadata) if metadata.kind == vireo_fs::FileKind::Dir => {
+                        let git = RemoteGit::new(fs.session().clone());
                         let source = ProjectSource::Remote {
                             fs_root: fs.root().to_path_buf(),
                             sftp: fs.clone(),
                             fs: Arc::new(fs) as Arc<dyn Fs>,
                             label,
+                            _git: vireo_git::register(git.root().to_path_buf(), Arc::new(git)),
                         };
                         this.open_project(root, source, window, cx);
                     }

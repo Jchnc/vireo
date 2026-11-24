@@ -19,7 +19,7 @@ use vireo_ui::gpui::{
 
 use super::{Workspace, is_markdown};
 use crate::actions::{CloseFolder, ShowSearch};
-use crate::local_history::Reason;
+use crate::local_history::{Reason, Taken};
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
 
 use super::search_index::SearchIndex;
@@ -48,6 +48,9 @@ pub(super) enum ProjectSource {
         sftp: vireo_remote::RemoteFs,
         fs_root: PathBuf,
         label: String,
+        /// Makes git run on the machine for the repositories of the folder, until the
+        /// folder is closed.
+        _git: vireo_git::Registration,
     },
 }
 
@@ -120,6 +123,7 @@ impl Workspace {
         self.change_nav_folder(None, cx);
         self.close_task_terminals(window, cx);
         self.project = None;
+        self.sync_terminal_host(cx);
         self.search_panel.update(cx, |panel, cx| {
             panel.set_search(None, cx);
         });
@@ -169,6 +173,23 @@ impl Workspace {
         }
     }
 
+    /// The host the open folder is on, when it is on one.
+    pub(super) fn project_host(&self) -> Option<vireo_remote::RemoteFs> {
+        match &self.project.as_ref()?.source {
+            ProjectSource::Remote { sftp, .. } => Some(sftp.clone()),
+            ProjectSource::Local => None,
+        }
+    }
+
+    /// Tells the terminal panel where the sessions it starts run: on the host of the open
+    /// folder, when it is on one.
+    pub(super) fn sync_terminal_host(&mut self, cx: &mut Context<Self>) {
+        let host = self.project_host();
+        if let Some((terminal, _)) = &self.terminal {
+            terminal.update(cx, |panel, _| panel.set_host(host));
+        }
+    }
+
     /// Does what the file tree asks of the window.
     fn project_panel_event(
         &mut self,
@@ -188,7 +209,7 @@ impl Workspace {
             ProjectPanelEvent::Renamed { from, to } => self.follow_rename(from, to, window, cx),
             ProjectPanelEvent::Deleted(path) => self.close_deleted(path, window, cx),
             ProjectPanelEvent::ViewHistory(path) => {
-                self.show_file_history(path.clone(), window, cx);
+                Self::show_file_history(path.clone(), window, cx);
             }
             ProjectPanelEvent::OpenTerminal(dir) => self.open_terminal_in(dir.clone(), window, cx),
             ProjectPanelEvent::FindInFolder(dir) => self.find_in_folder(dir, window, cx),
@@ -298,7 +319,7 @@ impl Workspace {
         let search = text_search(&root, &source, &search_index);
         self.search_panel
             .update(cx, |panel, cx| panel.set_search(search, cx));
-        let scm_root = remote_fs.is_none().then(|| root.clone());
+        let scm_root = Some(root.clone());
         let mut tasks = vec![scan, changes];
         if watch_targets.is_some() {
             tasks.push(Self::keep_watch_targets_current(cx));
@@ -320,6 +341,7 @@ impl Workspace {
             _tasks: tasks,
         });
         self.sidebar.visible = true;
+        self.sync_terminal_host(cx);
         self.scm
             .0
             .update(cx, |panel, cx| panel.set_root(scm_root, cx));
@@ -377,6 +399,7 @@ impl Workspace {
         editor: &Entity<EditorView>,
         fs: &dyn Fs,
         path: PathBuf,
+        taken: Option<Taken>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -390,8 +413,16 @@ impl Workspace {
                 if view.editor().is_dirty() || view.path() != Some(path.as_path()) {
                     return;
                 }
-                if let Err(err) = view.reload_from_bytes(&bytes, window, cx) {
-                    tracing::debug!(path = %path.display(), "reload failed: {err}");
+                match view.reload_from_bytes(&bytes, window, cx) {
+                    Ok(true) => {
+                        if let Some(taken) = taken {
+                            taken.keep(Reason::Reloaded);
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        tracing::debug!(path = %path.display(), "reload failed: {err}");
+                    }
                 }
             });
         })
@@ -557,7 +588,9 @@ impl Workspace {
                 continue;
             }
             if let Some(fs) = self.remote_fs(&change.path) {
-                Self::reload_remote(&editor, fs.as_ref(), change.path.clone(), window, cx);
+                // The text about to be replaced is kept, if the reload changes it.
+                let taken = self.take_text(&editor, cx);
+                Self::reload_remote(&editor, fs.as_ref(), change.path.clone(), taken, window, cx);
                 continue;
             }
             // The text about to be replaced is kept, if the reload changes it.

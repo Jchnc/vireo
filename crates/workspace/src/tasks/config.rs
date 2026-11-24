@@ -75,6 +75,17 @@ pub(crate) fn create_starter(path: &Path) -> std::io::Result<()> {
     std::fs::write(path, TEMPLATE)
 }
 
+/// Like [`create_starter`] for a file of another machine, which `fs` reaches.
+pub(crate) async fn create_starter_on(fs: &dyn vireo_fs::Fs, path: &Path) -> std::io::Result<()> {
+    if fs.metadata(path).await.is_ok() {
+        return Ok(());
+    }
+    if let Some(folder) = path.parent() {
+        fs.create_dir(folder).await?;
+    }
+    fs.write(path, TEMPLATE.as_bytes().to_vec()).await
+}
+
 /// The tasks of a file and what was wrong with the entries left out.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Parsed {

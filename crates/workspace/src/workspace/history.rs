@@ -26,7 +26,7 @@ impl Workspace {
             .active_editor()
             .and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
         match path {
-            Some(path) => self.show_file_history(path, window, cx),
+            Some(path) => Self::show_file_history(path, window, cx),
             None => window.push_notification(
                 Toast::info("Save the file, and commit it, to see its history."),
                 cx,
@@ -36,19 +36,7 @@ impl Workspace {
 
     /// Lists the commits that changed `path` in the quick input; choosing one opens what it
     /// changed.
-    pub(crate) fn show_file_history(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.remote_fs(&path).is_some() || Self::is_remote_file(&path) {
-            window.push_notification(
-                Toast::info("File history is not available for remote folders."),
-                cx,
-            );
-            return;
-        }
+    pub(crate) fn show_file_history(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let target = path.clone();
             let read = cx

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vireo_editor_view::{EditorView, Hunk, LineChangeKind};
-use vireo_git::{ChangeKind, Repository, SyncStatus, hunks};
+use vireo_git::{ChangeKind, Overview, Repository, SyncStatus, hunks};
 use vireo_ui::gpui::{AppContext as _, Context, Entity, EntityId, Task};
 
 use super::Workspace;
@@ -47,11 +47,7 @@ pub(super) struct Git {
 
 impl Workspace {
     pub(super) fn git_root(&self) -> Option<PathBuf> {
-        let project = self.project.as_ref()?;
-        // Remote folders have no local repository to read.
-        self.remote_fs(&project.root)
-            .is_none()
-            .then(|| project.root.clone())
+        self.project.as_ref().map(|project| project.root.clone())
     }
 
     /// Reads the branch and file states again, shortly.
@@ -67,16 +63,16 @@ impl Workspace {
             let read = cx
                 .background_spawn(async move {
                     let repo = Repository::discover(&root).ok().flatten()?;
-                    let status = repo
-                        .status()
-                        .map_err(|err| tracing::debug!("git status failed: {err}"))
-                        .ok();
-                    Some((repo.branch(), repo.sync_status(), status, repo.head_id()))
+                    Some(repo.overview())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let (branch, sync, status, head) =
-                    read.unwrap_or((None, SyncStatus::default(), None, None));
+                let Overview {
+                    branch,
+                    sync,
+                    status,
+                    head,
+                } = read.unwrap_or_default();
                 this.git.branch = branch;
                 this.git.sync = sync;
                 // A commit or a checkout makes the blame out of date.
@@ -136,7 +132,7 @@ impl Workspace {
         let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
             return;
         };
-        if self.git_root().is_none() || self.remote_fs(&path).is_some() {
+        if self.git_root().is_none() {
             return;
         }
         let id = self.doc_id(editor);

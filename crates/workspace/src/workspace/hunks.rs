@@ -36,10 +36,7 @@ impl Workspace {
             return;
         };
         let buffer = view.editor().buffer();
-        if buffer.version() != version
-            || self.git_root().is_none()
-            || self.remote_fs(&path).is_some()
-        {
+        if buffer.version() != version || self.git_root().is_none() {
             return;
         }
         let rope = buffer.rope().clone();

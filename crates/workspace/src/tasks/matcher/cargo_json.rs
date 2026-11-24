@@ -434,6 +434,18 @@ mod tests {
     }
 
     #[test]
+    fn what_cargo_prints_on_a_host_is_read_as_that_hosts_paths() {
+        let line = r#"{"reason":"compiler-message","package_id":"path+file:///home/me/demo#0.1.0","manifest_path":"/home/me/demo/Cargo.toml","message":{"message":"unused variable: `x`","code":{"code":"unused_variables"},"level":"warning","spans":[{"file_name":"src/main.rs","line_start":2,"line_end":2,"column_start":9,"column_end":10,"is_primary":true,"text":[],"label":null,"suggested_replacement":null,"suggestion_applicability":null,"expansion":null},{"file_name":"/rustc/abc/library/core/src/lib.rs","line_start":1,"line_end":1,"column_start":1,"column_end":2,"is_primary":false,"text":[],"label":null,"suggested_replacement":null,"suggestion_applicability":null,"expansion":null}],"children":[]}}"#;
+        let json = CargoJson::new(Path::new("/home/me/demo"));
+
+        let finding = json.read(line).expect("a problem of the project");
+
+        // The path is the host's, whatever the system of this machine writes paths like.
+        assert_eq!(finding.path.replace('\\', "/"), "/home/me/demo/src/main.rs");
+        assert_eq!((finding.line, finding.column), (2, 9));
+    }
+
+    #[test]
     fn an_error_has_its_code_place_and_page() {
         let found = read_all(ERRORS);
 

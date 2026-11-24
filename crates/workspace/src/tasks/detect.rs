@@ -5,6 +5,7 @@
 //! background thread; the parsers it uses are plain functions of text.
 
 mod cargo;
+mod host;
 mod just;
 mod make;
 mod package;
@@ -12,6 +13,7 @@ mod package;
 use std::path::Path;
 
 pub(crate) use cargo::{CrateTarget, TargetKind, read_targets};
+pub(crate) use host::detect_on_host;
 
 use super::{Group, MatcherKind, Source, Task, config};
 
@@ -23,12 +25,54 @@ pub(crate) struct Detected {
     pub problems: Vec<String>,
 }
 
+/// What detection reads of a project's folder: its files, and what cargo says of it. The folder is
+/// on this machine, or on another, whose files were read ahead.
+pub(crate) trait Folder {
+    /// Where the project is, as this machine knows it.
+    fn root(&self) -> &Path;
+
+    /// The text of the file `name`, which may be in a folder below, written with `/`.
+    fn read(&self, name: &str) -> Option<String>;
+
+    /// Whether there is a file `name`.
+    fn is_file(&self, name: &str) -> bool;
+
+    /// What `cargo metadata --no-deps` prints for the project, when cargo can say.
+    fn cargo_metadata(&self) -> Option<String>;
+}
+
+/// A project folder on this machine.
+pub(crate) struct Local<'a>(pub &'a Path);
+
+impl Folder for Local<'_> {
+    fn root(&self) -> &Path {
+        self.0
+    }
+
+    fn read(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.0.join(name)).ok()
+    }
+
+    fn is_file(&self, name: &str) -> bool {
+        self.0.join(name).is_file()
+    }
+
+    fn cargo_metadata(&self) -> Option<String> {
+        cargo::read_metadata(self.0)
+    }
+}
+
 /// Reads the tasks of the project at `root`. The manifests are only read
 /// when `auto` is set; `.vireo/tasks.json` always is.
 pub(crate) fn detect(root: &Path, auto: bool) -> Detected {
+    detect_in(&Local(root), auto)
+}
+
+/// Reads the tasks of the project in `folder`; see [`detect`].
+pub(crate) fn detect_in(folder: &dyn Folder, auto: bool) -> Detected {
+    let root = folder.root();
     let mut detected = Detected::default();
-    let file = root.join(config::DIR).join(config::FILE);
-    if let Ok(text) = std::fs::read_to_string(&file) {
+    if let Some(text) = folder.read(&format!("{}/{}", config::DIR, config::FILE)) {
         let parsed = config::parse(&text, root);
         detected.tasks = parsed.tasks;
         detected.problems = parsed
@@ -38,10 +82,10 @@ pub(crate) fn detect(root: &Path, auto: bool) -> Detected {
             .collect();
     }
     if auto {
-        detected.tasks.extend(cargo::detect(root));
-        detected.tasks.extend(package::detect(root));
-        detected.tasks.extend(make::detect(root));
-        detected.tasks.extend(just::detect(root));
+        detected.tasks.extend(cargo::detect(folder));
+        detected.tasks.extend(package::detect(folder));
+        detected.tasks.extend(make::detect(folder));
+        detected.tasks.extend(just::detect(folder));
     }
     detected
 }
@@ -73,11 +117,9 @@ pub(crate) fn is_manifest(path: &Path) -> bool {
                 .is_some_and(|dir| dir == config::DIR))
 }
 
-/// The first of `names` that is a file in `root`, read.
-fn read_first(root: &Path, names: &[&str]) -> Option<String> {
-    names
-        .iter()
-        .find_map(|name| std::fs::read_to_string(root.join(name)).ok())
+/// The first of `names` that is a file in `folder`, read.
+fn read_first(folder: &dyn Folder, names: &[&str]) -> Option<String> {
+    names.iter().find_map(|name| folder.read(name))
 }
 
 /// What the conventional names say: `build` and `test` are the tasks of their
@@ -134,6 +176,7 @@ fn promote(tasks: &mut [Task], name: &str, group: Group) {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -145,6 +188,98 @@ mod tests {
 
     fn names(detected: &Detected) -> Vec<String> {
         detected.tasks.iter().map(Task::label).collect()
+    }
+
+    /// A folder whose files were read ahead, as those of a host are.
+    struct Memory {
+        root: PathBuf,
+        files: Vec<(&'static str, &'static str)>,
+        metadata: Option<&'static str>,
+    }
+
+    impl Folder for Memory {
+        fn root(&self) -> &Path {
+            &self.root
+        }
+
+        fn read(&self, name: &str) -> Option<String> {
+            self.files
+                .iter()
+                .find(|(file, _)| *file == name)
+                .map(|(_, text)| (*text).to_owned())
+        }
+
+        fn is_file(&self, name: &str) -> bool {
+            self.read(name).is_some()
+        }
+
+        fn cargo_metadata(&self) -> Option<String> {
+            self.metadata.map(str::to_owned)
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_not_on_this_disk_is_read_through_what_it_says_of_itself() {
+        let folder = Memory {
+            root: PathBuf::from("/host/proj"),
+            files: vec![
+                (
+                    ".vireo/tasks.json",
+                    r#"{ "tasks": [{ "name": "Docs", "command": "mdbook build", "cwd": "docs" }] }"#,
+                ),
+                ("Cargo.toml", ""),
+                ("package.json", r#"{ "scripts": { "lint": "eslint ." } }"#),
+                ("pnpm-lock.yaml", ""),
+                ("justfile", "fmt:\n    echo\n"),
+            ],
+            metadata: Some(
+                r#"{"packages":[{"name":"app","targets":[{"name":"app","kind":["bin"],"src_path":"/host/proj/src/main.rs"}]}]}"#,
+            ),
+        };
+
+        let detected = detect_in(&folder, true);
+
+        assert_eq!(
+            names(&detected),
+            [
+                "project: Docs",
+                "cargo: build",
+                "cargo: check",
+                "cargo: clippy",
+                "cargo: test",
+                "cargo: run",
+                "pnpm: lint",
+                "just: fmt",
+            ]
+        );
+        // A task of the project is placed in the folder the project is in.
+        assert_eq!(
+            detected.tasks[0].cwd.as_deref(),
+            Some(Path::new("/host/proj").join("docs").as_path())
+        );
+        assert_eq!(
+            names(&detect_in(&folder, false)),
+            ["project: Docs"],
+            "the manifests are only read when asked"
+        );
+    }
+
+    #[test]
+    fn cargo_that_cannot_say_leaves_the_binaries_out() {
+        let folder = Memory {
+            root: PathBuf::from("/host/proj"),
+            files: vec![("Cargo.toml", "")],
+            metadata: None,
+        };
+        assert_eq!(
+            names(&detect_in(&folder, true)),
+            [
+                "cargo: build",
+                "cargo: check",
+                "cargo: clippy",
+                "cargo: test"
+            ]
+        );
     }
 
     #[test]

@@ -490,7 +490,7 @@ impl Workspace {
                 self.stage_hunks(editor, version, rows, window, cx);
             }
             EditorEvent::ChangesRequested => self.show_changes_of(editor, window, cx),
-            EditorEvent::HistoryRequested => self.show_history_of(editor, window, cx),
+            EditorEvent::HistoryRequested => Self::show_history_of(editor, window, cx),
             EditorEvent::ConflictCompareRequested {
                 current_label,
                 current_text,
@@ -1182,10 +1182,20 @@ impl Workspace {
             // flight read as unsaved; a failed write takes the mark back.
             let bytes = editor.read(cx).editor().encode();
             editor.update(cx, EditorView::mark_saved);
-            let write = fs.write(&path, bytes);
+            let history = self.history_limits(&path);
             let editor = editor.clone();
             cx.spawn_in(window, async move |this, cx| {
-                let result = write.await;
+                // The file as the host has it is kept before the save replaces it.
+                if let Some(limits) = history {
+                    crate::local_history::keep_remote_file(
+                        &*fs,
+                        &path,
+                        crate::local_history::Reason::Saved,
+                        limits,
+                    )
+                    .await;
+                }
+                let result = fs.write(&path, bytes).await;
                 let _ = this.update_in(cx, |this, window, cx| match result {
                     Ok(()) => then(this, window, cx),
                     Err(err) => {

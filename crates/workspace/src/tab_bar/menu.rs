@@ -149,8 +149,8 @@ impl TabMenu {
                     .item(
                         MenuItem::new("View File History")
                             .icon(Lucide::Clock)
-                            .on_view(&self.workspace, move |this, window, cx| {
-                                this.show_file_history(path.clone(), window, cx);
+                            .on_view(&self.workspace, move |_, window, cx| {
+                                Workspace::show_file_history(path.clone(), window, cx);
                             }),
                     )
                     .item(self.item(

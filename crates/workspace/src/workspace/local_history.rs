@@ -10,12 +10,9 @@ use crate::local_history::{self, Limits, Reason, Taken};
 
 impl Workspace {
     /// The limits of the copies kept of the file at `path`, or `None` when
-    /// history is turned off or the file is on a remote host, whose saves
-    /// run over the network and do not go through here.
-    pub(super) fn history_limits(&self, path: &Path) -> Option<Limits> {
-        if self.remote_fs(path).is_some() || Self::is_remote_file(path) {
-            return None;
-        }
+    /// history is turned off. Copies of files on a remote host are kept on
+    /// this machine, under the host's name and the file's path there.
+    pub(super) fn history_limits(&self, _path: &Path) -> Option<Limits> {
         local_history::limits(&self.window_settings.local_history)
     }
 
