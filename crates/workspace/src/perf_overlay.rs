@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use vireo_editor_view::probe;
 use vireo_search::{IndexStats, IndexStatus};
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
@@ -110,6 +111,8 @@ pub(crate) struct PerfOverlay {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     _keys: Subscription,
     _refresh: Task<()>,
+    /// Keeps the editors timing their layout and paint.
+    _probe: probe::Guard,
 }
 
 impl PerfOverlay {
@@ -127,7 +130,6 @@ impl PerfOverlay {
                 stats.borrow_mut().key_pressed(Instant::now());
             })
         };
-        vireo_editor_view::probe::set_enabled(true);
         let refresh = cx.spawn({
             async move |this, cx| {
                 loop {
@@ -157,6 +159,7 @@ impl PerfOverlay {
             bounds: Rc::new(Cell::new(Bounds::default())),
             _keys: keys,
             _refresh: refresh,
+            _probe: probe::enable(),
         }
     }
 
@@ -189,12 +192,6 @@ impl PerfOverlay {
             self.corner = Corner::nearest(center, viewport);
             cx.notify();
         }
-    }
-}
-
-impl Drop for PerfOverlay {
-    fn drop(&mut self) {
-        vireo_editor_view::probe::set_enabled(false);
     }
 }
 
@@ -306,7 +303,7 @@ impl PerfOverlay {
             |_, _, _| {},
             move |area, (), window, _| {
                 bounds.set(area);
-                let editor = vireo_editor_view::probe::take();
+                let editor = probe::take();
                 stats.borrow_mut().frame_painted(Instant::now(), editor);
                 if dragging {
                     follow_pointer(&overlay, window);

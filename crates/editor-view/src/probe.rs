@@ -2,20 +2,35 @@
 //! overlay.
 //!
 //! It is off unless something asks for it; until then each phase of the
-//! editor element costs one relaxed load of a flag. While it is on, the time
-//! the editors spend building and painting a frame adds up in a counter that
-//! [`take`] empties.
+//! editor element costs one relaxed load of a counter. While at least one
+//! [`Guard`] from [`enable`] is alive, the time the editors spend building
+//! and painting a frame adds up in a counter that [`take`] empties.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
+/// How many guards are alive.
+static USERS: AtomicUsize = AtomicUsize::new(0);
 static NANOS: AtomicU64 = AtomicU64::new(0);
 
-/// Starts or stops timing the editors. Stopping forgets what was counted.
-pub fn set_enabled(enabled: bool) {
-    ENABLED.store(enabled, Ordering::Relaxed);
-    NANOS.store(0, Ordering::Relaxed);
+/// Keeps the timing on while it lives.
+#[must_use = "the timing stops when the guard is dropped"]
+#[derive(Debug)]
+pub struct Guard(());
+
+/// Starts timing the editors, until the guard is dropped. Several guards can
+/// be alive at once, and timing lasts until the last one goes.
+pub fn enable() -> Guard {
+    USERS.fetch_add(1, Ordering::Relaxed);
+    Guard(())
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if USERS.fetch_sub(1, Ordering::Relaxed) == 1 {
+            NANOS.store(0, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The time the editors have spent laying out and painting since the last
@@ -30,7 +45,7 @@ pub(crate) struct Span(Option<Instant>);
 
 impl Span {
     pub(crate) fn start() -> Self {
-        Self(ENABLED.load(Ordering::Relaxed).then(Instant::now))
+        Self((USERS.load(Ordering::Relaxed) > 0).then(Instant::now))
     }
 }
 
@@ -47,36 +62,42 @@ impl Drop for Span {
 mod tests {
     use super::*;
 
-    // The flag and the counter are shared by the whole process, so the cases
-    // run in one test.
-    #[test]
-    fn spans_count_only_while_timing_is_on() {
-        set_enabled(false);
-        drop(Span::start());
-        assert_eq!(take(), Duration::ZERO);
+    fn spend(millis: u64) {
+        let _span = Span::start();
+        std::thread::sleep(Duration::from_millis(millis));
+    }
 
-        set_enabled(true);
-        {
-            let _span = Span::start();
-            std::thread::sleep(Duration::from_millis(2));
-        }
+    // The counters are shared by the whole process, so the cases run in one
+    // test.
+    #[test]
+    fn spans_count_only_while_a_guard_lives() {
+        spend(1);
+        assert_eq!(take(), Duration::ZERO, "nothing was asked for");
+
+        let guard = enable();
+        spend(2);
         let counted = take();
         assert!(counted >= Duration::from_millis(2), "{counted:?}");
         assert_eq!(take(), Duration::ZERO, "taking empties the counter");
 
+        // Timing lasts until the last guard goes, whatever order they go in.
+        let second = enable();
+        drop(guard);
+        spend(1);
+        assert!(take() >= Duration::from_millis(1));
+        drop(second);
+        spend(1);
+        assert_eq!(take(), Duration::ZERO);
+
         // A span that began while timing was off counts nothing when it ends.
-        set_enabled(false);
         let span = Span::start();
-        set_enabled(true);
+        let guard = enable();
         drop(span);
         assert_eq!(take(), Duration::ZERO);
 
-        // Stopping forgets what was counted.
-        {
-            let _span = Span::start();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        set_enabled(false);
+        // The last guard forgets what was counted.
+        spend(1);
+        drop(guard);
         assert_eq!(take(), Duration::ZERO);
     }
 }
