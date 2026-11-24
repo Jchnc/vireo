@@ -125,6 +125,17 @@ impl Node {
     }
 }
 
+/// The row nearest the top of a list scrolled down `scrolled` pixels.
+pub(super) fn row_at(scrolled: f32) -> usize {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a row count"
+    )]
+    let row = (scrolled.max(0.0) / ROW_HEIGHT).round() as usize;
+    row
+}
+
 /// The canvas that paints the lanes over a list: `width` wide, from `left` of the list's own
 /// left edge, as tall as the list. `colors` are the lane colors in the palette's order.
 pub(super) fn overlay(
@@ -260,6 +271,14 @@ fn paint_node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_top_row_is_the_one_the_list_is_scrolled_to() {
+        assert_eq!(row_at(0.0), 0);
+        assert_eq!(row_at(2.4 * ROW_HEIGHT), 2);
+        assert_eq!(row_at(2.6 * ROW_HEIGHT), 3);
+        assert_eq!(row_at(-20.0), 0);
+    }
 
     #[test]
     fn the_column_fits_its_lanes_and_stops_growing() {
