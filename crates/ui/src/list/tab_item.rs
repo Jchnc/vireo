@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 
 use super::delegate_element;
+use crate::FileIcon;
 use crate::form::{FieldSize, IconButton};
 
 /// Name of the group the close button appears with.
@@ -27,6 +28,10 @@ const UNDERLINE: f32 = 2.0;
 
 /// Maximum width of a chip, past which its label is cut off.
 const CHIP_MAX_WIDTH: f32 = 180.0;
+
+/// How much of its hue the icon of a tab that is not showing keeps, so the
+/// selected tab is the one that stands out.
+const QUIET_ICON: f32 = 0.7;
 
 /// Height of a pill.
 pub const PILL_HEIGHT: f32 = 28.0;
@@ -253,6 +258,7 @@ pub struct TabItem {
     label: SharedString,
     hint: Option<SharedString>,
     icon: Option<Icon>,
+    file_icon: Option<FileIcon>,
     on_close: Option<CloseHandler>,
 }
 
@@ -275,6 +281,7 @@ impl TabItem {
             label: SharedString::default(),
             hint: None,
             icon: None,
+            file_icon: None,
             on_close: None,
         }
     }
@@ -305,6 +312,15 @@ impl TabItem {
     #[must_use]
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// The icon of a file before the label, in its hue; the tab that is not
+    /// showing draws it fainter.
+    #[must_use]
+    pub fn file_icon(mut self, icon: FileIcon) -> Self {
+        self.icon = Some(Icon::new(icon.glyph()));
+        self.file_icon = Some(icon);
         self
     }
 
@@ -421,13 +437,20 @@ impl RenderOnce for TabItem {
             .when(marked, |el| el.bg(marked_background))
             .hover(move |style| style.bg(hover).text_color(hover_text));
         let base = shaped(base, shape, selected, &look, theme);
-        let icon_color = look.dot;
+        // A hue, when the file has one, otherwise what a pill's icon always had.
+        let hue = self.file_icon.and_then(|icon| icon.color(cx)).map(|hue| {
+            if selected {
+                hue
+            } else {
+                hue.opacity(QUIET_ICON)
+            }
+        });
+        let icon_color = hue.or((shape == TabShape::Pill).then_some(look.dot));
         base.when_some(self.icon, |el, icon| {
             let icon = icon.with_size(px(FieldSize::Small.icon())).flex_none();
-            el.child(if shape == TabShape::Pill {
-                icon.text_color(icon_color)
-            } else {
-                icon
+            el.child(match icon_color {
+                Some(color) => icon.text_color(color),
+                None => icon,
             })
         })
         .child(if matches!(shape, TabShape::Chip | TabShape::Pill) {

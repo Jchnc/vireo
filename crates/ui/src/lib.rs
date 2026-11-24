@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod assets;
+mod file_icon;
 pub mod form;
 mod keys;
 pub mod list;
@@ -20,6 +21,7 @@ mod theme_state;
 pub mod tip;
 
 pub use assets::Assets;
+pub use file_icon::{FileIcon, INTENSITY as FILE_ICON_INTENSITY, Tone as FileIconTone};
 pub use gpui_kit as gpui;
 pub use keys::{KeySize, Shortcut};
 pub use resize_handle::{Edge, Press, ResizeHandle};
