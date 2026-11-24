@@ -75,7 +75,7 @@ pub(super) fn all() -> [Command; 7] {
         ),
         command(
             "commands",
-            IconName::Command,
+            IconName::ListFilter,
             "Show All Commands",
             Box::new(CommandPalette),
         ),
