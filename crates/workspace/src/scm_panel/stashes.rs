@@ -17,6 +17,7 @@ use vireo_ui::gpui::{
     Task, Window, div,
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::loading::Loading;
 use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
 
 use super::{
@@ -62,6 +63,8 @@ pub(super) enum StashRow {
     File(usize, usize),
     /// Muted text: nothing to list, or why.
     Note(SharedString),
+    /// The files of a stash, which are being read.
+    Reading,
 }
 
 /// What the panel keeps about stashes.
@@ -144,7 +147,7 @@ fn stash_rows(
                 rows.extend((0..found.len()).map(|file| Row::Stash(StashRow::File(index, file))));
             }
             Some(StashFiles::Failed(error)) => rows.push(note(error.clone())),
-            Some(StashFiles::Loading) | None => rows.push(note("Reading the stash…")),
+            Some(StashFiles::Loading) | None => rows.push(Row::Stash(StashRow::Reading)),
         }
     }
     rows
@@ -182,6 +185,12 @@ impl ScmPanel {
                         .text_color(cx.theme().muted_foreground)
                         .child(text.clone()),
                 )
+                .into_any_element(),
+            StashRow::Reading => ListRow::new(("scm-stash-reading", index))
+                .w_full()
+                .indent(FILE_INDENT)
+                .passive()
+                .label(Loading::new("Reading the stash"))
                 .into_any_element(),
         })
     }
@@ -460,6 +469,7 @@ mod tests {
                 Row::Stash(StashRow::Item(at)) => format!("stash {at}"),
                 Row::Stash(StashRow::File(at, file)) => format!("file {at}.{file}"),
                 Row::Stash(StashRow::Note(text)) => format!("note {text}"),
+                Row::Stash(StashRow::Reading) => "reading".to_owned(),
                 _ => "other".to_owned(),
             })
             .collect()
@@ -500,14 +510,8 @@ mod tests {
         assert_eq!(
             describe(&rows),
             [
-                "header",
-                "compose",
-                "stash 0",
-                "file 0.0",
-                "file 0.1",
-                "stash 1",
-                "stash 2",
-                "note Reading the stash…",
+                "header", "compose", "stash 0", "file 0.0", "file 0.1", "stash 1", "stash 2",
+                "reading",
             ]
         );
     }

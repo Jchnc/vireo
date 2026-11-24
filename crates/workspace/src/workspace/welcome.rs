@@ -26,6 +26,7 @@ use vireo_ui::gpui::{
     px, relative,
 };
 use vireo_ui::list::LinkRow;
+use vireo_ui::loading::Spinner;
 
 use super::Workspace;
 use super::recent::{Folder, now};
@@ -319,7 +320,7 @@ impl Workspace {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(tile(Icon::new(IconName::LoaderCircle), true, cx))
+                    .child(tile_frame(true, cx).child(Spinner::new().size(18.0).color(cx.theme().primary_foreground)))
                     .child(
                         v_flex()
                             .flex_1()
@@ -571,6 +572,11 @@ fn heading(text: &'static str, cx: &Context<Workspace>) -> Div {
 /// A rounded square that carries an icon, tinted with the accent; `strong`
 /// fills it.
 pub(super) fn tile(icon: Icon, strong: bool, cx: &Context<Workspace>) -> impl IntoElement + use<> {
+    tile_frame(strong, cx).child(icon.with_size(zoomed(18.0)))
+}
+
+/// The rounded square of a [`tile`], for what is not an icon.
+fn tile_frame(strong: bool, cx: &Context<Workspace>) -> Div {
     let theme = cx.theme();
     let (fill, ink): (Hsla, Hsla) = if strong {
         (theme.primary, theme.primary_foreground)
@@ -586,7 +592,6 @@ pub(super) fn tile(icon: Icon, strong: bool, cx: &Context<Workspace>) -> impl In
         .rounded(theme.radius_lg)
         .bg(fill)
         .text_color(ink)
-        .child(icon.with_size(zoomed(18.0)))
 }
 
 /// A card with an icon, a title, a line about it and the keys that do the same.

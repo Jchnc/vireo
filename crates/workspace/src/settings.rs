@@ -470,6 +470,9 @@ pub struct WorkbenchSettings {
     /// The name of the icon theme that picks the icons of files and
     /// folders; the default is used when none has this name.
     pub icon_theme: String,
+    /// Hold still instead of animating: switches jump to their new state and
+    /// loading indicators stop moving.
+    pub reduce_motion: bool,
 }
 
 impl Default for WorkbenchSettings {
@@ -479,6 +482,7 @@ impl Default for WorkbenchSettings {
             tab_position: TabPosition::default(),
             file_icons: true,
             icon_theme: IconThemeRegistry::DEFAULT.to_owned(),
+            reduce_motion: false,
         }
     }
 }
@@ -701,6 +705,7 @@ impl Settings {
         vireo_ui::zoom::set(self.window.zoom);
         self.apply_fonts(cx);
         crate::file_icons::choose_theme(&self.workbench.icon_theme, cx);
+        cx.set_reduce_motion(self.workbench.reduce_motion);
         cx.set_global(self.clone());
     }
 
@@ -1080,6 +1085,15 @@ mod tests {
         let named = Settings::parse(r#"{ "workbench": { "icon_theme": "Mine" } }"#).expect("valid");
         assert_eq!(named.workbench.icon_theme, "Mine");
         assert!(Settings::parse(r#"{ "workbench": { "icon_theme": 3 } }"#).is_err());
+    }
+
+    #[test]
+    fn motion_is_on_unless_reduced() {
+        assert!(!Settings::default().workbench.reduce_motion);
+        let still =
+            Settings::parse(r#"{ "workbench": { "reduce_motion": true } }"#).expect("valid");
+        assert!(still.workbench.reduce_motion);
+        assert!(Settings::parse(r#"{ "workbench": { "reduce_motion": "yes" } }"#).is_err());
     }
 
     #[test]

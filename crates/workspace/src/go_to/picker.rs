@@ -22,6 +22,7 @@ use vireo_ui::gpui::{
     uniform_list,
 };
 use vireo_ui::list::{CountBadge, ListRow};
+use vireo_ui::loading::Loading;
 
 use super::assemble::{Inputs, assemble};
 use super::entries::{CommandEntry, SymbolEntry, WorkspaceEntry};
@@ -634,6 +635,15 @@ impl GoTo {
         query.mode == Mode::All && !file.trim().is_empty() && file.trim() != self.files.text
     }
 
+    /// Whether the symbols of the workspace for what is typed are being asked of the language
+    /// servers.
+    fn is_waiting(&self, query: &Query<'_>) -> bool {
+        query.mode == Mode::Workspace
+            && self.sources.workspace
+            && !query.text.trim().is_empty()
+            && self.looking()
+    }
+
     /// What stands in place of a list with nothing in it; nothing while the
     /// answer is on its way.
     fn empty_text(&self, query: &Query<'_>) -> &'static str {
@@ -644,7 +654,7 @@ impl GoTo {
             Mode::Symbols if self.sources.symbols.is_empty() => "No symbols in this file",
             Mode::Workspace if !self.sources.workspace => "No language server is running",
             Mode::Workspace if query.text.trim().is_empty() => "Type the name of a symbol",
-            Mode::Workspace if self.looking() => "Searching…",
+            Mode::Workspace if self.looking() => "",
             Mode::Symbols | Mode::Workspace => "No matching symbols",
             Mode::Help => "",
             Mode::All if self.searching(query) => "",
@@ -692,7 +702,15 @@ impl Render for GoTo {
 
         let input = palette_field("go-to", &self.input, true, INPUT_HEIGHT - 1.0);
 
-        let body = if self.rows.is_empty() {
+        let body = if self.rows.is_empty() && self.is_waiting(&query) {
+            div()
+                .h(zoomed(ROW_HEIGHT))
+                .px_2()
+                .flex()
+                .items_center()
+                .child(Loading::new("Searching symbols"))
+                .into_any_element()
+        } else if self.rows.is_empty() {
             div()
                 .h(zoomed(ROW_HEIGHT))
                 .px_2()

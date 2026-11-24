@@ -70,7 +70,7 @@ Inputs and buttons come from `vireo_ui::form`. Do not style a component-library 
 | Search with options | `SearchField` with `IconButton::toggled` options |
 | Number | `NumberField` (steppers; the caller applies `NumberInputEvent::Step`) |
 | Dropdown | `SelectField` |
-| On/off | `SwitchField`; `CheckField` for a labelled box in a dense panel |
+| On/off | `Switch`; `CheckField` for a labelled box in a dense panel |
 | Several lines | `TextArea` (`TextareaState::auto_grow(min, max)` sets how far it grows) |
 | Text button | `Button` with `ButtonKind::{Primary, Secondary, Ghost, Danger}` |
 | Icon button | `IconButton` (`.toggled`, `.tooltip`, `.shortcut`, `.disabled`) |
@@ -80,6 +80,23 @@ Inputs and buttons come from `vireo_ui::form`. Do not style a component-library 
 - The components draw only. The caller keeps the state (`InputState`, `SelectState`, ...), subscribes to its events and owns focus, so key handling stays in the panel.
 - Put a shortcut in a tooltip with `.shortcut("Alt+C")`, not in the label text, so it is drawn as key caps.
 - An icon a component draws must be listed in `icon_assets!` in `crates/ui/src/assets.rs`; a test checks it.
+
+### Waiting
+
+What is shown while something loads comes from `vireo_ui::loading`. Never write plain "Loading…" text.
+
+| Need | Component |
+| --- | --- |
+| A wait with no shape (connecting, a command running) | `Spinner`; `Button::busy` puts one in a button |
+| A panel waiting, with a name for the wait | `Loading::new("Reading the history")` (no ellipsis) |
+| A list or page whose shape is known | `SkeletonRows` (`Lead::Dot` for commits, `Lead::Icon` for files), or `Skeleton` blocks |
+| A tree folder being listed | `Disclosure::Loading` in its `ListRow` |
+
+All of them hold still when `workbench.reduce_motion` is on; `Switch` does too. Anything else that animates uses GPUI's `AnimationExt` so it follows the setting.
+
+### Title bar
+
+The title bar is a drag region, and on Windows the system keeps every press on it for itself. A control placed in it (a button, an arrow, a menu title) calls `.in_title_bar()` from `vireo_ui::title_bar::TitleBarControl`, or its clicks never arrive.
 
 ### Rows, tabs and status entries
 

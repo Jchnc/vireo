@@ -1,6 +1,5 @@
 use vireo_editor_core::{Editor, LineEnding};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::spinner::Spinner;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -8,6 +7,7 @@ use vireo_ui::gpui::{
     px,
 };
 use vireo_ui::list::StatusItem;
+use vireo_ui::loading::Spinner;
 use vireo_ui::tip::Tip;
 
 use crate::actions::{
@@ -143,11 +143,13 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
         .when_some(summary.activity.clone(), |el, activity| {
             el.child(
                 StatusItem::new("status-activity").child(
-                    div()
-                        .min_w_0()
-                        .max_w(zoomed(320.0))
-                        .truncate()
-                        .child(activity),
+                    h_flex().gap_1p5().child(Spinner::new().size(12.0)).child(
+                        div()
+                            .min_w_0()
+                            .max_w(zoomed(320.0))
+                            .truncate()
+                            .child(activity),
+                    ),
                 ),
             )
         })
@@ -165,11 +167,7 @@ fn task_item(task: &TaskStatus, cx: &App) -> impl IntoElement + use<> {
         Phase::Running => item.tooltip(format!("{} is running", task.name)).child(
             h_flex()
                 .gap_1()
-                .child(
-                    Spinner::new()
-                        .with_size(px(13.0))
-                        .color(theme.muted_foreground),
-                )
+                .child(Spinner::new().size(13.0).color(theme.muted_foreground))
                 .child(task.name.clone()),
         ),
         Phase::Done(outcome, took) => {

@@ -23,6 +23,7 @@ use vireo_ui::gpui::{
     Window, div, px, uniform_list,
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::loading::SkeletonRows;
 
 use crate::actions::{GitPush, GitSync};
 use crate::branch_summary::BranchSummary;
@@ -762,6 +763,10 @@ impl Render for ScmPanel {
                     .flex()
                     .flex_col()
                     .px_1()
+                    .when(matches!(self.load, Load::Pending), |el| {
+                        // The first read of the repository: the files are coming.
+                        el.child(SkeletonRows::new(7).row_height(22.0))
+                    })
                     .child(list),
             )
             .into_any_element()

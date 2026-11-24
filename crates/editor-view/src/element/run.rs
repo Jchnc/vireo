@@ -60,8 +60,10 @@ impl RunButtons {
         if let Some((bounds, color)) = self.lit {
             window.paint_quad(fill(bounds, color).corner_radii(px(HOVER_RADIUS)));
         }
+        // The icons hold still when the user asked for less motion.
+        let moving = self.spinning() && !cx.reduce_motion();
         for icon in &self.icons {
-            let turn = if icon.spinning {
+            let turn = if icon.spinning && moving {
                 spin(icon.bounds, window)
             } else {
                 TransformationMatrix::unit()
@@ -72,7 +74,7 @@ impl RunButtons {
                 tracing::warn!(%error, "failed to paint a run button");
             }
         }
-        if self.spinning() {
+        if moving {
             window.request_animation_frame();
         }
     }

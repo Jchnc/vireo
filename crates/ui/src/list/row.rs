@@ -15,7 +15,8 @@ use super::delegate_element;
 use crate::FileIcon;
 use crate::focus::FocusRing as _;
 use crate::form::{FieldSize, IconButton};
-use crate::zoom::zoomed;
+use crate::loading::Spinner;
+use crate::zoom::{self, zoomed};
 
 /// Name of the group the actions of a row appear with.
 const GROUP: &str = "vireo-list-row";
@@ -31,6 +32,8 @@ pub enum Disclosure {
     Expanded,
     /// A branch hiding its children.
     Collapsed,
+    /// A branch showing a spinner, because its children are being read.
+    Loading,
     /// A leaf: an empty slot that keeps its label level with its siblings'.
     Leaf,
 }
@@ -514,6 +517,10 @@ fn disclosure_slot(chevron: Chevron) -> AnyElement {
     let slot = match disclosure {
         Disclosure::Expanded => slot.child(Icon::new(IconName::ChevronDown).with_size(side)),
         Disclosure::Collapsed => slot.child(Icon::new(IconName::ChevronRight).with_size(side)),
+        // The side is already at the zoom, which the spinner applies itself.
+        Disclosure::Loading => {
+            slot.child(Spinner::new().size(side.as_f32() / zoom::factor() * 0.8))
+        }
         Disclosure::Leaf => slot,
     };
     match on_click.filter(|_| disclosure != Disclosure::Leaf) {

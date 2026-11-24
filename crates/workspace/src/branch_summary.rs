@@ -2,11 +2,11 @@
 //! it is from its upstream, and the button that synchronizes it.
 
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::spinner::Spinner;
 use vireo_ui::gpui::component::{Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::{
     AnyElement, Hsla, IntoElement as _, ParentElement as _, Pixels, SharedString, Styled as _, px,
 };
+use vireo_ui::loading::Spinner;
 
 /// The checked out branch and where it stands against its upstream.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,7 +77,7 @@ pub(crate) fn sync_icon(summary: &BranchSummary, size: Pixels, color: Hsla) -> A
     if summary.busy.is_some() {
         Spinner::new()
             .icon(IconName::RefreshCw)
-            .with_size(size)
+            .size(size.as_f32())
             .color(color)
             .into_any_element()
     } else {

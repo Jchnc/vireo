@@ -3,13 +3,13 @@
 
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, SearchField};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::spinner::Spinner;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Styled as _, div, px, relative,
 };
+use vireo_ui::loading::Spinner;
 use vireo_ui::tip::Tipped;
 
 use super::{RunRequest, TestEvent, TestPanel};
@@ -76,7 +76,7 @@ impl TestPanel {
             .items_center()
             .text_size(zoomed(12.0))
             .when(self.is_running(), |el| {
-                el.child(Spinner::new().with_size(zoomed(13.0)).color(theme.primary))
+                el.child(Spinner::new().size(13.0).color(theme.primary))
             })
             .children(tally(
                 0,

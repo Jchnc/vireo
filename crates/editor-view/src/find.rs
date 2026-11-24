@@ -12,6 +12,7 @@ use vireo_ui::form::{FieldSize, IconButton, SearchField, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Task, Window, div,
@@ -26,6 +27,7 @@ use crate::edit_map::{Run as EditRun, Span};
 use crate::found::Found;
 use crate::inlays::map_offset;
 use crate::view::EditorView;
+use vireo_ui::loading::Spinner;
 use vireo_ui::zoom::zoomed;
 
 pub(crate) const FIND_CONTEXT: &str = "FindBar";
@@ -98,7 +100,7 @@ fn summary(bar: &FindBar) -> SharedString {
     let total = bar.found.matches().len();
     if bar.found.is_searching() {
         return match total {
-            0 => "Searching…".into(),
+            0 => "".into(),
             _ => format!("{total} found").into(),
         };
     }
@@ -566,6 +568,8 @@ impl EditorView {
         let bar = self.find.as_ref()?;
         let theme = cx.theme().clone();
         let summary = summary(bar);
+        let waiting =
+            bar.found.is_searching() && bar.found.matches().is_empty() && bar.error.is_none();
         let failed = bar.error.is_some();
         let chevron = if bar.show_replace {
             IconName::ChevronDown
@@ -599,6 +603,8 @@ impl EditorView {
                 .child(
                     div()
                         .flex_none()
+                        .flex()
+                        .items_center()
                         .w(px(74.0))
                         .px_1()
                         .overflow_hidden()
@@ -610,6 +616,7 @@ impl EditorView {
                         } else {
                             theme.muted_foreground
                         })
+                        .when(waiting, |el| el.child(Spinner::new().size(12.0)))
                         .child(summary),
                 )
                 .child(

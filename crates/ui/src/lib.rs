@@ -14,6 +14,7 @@ pub mod focus;
 pub mod form;
 mod keys;
 pub mod list;
+pub mod loading;
 pub mod menu;
 pub mod motion;
 pub mod popup;

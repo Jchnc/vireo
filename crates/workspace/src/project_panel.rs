@@ -49,6 +49,7 @@ use vireo_ui::gpui::{
     WeakEntity, Window, actions, deferred, div, px, uniform_list,
 };
 use vireo_ui::list::{Disclosure, ListRow};
+use vireo_ui::loading::SkeletonRows;
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 use vireo_ui::toast::Toast;
 
@@ -291,6 +292,11 @@ impl ProjectPanel {
         this
     }
 
+    /// Whether the top level of a folder on a host is still being listed.
+    fn is_reading_root(&self) -> bool {
+        self.remote.is_some() && !self.children.contains_key(&self.root)
+    }
+
     fn fs(&self) -> Arc<dyn Fs> {
         self.remote
             .as_ref()
@@ -371,9 +377,9 @@ impl ProjectPanel {
     fn set_expanded(&mut self, dir: &Path, expanded: bool, cx: &mut Context<Self>) {
         if expanded {
             self.expanded.insert(dir.to_path_buf());
-            if self.children.contains_key(dir) {
-                self.rebuild_rows();
-            } else {
+            // The folder shows open at once, with a spinner while it is being listed.
+            self.rebuild_rows();
+            if !self.children.contains_key(dir) {
                 self.load(dir.to_path_buf(), cx);
             }
         } else {
@@ -1700,6 +1706,8 @@ impl ProjectPanel {
         let cut = self.is_cut(&row.path);
         let disclosure = match (row.is_dir, row.expanded) {
             (false, _) => Disclosure::Leaf,
+            // Open, and the folder has not been read yet.
+            (true, true) if !self.children.contains_key(&row.path) => Disclosure::Loading,
             (true, true) => Disclosure::Expanded,
             (true, false) => Disclosure::Collapsed,
         };
@@ -1882,7 +1890,14 @@ impl Render for ProjectPanel {
             )
             .size_full()
             .text_size(zoomed(13.0))
-            .child(
+            .child(if self.is_reading_root() {
+                // A folder on a host is listed over the network: its files are coming.
+                SkeletonRows::new(10)
+                    .row_height(ROW_HEIGHT)
+                    .px_1()
+                    .py_1()
+                    .into_any_element()
+            } else {
                 uniform_list(
                     "project-rows",
                     self.item_count(),
@@ -1891,8 +1906,9 @@ impl Render for ProjectPanel {
                 .size_full()
                 .px_1()
                 .py_1()
-                .track_scroll(&self.scroll),
-            )
+                .track_scroll(&self.scroll)
+                .into_any_element()
+            })
             // Rows have menus of their own; this one answers for the empty
             // area, which stands for the root folder.
             .context_menu(move |_, cx| {

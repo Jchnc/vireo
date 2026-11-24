@@ -26,6 +26,7 @@ use vireo_ui::gpui::{
     actions, div, uniform_list,
 };
 use vireo_ui::list::{Disclosure, ListRow};
+use vireo_ui::loading::{Loading, SkeletonRows};
 
 use crate::file_icons;
 
@@ -536,6 +537,7 @@ impl SearchPanel {
     fn render_status(&self, theme: &Theme) -> Option<AnyElement> {
         let line = div().px_2().pb_1().text_size(zoomed(12.0));
         match &self.status {
+            Status::Searching => Some(line.child(Loading::new("Searching")).into_any_element()),
             Status::Failed(message) => Some(
                 line.text_color(theme.danger)
                     .child(message.clone())
@@ -661,7 +663,14 @@ impl Render for SearchPanel {
                 .into_any_element();
         }
 
-        let results = if self.rows.is_empty() {
+        let results = if self.rows.is_empty() && self.status == Status::Searching {
+            // Files with lines under them are coming, shaped as the results are.
+            div()
+                .flex_1()
+                .overflow_hidden()
+                .child(SkeletonRows::new(6).row_height(22.0))
+                .into_any_element()
+        } else if self.rows.is_empty() {
             div().flex_1().into_any_element()
         } else {
             let list = uniform_list(
@@ -796,8 +805,7 @@ fn split_relative(relative: &str) -> (&str, &str) {
 
 fn summary_text(status: &Status, matches: usize, files: usize, limit: usize) -> Option<String> {
     match status {
-        Status::Idle | Status::Failed(_) => None,
-        Status::Searching => Some("Searching\u{2026}".to_owned()),
+        Status::Idle | Status::Searching | Status::Failed(_) => None,
         Status::Done { truncated: true } => {
             Some(format!("Results limited to {}", thousands(limit)))
         }
@@ -945,10 +953,8 @@ mod tests {
     fn summary_covers_every_state() {
         let limit = 10_000;
         assert_eq!(summary_text(&Status::Idle, 0, 0, limit), None);
-        assert_eq!(
-            summary_text(&Status::Searching, 3, 1, limit).as_deref(),
-            Some("Searching\u{2026}")
-        );
+        // A search in progress shows a spinner, not a summary.
+        assert_eq!(summary_text(&Status::Searching, 3, 1, limit), None);
         assert_eq!(
             summary_text(&Status::Done { truncated: false }, 0, 0, limit).as_deref(),
             Some("No results")
