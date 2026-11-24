@@ -18,6 +18,7 @@ use vireo_git::{DiffRow, FileCommit, Repository, RowKind, aligned_rows, changed_
 use vireo_language::{Highlight, Syntax};
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::scroll::ScrollableElement as _;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -30,6 +31,10 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::{ActiveVireoTheme as _, Edge, Press, ResizeHandle, color};
 
+mod ruler;
+
+use crate::breadcrumbs::trailing_button;
+use crate::nav_history::DiffSpot;
 use crate::view_state::{DIFF_SHARE, DIFF_SHARE_DEFAULT};
 
 // The derive inside `actions!` expands to `gpui::...` paths.
@@ -93,6 +98,8 @@ pub(crate) enum DiffEvent {
     Restore,
     /// The divider moved: the older side now takes this share of the width.
     Resized(f32),
+    /// Go to the commit (by id) whose change this shows, in the Commits tab.
+    ShowCommit(String),
 }
 
 /// A copy kept in the local history, shown as the older side.
@@ -147,6 +154,8 @@ pub(crate) struct DiffView {
     target_text: Option<Arc<str>>,
     snapshot: Arc<Snapshot>,
     display: Vec<Display>,
+    /// The runs of changed rows of `display`, for the ruler.
+    marks: Vec<ruler::Span>,
     /// Folds opened by the user, by their first row.
     expanded: HashSet<usize>,
     /// How far both sides are scrolled sideways, in pixels.
@@ -201,6 +210,7 @@ impl DiffView {
             target_text: None,
             snapshot: Arc::default(),
             display: Vec::new(),
+            marks: Vec::new(),
             expanded: HashSet::new(),
             scroll_x: 0.0,
             share,
@@ -228,6 +238,16 @@ impl DiffView {
     /// The commit this compares with its parent, if any.
     pub(crate) fn revision(&self) -> Option<&FileCommit> {
         self.revision.as_ref()
+    }
+
+    /// What shows this comparison again, when it can: comparisons of texts the view was given,
+    /// such as the copies of the local history, cannot be made again.
+    pub(crate) fn spot(&self) -> Option<DiffSpot> {
+        (self.base != DiffBase::Copy && self.target != DiffTarget::Text).then(|| DiffSpot {
+            path: self.path.clone(),
+            sides: self.sides(),
+            revision: self.revision.clone(),
+        })
     }
 
     /// The copy this compares with the editor's text, if any.
@@ -342,6 +362,7 @@ impl DiffView {
 
     fn refold(&mut self) {
         self.display = display_rows(&self.snapshot.rows, &self.expanded);
+        self.marks = ruler::spans(&self.snapshot.rows, &self.display);
         self.position = self.position.filter(|p| *p < self.display.len());
     }
 
@@ -797,6 +818,19 @@ impl DiffView {
             .border_color(theme.border)
             .bg(theme.tab_bar)
             .text_size(px(12.5))
+            .children(self.revision.as_ref().map(|commit| {
+                let id = commit.id.clone();
+                trailing_button(
+                    "diff-commit",
+                    format!("Commit {}", commit.short_id),
+                    IconName::ArrowLeft,
+                    None,
+                )
+                .tooltip("Back to the commit in the Commits tab")
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(DiffEvent::ShowCommit(id.clone()));
+                }))
+            }))
             .child(div().text_color(theme.foreground).child(name))
             .child(
                 div()
@@ -945,6 +979,28 @@ fn header_button(id: &'static str, icon: IconName) -> IconButton {
 }
 
 impl DiffView {
+    /// The ruler of the changes, which scrolls the list to the one clicked on.
+    fn ruler(&self, style: &Style, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let accent = Hsla::from(color(cx.vireo_theme().colors.accent));
+        let colors = ruler::Colors {
+            added: style.added.2,
+            removed: style.removed.2,
+            changed: accent,
+        };
+        let this = cx.entity().downgrade();
+        ruler::overlay(
+            self.marks.clone(),
+            self.display.len(),
+            colors,
+            move |row, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.scroll.scroll_to_item(row, ScrollStrategy::Center);
+                    cx.notify();
+                });
+            },
+        )
+    }
+
     /// Catches sideways scrolling over the rows before the list takes it as
     /// vertical: a horizontal swipe, or the wheel with Shift held.
     fn sideways_wheel(cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1116,7 +1172,9 @@ impl Render for DiffView {
             .flex_1()
             .min_h_0()
             .child(body)
-            .child(Self::sideways_wheel(cx));
+            .child(Self::sideways_wheel(cx))
+            .when(!unchanged, |body| body.child(self.ruler(&style, cx)))
+            .vertical_scrollbar(&self.scroll);
         let sides = v_flex()
             .relative()
             .flex_1()

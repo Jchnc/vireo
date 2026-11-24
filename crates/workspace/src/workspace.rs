@@ -25,6 +25,7 @@ mod hunks;
 mod inlays;
 mod local_history;
 mod lsp;
+mod nav;
 mod navigate;
 mod operations;
 mod outline;
@@ -139,6 +140,8 @@ pub struct Workspace {
     tasks: TaskState,
     /// Symbols of the open files, for the breadcrumbs.
     outlines: Outlines,
+    /// The places the user has been, for Back and Forward.
+    nav: nav::NavState,
     git: Git,
     sidebar: Sidebar,
     search_panel: Entity<SearchPanel>,
@@ -242,6 +245,7 @@ impl Workspace {
             snippets: snippets::SnippetState::default(),
             tasks: TaskState::default(),
             outlines: Outlines::default(),
+            nav: nav::NavState::default(),
             git: Git::default(),
             sidebar: Sidebar::new(cx),
             search_panel,
@@ -334,6 +338,7 @@ impl Workspace {
             EditorEvent::Saved => self.editor_saved(editor, window, cx),
             EditorEvent::SelectionsChanged | EditorEvent::FoldsChanged => {
                 self.remember_soon(cx);
+                self.request_nav_sync(cx);
                 cx.notify();
             }
             EditorEvent::Revealed => self.reveal_editor_area(cx),
@@ -1247,7 +1252,8 @@ impl Workspace {
 
     // --- Rendering -------------------------------------------------------
 
-    fn render_title(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let nav = self.render_nav_buttons(cx);
         let theme = cx.theme();
         let folder = self.folder_name();
         // The path inside the folder tells apart files of the same name.
@@ -1269,15 +1275,17 @@ impl Workspace {
             },
         );
         TitleBar::new().child(
-            h_flex()
-                .gap_1p5()
-                .text_size(px(12.0))
-                .when_some(folder, |el, folder| {
-                    el.child(div().text_color(theme.foreground).child(folder))
-                })
-                .when_some(file, |el, file| {
-                    el.child(div().text_color(theme.muted_foreground).child(file))
-                }),
+            h_flex().gap_3().child(nav).child(
+                h_flex()
+                    .gap_1p5()
+                    .text_size(px(12.0))
+                    .when_some(folder, |el, folder| {
+                        el.child(div().text_color(theme.foreground).child(folder))
+                    })
+                    .when_some(file, |el, file| {
+                        el.child(div().text_color(theme.muted_foreground).child(file))
+                    }),
+            ),
         )
     }
 
@@ -1448,6 +1456,8 @@ impl Workspace {
             .on_action(cx.listener(Self::show_replace))
             .on_action(cx.listener(Self::show_source_control))
             .on_action(cx.listener(Self::go_to_file))
+            .on_action(cx.listener(Self::navigate_back))
+            .on_action(cx.listener(Self::navigate_forward))
             .on_action(cx.listener(Self::connect_to_host))
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::explain_error))
@@ -1523,6 +1533,7 @@ impl Render for Workspace {
         let theme = cx.theme();
         root.key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
+            .capture_any_mouse_down(cx.listener(Self::navigation_buttons))
             .on_mouse_move(cx.listener(Self::resize_preview))
             .on_mouse_move(cx.listener(Self::resize_groups))
             .on_mouse_move(cx.listener(Self::resize_tab_list))

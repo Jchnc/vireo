@@ -491,6 +491,70 @@ impl CommitGraph {
         }
     }
 
+    /// What the filter box asks for, as it was applied to the list.
+    pub(crate) fn filter_text(&self) -> &str {
+        &self.query.filter
+    }
+
+    /// Leaves the list as `place` and `filter` say, as when the user goes back to the tab: the
+    /// filter is applied, the commit selected with its details shown, and the list scrolled to
+    /// the row that was at the top. Reads more of the history when the place lies beyond what is
+    /// loaded.
+    pub(crate) fn go_to(
+        &mut self,
+        place: &CommitPlace,
+        filter: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reselected = self.selected_id != place.selected;
+        self.selected_id.clone_from(&place.selected);
+        self.details_open = place.selected.is_some();
+        if reselected {
+            self.base = Base::Parent;
+        }
+        let filter_changed = filter != self.query.filter;
+        if filter_changed {
+            filter.clone_into(&mut self.query.filter);
+            let text = filter.to_owned();
+            self.filter
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        let loaded = place.top < self.commits.len()
+            && place
+                .selected
+                .as_ref()
+                .is_none_or(|id| self.index.contains_key(id));
+        if filter_changed || !loaded {
+            self.restoring = Some(place.top);
+            self.restart(place.top.saturating_add(PAGE).min(REFRESH_LIMIT), cx);
+            return;
+        }
+        self.selected = self
+            .selected_id
+            .as_ref()
+            .and_then(|id| self.index.get(id).copied());
+        if self.selected.is_some() {
+            self.show_details(false, cx);
+        } else {
+            self.details = Details::None;
+            self.details_generation += 1;
+        }
+        self.scroll
+            .scroll_to_item(place.top.min(self.commits.len() - 1), ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// Shows the details of the commit `id`, scrolling to it only when it is not the selected
+    /// one already, so that the list stays as the user left it.
+    pub(crate) fn show_commit(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.selected_id.as_deref() == Some(id) {
+            self.open_details(cx);
+        } else {
+            self.reveal(id, cx);
+        }
+    }
+
     /// The row at the top of the list; the one the list is about to scroll to, if any.
     fn top_row(&self) -> usize {
         let state = self.scroll.0.borrow();

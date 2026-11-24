@@ -10,6 +10,7 @@ use vireo_ui::gpui::{App, AppContext as _, Context, Entity, Focusable as _, Wind
 use super::{TabKey, Workspace};
 use crate::actions::OpenChanges;
 use crate::diff_view::{DiffBase, DiffEvent, DiffTarget, DiffView, LocalCopy};
+use crate::nav_history::DiffSpot;
 
 impl Workspace {
     /// Compares the active file with the last commit, or closes the
@@ -102,6 +103,18 @@ impl Workspace {
         self.show_diff(&editor, sides, None, window, cx);
     }
 
+    /// Shows a comparison that was open before, as Forward and Back do.
+    pub(super) fn open_diff_spot(
+        &mut self,
+        spot: &DiffSpot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.open_for_diff(&spot.path, window, cx) {
+            self.show_diff(&editor, spot.sides, spot.revision.clone(), window, cx);
+        }
+    }
+
     /// Opens `path` in the editor, which the comparison replaces.
     fn open_for_diff(
         &mut self,
@@ -139,6 +152,7 @@ impl Workspace {
         let view =
             reuse.unwrap_or_else(|| self.new_diff(editor, path, sides, revision, window, cx));
         window.focus(&view.focus_handle(cx), cx);
+        self.request_nav_sync(cx);
         cx.notify();
     }
 
@@ -194,6 +208,7 @@ impl Workspace {
             cx.new(|cx| DiffView::new(editor.clone(), path, sides, revision, share, window, cx));
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             DiffEvent::OpenAt(line) => this.close_diff(*line, window, cx),
+            DiffEvent::ShowCommit(id) => this.show_commit_in_graph(id, window, cx),
             DiffEvent::Restore => this.restore_compared_copy(window, cx),
             DiffEvent::Resized(share) => {
                 this.diff_share = *share;
@@ -201,6 +216,7 @@ impl Workspace {
             }
         });
         self.diff = Some((view.clone(), events));
+        self.request_nav_sync(cx);
         view
     }
 
@@ -224,6 +240,7 @@ impl Workspace {
             });
         }
         self.focus_active(window, cx);
+        self.request_nav_sync(cx);
         cx.notify();
     }
 
