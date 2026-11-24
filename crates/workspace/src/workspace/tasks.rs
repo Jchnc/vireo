@@ -674,7 +674,7 @@ impl Workspace {
     fn sync_task_problems(&mut self, cx: &mut Context<Self>) {
         let all = self.all_problems();
         self.refresh_problems(all, cx);
-        let editors: Vec<_> = self.tabs().cloned().collect();
+        let editors: Vec<_> = self.hosts().cloned().collect();
         for editor in &editors {
             self.apply_task_diagnostics(editor, cx);
         }

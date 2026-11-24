@@ -297,7 +297,7 @@ impl Workspace {
         {
             return;
         }
-        let id = editor.entity_id();
+        let id = self.doc_id(editor);
         let target = editor.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(AUTO_SAVE_DELAY).await;
@@ -317,7 +317,7 @@ impl Workspace {
             return;
         }
         let dirty: Vec<_> = self
-            .tabs()
+            .hosts()
             .filter(|editor| {
                 let view = editor.read(cx);
                 view.path().is_some() && view.editor().is_dirty()

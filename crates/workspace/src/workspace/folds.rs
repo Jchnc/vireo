@@ -41,7 +41,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = editor.entity_id();
+        let id = self.doc_id(editor);
         let config = settings::settings(cx).editor;
         let wanted = config.folding || config.sticky_scroll;
         if !wanted || self.document_language(editor).is_none() {
@@ -69,7 +69,7 @@ impl Workspace {
             let Ok(ranges) = request.await else { return };
             let ranges = editor_ranges(ranges);
             let _ = this.update_in(cx, |this, _, cx| {
-                this.fold_tasks.remove(&editor.entity_id());
+                this.fold_tasks.remove(&this.doc_id(&editor));
                 editor.update(cx, |view, cx| view.set_fold_ranges(version, ranges, cx));
             });
         });
@@ -93,7 +93,7 @@ impl Workspace {
     /// server is gone; they fold by their syntax again.
     pub(super) fn clear_fold_ranges_of(&mut self, language: &str, cx: &mut Context<Self>) {
         for editor in self.editors_of(language) {
-            self.fold_tasks.remove(&editor.entity_id());
+            self.fold_tasks.remove(&self.doc_id(&editor));
             editor.update(cx, EditorView::clear_fold_ranges);
         }
     }
@@ -101,7 +101,7 @@ impl Workspace {
     /// Asks every open document again, once folding was turned on or the
     /// settings changed.
     pub(super) fn apply_folding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let editors: Vec<_> = self.tabs().cloned().collect();
+        let editors: Vec<_> = self.hosts().cloned().collect();
         for editor in &editors {
             self.schedule_fold_ranges(editor, Duration::ZERO, window, cx);
         }

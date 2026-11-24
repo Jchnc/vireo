@@ -171,7 +171,7 @@ impl Workspace {
         editor: &Entity<EditorView>,
         cx: &Context<Self>,
     ) -> Option<Vec<SymbolEntry>> {
-        let (symbols, encoding) = self.outlines.symbols_of(editor.entity_id())?;
+        let (symbols, encoding) = self.outlines.symbols_of(self.doc_id(editor))?;
         let view = editor.read(cx);
         let buffer = view.editor().buffer();
         let rope = buffer.rope();
@@ -326,7 +326,7 @@ impl Workspace {
     }
 
     /// The group after the focused one, made when there is none.
-    fn group_beside(&mut self) -> GroupId {
+    pub(super) fn group_beside(&mut self) -> GroupId {
         let focused = self.focused_group();
         let ids = self.area.groups.ids();
         ids.iter()

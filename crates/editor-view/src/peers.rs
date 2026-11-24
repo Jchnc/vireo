@@ -60,10 +60,12 @@ impl Peers {
     }
 
     /// Whether `me` is the first view alive, which does the work all the
-    /// views share.
+    /// views share. Asked every frame, so it allocates nothing.
     pub(crate) fn leads(&self, me: EntityId) -> bool {
-        self.alive()
-            .first()
+        let views = self.0.borrow();
+        views
+            .iter()
+            .find_map(WeakEntity::upgrade)
             .is_none_or(|first| first.entity_id() == me)
     }
 }

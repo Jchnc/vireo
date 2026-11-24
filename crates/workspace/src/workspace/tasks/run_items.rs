@@ -146,7 +146,7 @@ impl Workspace {
 
     /// Tells every open editor how the runs of its file went.
     pub(super) fn sync_run_states(&self, cx: &mut Context<Self>) {
-        let editors: Vec<_> = self.tabs().cloned().collect();
+        let editors: Vec<_> = self.hosts().cloned().collect();
         for editor in &editors {
             self.apply_run_states(editor, cx);
         }

@@ -227,6 +227,78 @@ mod tests {
         assert_eq!(kept.files, files);
     }
 
+    /// The same file in two groups, as a split of one tab leaves them.
+    fn shown_twice() -> Shape<PathBuf> {
+        Shape::Split {
+            axis: Axis::Horizontal,
+            children: vec![
+                Branch {
+                    weight: 1.0,
+                    shape: group(&["a.rs", "b.rs"], 0, true),
+                },
+                Branch {
+                    weight: 1.0,
+                    shape: group(&["a.rs"], 0, false),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_file_shown_in_two_groups_is_written_and_read_back_in_both() {
+        let session = Session::new(Some(PathBuf::from("/p")), Some(shown_twice()));
+        let text = serde_json::to_string(&session).expect("serializes");
+        let back = Session::parse(&text).expect("parses");
+        assert_eq!(back, session);
+        assert_eq!(back.shape(), shown_twice());
+        // The flat list older versions read has the file once for each view.
+        assert_eq!(back.files, files(&["a.rs", "b.rs", "a.rs"]));
+        // The file the focused group shows is the active one.
+        assert_eq!(back.active, 0);
+    }
+
+    #[test]
+    fn a_file_that_is_gone_leaves_every_group_that_showed_it() {
+        let session = Session::new(None, Some(shown_twice()));
+        let kept = session
+            .clone()
+            .existing(|_| true, |file| file != Path::new("a.rs"))
+            .expect("a file remains");
+        let remaining = files(&["b.rs"]);
+        assert_eq!(kept.shape().groups(), [(&remaining[..], 0)]);
+        let both = session.existing(|_| true, |_| true).expect("files remain");
+        assert_eq!(both.shape(), shown_twice());
+    }
+
+    #[test]
+    fn remote_files_are_left_out_of_every_view_of_them() {
+        let remote = vireo_remote::root_for("box").join("a.rs");
+        let shape = Shape::Split {
+            axis: Axis::Horizontal,
+            children: vec![
+                Branch {
+                    weight: 1.0,
+                    shape: Shape::Group {
+                        tabs: vec![remote.clone(), PathBuf::from("b.rs")],
+                        active: 0,
+                        focused: true,
+                        tab_groups: Vec::new(),
+                    },
+                },
+                Branch {
+                    weight: 1.0,
+                    shape: Shape::Group {
+                        tabs: vec![remote],
+                        active: 0,
+                        focused: false,
+                        tab_groups: Vec::new(),
+                    },
+                },
+            ],
+        };
+        let local = Session::new(None, Some(shape)).local();
+        assert_eq!(local.files, files(&["b.rs"]));
+    }
     #[test]
     fn a_session_with_nothing_left_is_not_one() {
         let session = Session::new(Some(PathBuf::from("/p")), Some(two_groups()));

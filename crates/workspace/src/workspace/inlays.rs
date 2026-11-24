@@ -75,7 +75,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = editor.entity_id();
+        let id = self.doc_id(editor);
         if !settings::settings(cx).editor.inlay_hints.is_on()
             || self.document_language(editor).is_none()
         {
@@ -114,7 +114,7 @@ impl Workspace {
             let Ok(hints) = request.await else { return };
             let hints = editor_hints(hints, &rope, encoding);
             let _ = this.update_in(cx, |this, _, cx| {
-                this.inlay_tasks.remove(&editor.entity_id());
+                this.inlay_tasks.remove(&this.doc_id(&editor));
                 editor.update(cx, |view, cx| view.set_inlay_hints(version, hints, cx));
             });
         });
@@ -136,7 +136,7 @@ impl Workspace {
     /// Takes the hints off the documents of `language`, whose server is gone.
     pub(super) fn clear_inlay_hints_of(&mut self, language: &str, cx: &mut Context<Self>) {
         for editor in self.editors_of(language) {
-            self.inlay_tasks.remove(&editor.entity_id());
+            self.inlay_tasks.remove(&self.doc_id(&editor));
             editor.update(cx, |view, cx| {
                 let version = view.editor().buffer().version();
                 view.set_inlay_hints(version, Vec::new(), cx);
@@ -146,13 +146,13 @@ impl Workspace {
 
     /// Shows the hints or takes them off, as the setting says.
     pub(super) fn apply_inlay_hints(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let editors: Vec<_> = self.tabs().cloned().collect();
+        let editors: Vec<_> = self.hosts().cloned().collect();
         let on = settings::settings(cx).editor.inlay_hints.is_on();
         for editor in &editors {
             if on {
                 self.schedule_inlay_hints(editor, Duration::ZERO, window, cx);
             } else {
-                self.inlay_tasks.remove(&editor.entity_id());
+                self.inlay_tasks.remove(&self.doc_id(editor));
                 editor.update(cx, |view, cx| {
                     let version = view.editor().buffer().version();
                     view.set_inlay_hints(version, Vec::new(), cx);
@@ -175,7 +175,7 @@ impl Workspace {
     }
 
     pub(super) fn editors_of(&self, language: &str) -> Vec<Entity<EditorView>> {
-        self.tabs()
+        self.hosts()
             .filter(|editor| self.document_language(editor) == Some(language))
             .cloned()
             .collect()

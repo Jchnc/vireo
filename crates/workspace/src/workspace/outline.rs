@@ -78,7 +78,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = editor.entity_id();
+        let id = self.doc_id(editor);
         // Only files a language server has been told about have symbols.
         if !settings::settings(cx).editor.breadcrumbs || self.document_server(editor).is_none() {
             self.outlines.forget(id);
@@ -113,7 +113,7 @@ impl Workspace {
     /// Asks for the symbols of every open file again, as when a language
     /// server has just become ready.
     pub(super) fn refresh_outlines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let editors: Vec<_> = self.tabs().cloned().collect();
+        let editors: Vec<_> = self.hosts().cloned().collect();
         for editor in &editors {
             self.schedule_outline(editor, window, cx);
         }
@@ -127,9 +127,9 @@ impl Workspace {
             return;
         }
         let missing: Vec<_> = self
-            .tabs()
+            .hosts()
             .filter(|editor| {
-                let id = editor.entity_id();
+                let id = self.doc_id(editor);
                 !self.outlines.cached.contains_key(&id) && !self.outlines.pending.contains_key(&id)
             })
             .cloned()
@@ -173,7 +173,7 @@ impl Workspace {
 
     /// The symbols around the cursor of `editor`, outermost first.
     pub(crate) fn symbols_at_cursor(&self, editor: &Entity<EditorView>, cx: &App) -> Vec<Entry> {
-        let Some(cached) = self.outlines.cached.get(&editor.entity_id()) else {
+        let Some(cached) = self.outlines.cached.get(&self.doc_id(editor)) else {
             return Vec::new();
         };
         let offset = editor.read(cx).editor().selections().newest().head;
@@ -200,7 +200,7 @@ impl Workspace {
         let start = self
             .outlines
             .cached
-            .get(&editor.entity_id())
+            .get(&self.doc_id(&editor))
             .and_then(|cached| {
                 let symbol = cached.symbols.get(index)?;
                 let view = editor.read(cx);

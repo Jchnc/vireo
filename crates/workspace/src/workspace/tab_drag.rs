@@ -112,7 +112,12 @@ impl Workspace {
             index: aim.insertion.index,
             join: aim.insertion.join,
         };
-        self.place_tabs(&tab.keys, tab.key, place, window, cx);
+        if window.modifiers().alt {
+            // The tabs stay where they are; their documents show here too.
+            self.copy_tabs(&tab.keys, place, window, cx);
+        } else {
+            self.place_tabs(&tab.keys, tab.key, place, window, cx);
+        }
     }
 
     /// A tab group dropped on the strip it comes from, which moves it, with

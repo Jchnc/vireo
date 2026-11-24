@@ -126,10 +126,15 @@ impl Workspace {
                     continue;
                 };
                 if let Some(path) = self.visited_path(editor, cx) {
-                    files.push(OpenFile {
-                        path,
-                        visible: index == group.active,
-                    });
+                    let visible = index == group.active;
+                    // A file shown in several groups is one file.
+                    match files
+                        .iter_mut()
+                        .find(|file: &&mut OpenFile| file.path == path)
+                    {
+                        Some(known) => known.visible |= visible,
+                        None => files.push(OpenFile { path, visible }),
+                    }
                 }
             }
         }
