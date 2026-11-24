@@ -347,6 +347,13 @@ pub(crate) const TAB_LIST_WIDTH: RangeInclusive<f32> = 140.0..=480.0;
 /// The width the list starts with and returns to when reset.
 pub(crate) const TAB_LIST_WIDTH_DEFAULT: f32 = 200.0;
 
+/// The heights the pane of a commit's details can have, in pixels. The upper bound only guards
+/// against a damaged file: the tab limits the pane sooner.
+pub(crate) const COMMIT_DETAILS_HEIGHT: RangeInclusive<f32> = 140.0..=4096.0;
+
+/// The height the pane starts with and returns to when reset.
+pub(crate) const COMMIT_DETAILS_HEIGHT_DEFAULT: f32 = 300.0;
+
 /// The view the sidebar shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -365,14 +372,24 @@ pub(crate) enum BottomPane {
     Terminal,
 }
 
-/// Whether the settings tab is open, and the one showing.
+/// Whether a tab that is shown once, such as the settings, is open, and the one showing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum SettingsTab {
+pub(crate) enum OpenTab {
     #[default]
     Closed,
     Open,
     Showing,
+}
+
+/// Where the Commits tab was left in the history.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct CommitPlace {
+    /// The commit whose details were showing, by id.
+    pub selected: Option<String>,
+    /// The row at the top of the list.
+    pub top: usize,
 }
 
 /// How the window is laid out.
@@ -392,7 +409,11 @@ pub(crate) struct Layout {
     pub diff_share: f32,
     /// How wide the list of tabs down the side of a group is.
     pub tab_list_width: f32,
-    pub settings: SettingsTab,
+    pub settings: OpenTab,
+    pub commits: OpenTab,
+    /// How tall the pane of a commit's details is.
+    pub commit_details_height: f32,
+    pub commit_place: CommitPlace,
 }
 
 impl Default for Layout {
@@ -407,7 +428,10 @@ impl Default for Layout {
             preview_share: PREVIEW_SHARE_DEFAULT,
             diff_share: DIFF_SHARE_DEFAULT,
             tab_list_width: TAB_LIST_WIDTH_DEFAULT,
-            settings: SettingsTab::default(),
+            settings: OpenTab::default(),
+            commits: OpenTab::default(),
+            commit_details_height: COMMIT_DETAILS_HEIGHT_DEFAULT,
+            commit_place: CommitPlace::default(),
         }
     }
 }
@@ -435,6 +459,11 @@ impl Layout {
                 self.tab_list_width,
                 &TAB_LIST_WIDTH,
                 fallback.tab_list_width,
+            ),
+            commit_details_height: clamped(
+                self.commit_details_height,
+                &COMMIT_DETAILS_HEIGHT,
+                fallback.commit_details_height,
             ),
             ..self
         }
@@ -884,7 +913,13 @@ mod tests {
             preview_share: 0.35,
             diff_share: 0.6,
             tab_list_width: 236.0,
-            settings: SettingsTab::Showing,
+            settings: OpenTab::Showing,
+            commits: OpenTab::Open,
+            commit_details_height: 360.0,
+            commit_place: CommitPlace {
+                selected: Some("abc123".to_owned()),
+                top: 40,
+            },
         };
         let remembered = State {
             layout: Some(layout),
@@ -898,6 +933,7 @@ mod tests {
         assert!(json.contains(r#""settings":"showing""#), "{json}");
         assert!(json.contains(r#""bottom_maximized":true"#), "{json}");
         assert!(json.contains(r#""tab_list_width":236.0"#), "{json}");
+        assert!(json.contains(r#""commits":"open""#), "{json}");
         assert_eq!(State::parse(&json), Ok(remembered));
         // Without one, nothing is said about it.
         let none = State::default().to_json().expect("serializes");
@@ -934,9 +970,11 @@ mod tests {
             preview_share: f32::NAN,
             diff_share: 0.95,
             tab_list_width: 20.0,
+            commit_details_height: 12.0,
             ..Layout::default()
         }
         .sanitized();
+        assert!((layout.commit_details_height - 140.0).abs() < f32::EPSILON);
         assert!((layout.tab_list_width - 140.0).abs() < f32::EPSILON);
         assert!((layout.sidebar_width - 640.0).abs() < f32::EPSILON);
         assert!((layout.bottom_height - 100.0).abs() < f32::EPSILON);
@@ -960,6 +998,25 @@ mod tests {
         assert_eq!(
             wide.layout.map(|layout| layout.tab_list_width),
             Some(*TAB_LIST_WIDTH.end())
+        );
+    }
+
+    #[test]
+    fn a_layout_from_before_the_commits_tab_opens_it_closed_with_the_default_pane() {
+        let parsed = State::parse(r#"{"version":1,"layout":{"sidebar_visible":true}}"#)
+            .expect("a readable file")
+            .layout
+            .expect("a layout");
+        assert_eq!(parsed.commits, OpenTab::Closed);
+        assert_eq!(parsed.commit_place, CommitPlace::default());
+        assert!(
+            (parsed.commit_details_height - COMMIT_DETAILS_HEIGHT_DEFAULT).abs() < f32::EPSILON
+        );
+        let tall = State::parse(r#"{"version":1,"layout":{"commit_details_height":1e9}}"#)
+            .expect("a readable file");
+        assert_eq!(
+            tall.layout.map(|layout| layout.commit_details_height),
+            Some(*COMMIT_DETAILS_HEIGHT.end())
         );
     }
 

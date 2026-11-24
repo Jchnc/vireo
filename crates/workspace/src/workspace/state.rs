@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use vireo_editor_view::EditorView;
-use vireo_ui::gpui::{Context, Entity, Task, Window, px};
+use vireo_ui::gpui::{App, Context, Entity, Task, Window, px};
 
 use super::sidebar::SidebarView;
 use super::{Workspace, is_markdown};
 use crate::bottom_tabs::Tab;
 use crate::go_to::frecency::{Ranked, Spot};
 use crate::group::SavedGroup;
-use crate::view_state::{BottomPane, FileState, Layout, SettingsTab, SidebarPane, State};
+use crate::view_state::{BottomPane, FileState, Layout, OpenTab, SidebarPane, State};
 
 /// Pause after the first change before the state is written.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
@@ -149,7 +149,7 @@ impl Workspace {
         for editor in &editors {
             self.remember_file(editor, cx);
         }
-        let layout = self.layout();
+        let layout = self.layout(cx);
         let state = self.remembered_state();
         if state.layout.as_ref() != Some(&layout) {
             state.layout = Some(layout);
@@ -158,7 +158,7 @@ impl Workspace {
     }
 
     /// How the window is laid out now.
-    fn layout(&self) -> Layout {
+    fn layout(&self, cx: &App) -> Layout {
         Layout {
             sidebar_visible: self.sidebar.visible,
             sidebar_width: self.sidebar.width.as_f32(),
@@ -177,12 +177,24 @@ impl Workspace {
             diff_share: self.diff_share,
             tab_list_width: self.area.list.width,
             settings: if self.settings_active() {
-                SettingsTab::Showing
+                OpenTab::Showing
             } else if self.settings_open() {
-                SettingsTab::Open
+                OpenTab::Open
             } else {
-                SettingsTab::Closed
+                OpenTab::Closed
             },
+            commits: if self.commit_graph_active() {
+                OpenTab::Showing
+            } else if self.commit_graph.is_some() {
+                OpenTab::Open
+            } else {
+                OpenTab::Closed
+            },
+            commit_details_height: self.commit_details_height,
+            commit_place: self
+                .commit_graph_view()
+                .map(|view| view.read(cx).place())
+                .unwrap_or_default(),
         }
     }
 
@@ -190,7 +202,7 @@ impl Workspace {
     /// the window is drawn, which is cheaper than telling every place that
     /// changes the layout.
     pub(super) fn watch_layout(&mut self, cx: &mut Context<Self>) {
-        let layout = self.layout();
+        let layout = self.layout(cx);
         if self.remembered.watched.as_ref() == Some(&layout) {
             return;
         }
@@ -228,11 +240,13 @@ impl Workspace {
         self.panel
             .set_maximized(self.bottom.is_some() && layout.bottom_maximized);
         match layout.settings {
-            SettingsTab::Closed => {}
+            OpenTab::Closed => {}
             // With no file left to show, the tab is all there is.
-            SettingsTab::Open if !self.items.is_empty() => self.ensure_settings(window, cx),
-            SettingsTab::Open | SettingsTab::Showing => self.show_settings(window, cx),
+            OpenTab::Open if !self.items.is_empty() => self.ensure_settings(window, cx),
+            OpenTab::Open | OpenTab::Showing => self.show_settings(window, cx),
         }
+        self.commit_details_height = layout.commit_details_height;
+        self.restore_commit_graph(layout.commits, layout.commit_place, window, cx);
         cx.notify();
     }
 

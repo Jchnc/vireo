@@ -13,6 +13,7 @@ use super::{TabKey, Workspace};
 use crate::actions::ShowCommitGraph;
 use crate::commit_graph::{Base, CommitGraph, CommitGraphEvent};
 use crate::local_history::ago;
+use crate::view_state::{CommitPlace, OpenTab};
 
 /// The open Commits tab.
 pub(super) struct CommitGraphTab {
@@ -41,18 +42,41 @@ impl Workspace {
         };
         match &self.commit_graph {
             Some(tab) => tab.view.update(cx, |view, cx| view.set_root(root, cx)),
-            None => self.create_commit_graph(root, window, cx),
+            None => self.create_commit_graph(root, CommitPlace::default(), window, cx),
         }
         self.show_commit_graph_tab(window, cx);
+    }
+
+    /// Opens the Commits tab as it was left, when the window is laid out as it was. Does
+    /// nothing outside a repository, and says nothing about it.
+    pub(super) fn restore_commit_graph(
+        &mut self,
+        tab: OpenTab,
+        place: CommitPlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.git_root().filter(|_| tab != OpenTab::Closed) else {
+            return;
+        };
+        // With no file left to show, the tab is all there is.
+        if self.commit_graph.is_none() {
+            self.create_commit_graph(root, place, window, cx);
+        }
+        if tab == OpenTab::Showing || self.items.is_empty() {
+            self.show_commit_graph_tab(window, cx);
+        }
     }
 
     fn create_commit_graph(
         &mut self,
         root: std::path::PathBuf,
+        place: CommitPlace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = cx.new(|cx| CommitGraph::new(root, window, cx));
+        let height = self.commit_details_height;
+        let view = cx.new(|cx| CommitGraph::new(root, place, height, window, cx));
         let events = cx.subscribe_in(
             &view,
             window,
@@ -138,6 +162,10 @@ impl Workspace {
             } => self.open_graph_file(commit, change, workdir, *base, window, cx),
             CommitGraphEvent::Do(operation) => {
                 self.run_commit_operation(operation.clone(), window, cx);
+            }
+            CommitGraphEvent::Resized(height) => {
+                self.commit_details_height = *height;
+                cx.notify();
             }
         }
     }

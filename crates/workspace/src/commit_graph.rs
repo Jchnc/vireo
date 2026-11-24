@@ -8,6 +8,7 @@
 mod details;
 mod lanes;
 mod menu;
+mod resize;
 mod rows;
 
 use std::cell::RefCell;
@@ -27,6 +28,7 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
@@ -34,8 +36,10 @@ use vireo_ui::gpui::{
     UniformListScrollHandle, Window, actions, div, px, uniform_list,
 };
 use vireo_ui::list::{TabItem, TabShape};
+use vireo_ui::{Edge, ResizeHandle};
 
 use self::lanes::{Lanes, SharedLanes};
+use crate::view_state::CommitPlace;
 
 const KEY_CONTEXT: &str = "CommitGraph";
 
@@ -60,6 +64,7 @@ actions!(
         SelectLast,
         FocusFilter,
         CopyHash,
+        OpenDetails,
         CloseDetails
     ]
 );
@@ -92,6 +97,7 @@ pub(crate) fn init(cx: &mut App) {
             CopyHash,
             context,
         ),
+        KeyBinding::new("enter", OpenDetails, context),
         KeyBinding::new("escape", CloseDetails, context),
     ]);
 }
@@ -135,6 +141,8 @@ pub(crate) enum CommitGraphEvent {
     },
     /// Do something to a commit.
     Do(CommitOperation),
+    /// The pane of a commit's details was dragged to this height.
+    Resized(f32),
 }
 
 /// Where the reading of the history stands.
@@ -144,6 +152,8 @@ enum Load {
     Idle,
     /// A page is being read.
     Reading,
+    /// The folder is not in a git repository.
+    NoRepository,
     /// Git could not read the history.
     Failed(String),
 }
@@ -230,6 +240,13 @@ pub(crate) struct CommitGraph {
     seeking: Option<String>,
     base: Base,
     details: Details,
+    /// Whether the pane shows the selected commit; it can be put away with a commit selected.
+    details_open: bool,
+    details_height: f32,
+    /// Whether the top edge of the pane is being dragged.
+    resizing: bool,
+    /// Where the list is to be left once the first page is read, after a restart of the app.
+    restoring: Option<usize>,
     details_generation: u64,
     filter: Entity<InputState>,
     scroll: UniformListScrollHandle,
@@ -251,7 +268,15 @@ impl Focusable for CommitGraph {
 }
 
 impl CommitGraph {
-    pub(crate) fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The history of `root`, with the list left where `place` says and the details pane
+    /// `details_height` tall.
+    pub(crate) fn new(
+        root: PathBuf,
+        place: CommitPlace,
+        details_height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter commits"));
         let events =
             cx.subscribe_in(
@@ -263,6 +288,7 @@ impl CommitGraph {
                     _ => {}
                 },
             );
+        let restoring = (place.top > 0 || place.selected.is_some()).then_some(place.top);
         let mut this = Self {
             root,
             query: GraphQuery::default(),
@@ -275,10 +301,14 @@ impl CommitGraph {
             generation: 0,
             signature: None,
             selected: None,
-            selected_id: None,
+            details_open: place.selected.is_some(),
+            selected_id: place.selected,
             seeking: None,
             base: Base::Parent,
             details: Details::None,
+            details_height,
+            resizing: false,
+            restoring,
             details_generation: 0,
             filter,
             scroll: UniformListScrollHandle::new(),
@@ -290,7 +320,8 @@ impl CommitGraph {
             check_task: Task::ready(()),
             _filter_events: events,
         };
-        this.restart(PAGE, cx);
+        // Reads as far as the list was scrolled, and a page more to scroll on into.
+        this.restart(place.top.saturating_add(PAGE).min(REFRESH_LIMIT), cx);
         this
     }
 
@@ -300,6 +331,7 @@ impl CommitGraph {
             self.root = root;
             self.selected = None;
             self.selected_id = None;
+            self.details_open = false;
             self.details = Details::None;
             self.restart(PAGE, cx);
         }
@@ -315,7 +347,7 @@ impl CommitGraph {
     /// Reads the history again when branches, tags or `HEAD` have moved since it was read.
     /// Cheap enough to ask after every change to the repository.
     pub(crate) fn check_for_changes(&mut self, cx: &mut Context<Self>) {
-        if self.load != Load::Idle {
+        if self.load == Load::Reading {
             return;
         }
         let (root, known) = (self.root.clone(), self.signature);
@@ -326,7 +358,7 @@ impl CommitGraph {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if now.is_some() && now != known && this.load == Load::Idle {
+                if now.is_some() && now != known && this.load != Load::Reading {
                     this.reload(cx);
                 }
             });
@@ -409,7 +441,10 @@ impl CommitGraph {
     }
 
     fn fail(&mut self, err: &GitError, cx: &mut Context<Self>) {
-        self.load = Load::Failed(err.detail());
+        self.load = match err {
+            GitError::OutsideRepository(_) => Load::NoRepository,
+            _ => Load::Failed(err.detail()),
+        };
         self.more = false;
         cx.notify();
     }
@@ -425,10 +460,44 @@ impl CommitGraph {
             .selected_id
             .as_ref()
             .and_then(|id| self.index.get(id).copied());
+        if let Some(top) = self.restoring.take() {
+            self.restore_place(top);
+        }
         if self.selected_id.is_some() {
             // What the commit changed may be different now, as against the working tree.
             self.show_details(true, cx);
         }
+    }
+
+    /// Scrolls the list to row `top`, after the app was started again. A commit that is not in
+    /// what was read, as when the folder is another repository now, is let go.
+    fn restore_place(&mut self, top: usize) {
+        if self.selected.is_none() {
+            self.selected_id = None;
+            self.details_open = false;
+            self.details = Details::None;
+        }
+        if let Some(last) = self.commits.len().checked_sub(1) {
+            self.scroll
+                .scroll_to_item(top.min(last), ScrollStrategy::Top);
+        }
+    }
+
+    /// Where the list was left, to be kept for the next start.
+    pub(crate) fn place(&self) -> CommitPlace {
+        CommitPlace {
+            selected: self.selected_id.clone().filter(|_| self.details_open),
+            top: self.top_row(),
+        }
+    }
+
+    /// The row at the top of the list; the one the list is about to scroll to, if any.
+    fn top_row(&self) -> usize {
+        let state = self.scroll.0.borrow();
+        state.deferred_scroll_to_item.as_ref().map_or_else(
+            || lanes::row_at(-state.base_handle.offset().y.as_f32()),
+            |scroll| scroll.item_index,
+        )
     }
 
     fn append(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -471,6 +540,7 @@ impl CommitGraph {
         }
         self.selected = Some(index);
         self.selected_id = Some(commit.id.clone());
+        self.details_open = true;
         self.show_details(false, cx);
         cx.notify();
     }
@@ -509,12 +579,26 @@ impl CommitGraph {
         }
     }
 
+    /// Puts the details away, keeping the commit selected; the selection goes with a second
+    /// request.
     fn close_details(&mut self, cx: &mut Context<Self>) {
-        self.selected = None;
-        self.selected_id = None;
-        self.details = Details::None;
-        self.details_generation += 1;
+        if self.details_open {
+            self.details_open = false;
+        } else {
+            self.selected = None;
+            self.selected_id = None;
+            self.details = Details::None;
+            self.details_generation += 1;
+        }
         cx.notify();
+    }
+
+    /// Brings the details of the selected commit back after they were put away.
+    fn open_details(&mut self, cx: &mut Context<Self>) {
+        if self.selected.is_some() && !self.details_open {
+            self.details_open = true;
+            cx.notify();
+        }
     }
 
     // --- Details -------------------------------------------------------------------------
@@ -752,6 +836,7 @@ impl CommitGraph {
     fn render_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
         let text: SharedString = match &self.load {
+            Load::NoRepository => "This folder is not in a git repository.".into(),
             Load::Failed(error) => format!("The history could not be read.\n{error}").into(),
             Load::Reading if self.commits.is_empty() => "Reading the history…".into(),
             _ if self.commits.is_empty() && self.query.is_filtered() => {
@@ -787,8 +872,7 @@ impl Render for CommitGraph {
             Some(note) => note,
             None => self.render_list(cx).into_any_element(),
         };
-        let details = (self.selected.is_some() || self.selected_id.is_some())
-            .then(|| self.render_details(window, cx));
+        let details = self.details_open.then(|| self.render_details(window, cx));
         v_flex()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -816,7 +900,9 @@ impl Render for CommitGraph {
                     Self::copy_hash(&id, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &OpenDetails, _, cx| this.open_details(cx)))
             .on_action(cx.listener(|this, _: &CloseDetails, _, cx| this.close_details(cx)))
+            .relative()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -829,6 +915,10 @@ impl Render for CommitGraph {
                     .child(div().relative().flex_1().min_h_0().child(list)),
             )
             .children(details)
+            .when(self.resizing, |el| {
+                el.child(Self::follow_details_edge(cx))
+                    .child(ResizeHandle::overlay(Edge::Top))
+            })
     }
 }
 

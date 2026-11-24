@@ -17,15 +17,15 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{CountBadge, ListRow, TabItem, TabShape};
 use vireo_ui::tip::{Tip, Tipped};
 
+use super::resize::MAX_SHARE;
 use super::{Base, CommitGraph, Details, Ready};
 use crate::file_icons;
 use crate::local_history::ago;
 use crate::scm_panel::letter_and_color;
+use crate::view_state::COMMIT_DETAILS_HEIGHT;
 
-/// How much of the tab the pane takes.
-const SHARE: f32 = 0.42;
-/// The least height of the pane, so that a short window still shows some files.
-const MIN_HEIGHT: f32 = 200.0;
+/// Characters of a commit's id the header of the pane shows.
+const SHORT_ID: usize = 7;
 /// Width of the labels of the commit's facts.
 const LABEL_WIDTH: f32 = 72.0;
 /// Space the files take, of the width of the pane.
@@ -44,14 +44,17 @@ impl CommitGraph {
             Details::Ready(ready) => self.render_ready(ready, cx),
         };
         v_flex()
+            .relative()
             .flex_none()
-            .h(relative(SHARE))
-            .min_h(px(MIN_HEIGHT))
+            .h(px(self.details_height))
+            .min_h(px(*COMMIT_DETAILS_HEIGHT.start()))
+            .max_h(relative(MAX_SHARE))
             .border_t_1()
             .border_color(border)
             .bg(background)
             .child(self.render_details_header(cx))
             .child(div().flex_1().min_h_0().child(body))
+            .child(self.details_edge(cx))
             .into_any_element()
     }
 
@@ -63,14 +66,20 @@ impl CommitGraph {
             theme.border,
             theme.mono_font_family.clone(),
         );
-        let commit = self.selected_commit().or_else(|| match &self.details {
-            Details::Ready(ready) => self
-                .index
-                .get(&ready.info.id)
-                .and_then(|&at| self.commits.get(at)),
-            _ => None,
-        });
-        let title = commit.map(|commit| (commit.short_id.clone(), commit.subject.clone()));
+        // A commit the filter hides is not in the list, but the pane still has it.
+        let title = match &self.details {
+            Details::Ready(ready) => {
+                let info = &ready.info;
+                let subject = info.message.lines().next().unwrap_or_default();
+                Some((
+                    info.id.chars().take(SHORT_ID).collect::<String>(),
+                    subject.to_owned(),
+                ))
+            }
+            _ => self
+                .selected_commit()
+                .map(|commit| (commit.short_id.clone(), commit.subject.clone())),
+        };
         h_flex()
             .flex_none()
             .h(px(32.0))
