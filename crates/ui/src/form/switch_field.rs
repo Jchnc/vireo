@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use super::frame::DISABLED_OPACITY;
 use super::size::FieldSize;
+use crate::focus::FocusRing as _;
 
 type Changed = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 
@@ -188,6 +189,9 @@ impl Styled for CheckField {
     }
 }
 
+/// Space between the focus ring and what it surrounds.
+const RING_ROOM: f32 = 4.0;
+
 /// Side of the box.
 fn box_side(size: FieldSize) -> f32 {
     match size {
@@ -202,7 +206,7 @@ impl RenderOnce for CheckField {
         let theme = cx.theme();
         let (checked, disabled) = (self.checked, self.disabled);
         let primary = theme.primary;
-        let (foreground, focused) = (theme.foreground, theme.list_hover);
+        let (foreground, ring) = (theme.foreground, theme.ring);
         let (border, hover) = (theme.input, theme.muted_foreground.opacity(0.5));
         let group: SharedString = format!("check-{}", self.id).into();
         let side = box_side(self.size);
@@ -231,13 +235,19 @@ impl RenderOnce for CheckField {
             .flex()
             .items_center()
             .gap(px(self.size.gap() + 2.0))
+            // Room for the focus ring around the box and its label, taken
+            // back by the margin so the checkbox sits where it did.
+            .px(px(RING_ROOM))
+            .mx(px(-RING_ROOM))
+            .py(px(2.0))
+            .rounded(px(4.0))
             .text_size(px(self.size.text()))
             .text_color(theme.muted_foreground)
             .when(disabled, |el| el.opacity(DISABLED_OPACITY))
             .when(!disabled, |el| {
                 el.cursor_pointer()
                     .tab_index(0)
-                    .focus_visible(move |style| style.bg(focused))
+                    .focus_ring(ring)
                     .hover(move |style| style.text_color(foreground))
             })
             .child(check)

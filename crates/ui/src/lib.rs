@@ -10,6 +10,7 @@ mod assets;
 pub mod columns;
 pub mod confirm;
 mod file_icon;
+pub mod focus;
 pub mod form;
 mod keys;
 pub mod list;

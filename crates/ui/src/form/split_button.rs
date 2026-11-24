@@ -14,6 +14,7 @@ use gpui_kit::{StyleRefinement, assets::IconName};
 
 use super::frame::DISABLED_OPACITY;
 use super::size::FieldSize;
+use crate::focus::FocusRing as _;
 use crate::menu::{DropdownMenuExt as _, Menu};
 use crate::tip::{self, Tip};
 
@@ -149,7 +150,10 @@ impl RenderOnce for SplitButton {
             .rounded_l(radius)
             .whitespace_nowrap()
             .when(!inert, |el| {
-                el.cursor_pointer().hover(move |style| style.bg(lighten))
+                el.cursor_pointer()
+                    .tab_index(0)
+                    .focus_ring(text)
+                    .hover(move |style| style.bg(lighten))
             })
             .when_some(self.icon, |el, icon| {
                 el.child(icon.with_size(px(size.icon())).flex_none())
@@ -173,7 +177,10 @@ impl RenderOnce for SplitButton {
             .justify_center()
             .rounded_r(radius)
             .when(!self.busy, |el| {
-                el.cursor_pointer().hover(move |style| style.bg(lighten))
+                el.cursor_pointer()
+                    .tab_index(0)
+                    .focus_ring(text)
+                    .hover(move |style| style.bg(lighten))
             })
             .child(Icon::new(IconName::ChevronDown).with_size(px(size.icon())));
         let arrow = tip::attach(arrow, &arrow_id, self.menu_tooltip, window, cx);

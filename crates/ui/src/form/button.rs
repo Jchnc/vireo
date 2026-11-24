@@ -10,6 +10,7 @@ use gpui_kit::{
 
 use super::frame::DISABLED_OPACITY;
 use super::size::FieldSize;
+use crate::focus::FocusRing as _;
 use crate::tip::{self, Tip};
 
 /// What a button means, which decides how it is drawn.
@@ -38,9 +39,11 @@ pub(crate) struct Tones {
     pub active: Hsla,
     pub foreground: Hsla,
     pub muted: Hsla,
+    pub ring: Hsla,
 }
 
-/// How a button looks at rest, under the pointer and pressed.
+/// How a button looks at rest, under the pointer, pressed and with the
+/// keyboard focus.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Paint {
     pub background: Hsla,
@@ -48,6 +51,7 @@ pub(crate) struct Paint {
     pub text: Hsla,
     pub hover_background: Hsla,
     pub pressed_background: Hsla,
+    pub focus_ring: Hsla,
 }
 
 impl Paint {
@@ -62,6 +66,7 @@ impl Paint {
                 text: tones.foreground,
                 hover_background: tones.hover,
                 pressed_background: tones.active,
+                focus_ring: tones.ring,
             },
             ButtonKind::Ghost => Self {
                 background: clear,
@@ -69,12 +74,14 @@ impl Paint {
                 text: tones.muted,
                 hover_background: tones.hover,
                 pressed_background: tones.active,
+                focus_ring: tones.ring,
             },
         }
     }
 
     /// A button filled with `fill`, which darkens a little under the pointer
-    /// and more when pressed.
+    /// and more when pressed. Its focus ring is drawn outside it, in the
+    /// fill color.
     fn filled(fill: Hsla, text: Hsla) -> Self {
         Self {
             background: fill,
@@ -82,6 +89,7 @@ impl Paint {
             text,
             hover_background: fill.opacity(0.88),
             pressed_background: fill.opacity(0.76),
+            focus_ring: fill,
         }
     }
 
@@ -230,11 +238,13 @@ impl RenderOnce for Button {
                 active: theme.list_active,
                 foreground: theme.foreground,
                 muted: theme.muted_foreground,
+                ring: theme.ring,
             },
         );
         let hover_text = paint.hover_text(self.kind, theme.foreground);
-        let ring = theme.ring;
         let inert = self.disabled || self.busy;
+        let filled = matches!(self.kind, ButtonKind::Primary | ButtonKind::Danger);
+        let surface = theme.background;
         let hover_border = if self.kind == ButtonKind::Secondary {
             theme.muted_foreground.opacity(0.5)
         } else {
@@ -271,7 +281,8 @@ impl RenderOnce for Button {
                             .text_color(hover_text)
                     })
                     .active(move |style| style.bg(paint.pressed_background))
-                    .focus_visible(move |style| style.border_color(ring))
+                    .when(filled, |el| el.focus_halo(paint.focus_ring, surface))
+                    .when(!filled, |el| el.focus_ring(paint.focus_ring))
             })
             .children(
                 self.icon
@@ -307,6 +318,7 @@ mod tests {
             active: hsla(0.0, 0.0, 0.25, 1.0),
             foreground: hsla(0.0, 0.0, 0.95, 1.0),
             muted: hsla(0.0, 0.0, 0.6, 1.0),
+            ring: hsla(0.6, 0.8, 0.6, 1.0),
         }
     }
 
@@ -330,6 +342,25 @@ mod tests {
         let ghost = Paint::resolve(ButtonKind::Ghost, tones);
         assert_eq!(ghost.border, Hsla::transparent_black());
         assert_eq!(ghost.text, tones.muted);
+    }
+
+    #[test]
+    fn the_focus_ring_follows_the_kind_of_button() {
+        let tones = tones();
+        // A plain button rings in the theme's ring color; a filled one wears
+        // its own color as a halo outside it, which an inset ring could
+        // not show against the fill.
+        for kind in [ButtonKind::Secondary, ButtonKind::Ghost] {
+            assert_eq!(Paint::resolve(kind, tones).focus_ring, tones.ring);
+        }
+        assert_eq!(
+            Paint::resolve(ButtonKind::Primary, tones).focus_ring,
+            tones.primary
+        );
+        assert_eq!(
+            Paint::resolve(ButtonKind::Danger, tones).focus_ring,
+            tones.danger
+        );
     }
 
     #[test]
