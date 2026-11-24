@@ -40,6 +40,15 @@ const fn manifest(tone: Tone) -> FileIcon {
 /// A file a tool writes and nobody edits.
 const LOCK: FileIcon = FileIcon::plain(Lucide::FileLock);
 
+/// Environment variables, which may hold secrets.
+const ENV: FileIcon = FileIcon::new(Lucide::FileKey, Tone::Green);
+
+/// The patterns a tool leaves out, other than Git's own.
+const IGNORE: FileIcon = FileIcon::plain(Lucide::Ban);
+
+/// The version of a runtime a project pins.
+const VERSION: FileIcon = FileIcon::new(Lucide::FileCog, Tone::Green);
+
 /// Extensions that share an icon. Written lowercase.
 const EXTENSIONS: &[(&[&str], FileIcon)] = &[
     (&["rs"], code(Tone::Orange)),
@@ -117,6 +126,8 @@ const EXTENSIONS: &[(&[&str], FileIcon)] = &[
         FileIcon::new(Lucide::FileSpreadsheet, Tone::Green),
     ),
     (&["lock"], LOCK),
+    (&["env"], ENV),
+    (&["mk", "mak"], FileIcon::plain(Lucide::Hammer)),
     (
         &["dockerfile"],
         FileIcon::new(Lucide::Container, Tone::Cyan),
@@ -166,8 +177,41 @@ const NAMES: &[(&[&str], FileIcon)] = &[
             ".npmrc",
             ".gitconfig",
             ".rustfmt.toml",
+            ".yarnrc",
+            ".pnpmrc",
+            ".pylintrc",
+            ".flake8",
+            ".swcrc",
+            ".jshintrc",
+            ".stylelintrc",
         ],
         config(Tone::Teal),
+    ),
+    (
+        &[
+            ".nvmrc",
+            ".node-version",
+            ".python-version",
+            ".ruby-version",
+            ".tool-versions",
+        ],
+        VERSION,
+    ),
+    (&["procfile"], script(Tone::Violet)),
+    (&["codeowners"], FileIcon::plain(Lucide::Users)),
+    (
+        &[
+            ".prettierignore",
+            ".eslintignore",
+            ".stylelintignore",
+            ".npmignore",
+            ".vscodeignore",
+            ".gcloudignore",
+            ".helmignore",
+            ".ignore",
+            ".hgignore",
+        ],
+        IGNORE,
     ),
     (
         &[".bashrc", ".zshrc", ".profile", ".bash_profile"],
@@ -269,9 +313,14 @@ const RULES: &[Rule] = &[
         icon: FileIcon::new(Lucide::Container, Tone::Cyan),
     },
     Rule {
+        stem: "makefile",
+        rest: Rest::Dotted,
+        icon: FileIcon::plain(Lucide::Hammer),
+    },
+    Rule {
         stem: ".env",
         rest: Rest::Dotted,
-        icon: FileIcon::new(Lucide::FileKey, Tone::Green),
+        icon: ENV,
     },
 ];
 

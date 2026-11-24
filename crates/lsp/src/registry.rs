@@ -113,6 +113,16 @@ const BUILTIN: &[(&str, &str, &[Spec])] = &[
         )],
     ),
     (
+        "JSONC",
+        "jsonc",
+        &[single(
+            "vscode-json-language-server",
+            "vscode-json-language-server",
+            &["--stdio"],
+            &["jsonc"],
+        )],
+    ),
+    (
         "CSS",
         "css",
         &[single(
@@ -324,6 +334,7 @@ mod tests {
             ("Lua", "lua"),
             ("Bash", "shellscript"),
             ("JSON", "json"),
+            ("JSONC", "jsonc"),
             ("CSS", "css"),
             ("HTML", "html"),
             ("YAML", "yaml"),
@@ -404,6 +415,6 @@ mod tests {
         let found = registry.find("Rust").expect("override");
         assert_eq!(found.name, "mine");
         assert_eq!(found.args, ["--flag"]);
-        assert_eq!(registry.entries().len(), 16);
+        assert_eq!(registry.entries().len(), 17);
     }
 }

@@ -17,6 +17,9 @@ pub(crate) struct Def {
     /// Markdown info strings and similar; the lowercase `name` always works.
     pub aliases: &'static [&'static str],
     pub extensions: &'static [&'static str],
+    /// Whole file names, each with at most one `*` standing for any run of
+    /// characters: `.env.*` takes `.env.local` and `.env.example`. Lookup
+    /// goes through the definitions in order, so the first match wins.
     pub file_names: &'static [&'static str],
     /// Interpreter names recognised in a `#!` line, without version suffix.
     pub interpreters: &'static [&'static str],
@@ -242,7 +245,21 @@ fn lua() -> tree_sitter::Language {
     tree_sitter_lua::LANGUAGE.into()
 }
 
+fn properties() -> tree_sitter::Language {
+    tree_sitter_properties::LANGUAGE.into()
+}
+fn ini() -> tree_sitter::Language {
+    tree_sitter_ini::LANGUAGE.into()
+}
+fn dockerfile() -> tree_sitter::Language {
+    tree_sitter_containerfile::LANGUAGE.into()
+}
+fn make() -> tree_sitter::Language {
+    tree_sitter_make::LANGUAGE.into()
+}
+
 const SLASH_LINE: Option<&str> = Some("// ");
+const HASH_LINE: Option<&str> = Some("# ");
 const C_BLOCK: Option<(&str, &str)> = Some(("/*", "*/"));
 
 /// Every bundled language. Order is the order of [`crate::LanguageRegistry::names`].
@@ -267,7 +284,15 @@ pub(crate) static DEFS: &[Def] = &[
         name: "TOML",
         aliases: &[],
         extensions: &["toml"],
-        file_names: &["Cargo.lock", "Pipfile", "poetry.lock", "rust-toolchain"],
+        file_names: &[
+            "Cargo.lock",
+            "Pipfile",
+            "poetry.lock",
+            "uv.lock",
+            "pdm.lock",
+            "Gopkg.lock",
+            "rust-toolchain",
+        ],
         interpreters: &[],
         line_comment: Some("# "),
         block_comment: None,
@@ -278,9 +303,9 @@ pub(crate) static DEFS: &[Def] = &[
     },
     Def {
         name: "JSON",
-        aliases: &["jsonc"],
-        extensions: &["json", "jsonc"],
-        file_names: &[],
+        aliases: &[],
+        extensions: &["json"],
+        file_names: &["Pipfile.lock", "composer.lock", "flake.lock", "deno.lock"],
         interpreters: &[],
         line_comment: None,
         block_comment: None,
@@ -445,6 +470,8 @@ pub(crate) static DEFS: &[Def] = &[
             ".zlogin",
             ".zlogout",
             ".profile",
+            ".envrc",
+            "PKGBUILD",
         ],
         interpreters: &["sh", "bash", "zsh", "dash", "ash", "ksh"],
         line_comment: Some("# "),
@@ -458,7 +485,15 @@ pub(crate) static DEFS: &[Def] = &[
         name: "YAML",
         aliases: &["yml"],
         extensions: &["yml", "yaml"],
-        file_names: &[],
+        // A Procfile maps process names to commands, and a `.prettierrc`
+        // is YAML or JSON, which a YAML grammar reads either way.
+        file_names: &[
+            "Procfile",
+            ".prettierrc",
+            ".clang-format",
+            ".clang-tidy",
+            ".yamllint",
+        ],
         interpreters: &[],
         line_comment: Some("# "),
         block_comment: None,
@@ -506,6 +541,154 @@ pub(crate) static DEFS: &[Def] = &[
             tree_sitter_lua::HIGHLIGHTS_QUERY,
             include_str!("../queries/lua.scm"),
         ],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "JSONC",
+        aliases: &["jsonc", "json with comments"],
+        extensions: &["jsonc", "code-workspace"],
+        // Configuration files that tools read with comments allowed.
+        file_names: &[
+            "tsconfig*.json",
+            "jsconfig*.json",
+            ".babelrc",
+            ".eslintrc",
+            ".swcrc",
+            ".jshintrc",
+            ".stylelintrc",
+            ".hintrc",
+            "bun.lock",
+        ],
+        interpreters: &[],
+        line_comment: SLASH_LINE,
+        block_comment: C_BLOCK,
+        grammar: json,
+        highlights: &[
+            tree_sitter_json::HIGHLIGHTS_QUERY,
+            include_str!("../queries/json.scm"),
+        ],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "Dotenv",
+        aliases: &["env", "dotenv"],
+        extensions: &[],
+        file_names: &[".env", ".env.*", "*.env"],
+        interpreters: &[],
+        line_comment: HASH_LINE,
+        block_comment: None,
+        grammar: properties,
+        highlights: &[
+            tree_sitter_properties::HIGHLIGHTS_QUERY,
+            include_str!("../queries/dotenv.scm"),
+        ],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "Properties",
+        aliases: &["java-properties"],
+        extensions: &["properties"],
+        file_names: &[".npmrc", ".yarnrc", ".pnpmrc"],
+        interpreters: &[],
+        line_comment: HASH_LINE,
+        block_comment: None,
+        grammar: properties,
+        highlights: &[tree_sitter_properties::HIGHLIGHTS_QUERY],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "INI",
+        aliases: &["cfg", "editorconfig"],
+        extensions: &["ini", "cfg", "inf", "desktop"],
+        file_names: &[
+            ".editorconfig",
+            ".gitconfig",
+            ".gitmodules",
+            ".pylintrc",
+            ".flake8",
+        ],
+        interpreters: &[],
+        line_comment: HASH_LINE,
+        block_comment: None,
+        grammar: ini,
+        highlights: &[
+            tree_sitter_ini::HIGHLIGHTS_QUERY,
+            include_str!("../queries/ini.scm"),
+        ],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "Ignore",
+        aliases: &["gitignore", "ignore file"],
+        extensions: &[],
+        file_names: &[".*ignore"],
+        interpreters: &[],
+        line_comment: HASH_LINE,
+        block_comment: None,
+        grammar: properties,
+        highlights: &[include_str!("../queries/ignore.scm")],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "Git Attributes",
+        aliases: &["gitattributes"],
+        extensions: &[],
+        file_names: &[".gitattributes", "gitattributes"],
+        interpreters: &[],
+        line_comment: HASH_LINE,
+        block_comment: None,
+        grammar: properties,
+        highlights: &[include_str!("../queries/gitattributes.scm")],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "CODEOWNERS",
+        aliases: &["codeowners"],
+        extensions: &[],
+        file_names: &["CODEOWNERS"],
+        interpreters: &[],
+        line_comment: HASH_LINE,
+        block_comment: None,
+        grammar: properties,
+        highlights: &[include_str!("../queries/codeowners.scm")],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "Dockerfile",
+        aliases: &["docker", "containerfile"],
+        extensions: &["dockerfile"],
+        file_names: &[
+            "Dockerfile",
+            "Dockerfile.*",
+            "Containerfile",
+            "Containerfile.*",
+        ],
+        interpreters: &[],
+        line_comment: HASH_LINE,
+        block_comment: None,
+        grammar: dockerfile,
+        highlights: &[tree_sitter_containerfile::HIGHLIGHTS_QUERY],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "Makefile",
+        aliases: &["make"],
+        extensions: &["mk", "mak"],
+        file_names: &["Makefile", "Makefile.*", "GNUmakefile", "BSDmakefile"],
+        interpreters: &[],
+        line_comment: HASH_LINE,
+        block_comment: None,
+        grammar: make,
+        highlights: &[tree_sitter_make::HIGHLIGHTS_QUERY],
         injections: None,
         hidden: false,
     },

@@ -234,7 +234,27 @@ mod tests {
         for name in [".env", ".env.local", ".ENV.example"] {
             assert_eq!(named(name), (Lucide::FileKey, Tone::Green), "{name}");
         }
+        assert_eq!(named("prod.env"), (Lucide::FileKey, Tone::Green));
         assert_eq!(named(".envrc"), (Lucide::File, Tone::Neutral));
+        for name in ["Makefile.am", "rules.mk"] {
+            assert_eq!(named(name), (Lucide::Hammer, Tone::Neutral), "{name}");
+        }
+    }
+
+    #[test]
+    fn project_files_of_tools_have_icons() {
+        for name in [".prettierignore", ".eslintignore", ".npmignore"] {
+            assert_eq!(named(name), (Lucide::Ban, Tone::Neutral), "{name}");
+        }
+        for name in [".nvmrc", ".node-version"] {
+            assert_eq!(named(name), (Lucide::FileCog, Tone::Green), "{name}");
+        }
+        for name in [".yarnrc", ".gitattributes", ".gitmodules", ".editorconfig"] {
+            assert_ne!(named(name), (Lucide::File, Tone::Neutral), "{name}");
+        }
+        assert_eq!(named("CODEOWNERS").0, Lucide::Users);
+        assert_eq!(named("Procfile").0, Lucide::FileTerminal);
+        assert_eq!(named("LICENSE").0, Lucide::Scale);
     }
 
     #[test]
