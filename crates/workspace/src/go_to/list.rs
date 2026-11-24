@@ -8,11 +8,13 @@ use std::path::PathBuf;
 use vireo_git::Branch;
 use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types;
-use vireo_ui::gpui::SharedString;
+use vireo_ui::FileIcon;
 use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::{App, SharedString};
 
 use super::entries::CommandId;
 use super::query::Jump;
+use crate::file_icons;
 
 /// A group of hits of one kind, under a header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -105,7 +107,7 @@ pub(crate) enum Target {
 #[derive(Clone)]
 pub(crate) struct Hit {
     pub target: Target,
-    pub icon: IconName,
+    pub icon: FileIcon,
     pub label: SharedString,
     /// Byte ranges of the label that matched what was typed.
     pub label_ranges: Vec<Range<usize>>,
@@ -123,19 +125,28 @@ impl Hit {
     /// A hit with only a label and a detail.
     pub(crate) fn new(
         target: Target,
-        icon: IconName,
+        icon: impl Into<FileIcon>,
         label: impl Into<SharedString>,
         detail: impl Into<SharedString>,
     ) -> Self {
         Self {
             target,
-            icon,
+            icon: icon.into(),
             label: label.into(),
             label_ranges: Vec::new(),
             detail: detail.into(),
             detail_ranges: Vec::new(),
             keys: None,
             category: false,
+        }
+    }
+
+    /// The icon to draw: a file's own, or the generic one when file icons
+    /// are off.
+    pub(crate) fn icon_on(&self, cx: &App) -> FileIcon {
+        match self.target {
+            Target::File { .. } => file_icons::shown(self.icon, IconName::File, cx),
+            _ => self.icon,
         }
     }
 }

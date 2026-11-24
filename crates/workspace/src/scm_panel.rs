@@ -25,6 +25,7 @@ use vireo_ui::tip;
 
 use crate::actions::{CheckoutBranch, GitPublish, GitPush, GitSync};
 use crate::branch_summary::{self, BranchSummary};
+use crate::file_icons;
 
 /// How far a file's row is set in under the header of its section.
 const FILE_INDENT: f32 = 12.0;
@@ -473,7 +474,7 @@ impl ScmPanel {
         ListRow::new(("scm-file", index))
             .w_full()
             .indent(FILE_INDENT)
-            .icon(IconName::FileText)
+            .file_icon(file_icons::of_name(&name, IconName::FileText, cx))
             .label(
                 div()
                     .when(deleted, vireo_ui::gpui::Styled::line_through)

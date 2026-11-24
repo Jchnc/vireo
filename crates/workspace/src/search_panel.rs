@@ -26,6 +26,8 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{Disclosure, ListRow};
 
+use crate::file_icons;
+
 mod replace;
 
 pub(crate) use replace::{ReplaceReport, ReplaceRequest, ReplaceScope, describe};
@@ -536,7 +538,7 @@ impl SearchPanel {
             } else {
                 Disclosure::Expanded
             })
-            .icon(IconName::File)
+            .file_icon(file_icons::of_name(&group.name, IconName::File, cx))
             .label(group.name.clone())
             .detail(group.directory.clone())
             .trailing(

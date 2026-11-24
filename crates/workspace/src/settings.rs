@@ -283,11 +283,23 @@ impl Default for GitSettings {
 }
 
 /// How the workbench around the editors looks.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkbenchSettings {
     /// `pills` or `classic`.
     pub tab_style: TabStyle,
+    /// Draw files with an icon and a color for their language, rather than
+    /// with one generic icon.
+    pub file_icons: bool,
+}
+
+impl Default for WorkbenchSettings {
+    fn default() -> Self {
+        Self {
+            tab_style: TabStyle::default(),
+            file_icons: true,
+        }
+    }
 }
 
 /// How the tabs of the editors are drawn.
@@ -306,6 +318,12 @@ pub fn tab_style(cx: &App) -> TabStyle {
     cx.try_global::<Settings>()
         .map(|settings| settings.workbench.tab_style)
         .unwrap_or_default()
+}
+
+/// Whether files are drawn with an icon of their language.
+pub fn file_icons(cx: &App) -> bool {
+    cx.try_global::<Settings>()
+        .is_none_or(|settings| settings.workbench.file_icons)
 }
 
 /// How the terminal's cursor is drawn.
@@ -698,6 +716,14 @@ mod tests {
         assert_eq!(classic.workbench.tab_style, TabStyle::Classic);
         assert!(Settings::parse(r#"{ "workbench": { "tab_style": "flat" } }"#).is_err());
         assert!(Settings::parse(r#"{ "workbench": { "tabstyle": "pills" } }"#).is_err());
+    }
+
+    #[test]
+    fn file_icons_are_on_unless_turned_off() {
+        assert!(Settings::default().workbench.file_icons);
+        let off = Settings::parse(r#"{ "workbench": { "file_icons": false } }"#).expect("valid");
+        assert!(!off.workbench.file_icons);
+        assert!(Settings::parse(r#"{ "workbench": { "file_icons": "yes" } }"#).is_err());
     }
 
     #[test]

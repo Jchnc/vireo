@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use vireo_search::{Boost, PathSearch};
+use vireo_ui::FileIcon;
 use vireo_ui::gpui::assets::IconName;
 
 use super::frecency::Ranked;
@@ -114,7 +115,7 @@ pub(crate) fn file_hit(root: &Path, path: &str, positions: &[u32], jump: Option<
                 path: absolute(root, path),
                 jump,
             },
-            IconName::File,
+            FileIcon::of_name(parts.name),
             parts.name.to_owned(),
             parts.dir.to_owned(),
         )

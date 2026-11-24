@@ -10,6 +10,7 @@ mod breadcrumbs;
 mod diff_view;
 mod drag;
 mod extensions;
+mod file_icons;
 mod go_to;
 mod group;
 mod group_actions;

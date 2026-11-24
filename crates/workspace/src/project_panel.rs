@@ -16,6 +16,7 @@ use std::sync::Arc;
 use vireo_fs::Fs;
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list_dir_with};
 // The derive inside `actions!` expands to `gpui::...` paths.
+use vireo_ui::FileIcon;
 use vireo_ui::form::{FieldSize, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName as Lucide;
@@ -33,6 +34,7 @@ use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 
 use crate::drag::{DragChip, DraggedFile};
+use crate::file_icons;
 
 use self::names::{
     NameProblem, Rules, check_name, differs_only_by_case, rebase, relative_path, rename_selection,
@@ -44,6 +46,8 @@ const KEY_CONTEXT: &str = "ProjectPanel";
 // leave the input alone, so the panel switches to a context without them.
 const EDIT_CONTEXT: &str = "ProjectPanelEdit";
 const ROW_HEIGHT: f32 = 24.0;
+/// How much of its color the icon of an ignored file keeps, as its name is muted.
+const IGNORED_ICON: f32 = 0.6;
 const INDENT: f32 = 12.0;
 
 actions!(
@@ -1009,10 +1013,10 @@ impl ProjectPanel {
             (true, true) => Disclosure::Expanded,
             (true, false) => Disclosure::Collapsed,
         };
-        let icon = match (row.is_dir, row.expanded) {
-            (true, true) => IconName::FolderOpen,
-            (true, false) => IconName::Folder,
-            (false, _) => IconName::File,
+        let icon = if row.is_dir {
+            FileIcon::folder(row.expanded)
+        } else {
+            file_icons::of_name(&row.name, Lucide::File, cx)
         };
         let git = self.git_state(&row);
         let git_color = git.map(|state| git_color(state, &theme));
@@ -1033,7 +1037,8 @@ impl ProjectPanel {
             .w_full()
             .indent(row_indent(row.depth))
             .disclosure(disclosure)
-            .icon(icon)
+            .file_icon(icon)
+            .icon_opacity(if row.ignored { IGNORED_ICON } else { 1.0 })
             .selected(selected)
             .focused(focused)
             .text_color(text_color);

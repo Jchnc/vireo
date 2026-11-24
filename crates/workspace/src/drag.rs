@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use vireo_ui::FileIcon;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -11,6 +12,7 @@ use vireo_ui::gpui::{
     SharedString, Styled, Window, div, px,
 };
 
+use crate::file_icons;
 use crate::group::{GroupId, TabGroupId};
 use crate::settings::{self, TabStyle};
 use crate::tab_bar::stack_depth;
@@ -94,7 +96,9 @@ impl Render for DragChip {
 /// and show how many there are.
 pub(crate) struct TabChip {
     label: SharedString,
-    icon: IconName,
+    icon: FileIcon,
+    /// What the chip shows when file icons are off.
+    generic: IconName,
     width: Option<Pixels>,
     /// How many tabs the drag carries.
     count: usize,
@@ -102,13 +106,14 @@ pub(crate) struct TabChip {
 
 impl TabChip {
     pub(crate) fn new(tab: &DraggedTab) -> Self {
-        let icon = match tab.key {
-            TabKey::Editor(_) => IconName::File,
-            TabKey::Settings => IconName::Settings,
+        let (icon, generic) = match tab.key {
+            TabKey::Editor(_) => (FileIcon::of_name(&tab.label), IconName::File),
+            TabKey::Settings => (FileIcon::plain(IconName::Settings), IconName::Settings),
         };
         Self {
             label: tab.label.clone(),
             icon,
+            generic,
             width: tab.width,
             count: tab.keys.len(),
         }
@@ -118,6 +123,8 @@ impl TabChip {
 impl Render for TabChip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let icon = file_icons::shown(self.icon, self.generic, cx);
+        let icon_color = icon.color(cx).unwrap_or(theme.muted_foreground);
         let style = settings::tab_style(cx);
         let metrics = style.metrics();
         let pills = style == TabStyle::Pills;
@@ -158,9 +165,9 @@ impl Render for TabChip {
             .text_size(px(12.5))
             .shadow_lg()
             .child(
-                Icon::new(self.icon)
+                Icon::new(icon.glyph())
                     .with_size(px(14.0))
-                    .text_color(theme.muted_foreground),
+                    .text_color(icon_color),
             )
             .child(
                 div()

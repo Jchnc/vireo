@@ -23,6 +23,7 @@ use vireo_ui::tip::{Tip, Tipped};
 
 pub(crate) use self::trail::{Entry, Outline};
 use crate::actions::{BREADCRUMBS_CONTEXT, BreadcrumbNext, BreadcrumbOpen, BreadcrumbPrevious};
+use crate::file_icons;
 use crate::settings::settings;
 use crate::workspace::{Workspace, file_name};
 
@@ -53,6 +54,17 @@ enum Target {
 struct Glyph {
     icon: Lucide,
     color: Option<Hsla>,
+}
+
+impl Glyph {
+    /// The icon of the file called `name`.
+    fn of_file(name: &str, cx: &App) -> Self {
+        let icon = file_icons::of_name(name, Lucide::File, cx);
+        Self {
+            icon: icon.glyph(),
+            color: icon.color(cx),
+        }
+    }
 }
 
 struct Segment {
@@ -96,14 +108,11 @@ pub(crate) fn glyph(kind: SymbolKind) -> (Lucide, Option<&'static str>) {
 /// The segments to show for the file of `editor`: its path, then the symbols
 /// around the cursor.
 fn segments(workspace: &Workspace, editor: &Entity<EditorView>, cx: &App) -> Vec<Segment> {
-    let file_glyph = || Glyph {
-        icon: Lucide::File,
-        color: None,
-    };
     let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
+        let label = file_name(None);
         return vec![Segment {
-            label: file_name(None),
-            glyph: Some(file_glyph()),
+            glyph: Some(Glyph::of_file(&label, cx)),
+            label,
             target: Target::Nothing,
         }];
     };
@@ -122,7 +131,7 @@ fn segments(workspace: &Workspace, editor: &Entity<EditorView>, cx: &App) -> Vec
             },
             None => Segment {
                 label: part.name.clone().into(),
-                glyph: Some(file_glyph()),
+                glyph: Some(Glyph::of_file(&part.name, cx)),
                 target: Target::Siblings(path.clone()),
             },
         })
