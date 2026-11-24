@@ -472,6 +472,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Enum(&[("pills", "Pills"), ("classic", "Classic")]),
     },
     SettingSpec {
+        key: "workbench.file_icons",
+        section: Section::Workbench,
+        group: "Icons",
+        title: "File Icons",
+        description: "Draw files with an icon and a color for their language, in the tree, the tabs and the lists, rather than one generic icon.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
         group: "Startup",

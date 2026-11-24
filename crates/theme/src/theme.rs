@@ -57,6 +57,56 @@ pub struct Theme {
     pub window: WindowStyle,
     /// The sixteen ANSI colors of the integrated terminal.
     pub terminal: TerminalColors,
+    /// Accent colors of the file-type icons. Themes written before the icons
+    /// existed leave it out; [`Theme::file_icon_colors`] then borrows the
+    /// terminal's colors.
+    #[serde(default)]
+    pub file_icons: Option<FileIconColors>,
+}
+
+/// The accent colors file-type icons are drawn in, one per hue.
+///
+/// They are meant to be muted and to sit together: a language or a kind of
+/// file takes one hue, and the icon keeps the calm of the line style it is
+/// drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FileIconColors {
+    /// Java, Ruby, npm manifests, PDFs.
+    pub red: Color,
+    /// Rust, Swift, HTML, Cargo manifests.
+    pub orange: Color,
+    /// JavaScript, JSON, archives.
+    pub yellow: Color,
+    /// Python, shell scripts, `.env` files, spreadsheets.
+    pub green: Color,
+    /// Go, Markdown, READMEs, configuration.
+    pub teal: Color,
+    /// JSX and TSX, Docker, SQL.
+    pub cyan: Color,
+    /// TypeScript, C, C++, CSS, PowerShell.
+    pub blue: Color,
+    /// C#, Kotlin, PHP, audio and video.
+    pub violet: Color,
+    /// Sass, YAML, images.
+    pub pink: Color,
+}
+
+impl FileIconColors {
+    /// The palette read off a terminal's ANSI colors.
+    fn from_terminal(terminal: &TerminalColors) -> Self {
+        Self {
+            red: terminal.red,
+            orange: terminal.yellow,
+            yellow: terminal.bright_yellow,
+            green: terminal.green,
+            teal: terminal.cyan,
+            cyan: terminal.bright_cyan,
+            blue: terminal.blue,
+            violet: terminal.magenta,
+            pink: terminal.bright_magenta,
+        }
+    }
 }
 
 /// ANSI palette of the integrated terminal; programs pick these by number.
@@ -294,6 +344,13 @@ pub struct WindowStyle {
 }
 
 impl Theme {
+    /// The accent colors of file-type icons: the theme's own, or ones taken
+    /// from its terminal colors when it defines none.
+    pub fn file_icon_colors(&self) -> FileIconColors {
+        self.file_icons
+            .unwrap_or_else(|| FileIconColors::from_terminal(&self.terminal))
+    }
+
     /// Parses a standalone theme that does not use `extends`.
     pub fn from_toml(source: &str) -> Result<Self, ThemeError> {
         Self::validated(toml::from_str(source)?)

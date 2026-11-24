@@ -50,6 +50,49 @@
       "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
       "type": "string"
     },
+    "FileIconColors": {
+      "additionalProperties": false,
+      "description": "The accent colors file-type icons are drawn in, one per hue.\n\nThey are meant to be muted and to sit together: a language or a kind of\nfile takes one hue, and the icon keeps the calm of the line style it is\ndrawn in.",
+      "properties": {
+        "blue": {
+          "$ref": "#/$defs/Color",
+          "description": "TypeScript, C, C++, CSS, PowerShell."
+        },
+        "cyan": {
+          "$ref": "#/$defs/Color",
+          "description": "JSX and TSX, Docker, SQL."
+        },
+        "green": {
+          "$ref": "#/$defs/Color",
+          "description": "Python, shell scripts, `.env` files, spreadsheets."
+        },
+        "orange": {
+          "$ref": "#/$defs/Color",
+          "description": "Rust, Swift, HTML, Cargo manifests."
+        },
+        "pink": {
+          "$ref": "#/$defs/Color",
+          "description": "Sass, YAML, images."
+        },
+        "red": {
+          "$ref": "#/$defs/Color",
+          "description": "Java, Ruby, npm manifests, PDFs."
+        },
+        "teal": {
+          "$ref": "#/$defs/Color",
+          "description": "Go, Markdown, READMEs, configuration."
+        },
+        "violet": {
+          "$ref": "#/$defs/Color",
+          "description": "C#, Kotlin, PHP, audio and video."
+        },
+        "yellow": {
+          "$ref": "#/$defs/Color",
+          "description": "JavaScript, JSON, archives."
+        }
+      },
+      "type": "object"
+    },
     "Fonts": {
       "additionalProperties": false,
       "description": "Typography.",
@@ -363,6 +406,17 @@
     "extends": {
       "description": "Name of a theme to inherit from; keys set here override it.",
       "type": "string"
+    },
+    "file_icons": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FileIconColors"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Accent colors of the file-type icons. Themes written before the icons\nexisted leave it out; [`Theme::file_icon_colors`] then borrows the\nterminal's colors."
     },
     "fonts": {
       "$ref": "#/$defs/Fonts",

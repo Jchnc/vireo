@@ -17,6 +17,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
 
 use crate::bottom_tabs;
+use crate::file_icons;
 
 /// How serious a problem is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -154,7 +155,7 @@ impl ProblemsPanel {
                 Some(match self.rows.get(index)? {
                     Row::File { name, dir, count } => row
                         .clickable(false)
-                        .icon(IconName::File)
+                        .file_icon(file_icons::of_name(name, IconName::File, cx))
                         .label(div().font_weight(FontWeight::MEDIUM).child(name.clone()))
                         .detail(dir.clone())
                         .trailing(CountBadge::new(*count))

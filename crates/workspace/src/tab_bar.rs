@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use vireo_editor_view::EditorView;
+use vireo_ui::FileIcon;
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::AppContext as _;
 use vireo_ui::gpui::assets::IconName as Lucide;
@@ -36,6 +37,7 @@ use self::style::{Capsule, Mark};
 pub(crate) use self::style::{Metrics, stack_depth};
 use crate::actions::{OpenChanges, TogglePreview};
 use crate::drag::{DraggedFile, DraggedTab, DraggedTabGroup, TabChip};
+use crate::file_icons;
 use crate::group::{Entry, Group, GroupId, TabGroupId};
 use crate::group_actions::SplitRight;
 use crate::keybindings::with_shortcut;
@@ -589,7 +591,12 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
         styling,
     } = tab;
     let name = file_name(path.as_deref());
-    let icon = file_icon(path.as_deref());
+    let icon = tab_icon(
+        path.as_deref().map_or(FileIcon::GENERIC, FileIcon::of_path),
+        Lucide::File,
+        styling,
+        cx,
+    );
     let close_editor = editor.clone();
     let label = name.clone();
     let menu = TabMenu {
@@ -635,11 +642,17 @@ fn render_settings_tab(tab: SettingsTab, cx: &mut Context<Workspace>) -> impl In
         styling,
     } = tab;
     let label = SharedString::from("Settings");
+    let icon = tab_icon(
+        FileIcon::plain(Lucide::Settings),
+        Lucide::Settings,
+        styling,
+        cx,
+    );
     let click = click_tab(group, index, TabKey::Settings);
     TabItem::new(("settings-tab", group.get()))
         .label(label.clone())
         .selected(is_active)
-        .map(|tab| apply(tab, styling, Lucide::Settings))
+        .map(|tab| apply(tab, styling, icon))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             click(this, event, window, cx);
         }))
@@ -656,26 +669,22 @@ fn render_settings_tab(tab: SettingsTab, cx: &mut Context<Workspace>) -> impl In
         )
 }
 
-/// Gives a tab the looks of a [`Styling`]; pills show `icon` before the name.
-fn apply(tab: TabItem, styling: Styling, icon: Lucide) -> TabItem {
+/// Gives a tab the looks of a [`Styling`], and `icon` before the name.
+fn apply(tab: TabItem, styling: Styling, icon: Option<FileIcon>) -> TabItem {
     tab.shape(styling.shape)
         .focused(styling.focused)
         .marked(styling.marked)
         .underline(styling.underline)
-        .when(styling.shape == TabShape::Pill, |tab| tab.icon(icon))
+        .when_some(icon, TabItem::file_icon)
         .when(styling.picked_up, |tab| tab.opacity(PICKED_UP_OPACITY))
 }
 
-/// The icon that stands for the kind of file at `path`.
-fn file_icon(path: Option<&Path>) -> Lucide {
-    let extension = path
-        .and_then(Path::extension)
-        .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
-    match extension.as_deref() {
-        Some("md" | "markdown" | "txt" | "log" | "rst") => Lucide::FileText,
-        Some("json" | "jsonc" | "toml" | "yaml" | "yml" | "ron" | "lock") => Lucide::Braces,
-        _ => Lucide::File,
-    }
+/// The icon a tab wears before its name. With file icons on every tab has
+/// one, in the hue of its language; with them off only pills have, and the
+/// same one everywhere, as they did before there were file icons.
+fn tab_icon(icon: FileIcon, generic: Lucide, styling: Styling, cx: &App) -> Option<FileIcon> {
+    (settings::file_icons(cx) || styling.shape == TabShape::Pill)
+        .then(|| file_icons::shown(icon, generic, cx))
 }
 
 /// Makes the preview that follows the pointer while a tab is dragged, and
@@ -721,18 +730,6 @@ fn disambiguation_hints(paths: &[Option<PathBuf>]) -> Vec<Option<SharedString>> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn icons_follow_the_kind_of_file() {
-        let icon = |path: &str| file_icon(Some(Path::new(path)));
-        assert_eq!(icon("/p/README.md"), Lucide::FileText);
-        assert_eq!(icon("/p/NOTES.TXT"), Lucide::FileText);
-        assert_eq!(icon("/p/Cargo.toml"), Lucide::Braces);
-        assert_eq!(icon("/p/tsconfig.json"), Lucide::Braces);
-        assert_eq!(icon("/p/src/main.rs"), Lucide::File);
-        assert_eq!(icon("/p/Makefile"), Lucide::File);
-        assert_eq!(file_icon(None), Lucide::File);
-    }
 
     #[test]
     fn only_duplicate_names_get_a_hint() {

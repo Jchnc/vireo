@@ -549,7 +549,7 @@ impl GoTo {
             .size(FieldSize::Medium)
             .w_full()
             .selected(at == self.selected)
-            .icon(hit.icon)
+            .file_icon(hit.icon_on(cx))
             .label(div().text_color(foreground).child(label))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.confirm_at(at, false, window, cx);

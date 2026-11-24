@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 
 use super::delegate_element;
+use crate::FileIcon;
 use crate::form::{FieldSize, IconButton};
 
 /// Name of the group the actions of a row appear with.
@@ -141,6 +142,8 @@ pub struct ListRow {
     disclosure: Option<Disclosure>,
     icon: Option<Icon>,
     icon_color: Option<Hsla>,
+    file_icon: Option<FileIcon>,
+    icon_opacity: f32,
     label: Option<AnyElement>,
     field: Option<AnyElement>,
     detail: Option<AnyElement>,
@@ -166,6 +169,8 @@ impl ListRow {
             disclosure: None,
             icon: None,
             icon_color: None,
+            file_icon: None,
+            icon_opacity: 1.0,
             label: None,
             field: None,
             detail: None,
@@ -252,6 +257,22 @@ impl ListRow {
         self
     }
 
+    /// The icon of a file or folder, in its hue. An [`icon_color`](Self::icon_color)
+    /// set as well wins.
+    #[must_use]
+    pub fn file_icon(mut self, icon: FileIcon) -> Self {
+        self.icon = Some(Icon::new(icon.glyph()));
+        self.file_icon = Some(icon);
+        self
+    }
+
+    /// Fades the icon, as a row of an ignored file is faded.
+    #[must_use]
+    pub fn icon_opacity(mut self, opacity: f32) -> Self {
+        self.icon_opacity = opacity;
+        self
+    }
+
     /// The main text. Anything that draws as text will do, such as a
     /// string or a `StyledText` with highlights.
     #[must_use]
@@ -320,6 +341,11 @@ impl RenderOnce for ListRow {
         let look = Look::resolve(tones, self.selected, self.focused, passive);
         let (size, radius) = (self.size, theme.radius);
         let (muted, ring) = (theme.muted_foreground, theme.ring);
+        let icon_color = self
+            .icon_color
+            .or_else(|| self.file_icon.and_then(|icon| icon.color(cx)))
+            .unwrap_or(muted)
+            .opacity(self.icon_opacity);
         let icon_side = px(size.icon());
         let has_detail = self.detail.is_some();
         let detail_first = has_detail && self.priority == Priority::Detail;
@@ -372,11 +398,7 @@ impl RenderOnce for ListRow {
                 el.child(disclosure_slot(disclosure, icon_side, muted))
             })
             .when_some(self.icon, |el, icon| {
-                el.child(
-                    icon.with_size(icon_side)
-                        .flex_none()
-                        .text_color(self.icon_color.unwrap_or(muted)),
-                )
+                el.child(icon.with_size(icon_side).flex_none().text_color(icon_color))
             })
             .when_some(self.field, ParentElement::child)
             .when_some(self.label, |el, label| {
