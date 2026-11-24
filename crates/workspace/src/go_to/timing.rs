@@ -133,6 +133,7 @@ fn timing_of_typing_into_the_picker() {
                 files_total: total,
                 jump: None,
                 commands: &commands,
+                tools: &[],
                 symbols: &symbols,
                 branches: &branches,
                 workspace: &[],

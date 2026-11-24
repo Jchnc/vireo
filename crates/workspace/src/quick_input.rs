@@ -616,28 +616,29 @@ impl QuickInput {
     }
 }
 
-/// The text field of a palette, `height` tall: no frame, since the palette
-/// is the frame. A magnifier leads it when `search` is set; a field for a
-/// secret has none.
+/// The text field of a palette, `height` tall and with text of size `text`:
+/// no frame, since the palette is the frame. A magnifier leads it when
+/// `search` is set; a field for a secret has none.
 pub(crate) fn palette_field(
     id: &'static str,
     input: &Entity<InputState>,
     search: bool,
     height: f32,
+    text: f32,
 ) -> AnyElement {
     if search {
         SearchField::new(id, input)
             .size(FieldSize::Large)
             .bare(true)
             .clearable(false)
-            .text_size(zoomed(13.5))
+            .text_size(zoomed(text))
             .h(zoomed(height))
             .into_any_element()
     } else {
         TextField::new(id, input)
             .size(FieldSize::Large)
             .bare(true)
-            .text_size(zoomed(13.5))
+            .text_size(zoomed(text))
             .h(zoomed(height))
             .into_any_element()
     }
@@ -651,6 +652,7 @@ impl Render for QuickInput {
             &self.input,
             !self.options.masked,
             INPUT_HEIGHT - 1.0,
+            13.5,
         );
 
         let list = self.render_list(cx);

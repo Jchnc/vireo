@@ -15,7 +15,6 @@ use vireo_ui::gpui::{App, SharedString};
 use super::entries::CommandId;
 use super::kinds::Family;
 use super::query::Jump;
-use crate::breadcrumbs::glyph;
 use crate::file_icons;
 
 /// A group of hits of one kind, under a header.
@@ -33,6 +32,9 @@ pub(crate) enum Section {
     Branches,
     /// Symbols the language servers find anywhere in the workspace.
     Workspace,
+    /// What the palette's tools make of what is typed: sums, ids, converted
+    /// text.
+    Tools,
     /// Commands to start from, before anything is typed.
     Suggested,
     /// The line a `:42` names.
@@ -49,28 +51,15 @@ impl Section {
         match self {
             Self::Recent => "Recent",
             Self::Files => "Files",
-            Self::Symbols => "Symbols in file",
+            Self::Symbols => "Symbols",
             Self::Commands => "Commands",
             Self::Branches => "Branches",
-            Self::Workspace => "Symbols in workspace",
-            Self::Suggested => "Suggested commands",
+            Self::Workspace => "Workspace symbols",
+            Self::Tools => "Tools",
+            Self::Suggested => "Suggested",
             Self::Line => "Go to line",
             Self::Prefixes => "Prefixes",
             Self::Kind(family) => family.title(),
-        }
-    }
-
-    pub(crate) fn icon(self) -> IconName {
-        match self {
-            Self::Recent => IconName::Clock,
-            Self::Files => IconName::File,
-            Self::Symbols => IconName::Braces,
-            Self::Branches => IconName::GitBranch,
-            Self::Workspace => IconName::Boxes,
-            Self::Commands | Self::Suggested => IconName::Command,
-            Self::Line => IconName::CornerDownRight,
-            Self::Prefixes => IconName::Keyboard,
-            Self::Kind(family) => glyph(family.sample()).0,
         }
     }
 
@@ -78,7 +67,7 @@ impl Section {
     pub(crate) fn peek(self) -> usize {
         match self {
             Self::Recent | Self::Kind(_) => 8,
-            Self::Files => 6,
+            Self::Files | Self::Tools => 6,
             Self::Symbols | Self::Workspace | Self::Commands | Self::Suggested => 5,
             Self::Line => 1,
             Self::Branches | Self::Prefixes => 4,
@@ -97,8 +86,14 @@ pub(crate) enum Target {
     Symbol(usize),
     /// Runs a command.
     Command(CommandId),
-    /// Puts a prefix in the box, to pick what is listed.
-    Prefix(char),
+    /// Puts text in the box, such as a prefix to pick what is listed.
+    Fill(SharedString),
+    /// Copies the text of an answer of a tool; `fresh` when asking again
+    /// would draw another.
+    Answer { text: SharedString, fresh: bool },
+    /// Types the text of an answer of a tool into the editor, where the
+    /// selection is.
+    Insert(SharedString),
     /// Switches to a branch.
     Branch(Branch),
     /// Opens a file at a place a language server named.
@@ -116,6 +111,8 @@ pub(crate) enum HitIcon {
     OfFile,
     /// An icon of its own.
     Plain(FileIcon),
+    /// None: a row whose kind needs no picture, such as most commands.
+    Blank,
 }
 
 impl<T: Into<FileIcon>> From<T> for HitIcon {
@@ -137,9 +134,13 @@ pub(crate) struct Hit {
     pub detail_ranges: Vec<Range<usize>>,
     /// Shortcut drawn as key caps at the end.
     pub keys: Option<SharedString>,
-    /// Whether the label starts with a category, as `File: Save` does, which
-    /// is drawn muted.
-    pub category: bool,
+    /// The category a command is filed under, such as `File`, drawn muted
+    /// at the end of the row.
+    pub tag: Option<SharedString>,
+    /// A color drawn in place of the icon.
+    pub swatch: Option<[u8; 3]>,
+    /// Whether the label is set in the code font, as generated values are.
+    pub mono: bool,
 }
 
 impl Hit {
@@ -158,20 +159,28 @@ impl Hit {
             detail: detail.into(),
             detail_ranges: Vec::new(),
             keys: None,
-            category: false,
+            tag: None,
+            swatch: None,
+            mono: false,
         }
     }
 
+    /// Whether the row has a picture before its label.
+    pub(crate) fn has_picture(&self) -> bool {
+        self.swatch.is_some() || !matches!(self.icon, HitIcon::Blank)
+    }
+
     /// The icon to draw: a file's own, or the generic one when file icons
-    /// are off.
-    pub(crate) fn icon_on(&self, cx: &App) -> FileIcon {
-        match (&self.icon, &self.target) {
+    /// are off; none for a row without one.
+    pub(crate) fn icon_on(&self, cx: &App) -> Option<FileIcon> {
+        Some(match (&self.icon, &self.target) {
+            (HitIcon::Blank, _) => return None,
             (HitIcon::OfFile, _) => file_icons::of_name(&self.label, IconName::File, cx),
             (HitIcon::Plain(icon), Target::File { .. }) => {
                 file_icons::shown(icon.clone(), IconName::File, cx)
             }
             (HitIcon::Plain(icon), _) => icon.clone(),
-        }
+        })
     }
 }
 

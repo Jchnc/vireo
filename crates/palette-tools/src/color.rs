@@ -1,0 +1,352 @@
+//! Colors: hex, RGB and HSL into one another, and a random one.
+
+use std::fmt::Write as _;
+
+use crate::args::after_keyword;
+use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+
+pub(crate) struct Color;
+
+/// A color: red, green, blue and opacity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rgba {
+    rgb: [u8; 3],
+    alpha: f64,
+}
+
+/// How a color was written, so the answers leave that one out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Hex,
+    Rgb,
+    Hsl,
+    /// Not written: made at random.
+    Random,
+}
+
+/// The hue (degrees), saturation and lightness (percent) of `rgb`.
+fn to_hsl(rgb: [u8; 3]) -> (u16, u8, u8) {
+    let [red, green, blue] = rgb.map(|part| f64::from(part) / 255.0);
+    let top = rgb.iter().copied().max().unwrap_or(0);
+    let bottom = rgb.iter().copied().min().unwrap_or(0);
+    let (max, min) = (f64::from(top) / 255.0, f64::from(bottom) / 255.0);
+    let lightness = f64::midpoint(max, min);
+    let delta = max - min;
+    if top == bottom {
+        return (0, 0, (lightness * 100.0).round() as u8);
+    }
+    let saturation = delta / (1.0 - (2.0 * lightness - 1.0).abs());
+    let hue = if rgb[0] == top {
+        ((green - blue) / delta).rem_euclid(6.0)
+    } else if rgb[1] == top {
+        (blue - red) / delta + 2.0
+    } else {
+        (red - green) / delta + 4.0
+    } * 60.0;
+    (
+        (hue.round() as u16) % 360,
+        (saturation * 100.0).round() as u8,
+        (lightness * 100.0).round() as u8,
+    )
+}
+
+/// The color of a hue (degrees), saturation and lightness (percent).
+fn from_hsl(hue: f64, saturation: f64, lightness: f64) -> [u8; 3] {
+    let (saturation, lightness) = (saturation / 100.0, lightness / 100.0);
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let sector = hue.rem_euclid(360.0) / 60.0;
+    let second = chroma * (1.0 - (sector % 2.0 - 1.0).abs());
+    let channels = match sector as u8 {
+        0 => [chroma, second, 0.0],
+        1 => [second, chroma, 0.0],
+        2 => [0.0, chroma, second],
+        3 => [0.0, second, chroma],
+        4 => [second, 0.0, chroma],
+        _ => [chroma, 0.0, second],
+    };
+    let floor = lightness - chroma / 2.0;
+    channels.map(|part| ((part + floor) * 255.0).round().clamp(0.0, 255.0) as u8)
+}
+
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`.
+fn parse_hex(text: &str) -> Option<Rgba> {
+    let digits = text.strip_prefix('#')?;
+    if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = |at: usize, long: bool| -> Option<u8> {
+        if long {
+            u8::from_str_radix(digits.get(at * 2..at * 2 + 2)?, 16).ok()
+        } else {
+            let digit = u8::from_str_radix(digits.get(at..=at)?, 16).ok()?;
+            Some(digit * 17)
+        }
+    };
+    let long = match digits.len() {
+        3 | 4 => false,
+        6 | 8 => true,
+        _ => return None,
+    };
+    let has_alpha = matches!(digits.len(), 4 | 8);
+    Some(Rgba {
+        rgb: [value(0, long)?, value(1, long)?, value(2, long)?],
+        alpha: if has_alpha {
+            f64::from(value(3, long)?) / 255.0
+        } else {
+            1.0
+        },
+    })
+}
+
+/// The numbers inside `name(...)`, separated by commas, blanks or a slash.
+fn arguments<'a>(text: &'a str, names: &[&str]) -> Option<Vec<&'a str>> {
+    let text = text.trim();
+    let open = text.find('(')?;
+    let name = text[..open].trim();
+    if !names
+        .iter()
+        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+    {
+        return None;
+    }
+    let inside = text[open + 1..].strip_suffix(')')?;
+    let parts: Vec<&str> = inside
+        .split([',', '/', ' '])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    (3..=4).contains(&parts.len()).then_some(parts)
+}
+
+/// A number, or a percent that is `scale` at 100%.
+fn number(text: &str, scale: f64) -> Option<f64> {
+    match text.strip_suffix('%') {
+        Some(percent) => percent.parse::<f64>().ok().map(|n| n / 100.0 * scale),
+        None => text.parse().ok(),
+    }
+}
+
+fn parse_rgb(text: &str) -> Option<Rgba> {
+    let parts = arguments(text, &["rgb", "rgba"])?;
+    let channel = |at: usize| {
+        number(parts[at], 255.0)
+            .filter(|value| (0.0..=255.0).contains(&value.round()))
+            .map(|value| value.round() as u8)
+    };
+    Some(Rgba {
+        rgb: [channel(0)?, channel(1)?, channel(2)?],
+        alpha: opacity(parts.get(3).copied())?,
+    })
+}
+
+fn parse_hsl(text: &str) -> Option<(Rgba, [u8; 3])> {
+    let parts = arguments(text, &["hsl", "hsla"])?;
+    let hue = parts[0].trim_end_matches("deg").parse::<f64>().ok()?;
+    let saturation = number(parts[1], 100.0).filter(|s| (0.0..=100.0).contains(s))?;
+    let lightness = number(parts[2], 100.0).filter(|l| (0.0..=100.0).contains(l))?;
+    let rgb = from_hsl(hue, saturation, lightness);
+    Some((
+        Rgba {
+            rgb,
+            alpha: opacity(parts.get(3).copied())?,
+        },
+        rgb,
+    ))
+}
+
+/// An opacity such as `0.5` or `50%`; opaque when not given.
+fn opacity(text: Option<&str>) -> Option<f64> {
+    match text {
+        None => Some(1.0),
+        Some(text) => number(text, 1.0).filter(|alpha| (0.0..=1.0).contains(alpha)),
+    }
+}
+
+/// The color written in `text`, and how.
+fn parse(text: &str) -> Option<(Rgba, Form)> {
+    let text = text.trim();
+    if let Some(color) = parse_hex(text) {
+        return Some((color, Form::Hex));
+    }
+    if let Some(color) = parse_rgb(text) {
+        return Some((color, Form::Rgb));
+    }
+    parse_hsl(text).map(|(color, _)| (color, Form::Hsl))
+}
+
+fn hex(color: Rgba) -> String {
+    let [r, g, b] = color.rgb;
+    let mut text = format!("#{r:02x}{g:02x}{b:02x}");
+    if color.alpha < 1.0 {
+        let _ = write!(text, "{:02x}", (color.alpha * 255.0).round() as u8);
+    }
+    text
+}
+
+fn alpha_suffix(color: Rgba) -> String {
+    if color.alpha < 1.0 {
+        let alpha = format!("{:.2}", color.alpha);
+        format!(", {}", alpha.trim_end_matches('0').trim_end_matches('.'))
+    } else {
+        String::new()
+    }
+}
+
+fn rgb_text(color: Rgba) -> String {
+    let [r, g, b] = color.rgb;
+    let name = if color.alpha < 1.0 { "rgba" } else { "rgb" };
+    format!("{name}({r}, {g}, {b}{})", alpha_suffix(color))
+}
+
+fn hsl_text(color: Rgba) -> String {
+    let (h, s, l) = to_hsl(color.rgb);
+    let name = if color.alpha < 1.0 { "hsla" } else { "hsl" };
+    format!("{name}({h}, {s}%, {l}%{})", alpha_suffix(color))
+}
+
+/// The answers for `color`, one for each way of writing it but `form`.
+fn answers(color: Rgba, form: Form) -> Vec<Answer> {
+    let mut answers = Vec::new();
+    for (written, label, text) in [
+        (Form::Hex, "Hex", hex(color)),
+        (Form::Rgb, "RGB", rgb_text(color)),
+        (Form::Hsl, "HSL", hsl_text(color)),
+    ] {
+        if written != form {
+            answers.push(Answer::new(Glyph::Palette, label, text).swatch(color.rgb));
+        }
+    }
+    answers
+}
+
+impl PaletteTool for Color {
+    fn name(&self) -> &'static str {
+        "Color"
+    }
+
+    fn about(&self) -> &'static str {
+        "Convert between hex, RGB and HSL"
+    }
+
+    fn glyph(&self) -> Glyph {
+        Glyph::Palette
+    }
+
+    fn examples(&self) -> &'static [&'static str] {
+        &[
+            "#ff8800",
+            "rgb(255, 136, 0)",
+            "hsl(32, 100%, 50%)",
+            "random color",
+        ]
+    }
+
+    fn answer(&self, request: &Request<'_>, rng: &mut dyn Rng) -> Vec<Answer> {
+        let text = request.text.trim();
+        let asked = after_keyword(text, &["color", "colour"]);
+        if let Some((color, form)) = parse(asked.unwrap_or(text)) {
+            return answers(color, form);
+        }
+        let random = matches!(asked, Some("" | "random"))
+            || text.eq_ignore_ascii_case("random color")
+            || text.eq_ignore_ascii_case("random colour");
+        if !random {
+            return Vec::new();
+        }
+        let mut bytes = [0; 3];
+        rng.fill(&mut bytes);
+        let color = Rgba {
+            rgb: bytes,
+            alpha: 1.0,
+        };
+        answers(color, Form::Random)
+            .into_iter()
+            .map(Answer::fresh)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::ask;
+
+    #[test]
+    fn hex_converts_to_rgb_and_hsl() {
+        let answers = ask("#ff8800");
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[0].text, "rgb(255, 136, 0)");
+        assert_eq!(answers[1].text, "hsl(32, 100%, 50%)");
+        assert_eq!(answers[0].swatch, Some([255, 136, 0]));
+    }
+
+    #[test]
+    fn every_way_of_writing_a_color_is_read() {
+        assert_eq!(ask("#f80")[0].text, "rgb(255, 136, 0)");
+        assert_eq!(ask("rgb(255 136 0)")[0].text, "#ff8800");
+        assert_eq!(ask("rgb(100%, 0%, 0%)")[0].text, "#ff0000");
+        assert_eq!(ask("hsl(120, 100%, 25%)")[0].text, "#008000");
+        assert_eq!(ask("hsl(120deg 100% 25%)")[0].text, "#008000");
+        assert_eq!(ask("color #00F")[0].text, "rgb(0, 0, 255)");
+    }
+
+    #[test]
+    fn opacity_is_kept() {
+        assert_eq!(ask("#ff880080")[0].text, "rgba(255, 136, 0, 0.5)");
+        assert_eq!(ask("rgba(255, 136, 0, 0.5)")[0].text, "#ff880080");
+        assert_eq!(ask("rgb(0 0 0 / 50%)")[0].text, "#00000080");
+    }
+
+    #[test]
+    fn hsl_and_rgb_agree_on_the_primaries_and_grays() {
+        for (rgb, hsl) in [
+            ([255, 0, 0], (0, 100, 50)),
+            ([0, 255, 0], (120, 100, 50)),
+            ([0, 0, 255], (240, 100, 50)),
+            ([255, 255, 255], (0, 0, 100)),
+            ([0, 0, 0], (0, 0, 0)),
+            ([128, 128, 128], (0, 0, 50)),
+        ] {
+            assert_eq!(to_hsl(rgb), hsl);
+            let (h, s, l) = hsl;
+            assert_eq!(from_hsl(f64::from(h), f64::from(s), f64::from(l)), rgb);
+        }
+    }
+
+    #[test]
+    fn a_color_goes_round_within_a_unit_of_rounding() {
+        for rgb in [[12, 200, 99], [250, 3, 77], [64, 64, 200]] {
+            let (h, s, l) = to_hsl(rgb);
+            let back = from_hsl(f64::from(h), f64::from(s), f64::from(l));
+            for (a, b) in rgb.iter().zip(back) {
+                assert!(a.abs_diff(b) <= 3, "{rgb:?} {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_color_is_left_alone() {
+        for text in [
+            "#ff",
+            "#ggg",
+            "#12345",
+            "rgb(256, 0, 0)",
+            "rgb(1, 2)",
+            "hsl(0, 101%, 0%)",
+            "ff8800",
+            "color banana",
+        ] {
+            assert!(ask(text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_random_color_comes_in_every_form() {
+        for text in ["random color", "color", "color random"] {
+            let answers = ask(text);
+            assert_eq!(answers.len(), 3, "{text}");
+            assert!(answers.iter().all(|answer| answer.fresh));
+            assert!(answers[0].text.starts_with('#'));
+        }
+    }
+}

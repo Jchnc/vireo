@@ -10,6 +10,7 @@ use super::entries::{
 };
 use super::list::{Group, Hit, Section, Target};
 use super::query::{Jump, Mode, Query, parse_jump};
+use super::tools::catalogue_hits;
 
 /// What the sources hold at the moment.
 pub(crate) struct Inputs<'a> {
@@ -23,6 +24,8 @@ pub(crate) struct Inputs<'a> {
     pub files_total: usize,
     pub jump: Option<Jump>,
     pub commands: &'a [CommandEntry],
+    /// What the palette's tools answer to the typed text, as hits.
+    pub tools: &'a [Hit],
     pub symbols: &'a [SymbolEntry],
     pub branches: &'a [Branch],
     pub workspace: &'a [WorkspaceEntry],
@@ -53,6 +56,8 @@ pub(crate) fn assemble(query: &Query<'_>, inputs: &Inputs<'_>) -> Vec<Group> {
             Section::Workspace,
             workspace_hits(inputs.workspace, text),
         )],
+        Mode::Tools if text.is_empty() => vec![Group::new(Section::Tools, catalogue_hits())],
+        Mode::Tools => vec![Group::new(Section::Tools, inputs.tools.to_vec())],
         Mode::Help => vec![Group::new(Section::Prefixes, prefix_hits())],
         Mode::All if text.is_empty() => vec![
             Group::new(Section::Recent, inputs.recent.to_vec()),
@@ -67,7 +72,8 @@ pub(crate) fn assemble(query: &Query<'_>, inputs: &Inputs<'_>) -> Vec<Group> {
                 .collect();
             let mut files = Group::new(Section::Files, hits);
             files.total = inputs.files_total;
-            let mut groups = vec![files];
+            // What a tool makes of the text is the likeliest thing wanted.
+            let mut groups = vec![Group::new(Section::Tools, inputs.tools.to_vec()), files];
             // A line asked for belongs to a file, not to symbols.
             if inputs.jump.is_none() {
                 groups.extend([
@@ -177,6 +183,7 @@ mod tests {
             files_total: 40,
             jump,
             commands: &world.commands,
+            tools: &[],
             symbols: &world.symbols,
             branches: &world.branches,
             workspace: &world.workspace,
@@ -220,12 +227,15 @@ mod tests {
             files_total: 40,
             jump: None,
             commands: &[],
+            tools: &[],
             symbols: &[],
             branches: &[],
             workspace: &[],
         };
         let groups = assemble(&Query::parse("pars"), &inputs);
-        assert_eq!((groups[0].hits.len(), groups[0].total), (1, 40));
+        let files = &groups[1];
+        assert_eq!(files.section, Section::Files);
+        assert_eq!((files.hits.len(), files.total), (1, 40));
     }
 
     #[test]
@@ -243,13 +253,14 @@ mod tests {
             files_total: 1,
             jump,
             commands: &[],
+            tools: &[],
             symbols: &[],
             branches: &[],
             workspace: &[],
         };
         let groups = assemble(&Query::parse("pars:42"), &inputs);
         assert!(matches!(
-            groups[0].hits[0].target,
+            groups[1].hits[0].target,
             Target::File {
                 jump: Some(Jump { line: 41, .. }),
                 ..
@@ -262,7 +273,53 @@ mod tests {
         assert_eq!(sections(">pars", None, None), [(Section::Commands, 1)]);
         assert_eq!(sections("@pars", None, None), [(Section::Symbols, 1)]);
         assert_eq!(sections("#Pars", None, None), [(Section::Workspace, 1)]);
-        assert_eq!(sections("?", None, None), [(Section::Prefixes, 4)]);
+        assert_eq!(sections("?", None, None), [(Section::Prefixes, 5)]);
+    }
+
+    fn tool_hit(text: &str) -> Hit {
+        Hit::new(
+            Target::Answer {
+                text: text.to_owned().into(),
+                fresh: false,
+            },
+            IconName::Calculator,
+            text.to_owned(),
+            "",
+        )
+    }
+
+    #[test]
+    fn what_a_tool_answers_comes_before_the_files() {
+        let world = world();
+        let tools = [tool_hit("14")];
+        let inputs = Inputs {
+            editing: None,
+            recent: &world.recent,
+            files: &world.files,
+            files_total: 1,
+            jump: None,
+            commands: &[],
+            tools: &tools,
+            symbols: &[],
+            branches: &[],
+            workspace: &[],
+        };
+        let sections: Vec<_> = assemble(&Query::parse("2+3*4"), &inputs)
+            .into_iter()
+            .filter(|group| !group.hits.is_empty())
+            .map(|group| group.section)
+            .collect();
+        assert_eq!(sections, [Section::Tools, Section::Files]);
+        // With `=` only the tools are listed, or what they can do when
+        // nothing is typed after it.
+        let only: Vec<_> = assemble(&Query::parse("=2+3*4"), &inputs)
+            .into_iter()
+            .map(|group| (group.section, group.hits.len()))
+            .collect();
+        assert_eq!(only, [(Section::Tools, 1)]);
+        let catalogue = assemble(&Query::parse("="), &inputs);
+        assert_eq!(catalogue[0].section, Section::Tools);
+        assert!(catalogue[0].hits.len() > 10);
     }
 
     #[test]
@@ -288,6 +345,7 @@ mod tests {
             files_total: 0,
             jump: None,
             commands: &world.commands,
+            tools: &[],
             symbols: &[],
             branches: &[],
             workspace: &[],

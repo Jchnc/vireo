@@ -80,7 +80,7 @@ mod tests {
         assert_eq!(Place::of(&Target::Symbol(40)), Some(Place::Offset(40)));
         let jump = Jump { line: 9, column: 2 };
         assert_eq!(Place::of(&Target::Line(jump)), Some(Place::Line(9)));
-        assert_eq!(Place::of(&Target::Prefix('@')), None);
+        assert_eq!(Place::of(&Target::Fill("@".into())), None);
         assert_eq!(
             Place::of(&Target::File {
                 path: "a.rs".into(),
