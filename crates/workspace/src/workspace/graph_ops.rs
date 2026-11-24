@@ -129,7 +129,7 @@ impl Workspace {
     }
 
     fn cherry_pick(&mut self, commit: GraphCommit, window: &mut Window, cx: &mut Context<Self>) {
-        let branch = self.git.branch.clone();
+        let branch = self.git_branch(cx);
         self.run_git(Operation::CherryPick, window, cx, move |repo| {
             let outcome = repo.cherry_pick(&commit.id)?;
             finished(outcome, repo, &commit, Pick::CherryPick, branch.as_deref())
@@ -137,7 +137,7 @@ impl Workspace {
     }
 
     fn revert(&mut self, commit: GraphCommit, window: &mut Window, cx: &mut Context<Self>) {
-        let branch = self.git.branch.clone();
+        let branch = self.git_branch(cx);
         self.run_git(Operation::Revert, window, cx, move |repo| {
             let outcome = repo.revert_commit(&commit.id)?;
             finished(outcome, repo, &commit, Pick::Revert, branch.as_deref())
@@ -190,7 +190,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (what, branch) = (reset_name(mode), self.git.branch.clone());
+        let (what, branch) = (reset_name(mode), self.git_branch(cx));
         self.run_git(Operation::Reset, window, cx, move |repo| {
             repo.reset_to(&commit.id, mode)?;
             Ok(Some(format!(

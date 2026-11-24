@@ -137,11 +137,11 @@ impl Workspace {
 
     /// Takes the history of the open folder into what is remembered.
     pub(super) fn store_nav(&mut self) {
-        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+        let Some(key) = self.nav_key() else {
             return;
         };
         let history = std::mem::take(&mut self.nav.history);
-        self.remember_nav(&root, &history);
+        self.remember_nav(&key, &history);
         self.nav.history = history;
     }
 
@@ -189,9 +189,9 @@ impl Workspace {
     /// commits can be read.
     fn is_reachable(&self, location: &Location, cx: &Context<Self>) -> bool {
         match location {
-            Location::Commits { .. } => self.git_root().is_some(),
+            Location::Commits { .. } => self.git_root(cx).is_some(),
             // A commit's change of a file can be shown whatever became of the file.
-            Location::Diff(spot) if spot.revision.is_some() => self.git_root().is_some(),
+            Location::Diff(spot) if spot.revision.is_some() => self.git_root(cx).is_some(),
             Location::File { path, .. } => self.file_is_there(path, cx),
             Location::Diff(spot) => self.file_is_there(&spot.path, cx),
         }

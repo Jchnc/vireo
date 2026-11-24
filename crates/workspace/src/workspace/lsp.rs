@@ -1,7 +1,7 @@
 //! Bridges open editors and language servers.
 //!
-//! One server runs per language, rooted at the open folder (or at the
-//! file's directory without one). Editors never see the protocol: their
+//! One server runs per language in each folder of the window, rooted at it (or at the
+//! directory of the file, for a file outside the folders). Editors never see the protocol: their
 //! requests arrive here as events and the answers go back through the
 //! view's methods, converted to byte offsets of the right text version.
 
@@ -33,6 +33,15 @@ use crate::actions::RestartLanguageServers;
 /// the text they were computed for.
 const KEPT_VERSIONS: usize = 32;
 
+/// Which server a document is served by: one runs for each language in each
+/// folder of the window, so that every folder has the project it is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ServerKey {
+    /// The folder the server is rooted at; empty for files outside the folders.
+    pub(super) root: PathBuf,
+    pub(super) language: String,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ServerStatus {
     Starting,
@@ -55,6 +64,8 @@ struct Server {
 struct Document {
     path: PathBuf,
     language: String,
+    /// The server that has the document open.
+    server: ServerKey,
     /// Protocol version and buffer version of each text sent, newest last.
     versions: VecDeque<(i32, u64, Rope)>,
 }
@@ -70,14 +81,14 @@ impl Document {
 #[derive(Default)]
 pub(super) struct Lsp {
     registry: ServerRegistry,
-    servers: HashMap<String, Server>,
+    servers: HashMap<ServerKey, Server>,
     documents: HashMap<EntityId, Document>,
     /// Problems reported per file, for the panel and the counts.
     problems: HashMap<PathBuf, Vec<crate::problems_panel::Problem>>,
     /// The diagnostics as the server sent them, for code action requests.
     pub(super) raw_diagnostics: HashMap<PathBuf, Vec<lsp_types::Diagnostic>>,
     events: Option<Task<()>>,
-    sender: Option<mpsc::UnboundedSender<(String, u64, ServerEvent)>>,
+    sender: Option<mpsc::UnboundedSender<(ServerKey, u64, ServerEvent)>>,
     /// The completion list on show, and the questions about its items.
     pub(super) completion: super::completion::CompletionState,
     /// Counts restarts, so events from servers already replaced are
@@ -125,17 +136,17 @@ impl Workspace {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> mpsc::UnboundedSender<(String, u64, ServerEvent)> {
+    ) -> mpsc::UnboundedSender<(ServerKey, u64, ServerEvent)> {
         if let Some(sender) = &self.lsp.sender {
             return sender.clone();
         }
-        let (sender, mut receiver) = mpsc::unbounded::<(String, u64, ServerEvent)>();
+        let (sender, mut receiver) = mpsc::unbounded::<(ServerKey, u64, ServerEvent)>();
         self.lsp.events = Some(cx.spawn_in(window, async move |this, cx| {
-            while let Some((language, generation, event)) = receiver.next().await {
+            while let Some((key, generation, event)) = receiver.next().await {
                 if this
                     .update_in(cx, |this, window, cx| {
                         if generation == this.lsp.generation {
-                            this.server_event(&language, event, window, cx);
+                            this.server_event(&key, event, window, cx);
                         }
                     })
                     .is_err()
@@ -148,27 +159,29 @@ impl Workspace {
         sender
     }
 
-    /// The running server for `language`, started on first use.
+    /// The running server for `language` in the folder that holds `path`,
+    /// started on first use.
     fn server_for(
         &mut self,
         language: &str,
         path: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Arc<LanguageServer>> {
-        if let Some(server) = self.lsp.servers.get(language) {
-            return (server.status != ServerStatus::Exited).then(|| Arc::clone(&server.handle));
+    ) -> Option<(ServerKey, Arc<LanguageServer>)> {
+        let folder = self.root_for(path).map(Path::to_path_buf);
+        let key = ServerKey {
+            root: folder.clone().unwrap_or_default(),
+            language: language.to_owned(),
+        };
+        if let Some(server) = self.lsp.servers.get(&key) {
+            return (server.status != ServerStatus::Exited)
+                .then(|| (key, Arc::clone(&server.handle)));
         }
         self.apply_extension_servers(cx);
         let config = self.lsp.registry.find(language)?;
-        let root = self
-            .project
-            .as_ref()
-            .map(|project| project.root.clone())
-            .filter(|root| path.starts_with(root))
-            .or_else(|| path.parent().map(Path::to_path_buf))?;
+        let root = folder.or_else(|| path.parent().map(Path::to_path_buf))?;
         let sender = self.lsp_events(window, cx);
-        let name = language.to_owned();
+        let name = key.clone();
         let generation = self.lsp.generation;
         let started = LanguageServer::start(&config, &root, move |event| {
             let _ = sender.unbounded_send((name.clone(), generation, event));
@@ -178,7 +191,7 @@ impl Workspace {
                 tracing::info!(server = server.name(), root = %root.display(), "language server started");
                 let server = Arc::new(server);
                 self.lsp.servers.insert(
-                    language.to_owned(),
+                    key.clone(),
                     Server {
                         handle: Arc::clone(&server),
                         status: ServerStatus::Starting,
@@ -188,7 +201,7 @@ impl Workspace {
                     },
                 );
                 cx.notify();
-                Some(server)
+                Some((key, server))
             }
             Err(err) => {
                 tracing::warn!(language, "language server failed to start: {err}");
@@ -310,7 +323,7 @@ impl Workspace {
             let buffer = view.editor().buffer();
             (buffer.rope().clone(), buffer.version())
         };
-        let Some(server) = self.server_for(&language, &path, window, cx) else {
+        let Some((key, server)) = self.server_for(&language, &path, window, cx) else {
             return;
         };
         let language_id = self
@@ -328,11 +341,17 @@ impl Workspace {
             Document {
                 path,
                 language,
+                server: key,
                 versions: VecDeque::from([(1, version, rope)]),
             },
         );
         self.schedule_inlay_hints(editor, Duration::ZERO, window, cx);
         self.schedule_fold_ranges(editor, Duration::ZERO, window, cx);
+    }
+
+    /// The server that has the document of `editor` open.
+    pub(super) fn document_server_key(&self, editor: &Entity<EditorView>) -> Option<&ServerKey> {
+        Some(&self.lsp.documents.get(&self.doc_id(editor))?.server)
     }
 
     /// The language of the document of `editor`, when a server has it open.
@@ -346,7 +365,7 @@ impl Workspace {
         self.lsp
             .documents
             .get(&self.doc_id(editor))
-            .and_then(|document| self.lsp.servers.get(&document.language))
+            .and_then(|document| self.lsp.servers.get(&document.server))
             .is_some_and(|server| server.status != ServerStatus::Exited)
     }
 
@@ -363,7 +382,7 @@ impl Workspace {
         let Some(document) = self.lsp.documents.remove(&self.doc_id(editor)) else {
             return;
         };
-        if let Some(server) = self.lsp.servers.get(&document.language) {
+        if let Some(server) = self.lsp.servers.get(&document.server) {
             let _ = server.handle.did_close(&document.path);
         }
     }
@@ -373,7 +392,7 @@ impl Workspace {
         let Some(document) = self.lsp.documents.get_mut(&self.doc_id(editor)) else {
             return;
         };
-        let Some(server) = self.lsp.servers.get(&document.language) else {
+        let Some(server) = self.lsp.servers.get(&document.server) else {
             return;
         };
         let buffer = editor.read(cx).editor().buffer();
@@ -417,10 +436,14 @@ impl Workspace {
             .is_some_and(|document| {
                 Some(&document.path) == path.as_ref()
                     && Some(&document.language) == language.as_ref()
+                    // Saved as a file of another folder, which has servers of its own.
+                    && path.as_deref().is_none_or(|path| {
+                        self.root_for(path).unwrap_or(Path::new("")) == document.server.root
+                    })
             });
         if same {
             if let Some(document) = self.lsp.documents.get(&self.doc_id(editor))
-                && let Some(server) = self.lsp.servers.get(&document.language)
+                && let Some(server) = self.lsp.servers.get(&document.server)
             {
                 let _ = server.handle.did_save(&document.path, None);
             }
@@ -436,7 +459,7 @@ impl Workspace {
         editor: &Entity<EditorView>,
     ) -> Option<(PathBuf, Arc<LanguageServer>)> {
         let document = self.lsp.documents.get(&self.doc_id(editor))?;
-        let server = self.lsp.servers.get(&document.language)?;
+        let server = self.lsp.servers.get(&document.server)?;
         (server.status != ServerStatus::Exited)
             .then(|| (document.path.clone(), Arc::clone(&server.handle)))
     }
@@ -612,13 +635,13 @@ impl Workspace {
     /// Marks a server stopped, saying why when it failed.
     fn server_exited(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         status: Option<i32>,
         stderr: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        tracing::warn!(language, ?status, "language server exited");
+        tracing::warn!(language = %key.language, ?status, "language server exited");
         let failure = match (stderr, status) {
             (Some(stderr), _) if !stderr.trim().is_empty() => exit_message(stderr),
             (_, Some(code)) => format!("It exited with code {code}."),
@@ -626,19 +649,19 @@ impl Workspace {
         };
         // A server that fails says why on its error output.
         if status != Some(0)
-            && let Some(server) = self.lsp.servers.get(language)
+            && let Some(server) = self.lsp.servers.get(key)
         {
             let title = format!("{} stopped", server.handle.name());
             window.push_notification(Toast::warning(failure.clone()).title(title), cx);
         }
-        if let Some(server) = self.lsp.servers.get_mut(language) {
+        if let Some(server) = self.lsp.servers.get_mut(key) {
             server.status = ServerStatus::Exited;
             server.failure = Some(failure);
             server.progress = None;
             server.tasks.clear();
         }
-        self.clear_inlay_hints_of(language, cx);
-        self.clear_fold_ranges_of(language, cx);
+        self.clear_inlay_hints_of(key, cx);
+        self.clear_fold_ranges_of(key, cx);
         cx.notify();
     }
 
@@ -646,7 +669,7 @@ impl Workspace {
     /// commands.
     fn server_edit(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         label: Option<String>,
         edit: lsp_types::WorkspaceEdit,
         window: &mut Window,
@@ -655,7 +678,7 @@ impl Workspace {
         let Some(encoding) = self
             .lsp
             .servers
-            .get(language)
+            .get(key)
             .map(|server| server.handle.position_encoding())
         else {
             return;
@@ -672,10 +695,10 @@ impl Workspace {
     }
 
     /// Whether the server for `language` is in `status`.
-    fn has_status(&self, language: &str, status: ServerStatus) -> bool {
+    fn has_status(&self, key: &ServerKey, status: ServerStatus) -> bool {
         self.lsp
             .servers
-            .get(language)
+            .get(key)
             .is_some_and(|server| server.status == status)
     }
 
@@ -683,7 +706,7 @@ impl Workspace {
     /// have it open.
     fn server_diagnostics(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         uri: &lsp_types::Uri,
         version: Option<i32>,
         diagnostics: &[lsp_types::Diagnostic],
@@ -695,7 +718,7 @@ impl Workspace {
         let encoding = self
             .lsp
             .servers
-            .get(language)
+            .get(key)
             .map_or(PositionEncoding::Utf16, |server| {
                 server.handle.position_encoding()
             });
@@ -725,7 +748,7 @@ impl Workspace {
             .insert(path.clone(), diagnostics.to_vec());
         let all = self.all_problems();
         self.refresh_problems(all, cx);
-        self.apply_diagnostics(language, &path, version, diagnostics, cx);
+        self.apply_diagnostics(key, &path, version, diagnostics, cx);
         // What a task reported that the server now shows too is left to it.
         let editors: Vec<_> = self
             .hosts()
@@ -739,19 +762,19 @@ impl Workspace {
 
     fn server_event(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         event: ServerEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let starting = self.has_status(language, ServerStatus::Starting);
+        let starting = self.has_status(key, ServerStatus::Starting);
         let finishing = matches!(&event, ServerEvent::Progress { done: true, .. });
         match event {
             ServerEvent::Diagnostics {
                 uri,
                 version,
                 diagnostics,
-            } => self.server_diagnostics(language, &uri, version, &diagnostics, cx),
+            } => self.server_diagnostics(key, &uri, version, &diagnostics, cx),
             ServerEvent::Progress {
                 token,
                 title,
@@ -759,7 +782,7 @@ impl Workspace {
                 percentage,
                 done,
             } => {
-                if let Some(server) = self.lsp.servers.get_mut(language) {
+                if let Some(server) = self.lsp.servers.get_mut(key) {
                     server.status = ServerStatus::Ready;
                     if done {
                         server.tasks.retain(|(running, _)| *running != token);
@@ -785,17 +808,17 @@ impl Workspace {
                 }
             }
             ServerEvent::ApplyEdit { label, edit } => {
-                self.server_edit(language, label, edit, window, cx);
+                self.server_edit(key, label, edit, window, cx);
             }
-            ServerEvent::InlayHintsStale => self.refresh_inlay_hints(language, window, cx),
+            ServerEvent::InlayHintsStale => self.refresh_inlay_hints(key, window, cx),
             ServerEvent::Exited { status, stderr } => {
-                self.server_exited(language, status, stderr.as_deref(), window, cx);
+                self.server_exited(key, status, stderr.as_deref(), window, cx);
             }
             ServerEvent::LogMessage { message, .. } | ServerEvent::ShowMessage { message, .. } => {
-                tracing::debug!(language, "{message}");
+                tracing::debug!(language = %key.language, "{message}");
             }
         }
-        if let Some(server) = self.lsp.servers.get_mut(language)
+        if let Some(server) = self.lsp.servers.get_mut(key)
             && server.status == ServerStatus::Starting
             && server.handle.capabilities().is_some()
         {
@@ -807,19 +830,19 @@ impl Workspace {
             && self
                 .lsp
                 .servers
-                .get(language)
+                .get(key)
                 .is_some_and(|server| server.tasks.is_empty());
-        if idle || (starting && self.has_status(language, ServerStatus::Ready)) {
+        if idle || (starting && self.has_status(key, ServerStatus::Ready)) {
             self.refresh_outlines(window, cx);
-            self.refresh_inlay_hints(language, window, cx);
-            self.refresh_fold_ranges(language, window, cx);
+            self.refresh_inlay_hints(key, window, cx);
+            self.refresh_fold_ranges(key, window, cx);
         }
         cx.notify();
     }
 
     fn apply_diagnostics(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         path: &Path,
         version: Option<i32>,
         diagnostics: &[lsp_types::Diagnostic],
@@ -828,7 +851,7 @@ impl Workspace {
         let Some(encoding) = self
             .lsp
             .servers
-            .get(language)
+            .get(key)
             .map(|server| server.handle.position_encoding())
         else {
             return;

@@ -340,6 +340,11 @@ impl CommitGraph {
     }
 
     /// Shows the history of another folder.
+    /// The folder whose repository the tab shows.
+    pub(crate) fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     pub(crate) fn set_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         if self.root != root {
             self.root = root;

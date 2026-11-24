@@ -1,6 +1,7 @@
 //! The open folder: file tree, file index and watching for outside changes.
 
 use std::any::Any;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,8 +23,12 @@ use crate::actions::{CloseFolder, ShowSearch};
 use crate::local_history::Reason;
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
 
+use super::folders::RootsChange;
+use super::git::RootGit;
 use super::search_index::SearchIndex;
+use super::sidebar::{ScmSection, SidebarView};
 use super::tasks::running_tasks_message;
+use super::testing::TestSection;
 
 // Files indexed for quick open in a remote folder; listing one over the
 // network is slow, so very large trees are cut short.
@@ -55,9 +60,21 @@ pub(super) enum ProjectSource {
 /// watcher or one for a remote host, which stops when dropped.
 type Watching = Box<dyn Any>;
 
+/// One folder of the window: its tree, the index of its files and what
+/// watches them.
 pub(super) struct Project {
     pub(super) root: PathBuf,
+    /// The name the workspace file gives the folder, shown instead of its own.
+    pub(super) given_name: Option<String>,
     pub(super) source: ProjectSource,
+    /// The views of the sidebar in which the folder's section is folded away.
+    pub(super) collapsed: HashSet<SidebarView>,
+    /// The folder's Source Control section.
+    pub(super) scm: ScmSection,
+    /// The folder's tests, listed for its section of the Test Explorer.
+    pub(super) tests: TestSection,
+    /// What is known of the folder's repository.
+    pub(super) git: RootGit,
     pub(super) panel: Entity<ProjectPanel>,
     /// `None` until the first scan finishes.
     pub(super) index: Option<FileIndex>,
@@ -82,7 +99,7 @@ pub(super) struct Project {
 }
 
 impl Workspace {
-    /// Closes the open folder and every tab, which asks about the files that are not saved, and
+    /// Closes the folders and every tab, which asks about the files that are not saved, and
     /// shows the welcome page. Nothing is closed when the answer to a question is Cancel.
     pub(super) fn close_folder(
         &mut self,
@@ -90,12 +107,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.project.is_none() {
+        if self.projects.is_empty() {
             return;
         }
         let running = self.running_task_labels();
         if running.is_empty() {
-            self.close_all_then(Box::new(Self::drop_project), window, cx);
+            self.close_all_then(Box::new(Self::drop_projects), window, cx);
             return;
         }
         let answer = confirm(
@@ -108,33 +125,25 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await.accepted() {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    this.close_all_then(Box::new(Self::drop_project), window, cx);
+                    this.close_all_then(Box::new(Self::drop_projects), window, cx);
                 });
             }
         })
         .detach();
     }
 
-    /// Lets go of the open folder, and of what watches, indexes and searches it.
-    fn drop_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lets go of the folders, and of what watches, indexes and searches them.
+    fn drop_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.change_nav_folder(None, cx);
         self.close_task_terminals(window, cx);
-        self.project = None;
-        self.search_panel.update(cx, |panel, cx| {
-            panel.set_search(None, cx);
-        });
-        self.scm.0.update(cx, |panel, cx| panel.set_root(None, cx));
-        self.refresh_git(cx);
-        self.reset_tasks(cx);
-        self.lsp_restart(window, cx);
-        self.drop_folder_settings(window, cx);
-        self.save_session(cx);
-        self.sync_window_title(window, cx);
-        cx.notify();
+        self.projects.clear();
+        self.saved_as = None;
+        self.focused_root = None;
+        self.roots_changed(RootsChange::Replaced, window, cx);
     }
 
-    /// Makes the local folder `root` the open folder, replacing any previous
-    /// one. Open tabs stay as they are.
+    /// Makes the local folder `root` the only folder, replacing any previous
+    /// ones. Open tabs stay as they are.
     pub(super) fn set_project(
         &mut self,
         root: PathBuf,
@@ -148,10 +157,10 @@ impl Workspace {
         self.open_project(root, ProjectSource::Local, window, cx);
     }
 
-    /// The file system of a remote project that `path` belongs to; `None`
-    /// for local files.
+    /// The remote file system that `path` belongs to, when a remote folder
+    /// holds it; `None` for local files.
     pub(super) fn remote_fs(&self, path: &Path) -> Option<Arc<dyn Fs>> {
-        match &self.project.as_ref()?.source {
+        match &self.project_for(path)?.source {
             ProjectSource::Remote { fs, fs_root, .. } if path.starts_with(fs_root) => {
                 Some(Arc::clone(fs))
             }
@@ -161,7 +170,7 @@ impl Workspace {
 
     /// The remote file system of a remote project that `path` belongs to.
     pub(super) fn remote_mapping(&self, path: &Path) -> Option<vireo_remote::RemoteFs> {
-        match &self.project.as_ref()?.source {
+        match &self.project_for(path)?.source {
             ProjectSource::Remote { sftp, fs_root, .. } if path.starts_with(fs_root) => {
                 Some(sftp.clone())
             }
@@ -169,18 +178,19 @@ impl Workspace {
         }
     }
 
-    /// Does what the file tree asks of the window.
+    /// Does what the file tree of the folder `root` asks of the window.
     fn project_panel_event(
         &mut self,
-        _: &Entity<ProjectPanel>,
+        root: &Path,
         event: &ProjectPanelEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focused_root = Some(root.to_path_buf());
         match event {
             ProjectPanelEvent::OpenFile { path, focus } => {
                 self.open_path(path.clone(), window, cx);
-                if !focus && let Some(project) = &self.project {
+                if !focus && let Some(project) = self.project_at(root) {
                     let handle = project.panel.focus_handle(cx);
                     window.focus(&handle, cx);
                 }
@@ -210,23 +220,29 @@ impl Workspace {
                     self.open_preview(&editor, window, cx);
                 }
             }
+            ProjectPanelEvent::RemoveFromWorkspace => {
+                self.remove_folder(root, window, cx);
+            }
         }
     }
 
     /// Shows the search, limited to the files inside `dir`.
     fn find_in_folder(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = &self.project else {
+        let Some(project) = self.project_for(dir) else {
             return;
         };
         let Ok(relative) = dir.strip_prefix(&project.root) else {
             return;
         };
-        self.search_panel
-            .update(cx, |panel, cx| panel.scope_to_folder(relative, window, cx));
+        let root = project.root.clone();
+        self.search_panel.update(cx, |panel, cx| {
+            panel.scope_to_folder(&root, relative, window, cx);
+        });
         self.show_search(&ShowSearch, window, cx);
     }
 
-    /// Opens `root` from `source` as the folder of this window.
+    /// Opens `root` from `source` as the only folder of this window,
+    /// replacing the ones it has.
     pub(super) fn open_project(
         &mut self,
         root: PathBuf,
@@ -235,6 +251,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.change_nav_folder(Some(&root), cx);
+        self.projects.clear();
+        self.saved_as = None;
+        self.push_project(root, None, source, window, cx);
+        self.focused_root = self.projects.first().map(|project| project.root.clone());
+        self.roots_changed(RootsChange::Replaced, window, cx);
+    }
+
+    /// Starts listing, indexing and watching the folder `root` and puts it
+    /// after the others, without touching the rest of the window: the
+    /// caller brings that in line with [`Self::roots_changed`].
+    pub(super) fn push_project(
+        &mut self,
+        root: PathBuf,
+        given_name: Option<String>,
+        source: ProjectSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let ignore = IgnoreCache::new();
         let remote_fs = match &source {
             ProjectSource::Local => None,
@@ -247,7 +281,10 @@ impl Workspace {
                 cx,
             )
         });
-        let panel_events = cx.subscribe_in(&panel, window, Self::project_panel_event);
+        let panel_events = cx.subscribe_in(&panel, window, {
+            let root = root.clone();
+            move |this, _, event, window, cx| this.project_panel_event(&root, event, window, cx)
+        });
 
         let scan = cx.spawn({
             let root = root.clone();
@@ -266,13 +303,11 @@ impl Workspace {
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(project) = this.project.as_mut()
-                        && project.root == index.root()
-                    {
+                    if let Some(project) = this.project_at_mut(index.root()) {
                         project.index = Some(index);
                         cx.notify();
                     }
-                    this.update_index(cx);
+                    this.update_indexes(cx);
                     this.sync_search_index(cx);
                 });
             }
@@ -281,34 +316,39 @@ impl Workspace {
         let (sender, mut receiver) = mpsc::unbounded::<Vec<PathChange>>();
         let watch_targets = remote_fs.is_some().then(WatchTargets::default);
         let watcher = start_watching(&root, &source, watch_targets.as_ref(), sender);
-        let changes = cx.spawn_in(window, async move |this, cx| {
-            while let Some(changes) = receiver.next().await {
-                if this
-                    .update_in(cx, |this, window, cx| {
-                        this.apply_changes(&changes, window, cx);
-                    })
-                    .is_err()
-                {
-                    break;
+        let changes = cx.spawn_in(window, {
+            let root = root.clone();
+            async move |this, cx| {
+                while let Some(changes) = receiver.next().await {
+                    if this
+                        .update_in(cx, |this, window, cx| {
+                            this.apply_changes(&root, &changes, window, cx);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
             }
         });
 
-        let search_index = SearchIndex::default();
-        let search = text_search(&root, &source, &search_index);
-        self.search_panel
-            .update(cx, |panel, cx| panel.set_search(search, cx));
-        let scm_root = remote_fs.is_none().then(|| root.clone());
+        let scm = Self::new_scm_section(&root, matches!(source, ProjectSource::Local), window, cx);
+        let tests = Self::new_test_section(&root, &source, window, cx);
         let mut tasks = vec![scan, changes];
         if watch_targets.is_some() {
             tasks.push(Self::keep_watch_targets_current(cx));
         }
-        self.project = Some(Project {
+        self.projects.push(Project {
             root,
+            given_name,
             source,
+            collapsed: HashSet::new(),
+            scm,
+            tests,
+            git: RootGit::default(),
             panel,
             index: None,
-            search_index,
+            search_index: SearchIndex::default(),
             queued: Vec::new(),
             updating: false,
             watch_targets,
@@ -319,25 +359,25 @@ impl Workspace {
             _panel_events: panel_events,
             _tasks: tasks,
         });
-        self.sidebar.visible = true;
-        self.scm
-            .0
-            .update(cx, |panel, cx| panel.set_root(scm_root, cx));
-        self.refresh_git(cx);
-        self.reset_tasks(cx);
-        self.reset_testing(cx);
-        self.lsp_restart(window, cx);
-        self.reload_folder_settings(false, window, cx);
-        self.save_session(cx);
-        self.sync_window_title(window, cx);
-        cx.notify();
     }
 
-    /// Takes the queued changes into the index on a background thread, so a
-    /// checkout that touches thousands of files does not stall the window.
-    /// The finder keeps the older index until the new one is ready.
-    fn update_index(&mut self, cx: &mut Context<Self>) {
-        let Some(project) = self.project.as_mut() else {
+    /// Takes the queued changes of each folder into its index on a
+    /// background thread, so a checkout that touches thousands of files does
+    /// not stall the window. The finder keeps the older index until the new
+    /// one is ready.
+    fn update_indexes(&mut self, cx: &mut Context<Self>) {
+        let roots: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .map(|project| project.root.clone())
+            .collect();
+        for root in roots {
+            self.update_index(&root, cx);
+        }
+    }
+
+    fn update_index(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let Some(project) = self.project_at_mut(root) else {
             return;
         };
         if project.updating || project.queued.is_empty() {
@@ -357,13 +397,12 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(project) = this.project.as_mut()
-                    && project.root == index.root()
-                {
+                let root = index.root().to_path_buf();
+                if let Some(project) = this.project_at_mut(&root) {
                     project.index = Some(index);
                     project.updating = false;
                     cx.notify();
-                    this.update_index(cx);
+                    this.update_index(&root, cx);
                 }
             });
         })
@@ -398,10 +437,10 @@ impl Workspace {
         .detach();
     }
 
-    /// Lists the remote folder again for the file index once its files have
-    /// stopped changing, one listing at a time.
-    fn rescan_remote_index(&mut self, cx: &mut Context<Self>) {
-        let Some(project) = self.project.as_mut() else {
+    /// Lists the remote folder `root` again for the file index once its files
+    /// have stopped changing, one listing at a time.
+    fn rescan_remote_index(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let Some(project) = self.project_at_mut(root) else {
             return;
         };
         let ProjectSource::Remote { fs, .. } = &project.source else {
@@ -421,13 +460,12 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(project) = this.project.as_mut()
-                    && project.root == index.root()
-                {
+                let root = index.root().to_path_buf();
+                if let Some(project) = this.project_at_mut(&root) {
                     project.index = Some(index);
                     project.rescanning = false;
                     cx.notify();
-                    this.rescan_remote_index(cx);
+                    this.rescan_remote_index(&root, cx);
                 }
             });
         })
@@ -449,19 +487,18 @@ impl Workspace {
     }
 
     fn sync_watch_targets(&mut self, cx: &mut Context<Self>) {
-        let Some(project) = &self.project else {
-            return;
-        };
-        let Some(targets) = &project.watch_targets else {
-            return;
-        };
-        let files = self
-            .items
-            .iter()
-            .filter_map(|item| item.editor.read(cx).path().map(Path::to_path_buf))
-            .filter(|path| path.starts_with(&project.root))
-            .collect();
-        targets.set(files, project.panel.read(cx).expanded_dirs());
+        for project in &self.projects {
+            let Some(targets) = &project.watch_targets else {
+                continue;
+            };
+            let files = self
+                .items
+                .iter()
+                .filter_map(|item| item.editor.read(cx).path().map(Path::to_path_buf))
+                .filter(|path| path.starts_with(&project.root))
+                .collect();
+            targets.set(files, project.panel.read(cx).expanded_dirs());
+        }
     }
 
     /// Moves open tabs along with a renamed file or folder.
@@ -509,13 +546,15 @@ impl Workspace {
         }
     }
 
+    /// Takes in what other programs changed in the folder `root`.
     fn apply_changes(
         &mut self,
+        root: &Path,
         changes: &[PathChange],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(project) = self.project.as_mut() else {
+        let Some(project) = self.project_at_mut(root) else {
             return;
         };
         if matches!(project.source, ProjectSource::Remote { .. }) {
@@ -524,15 +563,15 @@ impl Workspace {
             project.index_stale |= changes
                 .iter()
                 .any(|change| change.kind != ChangeKind::Modified);
-            self.rescan_remote_index(cx);
+            self.rescan_remote_index(root, cx);
         } else {
             project.queued.extend_from_slice(changes);
-            self.refresh_search_index(changes, cx);
-            self.update_index(cx);
+            self.refresh_search_index(root, changes, cx);
+            self.update_index(root, cx);
         }
         self.project_files_changed(changes, window, cx);
-        self.refresh_git(cx);
-        let Some(project) = self.project.as_mut() else {
+        self.refresh_git_of(root, cx);
+        let Some(project) = self.project_at(root) else {
             return;
         };
         project
@@ -578,7 +617,7 @@ impl Workspace {
     }
 }
 
-/// Starts the watcher for a folder: the operating system's for a local one,
+// Starts the watcher for a folder: the operating system's for a local one,
 /// the host's for a remote one. Changes go to `sender`. Failing is not an
 /// error: the folder is then not watched.
 fn start_watching(
@@ -605,7 +644,7 @@ fn start_watching(
 }
 
 /// How the text of a folder's files is searched.
-fn text_search(
+pub(super) fn text_search(
     root: &Path,
     source: &ProjectSource,
     index: &SearchIndex,

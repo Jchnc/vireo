@@ -52,6 +52,7 @@ use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 use vireo_ui::toast::Toast;
 
+use crate::actions::AddFolderToWorkspace;
 use crate::drag::{DragChip, DraggedFile};
 use crate::file_icons;
 
@@ -148,6 +149,8 @@ pub(crate) enum ProjectPanelEvent {
     FindInFolder(PathBuf),
     /// Show two files side by side, `base` on the left.
     Compare { base: PathBuf, with: PathBuf },
+    /// Take the folder of this tree out of the workspace.
+    RemoveFromWorkspace,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -242,6 +245,9 @@ pub(crate) struct ProjectPanel {
     clipboard: Option<Clipboard>,
     /// The file picked to be compared with another.
     compare_source: Option<PathBuf>,
+    /// Whether the folder can be taken out of the workspace, which it can
+    /// when it is not the only one.
+    removable: bool,
     active_file: Option<PathBuf>,
     edit: Option<Edit>,
     /// Where the row for a new item goes: the index in `rows` it is shown
@@ -280,6 +286,7 @@ impl ProjectPanel {
             anchor: None,
             clipboard: None,
             compare_source: None,
+            removable: false,
             active_file: None,
             edit: None,
             new_slot: None,
@@ -289,6 +296,11 @@ impl ProjectPanel {
         };
         this.load(root, cx);
         this
+    }
+
+    /// Tells whether the folder can be taken out of the workspace.
+    pub(crate) fn set_removable(&mut self, removable: bool) {
+        self.removable = removable;
     }
 
     fn fs(&self) -> Arc<dyn Fs> {
@@ -1964,61 +1976,83 @@ fn reveal_label() -> &'static str {
 /// The tools over the tree, for the sidebar's header: new items, refreshing,
 /// closing and opening folders, and finding the open file.
 pub(crate) fn tools(panel: &Entity<ProjectPanel>, cx: &App) -> impl IntoElement + use<> {
-    let has_active_file = panel.read(cx).has_active_file();
-    let button =
-        |id: &'static str,
-         icon: Lucide,
-         tip: &'static str,
-         run: fn(&mut ProjectPanel, &mut Window, &mut Context<ProjectPanel>)| {
-            let panel = panel.clone();
-            IconButton::new(id, icon)
-                .size(FieldSize::Small)
-                .tooltip(tip)
-                .on_click(move |_, window, cx| {
-                    panel.update(cx, |this, cx| run(this, window, cx));
-                })
-        };
     h_flex()
         .gap_0p5()
-        .child(button(
+        .children(tool_buttons(panel, cx))
+        .child(reveal_button(panel, cx))
+}
+
+/// The buttons that change the tree as a whole: new file and folder, refresh
+/// and collapsing, which the header of a folder shows while the pointer is
+/// on it.
+pub(crate) fn tool_buttons(panel: &Entity<ProjectPanel>, cx: &App) -> Vec<IconButton> {
+    let _ = cx;
+    vec![
+        panel_button(
+            panel,
             "explorer-new-file",
             Lucide::FilePlus,
             "New File…",
             |this, window, cx| this.start_new_here(NewKind::File, window, cx),
-        ))
-        .child(button(
+        ),
+        panel_button(
+            panel,
             "explorer-new-folder",
             Lucide::FolderPlus,
             "New Folder…",
             |this, window, cx| this.start_new_here(NewKind::Folder, window, cx),
-        ))
-        .child(button(
+        ),
+        panel_button(
+            panel,
             "explorer-refresh",
             Lucide::RefreshCw,
             "Refresh Explorer",
             |this, _, cx| this.refresh(cx),
-        ))
-        .child(button(
+        ),
+        panel_button(
+            panel,
             "explorer-collapse-all",
             Lucide::ChevronsDownUp,
             "Collapse All Folders",
             |this, _, cx| this.collapse_all(cx),
-        ))
-        .child(button(
+        ),
+        panel_button(
+            panel,
             "explorer-expand-all",
             Lucide::ChevronsUpDown,
             "Expand All Folders",
             ProjectPanel::expand_all,
-        ))
-        .child(
-            button(
-                "explorer-reveal-active",
-                Lucide::LocateFixed,
-                "Reveal Active File",
-                |this, _, cx| this.reveal_active_file(cx),
-            )
-            .disabled(!has_active_file),
-        )
+        ),
+    ]
+}
+
+/// The button that scrolls to the file being edited, disabled while there is none.
+fn reveal_button(panel: &Entity<ProjectPanel>, cx: &App) -> IconButton {
+    panel_button(
+        panel,
+        "explorer-reveal-active",
+        Lucide::LocateFixed,
+        "Reveal Active File",
+        |this, _, cx| this.reveal_active_file(cx),
+    )
+    .disabled(!panel.read(cx).has_active_file())
+}
+
+/// A button that runs `run` on the tree.
+fn panel_button(
+    panel: &Entity<ProjectPanel>,
+    id: &'static str,
+    icon: Lucide,
+    tip: &'static str,
+    run: fn(&mut ProjectPanel, &mut Window, &mut Context<ProjectPanel>),
+) -> IconButton {
+    let panel = panel.clone();
+    IconButton::new(id, icon)
+        .size(FieldSize::Small)
+        .tooltip(tip)
+        .on_click(move |_, window, cx| {
+            panel.update(cx, |this, cx| run(this, window, cx));
+        })
 }
 
 /// An item that runs `run` on the tree with the path the menu was opened on.
@@ -2044,6 +2078,8 @@ struct MenuState {
     can_paste: bool,
     /// The file picked to be compared with another.
     compare_source: Option<PathBuf>,
+    /// The folder can be taken out of the workspace.
+    removable: bool,
 }
 
 impl MenuState {
@@ -2055,6 +2091,7 @@ impl MenuState {
                 Self {
                     can_paste: panel.paste_source(cx).is_some(),
                     compare_source: panel.compare_source.clone(),
+                    removable: panel.removable,
                 }
             })
             .unwrap_or_default()
@@ -2090,7 +2127,34 @@ fn build_menu(
     let menu = folders_group(menu, panel, target);
     let menu = edit_group(menu, panel, target, state);
     let menu = copy_group(menu, panel, target, remote);
-    places_group(menu, panel, target, remote)
+    let menu = places_group(menu, panel, target, remote);
+    workspace_group(menu, panel, target, state)
+}
+
+/// Adding folders to the window and taking this one out, on the folder itself.
+fn workspace_group(
+    menu: Menu,
+    panel: &WeakEntity<ProjectPanel>,
+    target: &Target,
+    state: &MenuState,
+) -> Menu {
+    if !target.is_root {
+        return menu;
+    }
+    menu.separator()
+        .item(
+            MenuItem::action("Add Folder to Workspace…", AddFolderToWorkspace)
+                .icon(Lucide::FolderPlus),
+        )
+        .when(state.removable, |menu| {
+            menu.item(
+                MenuItem::new("Remove Folder from Workspace")
+                    .icon(Lucide::FolderMinus)
+                    .on_view(panel, |_, _, cx| {
+                        cx.emit(ProjectPanelEvent::RemoveFromWorkspace);
+                    }),
+            )
+        })
 }
 
 /// Opening and closing the folders below a folder.

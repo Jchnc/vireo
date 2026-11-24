@@ -2,6 +2,7 @@
 //! picker to offer them first: a file counts as visited when it becomes the
 //! active tab, and the place in it when another one takes over.
 
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use vireo_editor_view::EditorView;
@@ -55,16 +56,30 @@ impl Workspace {
         }
     }
 
-    /// `editor`'s file relative to the open folder, when it is inside it.
+    /// The file of `editor` as the picker names it, when it is inside a folder.
     fn visited_path(&self, editor: &Entity<EditorView>, cx: &Context<Self>) -> Option<String> {
-        self.relative_to_project(editor.read(cx).path()?)
+        self.picked_path(editor.read(cx).path()?)
+    }
+
+    /// The folder that holds the file of `editor` and the path of the file in it, when it is
+    /// inside one.
+    fn visited_in(
+        &self,
+        editor: &Entity<EditorView>,
+        cx: &Context<Self>,
+    ) -> Option<(PathBuf, String)> {
+        let path = editor.read(cx).path()?;
+        let root = self.root_for(path)?.to_path_buf();
+        let relative = self.relative_to_project(path)?;
+        Some((root, relative))
     }
 
     fn visit_file(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
-        let Some(path) = self.visited_path(editor, cx) else {
+        let Some((root, path)) = self.visited_in(editor, cx) else {
             return;
         };
         self.note_visit(
+            &root,
             Spot {
                 path: &path,
                 line: None,
@@ -77,7 +92,7 @@ impl Workspace {
     /// Notes the line the cursor of `editor` is on, with the symbol around it
     /// or else the text of the line.
     fn visit_place(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
-        let Some(path) = self.visited_path(editor, cx) else {
+        let Some((root, path)) = self.visited_in(editor, cx) else {
             return;
         };
         let view = editor.read(cx);
@@ -93,6 +108,7 @@ impl Workspace {
             text.trim().chars().take(LINE_LABEL).collect()
         };
         self.note_visit(
+            &root,
             Spot {
                 path: &path,
                 line: Some(line),
@@ -102,19 +118,31 @@ impl Workspace {
         );
     }
 
-    fn note_visit(&mut self, spot: Spot<'_>, cx: &mut Context<Self>) {
-        let Some(root) = self.project_root().map(ToOwned::to_owned) else {
-            return;
-        };
-        self.record_visit(&root, spot, now(), cx);
+    fn note_visit(&mut self, root: &Path, spot: Spot<'_>, cx: &mut Context<Self>) {
+        self.record_visit(root, spot, now(), cx);
     }
 
-    /// The files and places visited in the open folder, best first.
+    /// The files and places visited in the folders, best first, named as the picker names
+    /// files.
     pub(super) fn ranked_visits(&mut self) -> Vec<Ranked> {
-        let Some(root) = self.project_root().map(ToOwned::to_owned) else {
-            return Vec::new();
-        };
-        self.remembered_visits(&root, now())
+        let several = self.has_several_folders();
+        let names = self.folder_names();
+        let roots: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .map(|project| project.root.clone())
+            .collect();
+        let mut visits = Vec::new();
+        for (root, name) in roots.iter().zip(&names) {
+            for mut visit in self.remembered_visits(root, now()) {
+                if several {
+                    visit.path = format!("{name}/{}", visit.path);
+                }
+                visits.push(visit);
+            }
+        }
+        visits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        visits
     }
 
     /// The files open in a tab inside the folder, and which of them an

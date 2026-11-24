@@ -11,6 +11,8 @@ use vireo_ui::gpui::{
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
 use vireo_ui::{Edge, Press, ResizeHandle};
 
+use std::path::Path;
+
 use super::Workspace;
 use crate::actions::{
     CollapseAllFolders, OpenFolder, RefreshExplorer, RevealActiveFile, ShowExplorer, ShowReplace,
@@ -23,18 +25,25 @@ use crate::search_panel::SearchPanel;
 use crate::tab_bar;
 use crate::testing_panel;
 use crate::view_state::{SIDEBAR_WIDTH, SIDEBAR_WIDTH_DEFAULT};
+use crate::{local_history, settings};
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::zoom::{self, zoomed};
 
 /// The group of the header, whose hover shows the explorer's tools.
 const HEADER: &str = "sidebar-header";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum SidebarView {
     Explorer,
     Search,
     SourceControl,
     Testing,
+}
+
+/// The Source Control panel of one folder.
+pub(super) struct ScmSection {
+    pub(super) panel: Entity<ScmPanel>,
+    _events: Subscription,
 }
 
 pub(super) struct Sidebar {
@@ -81,14 +90,15 @@ impl Workspace {
         self.show_view(SidebarView::Explorer, window, cx);
     }
 
-    /// Shows the explorer and runs `run` on its tree, when a folder is open.
+    /// Shows the explorer and runs `run` on the tree of the folder commands
+    /// are for, when a folder is open.
     fn with_explorer(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut ProjectPanel, &mut Context<ProjectPanel>),
     ) {
-        let Some(project) = &self.project else {
+        let Some(project) = self.active_project(cx) else {
             return;
         };
         let panel = project.panel.clone();
@@ -166,39 +176,61 @@ impl Workspace {
     pub(super) fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.sidebar.view {
             SidebarView::Explorer => {
-                if let Some(project) = &self.project {
+                if let Some(project) = self.active_project(cx) {
                     let handle = project.panel.focus_handle(cx);
                     window.focus(&handle, cx);
                 }
             }
             SidebarView::Search => self.focus_search(window, cx),
             SidebarView::SourceControl => {
-                let handle = self.scm.0.focus_handle(cx);
-                window.focus(&handle, cx);
-                self.scm.0.update(cx, ScmPanel::refresh);
+                if let Some(project) = self.active_project(cx) {
+                    let panel = project.scm.panel.clone();
+                    window.focus(&panel.focus_handle(cx), cx);
+                    panel.update(cx, ScmPanel::refresh);
+                }
             }
             SidebarView::Testing => {
-                let handle = self.testing.panel.focus_handle(cx);
-                window.focus(&handle, cx);
+                if let Some(project) = self.active_project(cx) {
+                    let handle = project.tests.panel.focus_handle(cx);
+                    window.focus(&handle, cx);
+                }
             }
         }
     }
 
-    pub(super) fn new_scm_panel(
+    /// The Source Control section of the folder `root`, which reads its
+    /// repository when it is on this computer.
+    pub(super) fn new_scm_section(
+        root: &Path,
+        local: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Entity<ScmPanel>, Subscription) {
+    ) -> ScmSection {
         let panel = cx.new(|cx| ScmPanel::new(window, cx));
-        let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
-            ScmEvent::OpenFile(path) => this.open_path(path.clone(), window, cx),
-            ScmEvent::OpenChanges { path, staged } => {
-                this.open_scm_diff(path, *staged, window, cx);
-            }
-            ScmEvent::Changed => this.refresh_git(cx),
-            ScmEvent::Stash(request) => this.handle_stash_request(request, window, cx),
-            ScmEvent::ShowCommitGraph => this.open_commit_graph(window, cx),
+        let limits = local_history::limits(&settings::settings(cx).local_history);
+        panel.update(cx, |panel, cx| {
+            panel.set_history(limits);
+            panel.set_root(local.then(|| root.to_path_buf()), cx);
         });
-        (panel, events)
+        let root = root.to_path_buf();
+        let events = cx.subscribe_in(&panel, window, move |this, _, event, window, cx| {
+            // What the panel asks is about its own repository, which the commands that follow
+            // find through the folder worked in last.
+            this.focused_root = Some(root.clone());
+            match event {
+                ScmEvent::OpenFile(path) => this.open_path(path.clone(), window, cx),
+                ScmEvent::OpenChanges { path, staged } => {
+                    this.open_scm_diff(path, *staged, window, cx);
+                }
+                ScmEvent::Changed => this.refresh_git(cx),
+                ScmEvent::Stash(request) => this.handle_stash_request(request, window, cx),
+                ScmEvent::ShowCommitGraph => this.open_commit_graph(window, cx),
+            }
+        });
+        ScmSection {
+            panel,
+            _events: events,
+        }
     }
 
     /// Reacts to a press on the sidebar's edge: a drag starts, a double
@@ -232,19 +264,21 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What the header names: the folder over its tree, or the view.
+    /// What the header names: the folder over its tree, the workspace over
+    /// its folders, or the view.
     fn sidebar_title(&self) -> SharedString {
-        match (self.sidebar.view, &self.project) {
-            (SidebarView::Explorer, Some(project)) => project
-                .root
-                .file_name()
-                .map_or_else(
-                    || project.root.display().to_string(),
-                    |name| name.to_string_lossy().into_owned(),
-                )
-                .to_uppercase()
+        match (self.sidebar.view, self.projects.as_slice()) {
+            (SidebarView::Explorer, [_]) => self
+                .folder_names()
+                .first()
+                .map(|name| name.to_uppercase())
+                .unwrap_or_default()
                 .into(),
-            (SidebarView::Explorer, None) => "EXPLORER".into(),
+            (SidebarView::Explorer, [_, ..]) => self
+                .workspace_name()
+                .map_or_else(|| "EXPLORER".to_owned(), |name| name.to_uppercase())
+                .into(),
+            (SidebarView::Explorer, []) => "EXPLORER".into(),
             (SidebarView::Search, _) => "SEARCH".into(),
             (SidebarView::SourceControl, _) => "SOURCE CONTROL".into(),
             (SidebarView::Testing, _) => "TESTING".into(),
@@ -258,13 +292,14 @@ impl Workspace {
 
         // The explorer's tools lie over the title while the pointer is on
         // the header, so they cost no room when it is not.
-        let tools = match (view, &self.project) {
-            (SidebarView::Explorer, Some(project)) => {
+        // With several folders each section has the tools of its own folder.
+        let tools = match (view, self.projects.as_slice()) {
+            (SidebarView::Explorer, [project]) => {
                 Some(project_panel::tools(&project.panel, cx).into_any_element())
             }
-            (SidebarView::Testing, Some(_)) => {
-                Some(testing_panel::tools(&self.testing.panel).into_any_element())
-            }
+            (SidebarView::Testing, [_, ..]) => self
+                .active_project(cx)
+                .map(|project| testing_panel::tools(&project.tests.panel).into_any_element()),
             _ => None,
         };
         let has_tools = tools.is_some();
@@ -313,14 +348,14 @@ impl Workspace {
             )
             .child(switchers(view, cx));
 
-        let body: AnyElement = match (view, &self.project) {
-            (SidebarView::Explorer, Some(project)) => project.panel.clone().into_any_element(),
-            (SidebarView::Explorer | SidebarView::Testing, None) => {
+        let body: AnyElement = match view {
+            SidebarView::Search => self.render_search(),
+            SidebarView::Explorer | SidebarView::Testing if self.projects.is_empty() => {
                 no_folder(&theme, cx).into_any_element()
             }
-            (SidebarView::Search, _) => self.render_search(),
-            (SidebarView::SourceControl, _) => self.scm.0.clone().into_any_element(),
-            (SidebarView::Testing, Some(_)) => self.render_testing(cx),
+            // Source Control reads "no repository" for itself without a folder.
+            SidebarView::SourceControl if self.projects.is_empty() => div().into_any_element(),
+            view => self.render_sections(view, cx),
         };
 
         div()

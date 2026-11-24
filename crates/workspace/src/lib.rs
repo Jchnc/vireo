@@ -27,6 +27,7 @@ mod persist;
 mod problems_panel;
 mod project_panel;
 mod quick_input;
+mod roots;
 mod scm_panel;
 mod search_panel;
 mod session;
@@ -42,6 +43,7 @@ mod testing_panel;
 mod view_state;
 mod windows;
 mod workspace;
+mod workspace_file;
 
 use vireo_ui::gpui::App;
 

@@ -179,7 +179,7 @@ impl Workspace {
     /// gone, before the tab that has its index now, and in its tab group
     /// when that is next to the place.
     fn reopen_tab(&mut self, tab: &ClosedTab, window: &mut Window, cx: &mut Context<Self>) -> Step {
-        if !self.can_reopen(&tab.page) {
+        if !self.can_reopen(&tab.page, cx) {
             return Step::Gone;
         }
         let kept_group = self.group(tab.group).is_some();
@@ -213,11 +213,11 @@ impl Workspace {
 
     /// Whether what `page` showed can be opened: its file is still there, or
     /// there is a repository to show.
-    fn can_reopen(&self, page: &Page) -> bool {
+    fn can_reopen(&self, page: &Page, cx: &Context<Self>) -> bool {
         match page {
             Page::File(path) => still_there(path),
             Page::Settings => true,
-            Page::Commits => self.commit_graph.is_some() || self.git_root().is_some(),
+            Page::Commits => self.commit_graph.is_some() || self.git_root(cx).is_some(),
         }
     }
 
@@ -364,7 +364,12 @@ impl Workspace {
             .closed
             .recent()
             .enumerate()
-            .filter(|(_, closure)| closure.tabs().iter().any(|tab| self.can_reopen(&tab.page)))
+            .filter(|(_, closure)| {
+                closure
+                    .tabs()
+                    .iter()
+                    .any(|tab| self.can_reopen(&tab.page, cx))
+            })
             .map(|(nth, closure)| (nth, self.closed_item(closure, now, cx)))
             .unzip();
         if items.is_empty() {

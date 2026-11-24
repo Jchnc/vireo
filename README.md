@@ -303,6 +303,27 @@ Changes made on the host by other programs show up: with `inotifywait` (the `ino
 
 Not yet available for remote folders: language servers.
 
+## Workspaces of several folders
+
+A window can hold several folders at once. File: Add Folder to Workspace… (also in the Command Palette, and on the empty area of a folder's tree) puts another folder after the ones it has; File: Remove Folder from Workspace… takes one out again, which leaves its files on the disk and its tabs open. Each folder is a section of the explorer under a header with its name and a hint of where it is: click the header to fold the section, drag it to put the folder in another place, or right-click it to add, remove or move the folder, show it in the file manager or copy its path. With one folder nothing is different from before. A folder on another computer cannot share a window with other folders, and Vireo says so.
+
+File: Save Workspace As… keeps the folders in a `<name>.vireo-workspace` file, which File: Open Workspace from File…, the recent list (with a stack icon), the command line (`vireo shop.vireo-workspace`), dropping the file on a window, and a second launch of Vireo open. The file is JSON; folders are written relative to it, so a workspace can be moved with its folders, and a folder can be given a name to show instead of its own:
+
+```json
+{
+  "folders": [
+    { "path": "api", "name": "Backend" },
+    { "path": "../web" },
+    "/work/shared"
+  ],
+  "settings": { "editor": { "tab_size": 2 } }
+}
+```
+
+`settings` hold for every folder, with the same keys a folder's `.vireo/settings.json` may set; they lie between the user's settings and a folder's own, so a folder can still say otherwise. Saving the file from an editor applies it. The window's title is the workspace's name, or the first folder with how many others there are (`api +2`), and the window keeps its folders, and the history of Back and Forward, across restarts.
+
+Everything that looked at one folder looks at each: Ctrl+P lists the files of all of them, with the name of the folder before the directory; the search panel groups its results by folder and reads the include and exclude globs relative to each folder (Find in Folder searches only its own); Source Control has a section for each folder, with its own branch card, commit message and changes; tasks are found in every folder and the task picker names the folder of each (the build and test keys prefer the folder of the file being edited); the Test Explorer lists the tests of each folder in a section of its own, and one run goes on at a time; New Terminal opens in the folder of the file being edited or asks which; a language server runs for each language in each folder, rooted at it; and the commands that name no file (git, the Commits tab, Run Task) act on the folder of the file being edited. `.vireo/settings.json` and `.editorconfig` are read for every folder, and a file takes the settings of the innermost folder around it; the window's own settings (the terminal, search and git ones) come from the first folder.
+
 ## Settings
 
 Preferences: Settings (Ctrl+,) opens the settings editor in a tab: a list of sections (Editor, Files, Terminal, Tasks, Git, Window, Workbench, Local History, Search, Appearance for the color theme, Keyboard for the shortcuts) beside a row for every setting, with a search box that filters all of them by name, description or key. Each row has a switch, a number field, a dropdown or a text field, and a bar at its left edge when the value differs from the default; hover a row to reset it. Changes are written to `settings.json` at once (text and number fields after a short pause) and applied without a message; only values that differ from the defaults are written, and other keys in the file are kept. The tab waits and says so when the file has a mistake or has unsaved changes in an editor tab, and it follows the file when it changes on disk.

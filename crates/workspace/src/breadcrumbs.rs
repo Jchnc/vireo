@@ -119,7 +119,15 @@ fn segments(workspace: &Workspace, editor: &Entity<EditorView>, cx: &App) -> Vec
             target: Target::Nothing,
         }];
     };
-    let parts = trail::path_segments(workspace.project_root(), home_dir(), &path);
+    // With several folders the trail starts at the folder's own name, which tells them apart.
+    let base = workspace.root_for(&path).and_then(|root| {
+        if workspace.has_several_folders() {
+            root.parent()
+        } else {
+            Some(root)
+        }
+    });
+    let parts = trail::path_segments(base, home_dir(), &path);
     let mut segments: Vec<Segment> = parts
         .iter()
         .enumerate()

@@ -24,7 +24,7 @@ impl Workspace {
         let buffer = view.editor().buffer();
         if self.is_new_to_git(editor)
             || buffer.len() > MAX_BLAME_BYTES
-            || self.git_root().is_none()
+            || self.git_root(cx).is_none()
             || self.remote_fs(&path).is_some()
         {
             return;

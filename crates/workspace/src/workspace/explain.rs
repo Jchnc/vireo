@@ -114,9 +114,7 @@ impl Workspace {
         // Remote folders have no toolchain on this machine to ask; the tools of the machine
         // answer from where the application runs.
         let dir = self
-            .project
-            .as_ref()
-            .map(|project| project.root.clone())
+            .active_root(cx)
             .filter(|root| !vireo_remote::is_remote_path(root));
         let panel = if let Some(state) = &self.explain {
             let panel = state.panel.clone();

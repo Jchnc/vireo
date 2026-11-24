@@ -13,6 +13,7 @@ use crate::actions::{
 };
 use crate::bottom_tabs::Tab;
 use crate::problems_panel::{Problem, ProblemsEvent, ProblemsPanel};
+use crate::roots;
 use crate::terminal_panel::{TerminalPanel, TerminalPanelEvent};
 
 impl Workspace {
@@ -70,6 +71,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.has_several_folders() {
+            // The shell starts in the folder of the file being edited, or in the one chosen.
+            let of_file = self
+                .active_editor()
+                .and_then(|editor| editor.read(cx).path())
+                .and_then(|path| self.root_for(path))
+                .map(Path::to_path_buf);
+            match of_file {
+                Some(root) => self.open_terminal_in(root, window, cx),
+                None => self.pick_root(
+                    "Select the folder to open a terminal in",
+                    window,
+                    cx,
+                    Self::open_terminal_in,
+                ),
+            }
+            return;
+        }
         if !self.ensure_terminal(window, cx)
             && let Some((terminal, _)) = &self.terminal
         {
@@ -85,9 +104,7 @@ impl Workspace {
         }
         // Remote folders open the shell at home, on this machine.
         let working_dir = self
-            .project
-            .as_ref()
-            .map(|project| project.root.clone())
+            .active_root(cx)
             .filter(|root| !vireo_remote::is_remote_path(root))
             .or_else(std::env::home_dir);
         self.create_terminal(working_dir, window, cx);
@@ -282,15 +299,21 @@ impl Workspace {
         files: Vec<(PathBuf, Vec<Problem>)>,
         cx: &mut Context<Self>,
     ) {
-        let root = self.project.as_ref().map(|project| project.root.clone());
+        let roots: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .map(|project| project.root.clone())
+            .collect();
         let display = move |path: &PathBuf| {
             let name = path.file_name().map_or_else(
                 || path.display().to_string(),
                 |name| name.to_string_lossy().into_owned(),
             );
+            let root = roots::innermost(roots.iter().map(PathBuf::as_path), path)
+                .and_then(|at| roots.get(at));
             let dir = path
                 .parent()
-                .map(|parent| match &root {
+                .map(|parent| match root {
                     Some(root) => parent.strip_prefix(root).map_or_else(
                         |_| parent.display().to_string(),
                         |dir| dir.display().to_string(),

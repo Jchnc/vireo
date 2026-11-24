@@ -196,7 +196,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Stash, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(root) = self.git_root() else {
+        let Some(root) = self.git_root(cx) else {
             window.push_notification(Toast::info("Open a folder in a git repository first."), cx);
             return;
         };
@@ -238,7 +238,7 @@ impl Workspace {
 
     /// Lists the files `stash` changed; choosing one opens what the stash changed in it.
     fn pick_stash_file(&mut self, stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.git_root() else {
+        let Some(root) = self.git_root(cx) else {
             return;
         };
         let id = stash.id.clone();
@@ -292,7 +292,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.git_root() else {
+        let Some(root) = self.git_root(cx) else {
             return;
         };
         let commit = stash_file_commit(stash, change, &root);

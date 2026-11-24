@@ -9,11 +9,11 @@ mod just;
 mod make;
 mod package;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) use cargo::{CrateTarget, TargetKind, read_targets};
 
-use super::{Group, MatcherKind, Source, Task, config};
+use super::{Group, MatcherKind, Scope, Source, Task, config};
 
 /// The tasks of a project and what was wrong with the ones it wrote.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -44,6 +44,45 @@ pub(crate) fn detect(root: &Path, auto: bool) -> Detected {
         detected.tasks.extend(just::detect(root));
     }
     detected
+}
+
+/// Reads the tasks of the folders `roots`, each with the name it is called by.
+///
+/// With one folder the tasks are those of [`detect`]. With several, every task
+/// is marked with its folder, so that the same task of two folders can be told
+/// apart, and runs there unless it says where else; what was wrong with a
+/// folder's own tasks is told with the folder's name.
+pub(crate) fn detect_all(roots: &[(String, PathBuf)], auto: bool) -> Detected {
+    if let [(_, root)] = roots {
+        return detect(root, auto);
+    }
+    // Reading a folder can wait on cargo, so the folders are read together.
+    let read: Vec<Detected> = std::thread::scope(|scope| {
+        let readers: Vec<_> = roots
+            .iter()
+            .map(|(_, root)| scope.spawn(move || detect(root, auto)))
+            .collect();
+        readers
+            .into_iter()
+            .map(|reader| reader.join().unwrap_or_default())
+            .collect()
+    });
+    let mut all = Detected::default();
+    for ((name, root), Detected { tasks, problems }) in roots.iter().zip(read) {
+        all.tasks.extend(tasks.into_iter().map(|mut task| {
+            task.scope = Some(Scope {
+                name: name.clone(),
+                root: root.clone(),
+            });
+            task
+        }));
+        all.problems.extend(
+            problems
+                .into_iter()
+                .map(|problem| format!("{name}: {problem}")),
+        );
+    }
+    all
 }
 
 /// Whether a file is one tasks are read from, so that saving it makes the
@@ -111,6 +150,7 @@ fn task(source: Source, name: &str, command: &str, args: &[&str], matcher: Match
         group,
         default,
         matcher,
+        scope: None,
     }
 }
 
@@ -145,6 +185,102 @@ mod tests {
 
     fn names(detected: &Detected) -> Vec<String> {
         detected.tasks.iter().map(Task::label).collect()
+    }
+
+    #[test]
+    fn one_folder_has_its_tasks_unmarked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(
+            dir.path(),
+            "Makefile",
+            "all:
+	echo
+",
+        );
+        let roots = [("only".to_owned(), dir.path().to_path_buf())];
+
+        let detected = detect_all(&roots, true);
+
+        assert_eq!(names(&detected), ["make: all"]);
+        assert!(detected.tasks.iter().all(|task| task.scope.is_none()));
+    }
+
+    #[test]
+    fn each_folder_of_several_has_its_own_tasks_marked_with_it() {
+        let (api, web) = (
+            tempfile::tempdir().expect("tempdir"),
+            tempfile::tempdir().expect("tempdir"),
+        );
+        write(
+            api.path(),
+            "Makefile",
+            "build:
+	echo
+",
+        );
+        write(
+            web.path(),
+            "Makefile",
+            "build:
+	echo
+",
+        );
+        write(
+            web.path(),
+            "package.json",
+            r#"{ "scripts": { "lint": "eslint ." } }"#,
+        );
+        let roots = [
+            ("api".to_owned(), api.path().to_path_buf()),
+            ("web".to_owned(), web.path().to_path_buf()),
+        ];
+
+        let detected = detect_all(&roots, true);
+
+        assert_eq!(
+            names(&detected),
+            ["make: build", "npm: lint", "make: build"]
+        );
+        let scopes: Vec<_> = detected
+            .tasks
+            .iter()
+            .map(|task| {
+                let scope = task.scope.as_ref().expect("a folder");
+                (scope.name.as_str(), scope.root.clone())
+            })
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                ("api", api.path().to_path_buf()),
+                ("web", web.path().to_path_buf()),
+                ("web", web.path().to_path_buf()),
+            ]
+        );
+        // The same task of two folders is two tasks, with keys of their own.
+        assert_ne!(detected.tasks[0].key(), detected.tasks[2].key());
+    }
+
+    #[test]
+    fn what_is_wrong_with_the_tasks_of_a_folder_names_the_folder() {
+        let (api, web) = (
+            tempfile::tempdir().expect("tempdir"),
+            tempfile::tempdir().expect("tempdir"),
+        );
+        write(api.path(), ".vireo/tasks.json", "{ not json");
+        let roots = [
+            ("api".to_owned(), api.path().to_path_buf()),
+            ("web".to_owned(), web.path().to_path_buf()),
+        ];
+
+        let detected = detect_all(&roots, false);
+
+        assert_eq!(detected.problems.len(), 1);
+        assert!(
+            detected.problems[0].starts_with("api: "),
+            "{:?}",
+            detected.problems
+        );
     }
 
     #[test]

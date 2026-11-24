@@ -2,7 +2,7 @@
 //! files. Run with `cargo xtask bench workspace`, which runs the ignored
 //! timing tests of the crate in release mode.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use vireo_search::PathSearch;
 
 use super::assemble::{Inputs, assemble};
 use super::entries::{CommandEntry, CommandId, SymbolEntry};
-use super::files::{rank, recent_hits};
+use super::files::{Folders, rank, recent_hits};
 use super::frecency::Ranked;
 use super::query::Query;
 use super::standing::{OpenFile, boosts};
@@ -106,7 +106,7 @@ fn branches(count: usize) -> Vec<Branch> {
 #[ignore = "timing report"]
 fn timing_of_typing_into_the_picker() {
     let paths = synthetic_paths(FILES);
-    let root = Path::new("project");
+    let root = Folders::single(PathBuf::from("project"));
     let query = "render_4242";
     let (commands, symbols, branches) = (commands(300), symbols(5_000), branches(60));
 
@@ -122,7 +122,7 @@ fn timing_of_typing_into_the_picker() {
         for end in 1..=query.len() {
             let typed = &query[..end];
             let start = Instant::now();
-            let (hits, total) = rank(&search, typed, &paths, &[], root);
+            let (hits, total) = rank(&search, typed, &paths, &[], &root);
             files[end - 1].push(start.elapsed());
 
             let start = Instant::now();
@@ -177,7 +177,7 @@ fn timing_of_typing_into_the_picker() {
             .map(|_| {
                 let start = Instant::now();
                 std::hint::black_box(boosts(&paths, &visits, &open));
-                std::hint::black_box(recent_hits(root, &paths, &visits, None, 30));
+                std::hint::black_box(recent_hits(&root, &paths, &visits, None, 30));
                 start.elapsed()
             })
             .collect(),

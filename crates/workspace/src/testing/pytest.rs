@@ -101,6 +101,7 @@ impl TestRunner for Pytest {
             group: None,
             default: false,
             matcher: MatcherKind::Python,
+            scope: None,
         }
     }
 

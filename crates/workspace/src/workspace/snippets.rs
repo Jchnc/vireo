@@ -189,7 +189,11 @@ impl Workspace {
         let language = view.language();
         Variables {
             file: view.path().map(ToOwned::to_owned),
-            workspace: self.project.as_ref().map(|project| project.root.clone()),
+            workspace: view
+                .path()
+                .and_then(|path| self.root_for(path))
+                .or_else(|| self.project_root())
+                .map(ToOwned::to_owned),
             selected_text: buffer.slice(selection.range()).to_string(),
             current_line: buffer
                 .line(row)

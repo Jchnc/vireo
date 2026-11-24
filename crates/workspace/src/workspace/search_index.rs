@@ -63,28 +63,31 @@ impl Drop for SearchIndex {
 }
 
 impl Workspace {
-    /// Starts, restarts or drops the index to match the settings. It waits for
-    /// the file scan, so that nothing else competes with the first listing of
-    /// the folder, and does nothing for remote folders.
+    /// Starts, restarts or drops the index of every folder to match the settings. It waits for
+    /// the file scan, so that nothing else competes with the first listing of the folder, and
+    /// does nothing for remote folders.
     pub(super) fn sync_search_index(&mut self, cx: &mut Context<Self>) {
         let wanted = self.window_settings.search.index_limits();
-        let Some(project) = self.project.as_mut() else {
-            return;
-        };
-        if !matches!(project.source, ProjectSource::Local)
-            || project.index.is_none()
-            || project.search_index.limits == wanted
-        {
-            return;
+        let mut changed = false;
+        for project in &mut self.projects {
+            if !matches!(project.source, ProjectSource::Local)
+                || project.index.is_none()
+                || project.search_index.limits == wanted
+            {
+                continue;
+            }
+            let root = project.root.clone();
+            project.search_index.rebuild(&root, wanted, cx);
+            changed = true;
         }
-        let root = project.root.clone();
-        project.search_index.rebuild(&root, wanted, cx);
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
     }
 
-    /// Keeps the index in step with files changed on disk.
-    pub(super) fn refresh_search_index(&self, changes: &[PathChange], cx: &App) {
-        if let Some(project) = &self.project {
+    /// Keeps the index of the folder `root` in step with files changed on disk.
+    pub(super) fn refresh_search_index(&self, root: &Path, changes: &[PathChange], cx: &App) {
+        if let Some(project) = self.project_at(root) {
             project.search_index.refresh(changes, cx);
         }
     }

@@ -27,8 +27,8 @@ impl Workspace {
     pub(crate) fn perf_services(&self) -> Services {
         Services {
             index: self
-                .project
-                .as_ref()
+                .projects
+                .first()
                 .map_or(IndexStatus::Off, |project| project.search_index.status()),
             servers: self
                 .running_servers()

@@ -176,6 +176,11 @@ impl TestPanel {
         self.selected = None;
     }
 
+    /// The folder whose tests the panel shows.
+    pub(crate) fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
     /// Whether the tests were never listed.
     pub(crate) fn is_idle(&self) -> bool {
         self.load == Load::Idle

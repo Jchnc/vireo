@@ -69,13 +69,14 @@ pub(super) struct TaskState {
     last: Option<String>,
     /// What the runs reported.
     store: Store,
-    /// The Cargo targets of the open folder, once a run button needed them.
-    cargo: Option<Arc<Vec<CrateTarget>>>,
+    /// The Cargo targets of each folder, once a run button needed them.
+    cargo: HashMap<PathBuf, Arc<Vec<CrateTarget>>>,
 }
 
-/// The tasks of a folder, with what they were read with.
+/// The tasks of the folders, with what they were read with.
 struct Known {
-    root: PathBuf,
+    /// The folders they were read in.
+    roots: Vec<PathBuf>,
     /// Whether the manifests were scanned.
     auto: bool,
     detected: Detected,
@@ -161,6 +162,15 @@ fn shell_of_tasks(cx: &Context<Workspace>) -> ShellKind {
         ..TerminalOptions::default()
     };
     shell_kind(&options)
+}
+
+/// What a list shows of a task after its label: its command line, with the
+/// folder it belongs to before it when the window has several.
+fn shown_command(task: &Task, kind: ShellKind) -> String {
+    match &task.scope {
+        Some(scope) => format!("{} \u{b7} {}", scope.name, task.command_line(kind)),
+        None => task.command_line(kind),
+    }
 }
 
 fn level_of(severity: matcher::Severity) -> Level {
@@ -317,7 +327,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.read_tasks(window, cx, move |this, window, cx| {
-            match pick::for_group(&this.found_tasks(), group) {
+            let mut tasks = this.found_tasks();
+            // With several folders the keys are for the one being worked in, when it has a task
+            // of the group.
+            if let (true, Some(root)) = (this.has_several_folders(), this.active_root(cx)) {
+                tasks = pick::narrowed_to(&tasks, &root, group);
+            }
+            match pick::for_group(&tasks, group) {
                 Choice::Run(task) => this.start_task(task, window, cx),
                 Choice::Pick(tasks) => this.pick_task(&tasks, placeholder, window, cx),
             }
@@ -345,24 +361,37 @@ impl Workspace {
     /// Opens `.vireo/tasks.json`, creating it with a starting point first
     /// when the folder has none.
     fn configure_tasks(&mut self, _: &ConfigureTasks, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.task_root(window, cx) else {
+        if self.task_roots().is_empty() {
+            // Says why there are no tasks.
+            self.task_root(window, cx);
             return;
-        };
-        let path = root.join(config::DIR).join(config::FILE);
-        cx.spawn_in(window, async move |this, cx| {
-            let target = path.clone();
-            let created = cx
-                .background_spawn(async move { config::create_starter(&target) })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| match created {
-                Ok(()) => this.open_path(path, window, cx),
-                Err(err) => window.push_notification(
-                    Toast::error(err.to_string()).title("The tasks file could not be made"),
-                    cx,
-                ),
-            });
-        })
-        .detach();
+        }
+        self.pick_root(
+            "Select the folder whose tasks to configure",
+            window,
+            cx,
+            |this, root, window, cx| {
+                if vireo_remote::is_remote_path(&root) {
+                    this.task_root(window, cx);
+                    return;
+                }
+                let path = root.join(config::DIR).join(config::FILE);
+                cx.spawn_in(window, async move |this, cx| {
+                    let target = path.clone();
+                    let created = cx
+                        .background_spawn(async move { config::create_starter(&target) })
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| match created {
+                        Ok(()) => this.open_path(path, window, cx),
+                        Err(err) => window.push_notification(
+                            Toast::error(err.to_string()).title("The tasks file could not be made"),
+                            cx,
+                        ),
+                    });
+                })
+                .detach();
+            },
+        );
     }
 
     /// Shows the terminal of the task the status bar names.
@@ -395,10 +424,10 @@ impl Workspace {
 
     // --- Finding tasks ---------------------------------------------------
 
-    /// The folder tasks run in, or a word to the user about why there is
-    /// none.
+    /// The folder tasks run in when they say nothing else: the one the
+    /// active file is in, or a word to the user about why there is none.
     pub(super) fn task_root(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<PathBuf> {
-        match &self.project {
+        match self.active_project(cx) {
             Some(project) if !vireo_remote::is_remote_path(&project.root) => {
                 Some(project.root.clone())
             }
@@ -417,6 +446,16 @@ impl Workspace {
         }
     }
 
+    /// The folders that have tasks, each with the name it is called by.
+    fn task_roots(&self) -> Vec<(String, PathBuf)> {
+        self.folder_names()
+            .into_iter()
+            .zip(&self.projects)
+            .filter(|(_, project)| !vireo_remote::is_remote_path(&project.root))
+            .map(|(name, project)| (name, project.root.clone()))
+            .collect()
+    }
+
     fn found_tasks(&self) -> Vec<Task> {
         self.tasks
             .found
@@ -433,15 +472,19 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(root) = self.task_root(window, cx) else {
+        let roots = self.task_roots();
+        if roots.is_empty() {
+            // Says why there are none.
+            self.task_root(window, cx);
             return;
-        };
+        }
+        let paths: Vec<PathBuf> = roots.iter().map(|(_, root)| root.clone()).collect();
         let auto = self.window_settings.tasks.auto_detect;
         let current = self
             .tasks
             .found
             .as_ref()
-            .is_some_and(|found| found.root == root && found.auto == auto);
+            .is_some_and(|found| found.roots == paths && found.auto == auto);
         if current {
             then(self, window, cx);
             return;
@@ -451,14 +494,14 @@ impl Workspace {
         }
         self.tasks.reading = true;
         cx.spawn_in(window, async move |this, cx| {
-            let read_root = root.clone();
+            let read_roots = roots.clone();
             let detected = cx
-                .background_spawn(async move { detect::detect(&read_root, auto) })
+                .background_spawn(async move { detect::detect_all(&read_roots, auto) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.tasks.reading = false;
-                // Another folder was opened meanwhile.
-                if this.project.as_ref().map(|project| &project.root) != Some(&root) {
+                // Other folders were opened meanwhile.
+                if this.task_roots() != roots {
                     return;
                 }
                 if !detected.problems.is_empty() {
@@ -469,7 +512,7 @@ impl Workspace {
                     );
                 }
                 this.tasks.found = Some(Known {
-                    root,
+                    roots: paths,
                     auto,
                     detected,
                 });
@@ -484,7 +527,7 @@ impl Workspace {
     pub(super) fn task_files_saved(&mut self, path: &Path) {
         if detect::is_manifest(path) {
             self.tasks.found = None;
-            self.tasks.cargo = None;
+            self.tasks.cargo.clear();
         }
     }
 
@@ -492,7 +535,7 @@ impl Workspace {
     /// about it.
     pub(super) fn reset_tasks(&mut self, cx: &mut Context<Self>) {
         self.tasks.found = None;
-        self.tasks.cargo = None;
+        self.tasks.cargo.clear();
         self.tasks.store = Store::default();
         self.sync_task_problems(cx);
     }
@@ -502,7 +545,7 @@ impl Workspace {
     /// Keys of the tasks run in the open folder, the latest first, as
     /// remembered from earlier runs of the window too.
     fn recent_tasks(&mut self) -> Vec<String> {
-        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+        let Some(root) = self.project_root().map(Path::to_path_buf) else {
             return Vec::new();
         };
         self.remembered_tasks(&root)
@@ -510,7 +553,7 @@ impl Workspace {
 
     /// Notes that the task `key` was run in the open folder.
     fn remember_task(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+        let Some(root) = self.project_root().map(Path::to_path_buf) else {
             return;
         };
         self.record_task_run(&root, key, cx);
@@ -531,7 +574,7 @@ impl Workspace {
             .iter()
             .map(|task| QuickItem {
                 label: task.label().into(),
-                detail: task.command_line(kind).into(),
+                detail: shown_command(task, kind).into(),
                 ..QuickItem::default()
             })
             .collect();
@@ -577,7 +620,7 @@ impl Workspace {
                     .iter()
                     .map(|task| QuickItem {
                         label: task.label().into(),
-                        detail: task.command_line(kind).into(),
+                        detail: shown_command(task, kind).into(),
                         ..QuickItem::default()
                     })
                     .collect();
@@ -638,10 +681,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.task_root(window, cx) else {
-            return;
+        // A task runs where it says, else in the folder it was found in, else in the folder
+        // being worked in.
+        let named = task
+            .cwd
+            .clone()
+            .or_else(|| task.scope.as_ref().map(|scope| scope.root.clone()));
+        let cwd = if let Some(cwd) = named {
+            cwd
+        } else {
+            let Some(root) = self.task_root(window, cx) else {
+                return;
+            };
+            root
         };
-        let cwd = task.cwd.clone().unwrap_or(root);
         let key = task.key();
         self.ensure_terminal(window, cx);
         self.tasks.store.clear(&key);
@@ -695,6 +748,36 @@ impl Workspace {
             .collect();
         running.sort_by_key(|run| run.started);
         running.into_iter().map(|run| run.task.label()).collect()
+    }
+
+    /// What the tasks running in the folder `root` are called, the one started first first.
+    pub(super) fn running_task_labels_in(&self, root: &Path) -> Vec<String> {
+        let mut running: Vec<&Run> = self
+            .tasks
+            .runs
+            .values()
+            .filter(|run| {
+                matches!(run.state, RunState::Running { .. }) && run.cwd.starts_with(root)
+            })
+            .collect();
+        running.sort_by_key(|run| run.started);
+        running.into_iter().map(|run| run.task.label()).collect()
+    }
+
+    /// Asks the tasks running in the folder `root` to end, as it leaves the window.
+    pub(super) fn stop_tasks_in(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let running: Vec<Task> = self
+            .tasks
+            .runs
+            .values()
+            .filter(|run| {
+                matches!(run.state, RunState::Running { .. }) && run.cwd.starts_with(root)
+            })
+            .map(|run| run.task.clone())
+            .collect();
+        for task in running {
+            self.stop_task(&task, cx);
+        }
     }
 
     /// Closes the terminal sessions of the tasks run in the folder that is closing, and forgets
@@ -888,7 +971,7 @@ impl Workspace {
         let mut files: BTreeMap<PathBuf, Vec<Problem>> = BTreeMap::new();
         for (key, reported) in self.tasks.store.all() {
             let source = self.source_of(key, &reported.finding);
-            let problem = problem_of(&reported.finding, &source, self.project_root());
+            let problem = problem_of(&reported.finding, &source, self.root_for(&reported.path));
             if !merge::is_served(&problem, self.served_problems(&reported.path)) {
                 files
                     .entry(reported.path.clone())
@@ -932,7 +1015,7 @@ impl Workspace {
             return;
         };
         let served = self.served_problems(&path);
-        let root = self.project.as_ref().map(|project| project.root.as_path());
+        let root = self.root_for(&path);
         // What a language server shows as well is left to it.
         let reported: Vec<(&Reported, String)> = self
             .tasks

@@ -38,6 +38,7 @@ const IGNORED_SHOWN: usize = 3;
 enum File {
     User,
     Folder,
+    Workspace,
 }
 
 impl File {
@@ -45,6 +46,7 @@ impl File {
         match self {
             Self::User => "The settings file has a mistake",
             Self::Folder => "The folder's settings file has a mistake",
+            Self::Workspace => "The workspace's settings have a mistake",
         }
     }
 
@@ -52,6 +54,7 @@ impl File {
         match self {
             Self::User => "settings.json",
             Self::Folder => ".vireo/settings.json",
+            Self::Workspace => "The workspace file",
         }
     }
 }
@@ -108,16 +111,43 @@ fn capitalized(text: &str) -> String {
 }
 
 impl Workspace {
-    /// The open folder, when it is on this machine: only those can have
-    /// settings files of their own.
+    /// The first folder, when it is on this machine: only those can have
+    /// settings files of their own. The settings of the window are the user's
+    /// with this folder's over them.
     pub(super) fn local_folder(&self) -> Option<&Path> {
-        let project = self.project.as_ref()?;
+        let project = self.projects.first()?;
         matches!(project.source, ProjectSource::Local).then_some(project.root.as_path())
     }
 
-    /// The settings file of the open folder, whether it exists or not.
+    /// The settings file of the window's folder, which the settings tab edits,
+    /// whether it exists or not.
     pub(super) fn folder_settings_file(&self) -> Option<PathBuf> {
         self.local_folder().map(layers::folder_settings_path)
+    }
+
+    /// What the window's settings are read for: its first folder and its workspace file.
+    pub(super) fn settings_scope(&self) -> layers::Whose<'_> {
+        layers::Whose {
+            root: self.local_folder(),
+            workspace: self.saved_as.as_ref().map(|saved| saved.file.as_path()),
+        }
+    }
+
+    /// The folders on this machine, each of which may have settings files.
+    fn local_folders(&self) -> Vec<PathBuf> {
+        self.projects
+            .iter()
+            .filter(|project| matches!(project.source, ProjectSource::Local))
+            .map(|project| project.root.clone())
+            .collect()
+    }
+
+    /// The folder whose settings file is `path`, when the window has it.
+    fn folder_with_settings_file(&self, path: &Path) -> Option<&Path> {
+        self.settings_folders
+            .iter()
+            .map(PathBuf::as_path)
+            .find(|root| layers::folder_settings_path(root) == path)
     }
 
     /// The settings of this window: the user's with the open folder's over
@@ -132,7 +162,7 @@ impl Workspace {
     /// menu or a button changed since given up even when the files say the
     /// same.
     fn take_in_settings_files(&mut self, reset: bool, cx: &App) -> bool {
-        let files = layers::window_settings(cx, self.local_folder());
+        let files = layers::window_settings(cx, self.settings_scope());
         let changed = files != self.files_settings;
         if changed || reset {
             self.window_settings = files.clone();
@@ -141,26 +171,60 @@ impl Workspace {
         changed
     }
 
-    /// Has this window's layer for its folder's settings follow the open
-    /// folder: the last folder's is let go of, the new one's is held.
-    fn follow_settings_folder(&mut self, cx: &mut App) {
-        let folder = self.local_folder().map(Path::to_path_buf);
-        if folder == self.settings_folder {
-            return;
+    /// Has this window hold a layer for the settings of each of its folders:
+    /// the layers of folders that left are let go of, those of new ones held.
+    fn follow_settings_folders(&mut self, cx: &mut App) {
+        let wanted = self.local_folders();
+        let kept: Vec<PathBuf> = self
+            .settings_folders
+            .iter()
+            .filter(|root| wanted.contains(root))
+            .cloned()
+            .collect();
+        for root in &self.settings_folders {
+            if !wanted.contains(root) {
+                layers::release_folder(root, cx);
+            }
         }
-        self.release_settings_folder(cx);
-        if let Some(root) = &folder {
-            layers::hold_folder(root, cx);
+        for root in &wanted {
+            if !kept.contains(root) {
+                layers::hold_folder(root, cx);
+            }
         }
-        self.settings_folder = folder;
+        self.settings_folders = wanted;
     }
 
-    /// Lets go of the folder's layer this window holds, as when the folder
-    /// is closed or the window is. The layer stays for the windows that have
-    /// the same folder open.
+    /// Has this window hold the layer of the settings its workspace file holds, and apply them.
+    fn follow_settings_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.saved_as.as_ref().map(|saved| saved.file.clone());
+        if wanted != self.held_workspace_file {
+            if let Some(file) = self.held_workspace_file.take() {
+                layers::release_workspace(&file, cx);
+            }
+            if let Some(file) = &wanted {
+                layers::hold_workspace(file, cx);
+            }
+            self.held_workspace_file.clone_from(&wanted);
+        }
+        let (Some(file), Some(saved)) = (wanted, self.saved_as.as_ref()) else {
+            return;
+        };
+        let settings = saved.settings.clone();
+        let result = layers::apply_workspace_settings(&file, &settings, cx);
+        if !settings.is_empty() {
+            report(File::Workspace, result, None, window, cx);
+        }
+    }
+
+    /// Lets go of the folders' layers this window holds, as when the folders
+    /// are closed or the window is. The layers stay for the windows that have
+    /// the same folders open.
     pub(super) fn release_settings_folder(&mut self, cx: &mut App) {
-        if let Some(root) = self.settings_folder.take() {
+        for root in self.settings_folders.drain(..) {
             layers::release_folder(&root, cx);
+        }
+        if let Some(file) = self.held_workspace_file.take() {
+            layers::release_workspace(&file, cx);
         }
     }
 
@@ -226,7 +290,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (file, result) = match (target, self.settings_folder.clone()) {
+        let (file, result) = match (target, self.local_folder().map(Path::to_path_buf)) {
             (Target::User, _) => (File::User, layers::apply_user_file(Some(text), cx)),
             (Target::Folder, Some(root)) => (
                 File::Folder,
@@ -239,8 +303,8 @@ impl Workspace {
         self.apply_settings_everywhere(window, cx);
     }
 
-    /// Reads the settings file of the open folder, and brings the window up
-    /// to date with it. `announce` tells whether a file that was applied is
+    /// Reads the settings files of the folders, and brings the window up to
+    /// date with them. `announce` tells whether a file that was applied is
     /// said so.
     pub(super) fn reload_folder_settings(
         &mut self,
@@ -248,19 +312,30 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.follow_settings_folder(cx);
-        if let Some(root) = self.settings_folder.clone() {
-            let text = std::fs::read_to_string(layers::folder_settings_path(&root)).ok();
-            let result = layers::apply_folder_file(&root, text.as_deref(), cx);
-            // A folder without a file has nothing to report.
-            if text.is_some() {
-                let applied = announce.then_some("Folder settings applied.");
-                report(File::Folder, result, applied, window, cx);
-            }
+        self.follow_settings_folders(cx);
+        for root in self.settings_folders.clone() {
+            Self::read_folder_settings(&root, announce, window, cx);
         }
+        self.follow_settings_workspace(window, cx);
         layers::reload_editorconfig(cx);
         self.take_in_settings_files(true, cx);
         self.settings_files_applied(window, cx);
+    }
+
+    /// Reads the settings file of the folder `root` into its layer.
+    fn read_folder_settings(
+        root: &Path,
+        announce: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = std::fs::read_to_string(layers::folder_settings_path(root)).ok();
+        let result = layers::apply_folder_file(root, text.as_deref(), cx);
+        // A folder without a file has nothing to report.
+        if text.is_some() {
+            let applied = announce.then_some("Folder settings applied.");
+            report(File::Folder, result, applied, window, cx);
+        }
     }
 
     /// Brings the window in line with settings that changed: what the
@@ -287,7 +362,12 @@ impl Workspace {
         self.apply_terminal_settings(cx);
         self.sync_search_index(cx);
         let history = local_history::limits(&self.window_settings.local_history);
-        self.scm.0.update(cx, |panel, _| panel.set_history(history));
+        for project in &self.projects {
+            project
+                .scm
+                .panel
+                .update(cx, |panel, _| panel.set_history(history));
+        }
         let editors: Vec<_> = self.items.iter().map(|item| item.editor.clone()).collect();
         for editor in &editors {
             self.sync_settings_diagnostics(editor, cx);
@@ -308,14 +388,24 @@ impl Workspace {
             self.apply_user_settings(text.as_deref(), "Settings applied.", window, cx);
             return true;
         }
-        if self.folder_settings_file().as_deref() == Some(path) {
-            self.reload_folder_settings(true, window, cx);
+        if self
+            .saved_as
+            .as_ref()
+            .is_some_and(|saved| saved.file == path)
+        {
+            self.workspace_file_saved(path, window, cx);
+            return true;
+        }
+        if let Some(root) = self.folder_with_settings_file(path).map(Path::to_path_buf) {
+            Self::read_folder_settings(&root, true, window, cx);
+            self.take_in_settings_files(true, cx);
+            self.settings_files_applied(window, cx);
             return true;
         }
         false
     }
 
-    /// Takes in what changed in the open folder: its settings file and its
+    /// Takes in what changed in the folders: their settings files and their
     /// `.editorconfig` files.
     pub(super) fn project_files_changed(
         &mut self,
@@ -323,18 +413,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let settings_file = self.folder_settings_file();
-        let settings_changed = settings_file
-            .as_ref()
-            .is_some_and(|file| changes.iter().any(|change| &change.path == file));
         let editorconfig_changed = changes.iter().any(|change| {
             change
                 .path
                 .file_name()
                 .is_some_and(|name| name == EDITORCONFIG)
         });
-        if settings_changed && let Some(root) = self.settings_folder.clone() {
-            let text = settings_file.and_then(|path| std::fs::read_to_string(path).ok());
+        for root in self.settings_folders.clone() {
+            let file = layers::folder_settings_path(&root);
+            if !changes.iter().any(|change| change.path == file) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).ok();
             // What was just saved from an editor was applied already.
             if layers::folder_file_changed(&root, text.as_deref(), cx) {
                 self.reload_folder_settings(true, window, cx);
@@ -347,28 +437,35 @@ impl Workspace {
         }
     }
 
-    /// Lets go of the settings of the folder that was open.
-    pub(super) fn drop_folder_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.follow_settings_folder(cx);
-        layers::reload_editorconfig(cx);
-        self.take_in_settings_files(true, cx);
-        self.settings_files_applied(window, cx);
-    }
-
-    /// Opens the settings file of the open folder, starting it when there is
-    /// none yet.
+    /// Opens the settings file of a folder, starting it when there is none
+    /// yet: the one of the only folder, or of the one chosen from several.
     pub(super) fn open_folder_settings_json(
         &mut self,
         _: &OpenFolderSettingsJson,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(path) = self.folder_settings_file() else {
+        if self.local_folders().is_empty() {
             let message = "Open a folder on this computer to give it settings of its own.";
             window.push_notification(Toast::info(message), cx);
             return;
-        };
-        self.open_config_file(path, "{}\n", window, cx);
+        }
+        self.pick_root(
+            "Select the folder whose settings to open",
+            window,
+            cx,
+            |this, root, window, cx| {
+                if matches!(
+                    this.project_at(&root).map(|p| &p.source),
+                    Some(ProjectSource::Local)
+                ) {
+                    this.open_config_file(layers::folder_settings_path(&root), "{}\n", window, cx);
+                } else {
+                    let message = "Only folders on this computer can have settings of their own.";
+                    window.push_notification(Toast::info(message), cx);
+                }
+            },
+        );
     }
 
     /// Marks the mistakes of an open settings file in its text: unknown keys,
@@ -380,7 +477,7 @@ impl Workspace {
     ) {
         let origin = match editor.read(cx).path() {
             Some(path) if settings_path().as_deref() == Some(path) => Origin::User,
-            Some(path) if self.folder_settings_file().as_deref() == Some(path) => Origin::Folder,
+            Some(path) if self.folder_with_settings_file(path).is_some() => Origin::Folder,
             _ => return,
         };
         editor.update(cx, |view, cx| {

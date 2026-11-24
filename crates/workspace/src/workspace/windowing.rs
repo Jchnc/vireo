@@ -11,8 +11,8 @@ use super::welcome::display_path;
 use super::{Workspace, file_name};
 use crate::actions::{CloseWindow, NewWindow, OpenFolder, OpenFolderInNewWindow, SwitchWindow};
 use crate::quick_input::{QuickInputOptions, QuickItem};
-use crate::settings;
-use crate::windows::{self, Placement};
+use crate::windows;
+use crate::workspace_file::is_workspace_file;
 
 /// Characters of a folder's path shown beside its window in the list.
 const DETAIL_WIDTH: usize = 56;
@@ -23,7 +23,7 @@ impl Workspace {
     /// Whether the window has nothing open, so that a folder can take
     /// its place without anything being lost.
     pub(super) fn is_blank(&self) -> bool {
-        self.project.is_none()
+        self.projects.is_empty()
             && self.items.is_empty()
             && self.settings.is_none()
             && self.commit_graph.is_none()
@@ -77,51 +77,37 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                this.place_folder(&root, new_window.then_some(true), window, cx);
+                this.place_folder_or_workspace(&root, new_window.then_some(true), window, cx);
             });
         })
         .detach();
     }
 
-    /// Opens a folder the user chose where the settings say: in this
-    /// window, or a new one. A folder another window has is shown there.
+    /// Opens a folder or workspace file the user chose where the settings
+    /// say: in this window, or a new one. One another window has is shown
+    /// there.
     pub(super) fn open_chosen_folder(
         &mut self,
         root: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.place_folder(root, None, window, cx);
+        self.place_folder_or_workspace(root, None, window, cx);
     }
 
-    /// Opens `root` in a new window when `new_window` is `Some(true)`, in
-    /// this one when `Some(false)`, and where the settings say otherwise.
-    fn place_folder(
-        &mut self,
-        root: &Path,
-        new_window: Option<bool>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let in_new = new_window.unwrap_or_else(|| {
-            settings::settings(cx)
-                .window
-                .open_folders_in_new_window
-                .in_new_window(self.is_blank())
-        });
-        if let Placement::Here(root) = windows::place_folder(root, self.window, in_new, cx) {
-            self.open_folder_here(root, window, cx);
-        }
-    }
-
-    /// Opens `root` as the folder of this window, replacing the one it has.
+    /// Opens `root`, a folder or a workspace file, as the folders of this window,
+    /// replacing the ones it has.
     pub(crate) fn open_folder_here(
         &mut self,
         root: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_project(root, window, cx);
+        if is_workspace_file(&root) {
+            self.open_workspace_here(root, window, cx);
+        } else {
+            self.set_project(root, window, cx);
+        }
         self.focus_active(window, cx);
     }
 
@@ -144,10 +130,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<PathBuf> {
-        let (folders, files): (Vec<_>, Vec<_>) =
-            paths.iter().cloned().partition(|path| path.is_dir());
+        let (folders, files): (Vec<_>, Vec<_>) = paths
+            .iter()
+            .cloned()
+            .partition(|path| path.is_dir() || is_workspace_file(path));
         for (index, folder) in folders.into_iter().enumerate() {
-            self.place_folder(&folder, (index > 0).then_some(true), window, cx);
+            self.place_folder_or_workspace(&folder, (index > 0).then_some(true), window, cx);
         }
         files
     }

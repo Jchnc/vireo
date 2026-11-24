@@ -308,7 +308,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.area.joining = self.project.is_some().then_some((group, id));
+        self.area.joining = (!self.projects.is_empty()).then_some((group, id));
         self.go_to_file(&GoToFile, window, cx);
     }
 

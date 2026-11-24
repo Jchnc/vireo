@@ -35,7 +35,7 @@ impl Workspace {
 
     /// Shows the Commits tab, opening it first when it is not open.
     pub(crate) fn open_commit_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.git_root() else {
+        let Some(root) = self.git_root(cx) else {
             window.push_notification(
                 Toast::info("Open a folder in a git repository to see its commits."),
                 cx,
@@ -71,7 +71,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.git_root() else {
+        let Some(root) = self.git_root(cx) else {
             return;
         };
         if self.commit_graph.is_none() {
@@ -92,7 +92,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.git_root().filter(|_| tab != OpenTab::Closed) else {
+        let Some(root) = self.git_root(cx).filter(|_| tab != OpenTab::Closed) else {
             return;
         };
         // With no file left to show, the tab is all there is.
@@ -185,7 +185,7 @@ impl Workspace {
     /// Brings the tab up to date after the repository changed: the history is read again when
     /// its branches or tags moved.
     pub(super) fn refresh_commit_graph(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.git_root() else {
+        let Some(root) = self.git_root(cx) else {
             return;
         };
         if let Some(tab) = &self.commit_graph {

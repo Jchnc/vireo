@@ -12,6 +12,7 @@ use vireo_editor_view::{EditorView, FoldKind, FoldRange};
 use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
+use super::lsp::ServerKey;
 
 /// The ranges of a response as the editor takes them.
 fn editor_ranges(ranges: Vec<vireo_lsp::FoldingRange>) -> Vec<FoldRange> {
@@ -76,22 +77,22 @@ impl Workspace {
     }
 
     /// Asks again for the folding ranges of every open document of
-    /// `language`.
+    /// the server `key`.
     pub(super) fn refresh_fold_ranges(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for editor in self.editors_of(language) {
+        for editor in self.editors_of(key) {
             self.schedule_fold_ranges(&editor, Duration::ZERO, window, cx);
         }
     }
 
-    /// Takes the server's ranges off the documents of `language`, whose
+    /// Takes the server's ranges off the documents of the server `key`, whose
     /// server is gone; they fold by their syntax again.
-    pub(super) fn clear_fold_ranges_of(&mut self, language: &str, cx: &mut Context<Self>) {
-        for editor in self.editors_of(language) {
+    pub(super) fn clear_fold_ranges_of(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
+        for editor in self.editors_of(key) {
             self.fold_tasks.remove(&self.doc_id(&editor));
             editor.update(cx, EditorView::clear_fold_ranges);
         }

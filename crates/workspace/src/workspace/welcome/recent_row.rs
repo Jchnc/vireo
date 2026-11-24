@@ -46,9 +46,13 @@ pub(super) fn render(
     let theme = cx.theme();
     let (hover, active, radius) = (theme.list_hover, theme.list_active, theme.radius);
     let group = SharedString::from(format!("recent-{}", place.index));
-    // The icon the folder has in the tree, in the accent of the page.
+    // The icon the folder has in the tree, in the accent of the page; a workspace has its own.
     let name = folder.path.file_name().and_then(|name| name.to_str());
-    let icon = file_icons::folder(name.unwrap_or_default(), false, cx).glyph();
+    let icon = if folder.is_workspace() {
+        Icon::new(IconName::Layers)
+    } else {
+        file_icons::folder(name.unwrap_or_default(), false, cx).glyph()
+    };
     let open = folder.path.clone();
     div()
         .id(("recent", place.index))
@@ -76,11 +80,16 @@ pub(super) fn render(
 fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
-    let name = folder.path.file_name().map_or_else(
-        || folder.path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    let branch = folder.branch.clone().map(|branch| {
+    let name = if folder.is_workspace() {
+        crate::workspace_file::name_of(&folder.path)
+    } else {
+        folder.path.file_name().map_or_else(
+            || folder.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    };
+    // A folder says which branch it is on, a workspace that it is one.
+    let pill = |icon: IconName, text: String| {
         h_flex()
             .flex_none()
             .max_w(zoomed(160.0))
@@ -92,9 +101,17 @@ fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoE
             .bg(theme.foreground.opacity(0.06))
             .text_size(zoomed(11.0))
             .text_color(muted)
-            .child(Icon::new(IconName::GitBranch).with_size(zoomed(11.0)))
-            .child(div().truncate().child(branch))
-    });
+            .child(Icon::new(icon).with_size(zoomed(11.0)))
+            .child(div().truncate().child(text))
+    };
+    let branch = if folder.is_workspace() {
+        Some(pill(IconName::Layers, "Workspace".to_owned()))
+    } else {
+        folder
+            .branch
+            .clone()
+            .map(|branch| pill(IconName::GitBranch, branch))
+    };
     v_flex()
         .flex_1()
         .min_w_0()

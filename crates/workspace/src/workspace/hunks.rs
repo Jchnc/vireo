@@ -37,7 +37,7 @@ impl Workspace {
         };
         let buffer = view.editor().buffer();
         if buffer.version() != version
-            || self.git_root().is_none()
+            || self.git_root(cx).is_none()
             || self.remote_fs(&path).is_some()
         {
             return;

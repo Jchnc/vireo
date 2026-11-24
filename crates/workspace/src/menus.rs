@@ -14,13 +14,14 @@ use vireo_ui::gpui::{Action, App, Window};
 use vireo_ui::menu::{Build, Menu, MenuItem, Title};
 
 use crate::actions::{
-    CloneRepository, CloseAllTabs, CloseBottomPanel, CloseFolder, CloseTab, CloseWindow,
-    CommandPalette, CompareActiveFileWith, ConfigureSnippets, ConfigureTasks, ConnectToHost, Exit,
-    ExplainError, FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace,
-    NavigateBack, NavigateForward, NewFile, NewTerminal, NewWindow, NextProblem, NextTab, Open,
-    OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson, OpenSettings,
-    OpenSettingsJson, PreviousProblem, PreviousTab, ReloadExtensions, ResetZoom, RestartTask,
-    RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs,
+    AddFolderToWorkspace, CloneRepository, CloseAllTabs, CloseBottomPanel, CloseFolder, CloseTab,
+    CloseWindow, CommandPalette, CompareActiveFileWith, ConfigureSnippets, ConfigureTasks,
+    ConnectToHost, Exit, ExplainError, FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile,
+    GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile, NewTerminal, NewWindow,
+    NextProblem, NextTab, Open, OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow,
+    OpenFolderSettingsJson, OpenSettings, OpenSettingsJson, OpenWorkspaceFile, PreviousProblem,
+    PreviousTab, ReloadExtensions, RemoveFolderFromWorkspace, ResetZoom, RestartTask, RunAllTests,
+    RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SaveWorkspaceAs,
     SelectIconTheme, SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowOnboarding,
     ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, SwitchWindow,
     TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel,
@@ -29,6 +30,7 @@ use crate::actions::{
 };
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
+use crate::workspace_file::{is_workspace_file, name_of};
 
 /// What a command needs before it can be chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +179,13 @@ const FILE: &[Node] = &[
     Node::Item(command!("Clone Repository…", CloneRepository)),
     Node::Recent("Open Recent"),
     Node::Item(command!("Connect to Host…", ConnectToHost)),
+    Node::Separator,
+    Node::Item(command!("Open Workspace from File…", OpenWorkspaceFile)),
+    Node::Item(command!("Add Folder to Workspace…", AddFolderToWorkspace)),
+    Node::Item(
+        command!("Remove Folder from Workspace…", RemoveFolderFromWorkspace).when(When::Folder),
+    ),
+    Node::Item(command!("Save Workspace As…", SaveWorkspaceAs).when(When::Folder)),
     Node::Separator,
     Node::Item(command!("Save", Save).when(When::Editor)),
     Node::Item(command!("Save As…", SaveAs).when(When::Editor)),
@@ -497,9 +506,13 @@ fn recent(label: &'static str, facts: &Rc<Facts>) -> MenuItem {
 }
 
 /// The names to list `recent` folders by: the name of the folder, with its parent
-/// where two folders share a name.
+/// where two folders share a name. A workspace is named by its file, without the
+/// extension, and says that it is one.
 fn names(recent: &[Recent]) -> Vec<String> {
     let name = |path: &Path| {
+        if is_workspace_file(path) {
+            return format!("{} (workspace)", name_of(path));
+        }
         path.file_name().map_or_else(
             || path.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
@@ -638,5 +651,11 @@ mod tests {
             recent("/play/web"),
         ];
         assert_eq!(names(&folders), ["api", "web · work", "web · play"]);
+    }
+
+    #[test]
+    fn a_workspace_is_listed_by_its_file_without_the_extension() {
+        let folders = [recent("/work/api"), recent("/work/shop.vireo-workspace")];
+        assert_eq!(names(&folders), ["api", "shop (workspace)"]);
     }
 }
