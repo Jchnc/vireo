@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
-use vireo_editor_core::Buffer;
+use vireo_editor_core::{Buffer, Point as BufferPoint};
 use vireo_language::Syntax;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
@@ -265,6 +265,22 @@ impl EditorView {
         cx.notify();
     }
 
+    /// The diagnostic to explain for the newest cursor: the one the cursor is in, or else one on
+    /// its line, the most serious first.
+    #[must_use]
+    pub fn diagnostic_at_cursor(&self) -> Option<Diagnostic> {
+        let buffer = self.editor.buffer();
+        let head = self.editor.selections().newest().head;
+        let row = buffer.offset_to_point(head).row;
+        let line = buffer.point_to_offset(BufferPoint { row, column: 0 })
+            ..buffer.point_to_offset(BufferPoint {
+                row,
+                column: buffer.line_len(row),
+            });
+        let current = self.features.current(&buffer);
+        nearest_diagnostic(&current, head, &line).cloned()
+    }
+
     /// Underline segments of the visible diagnostics as `(row, column
     /// range, severity)`, most serious painted last.
     pub(crate) fn diagnostic_underlines(
@@ -511,6 +527,28 @@ pub fn code_highlights(
         .unwrap_or_default()
 }
 
+/// Among `diagnostics`, the one that covers `cursor`, or else one that touches `line`, the most
+/// serious first and the earliest among equals.
+fn nearest_diagnostic<'a>(
+    diagnostics: &'a [Diagnostic],
+    cursor: usize,
+    line: &Range<usize>,
+) -> Option<&'a Diagnostic> {
+    let best = |matching: &dyn Fn(&Diagnostic) -> bool| {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| matching(diagnostic))
+            .min_by_key(|diagnostic| (diagnostic.severity, diagnostic.range.start))
+    };
+    best(&|diagnostic| diagnostic.range.start <= cursor && cursor <= diagnostic.range.end).or_else(
+        || {
+            best(&|diagnostic| {
+                diagnostic.range.start <= line.end && line.start <= diagnostic.range.end
+            })
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +572,27 @@ mod tests {
             .collect();
         messages.sort();
         messages
+    }
+
+    #[test]
+    fn the_diagnostic_under_the_cursor_is_explained_first() {
+        let warning = Diagnostic {
+            severity: Severity::Warning,
+            ..diagnostic(4..8, "under the cursor")
+        };
+        let error = diagnostic(12..14, "elsewhere on the line");
+        let all = [error, warning];
+        let line = 0..20;
+        assert_eq!(
+            nearest_diagnostic(&all, 5, &line).map(|d| d.message.as_str()),
+            Some("under the cursor")
+        );
+        // Away from both, the line's diagnostic is the one.
+        assert_eq!(
+            nearest_diagnostic(&all, 18, &line).map(|d| d.message.as_str()),
+            Some("elsewhere on the line")
+        );
+        assert_eq!(nearest_diagnostic(&all, 30, &(25..40)), None);
     }
 
     #[test]

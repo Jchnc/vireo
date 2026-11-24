@@ -304,15 +304,6 @@ impl MarkdownPreview {
         }
     }
 
-    fn copy_selection(window: &mut Window, cx: &mut Context<Self>) {
-        let text = TextSelection::selected_text(window, cx);
-        if text.trim().is_empty() {
-            cx.propagate();
-            return;
-        }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-    }
-
     /// Directory that relative image and link paths are resolved against.
     fn base_dir(&self, cx: &App) -> Option<PathBuf> {
         let path = self.source.read(cx).path()?;
@@ -323,6 +314,17 @@ impl MarkdownPreview {
         }
         path.parent().map(PathBuf::from)
     }
+}
+
+/// Copies the text selected in the window; with none selected the key goes on to whatever else
+/// listens for it.
+pub(crate) fn copy_selection<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
+    let text = TextSelection::selected_text(window, cx);
+    if text.trim().is_empty() {
+        cx.propagate();
+        return;
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
 #[expect(
@@ -398,12 +400,12 @@ fn local_image(base: &Path, url: &str) -> Option<PathBuf> {
 }
 
 /// Everything rendering needs, gathered once per frame.
-struct Ctx {
-    theme: Theme,
+pub(crate) struct Ctx {
+    pub(crate) theme: Theme,
     ui_font: SharedString,
     mono_font: SharedString,
     code_background: Hsla,
-    link: Hsla,
+    pub(crate) link: Hsla,
     selection: Hsla,
     base_dir: Option<PathBuf>,
     alert_colors: [(&'static str, Hsla); 5],
@@ -414,6 +416,38 @@ struct Ctx {
 }
 
 impl Ctx {
+    /// The look of the current theme, with links resolved against `base_dir` and handed to
+    /// `on_link` and `on_hover`.
+    pub(crate) fn new(
+        cx: &App,
+        base_dir: Option<PathBuf>,
+        on_link: OnLink,
+        on_hover: OnLinkHover,
+    ) -> Self {
+        let theme = cx.theme().clone();
+        let colors = &cx.vireo_theme().colors;
+        let to_hsla = |value| Hsla::from(color(value));
+        Self {
+            ui_font: theme.font_family.clone(),
+            mono_font: theme.mono_font_family.clone(),
+            code_background: to_hsla(colors.surface),
+            link: to_hsla(colors.accent),
+            selection: to_hsla(colors.selection),
+            base_dir,
+            alert_colors: [
+                ("note", to_hsla(colors.info)),
+                ("tip", to_hsla(colors.success)),
+                ("important", to_hsla(colors.accent)),
+                ("warning", to_hsla(colors.warning)),
+                ("caution", to_hsla(colors.error)),
+            ],
+            theme,
+            order: Cell::new(0),
+            on_link,
+            on_hover,
+        }
+    }
+
     fn next_order(&self) -> u64 {
         let order = self.order.get();
         self.order.set(order + 1);
@@ -431,34 +465,20 @@ impl Render for MarkdownPreview {
                 let _ = this.update(cx, MarkdownPreview::sync_from_editor);
             });
         }
-        let theme = cx.theme().clone();
         let colors = cx.vireo_theme().colors.clone();
         let to_hsla = |value| Hsla::from(color(value));
         let this = cx.entity().downgrade();
         let hover_target = this.clone();
-        let ctx = Ctx {
-            ui_font: theme.font_family.clone(),
-            mono_font: theme.mono_font_family.clone(),
-            code_background: to_hsla(colors.surface),
-            link: to_hsla(colors.accent),
-            selection: to_hsla(colors.selection),
-            base_dir: self.base_dir(cx),
-            alert_colors: [
-                ("note", to_hsla(colors.info)),
-                ("tip", to_hsla(colors.success)),
-                ("important", to_hsla(colors.accent)),
-                ("warning", to_hsla(colors.warning)),
-                ("caution", to_hsla(colors.error)),
-            ],
-            theme,
-            order: Cell::new(0),
-            on_link: Rc::new(move |url, _, cx| {
+        let ctx = Ctx::new(
+            cx,
+            self.base_dir(cx),
+            Rc::new(move |url, _, cx| {
                 let _ = this.update(cx, |this, cx| this.open_link(url, cx));
             }),
-            on_hover: Rc::new(move |hover, _, cx| {
+            Rc::new(move |hover, _, cx| {
                 let _ = hover_target.update(cx, |this, cx| this.set_hover(hover, cx));
             }),
-        };
+        );
         let document = Arc::clone(&self.document);
         // Each block is a direct child of the scrolled element, so the scroll
         // handle reports where it is; see the scroll sync above.
@@ -505,7 +525,7 @@ impl Render for MarkdownPreview {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|_, _: &CopySelection, window, cx| {
-                Self::copy_selection(window, cx);
+                copy_selection(window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -626,12 +646,8 @@ fn link_chip(url: &SharedString, ctx: &Ctx) -> impl IntoElement + use<> {
         )
 }
 
-fn render_block(
-    block: &Block,
-    ctx: &Ctx,
-    id: &str,
-    cx: &mut Context<MarkdownPreview>,
-) -> AnyElement {
+/// One block of a document, drawn with `ctx`; `id` tells it from the others.
+pub(crate) fn render_block(block: &Block, ctx: &Ctx, id: &str, cx: &App) -> AnyElement {
     let theme = &ctx.theme;
     match block {
         Block::Heading { level, content, .. } => {
@@ -713,7 +729,13 @@ fn render_block(
 }
 
 /// Selectable text in one font and color.
-fn plain_text(text: &str, ctx: &Ctx, id: &str, family: SharedString, fill: Hsla) -> AnyElement {
+pub(crate) fn plain_text(
+    text: &str,
+    ctx: &Ctx,
+    id: &str,
+    family: SharedString,
+    fill: Hsla,
+) -> AnyElement {
     let run = TextRun {
         len: text.len(),
         font: font(family),
@@ -801,7 +823,7 @@ fn render_quote(
     blocks: &[Block],
     ctx: &Ctx,
     id: &str,
-    cx: &mut Context<MarkdownPreview>,
+    cx: &App,
 ) -> AnyElement {
     let theme = &ctx.theme;
     let tone = alert.and_then(|kind| {
@@ -843,7 +865,7 @@ fn render_item(
     marker: Option<String>,
     ctx: &Ctx,
     id: &str,
-    cx: &mut Context<MarkdownPreview>,
+    cx: &App,
 ) -> AnyElement {
     let theme = &ctx.theme;
     let gutter: AnyElement = match (item.task, marker) {

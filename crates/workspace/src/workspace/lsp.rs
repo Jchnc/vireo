@@ -709,6 +709,11 @@ impl Workspace {
                 },
                 message: d.message.clone(),
                 source: d.source.clone(),
+                code: d.code.as_ref().map(code_text),
+                code_url: d
+                    .code_description
+                    .as_ref()
+                    .map(|description| description.href.as_str().to_owned()),
                 range: d.range,
                 encoding,
             })
@@ -837,10 +842,7 @@ impl Workspace {
                     severity: severity(diagnostic.severity),
                     message: diagnostic.message.clone(),
                     source: diagnostic.source.clone(),
-                    code: diagnostic.code.as_ref().map(|code| match code {
-                        NumberOrString::Number(number) => number.to_string(),
-                        NumberOrString::String(text) => text.clone(),
-                    }),
+                    code: diagnostic.code.as_ref().map(code_text),
                     code_url: diagnostic
                         .code_description
                         .as_ref()
@@ -908,6 +910,14 @@ impl Workspace {
             branch: None,
             task: None,
         }
+    }
+}
+
+/// A diagnostic's code as text, whether the server sent a number or a string.
+fn code_text(code: &NumberOrString) -> String {
+    match code {
+        NumberOrString::Number(number) => number.to_string(),
+        NumberOrString::String(text) => text.clone(),
     }
 }
 

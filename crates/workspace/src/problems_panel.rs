@@ -7,17 +7,22 @@ use std::path::PathBuf;
 use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types;
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
+use vireo_ui::form::IconButton;
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
 
 use crate::bottom_tabs;
 use crate::file_icons;
+
+/// Side of the slot at the end of a row that holds the button that explains it.
+const EXPLAIN_SIDE: f32 = 20.0;
 
 /// How serious a problem is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,6 +38,10 @@ pub(crate) struct Problem {
     pub level: Level,
     pub message: String,
     pub source: Option<String>,
+    /// The tool's code for it, such as `E0308`.
+    pub code: Option<String>,
+    /// A page that documents the code, when the tool linked one.
+    pub code_url: Option<String>,
     pub range: lsp_types::Range,
     pub encoding: PositionEncoding,
 }
@@ -60,6 +69,8 @@ pub(crate) enum ProblemsEvent {
         range: lsp_types::Range,
         encoding: PositionEncoding,
     },
+    /// Explain `problem`, which was reported in `path`.
+    Explain { path: PathBuf, problem: Problem },
 }
 
 enum Row {
@@ -150,9 +161,9 @@ impl ProblemsPanel {
     ) -> Vec<impl IntoElement + use<>> {
         let theme = cx.theme().clone();
         range
-            .filter_map(|index| {
-                let row = ListRow::new(("problem-row", index)).w_full();
-                Some(match self.rows.get(index)? {
+            .filter_map(|at| {
+                let row = ListRow::new(("problem-row", at)).w_full();
+                Some(match self.rows.get(at)? {
                     Row::File { name, dir, count } => row
                         .clickable(false)
                         .file_icon(file_icons::of_name(name, IconName::File, cx))
@@ -170,6 +181,29 @@ impl ProblemsPanel {
                         };
                         let (path, range, encoding) =
                             (path.clone(), problem.range, problem.encoding);
+                        // Rows without a code keep the room, so the places line up.
+                        let explain = div().flex_none().w(px(EXPLAIN_SIDE)).when(
+                            problem.code.is_some(),
+                            |slot| {
+                                let (path, problem) = (path.clone(), problem.clone());
+                                slot.child(
+                                    IconButton::new(
+                                        ("explain-problem", at as u64),
+                                        IconName::Lightbulb,
+                                    )
+                                    .row()
+                                    .tooltip("Explain this error")
+                                    .on_click(cx.listener(
+                                        move |_, _, _, cx| {
+                                            cx.emit(ProblemsEvent::Explain {
+                                                path: path.clone(),
+                                                problem: problem.clone(),
+                                            });
+                                        },
+                                    )),
+                                )
+                            },
+                        );
                         row.disclosure(Disclosure::Leaf)
                             .icon(icon)
                             .icon_color(color)
@@ -182,9 +216,15 @@ impl ProblemsPanel {
                                     .to_owned(),
                             )
                             .trailing(
-                                div()
-                                    .text_color(theme.muted_foreground)
-                                    .child(problem.place()),
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_color(theme.muted_foreground)
+                                            .child(problem.place()),
+                                    )
+                                    .child(explain),
                             )
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(ProblemsEvent::Open {

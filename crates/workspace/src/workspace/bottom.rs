@@ -29,6 +29,9 @@ impl Workspace {
             } => {
                 this.open_lsp_location(path, *range, *encoding, window, cx);
             }
+            ProblemsEvent::Explain { path, problem } => {
+                this.explain_problem(path, problem, window, cx);
+            }
         });
         (panel, events)
     }
@@ -103,7 +106,7 @@ impl Workspace {
                         }
                     }
                     TerminalPanelEvent::OpenFile { path, line, column } => {
-                        this.open_terminal_file(path, *line, *column, window, cx);
+                        this.open_file_at(path, *line, *column, window, cx);
                     }
                     TerminalPanelEvent::TaskOutput {
                         key,
@@ -123,9 +126,9 @@ impl Workspace {
         true
     }
 
-    /// Opens a file named in the terminal's output and moves to the
-    /// one-based `line` and `column` it names.
-    fn open_terminal_file(
+    /// Opens a file and moves to the one-based `line` and `column`, which the terminal's output
+    /// or a diagnostic names.
+    pub(super) fn open_file_at(
         &mut self,
         path: &Path,
         line: Option<u32>,

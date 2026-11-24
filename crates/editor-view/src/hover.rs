@@ -21,7 +21,7 @@ use vireo_ui::gpui::{
 use vireo_ui::{OnLink, popup_scrollbar};
 
 pub(crate) use self::content::Content;
-pub(crate) use self::render::{Painter, Tone};
+pub(crate) use self::render::{Painter, Tone, explain_index};
 use crate::actions::{
     CollapseSelections, Copy as CopyAction, End, Home, MoveDown, MoveUp, PageDown, PageUp,
     ShowHover,
@@ -533,7 +533,19 @@ impl EditorView {
 
     /// Opens a link of the popup: the workspace decides what it means.
     pub(crate) fn open_link(&mut self, target: &str, cx: &mut Context<Self>) {
+        let explained = explain_index(target).and_then(|index| {
+            self.features
+                .hover
+                .hover
+                .as_ref()
+                .and_then(|hover| hover.diagnostics.get(index))
+                .cloned()
+        });
         self.dismiss_popups(cx);
+        if let Some(diagnostic) = explained {
+            cx.emit(EditorEvent::ExplainRequested { diagnostic });
+            return;
+        }
         cx.emit(EditorEvent::LinkClicked {
             target: target.to_owned(),
         });

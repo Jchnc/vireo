@@ -9791,6 +9791,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-explain"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "vireo-extensions"
 version = "0.0.0"
 dependencies = [
@@ -9976,6 +9983,7 @@ dependencies = [
  "tracing",
  "vireo-editor-core",
  "vireo-editor-view",
+ "vireo-explain",
  "vireo-extensions",
  "vireo-fs",
  "vireo-git",

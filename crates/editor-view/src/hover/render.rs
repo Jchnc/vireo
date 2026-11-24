@@ -6,11 +6,13 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use vireo_markdown::{Align, Block, Inline, ListItem, Style};
+use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, FontStyle, FontWeight, Hsla, IntoElement, ParentElement as _, SharedString,
-    StrikethroughStyle, Styled as _, TextRun, UnderlineStyle, div, font, px,
+    AnyElement, App, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, StrikethroughStyle,
+    Styled as _, TextRun, UnderlineStyle, div, font, px,
 };
 use vireo_ui::{ActiveVireoTheme as _, OnLink, SelectableText, color};
 
@@ -23,6 +25,15 @@ const CODE_SIZE: f32 = 12.5;
 const SMALL_SIZE: f32 = 11.5;
 /// Gap between blocks and between sections.
 const GAP: f32 = 8.0;
+
+/// Starts the target of the link that asks to explain a diagnostic of the popup, followed by the
+/// diagnostic's index among them.
+const EXPLAIN_TARGET: &str = "vireo-explain:";
+
+/// The index of the diagnostic that the link `target` asks to explain.
+pub(crate) fn explain_index(target: &str) -> Option<usize> {
+    target.strip_prefix(EXPLAIN_TARGET)?.parse().ok()
+}
 
 /// The color a plain label is drawn in.
 #[derive(Clone, Copy)]
@@ -138,7 +149,8 @@ impl Painter {
                     .children(
                         diagnostics
                             .iter()
-                            .map(|diagnostic| self.diagnostic(diagnostic)),
+                            .enumerate()
+                            .map(|(index, diagnostic)| self.diagnostic(index, diagnostic)),
                     )
                     .into_any_element(),
             );
@@ -245,7 +257,7 @@ impl Painter {
 
     // ---- diagnostics ----
 
-    fn diagnostic(&self, diagnostic: &Diagnostic) -> AnyElement {
+    fn diagnostic(&self, index: usize, diagnostic: &Diagnostic) -> AnyElement {
         let (icon, tone) = self.severity(diagnostic.severity);
         let mut origin = String::new();
         let mut links = Vec::new();
@@ -293,16 +305,56 @@ impl Painter {
                             underline: None,
                             strikethrough: None,
                         };
-                        el.child(div().text_size(px(12.0)).line_height(px(17.0)).child(
-                            self.text_element(
-                                &origin,
-                                origin_runs(&origin, &links, run, self.muted, self.link),
-                                links.clone(),
-                                true,
-                            ),
-                        ))
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(div().text_size(px(12.0)).line_height(px(17.0)).child(
+                                    self.text_element(
+                                        &origin,
+                                        origin_runs(&origin, &links, run, self.muted, self.link),
+                                        links.clone(),
+                                        true,
+                                    ),
+                                ))
+                                .when(diagnostic.code.is_some(), |row| {
+                                    row.child(self.explain_button(index))
+                                }),
+                        )
                     }),
             )
+            .into_any_element()
+    }
+
+    /// The small button that asks for the explanation of a diagnostic's code.
+    fn explain_button(&self, index: usize) -> AnyElement {
+        let on_link = Rc::clone(&self.on_link);
+        let target = format!("{EXPLAIN_TARGET}{index}");
+        let tint = self.link;
+        div()
+            .id((self.scope, index))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(20.0))
+            .px(px(7.0))
+            .rounded(px(5.0))
+            .cursor_pointer()
+            .text_size(px(11.5))
+            .text_color(tint)
+            .bg(tint.opacity(0.1))
+            .hover(move |style| style.bg(tint.opacity(0.2)))
+            .active(move |style| style.bg(tint.opacity(0.28)))
+            .child(
+                Icon::new(Lucide::Lightbulb)
+                    .with_size(px(12.0))
+                    .text_color(tint),
+            )
+            .child("Explain")
+            .on_click(move |_, window, cx| on_link(&target, window, cx))
             .into_any_element()
     }
 
@@ -665,4 +717,16 @@ fn origin_runs(
         runs.push(run(origin.len() - at, muted));
     }
     runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_explain_link_names_its_diagnostic() {
+        assert_eq!(explain_index(&format!("{EXPLAIN_TARGET}2")), Some(2));
+        assert_eq!(explain_index("https://example.com"), None);
+        assert_eq!(explain_index(EXPLAIN_TARGET), None);
+    }
 }

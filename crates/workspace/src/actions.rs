@@ -84,7 +84,9 @@ actions!(
         ShowTaskOutput,
         ConfigureSnippets,
         InsertSnippet,
-        TogglePerformanceOverlay
+        TogglePerformanceOverlay,
+        ExplainError,
+        CloseExplain
     ]
 );
 
@@ -204,6 +206,7 @@ pub(crate) fn init(cx: &mut App) {
             context,
         ),
     ]);
+
     let crumbs = Some(BREADCRUMBS_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("left", BreadcrumbPrevious, crumbs),
