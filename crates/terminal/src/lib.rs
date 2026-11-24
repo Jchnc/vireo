@@ -12,6 +12,7 @@ mod links;
 mod listener;
 mod options;
 mod output;
+mod program;
 mod search;
 mod snapshot;
 mod terminal;
@@ -23,6 +24,7 @@ pub use links::{Link, LinkTarget, PathLink, find_links, link_at};
 pub use listener::TerminalEvent;
 pub use options::{ShellKind, TerminalOptions, shell_kind};
 pub use output::{Output, OutputReader};
+pub use program::{Feeder, Program};
 pub use search::{SearchError, SearchMatch, SearchQuery, search};
 pub use snapshot::{
     CursorShape, Run, SelectionSpan, Snapshot, SnapshotCursor, SnapshotLine, TermColor,
