@@ -44,7 +44,7 @@ use crate::hover::{hover_keys, hover_pointer};
 use crate::inlays::{InlayHint, Inlays};
 use crate::inline::InlineState;
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
-use crate::menu::{MenuSource, editor_menu};
+use crate::menu::{MenuSource, editor_menu, keyboard_menu_anchor};
 use crate::rows::RowMap;
 use crate::runs::{RunAction, Runs};
 use crate::syntax::SyntaxState;
@@ -272,6 +272,8 @@ pub struct EditorView {
     pub(crate) inlays: Inlays,
     /// Where the right-click menu asks what the window around the view knows.
     pub(crate) menu_source: Option<MenuSource>,
+    /// Where the keyboard is opening the menu, for the build that follows.
+    pub(crate) menu_origin: Option<Point<Pixels>>,
     pub(crate) find: Option<crate::find::FindBar>,
     /// Highlights of the rows painted this frame, as `(byte range, spans)`,
     /// so shaping them does not query the tree once per row.
@@ -337,6 +339,7 @@ impl EditorView {
             blame: InlineBlame::default(),
             inlays: Inlays::default(),
             menu_source: None,
+            menu_origin: None,
             find: None,
             frame_highlights: Vec::new(),
             drag: None,
@@ -1383,7 +1386,11 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::paste))
             .child(EditorElement::new(cx.entity()))
             .children(popups)
-            .context_menu(move |window, cx| editor_menu(&menu_view, window, cx));
+            .context_menu({
+                let view = menu_view.clone();
+                move |window, cx| editor_menu(&view, window, cx)
+            })
+            .keyboard_anchor(move |window, cx| keyboard_menu_anchor(&menu_view, window, cx));
         // The find bar sits beside the editor's key context, so editing
         // shortcuts do not act on the text while typing a search.
         div()

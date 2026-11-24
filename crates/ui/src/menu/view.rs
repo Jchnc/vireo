@@ -273,6 +273,11 @@ impl MenuView {
         }
     }
 
+    /// Selects the first row that can be chosen, as when a menu opens from the keyboard.
+    pub(super) fn select_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_edge(true, window, cx);
+    }
+
     fn select_edge(&mut self, first: bool, window: &mut Window, cx: &mut Context<Self>) {
         // One step from before the first, or after the last, entry.
         let selected = step(&self.entries, None, first);

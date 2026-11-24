@@ -7,6 +7,7 @@ use std::rc::Rc;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::{
     Action, App, ClipboardItem, Context, Entity, Focusable as _, Pixels, Point, WeakEntity, Window,
+    point, px,
 };
 use vireo_ui::menu::{Menu, MenuItem};
 
@@ -182,6 +183,26 @@ impl EditorView {
         true
     }
 
+    /// The window position below the newest cursor, kept inside the text.
+    fn cursor_menu_position(&mut self, window: &Window) -> Option<Point<Pixels>> {
+        let layout = self.layout?;
+        let head = self.editor.selections().newest().head;
+        let below = self.position_of(head, window)? + point(px(0.0), px(layout.line_height));
+        let text_left = layout.bounds.left() + px(layout.gutter);
+        Some(point(
+            below.x.clamp(text_left, layout.bounds.right()),
+            below.y.clamp(layout.bounds.top(), layout.bounds.bottom()),
+        ))
+    }
+
+    /// Readies the editor for a menu the keyboard opens: the cursor stays where it is.
+    fn prepare_keyboard_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.focus_handle(cx);
+        window.focus(&focus, cx);
+        self.dismiss_popups(cx);
+        self.sync_folds();
+    }
+
     /// What is true at the cursor.
     fn menu_facts(&self, context: &MenuContext, clipboard: bool) -> Facts {
         let hunks = self.current_hunks();
@@ -212,6 +233,10 @@ pub(crate) fn editor_menu(
     let Some(view) = view.upgrade() else {
         return Menu::new();
     };
+    if view.update(cx, |view, _| view.menu_origin.take()).is_some() {
+        view.update(cx, |view, cx| view.prepare_keyboard_menu(window, cx));
+        return build(&view, cx);
+    }
     let at = window.mouse_position();
     if let Some(index) = view.read(cx).run_hit(at) {
         return run_menu(&view, index, cx);
@@ -220,6 +245,22 @@ pub(crate) fn editor_menu(
         return Menu::new();
     }
     build(&view, cx)
+}
+
+/// Where Shift+F10 and the Menu key open the menu: just below the newest cursor, or at the edge of
+/// the text when the cursor is out of view. Nothing while the editor has no frame to place it in.
+pub(crate) fn keyboard_menu_anchor(
+    view: &WeakEntity<EditorView>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Point<Pixels>> {
+    view.update(cx, |view, _| {
+        let at = view.cursor_menu_position(window)?;
+        view.menu_origin = Some(at);
+        Some(at)
+    })
+    .ok()
+    .flatten()
 }
 
 /// The menu of a run button: running the item, which debugging will join, and the command that

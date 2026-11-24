@@ -208,6 +208,7 @@ fn editor_commands() -> Vec<Command> {
         command!("Editor: Trigger Suggestions", editor::ShowCompletions),
         command!("Editor: Show Hover", editor::ShowHover),
         command!("Editor: Select All", editor::SelectAll),
+        command!("Editor: Show Context Menu", vireo_ui::menu::ShowContextMenu),
         command!(
             "Editor: Select Next Occurrence",
             editor::SelectNextOccurrence
