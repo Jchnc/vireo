@@ -18,6 +18,7 @@ use vireo_ui::gpui::{
     NavigationDirection, ParentElement as _, SharedString, Styled as _, Window, div,
 };
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
+use vireo_ui::title_bar::TitleBarControl as _;
 
 use super::Workspace;
 use crate::actions::{NavigateBack, NavigateForward};
@@ -291,6 +292,7 @@ impl Workspace {
             .gap_0p5()
             .child(self.nav_button(false, cx))
             .child(self.nav_button(true, cx))
+            .in_title_bar()
     }
 
     fn nav_button(&self, forward: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {

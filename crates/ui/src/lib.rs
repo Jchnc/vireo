@@ -22,6 +22,7 @@ mod selectable_text;
 mod theme;
 mod theme_state;
 pub mod tip;
+pub mod title_bar;
 pub mod toast;
 pub mod zoom;
 
