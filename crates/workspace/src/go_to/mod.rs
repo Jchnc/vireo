@@ -15,7 +15,7 @@ pub(crate) mod standing;
 mod timing;
 
 pub(crate) use entries::{CommandEntry, CommandId, SymbolEntry, WorkspaceEntry, branch_detail};
-pub(crate) use kinds::{describe, kind_label};
+pub(crate) use kinds::kind_label;
 pub(crate) use list::Target;
 pub(crate) use picker::{GoTo, GoToEvent, Sources, init};
 pub(crate) use preview::{Place, Session};

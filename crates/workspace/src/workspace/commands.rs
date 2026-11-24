@@ -24,7 +24,6 @@ use crate::actions::{
     ToggleInlayHints, ToggleMaximizedPanel, TogglePreview, ToggleProblems, ToggleSidebar,
     ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
-use crate::go_to::query::parse_jump;
 use crate::go_to::{CommandEntry, CommandId};
 use crate::group_actions::{
     AddTabToNewGroup, CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup,
@@ -301,24 +300,9 @@ impl Workspace {
         });
     }
 
+    /// Opens the go-to picker asking for a line of the active file.
     pub(super) fn go_to_line(&mut self, _: &GoToLine, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.active_editor().cloned() else {
-            return;
-        };
-        let lines = editor.read(cx).editor().buffer().line_count();
-        let current = editor.read(cx).editor().cursor_point();
-        let options = QuickInputOptions {
-            title: Some(format!("Go to line 1 to {lines}, or line:column").into()),
-            placeholder: format!("{}", current.row + 1).into(),
-            ..QuickInputOptions::default()
-        };
-        self.show_quick_input(options, window, cx, move |this, text, _, _, window, cx| {
-            let Some(jump) = parse_jump(&text) else {
-                return;
-            };
-            Self::jump_in(&editor, jump, window, cx);
-            this.focus_active(window, cx);
-        });
+        self.show_go_to(":".to_owned(), window, cx);
     }
 
     pub(super) fn select_language(
