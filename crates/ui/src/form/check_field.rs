@@ -1,10 +1,7 @@
-//! A switch, and a checkbox.
+//! A checkbox.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
@@ -18,110 +15,6 @@ use crate::focus::FocusRing as _;
 use crate::zoom::zoomed;
 
 type Changed = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
-
-/// An on/off switch with an optional label beside it.
-///
-/// ```ignore
-/// SwitchField::new("word-wrap", self.wrap)
-///     .label("Wrap long lines")
-///     .on_change(cx.listener(|this, on: &bool, _, cx| this.set_wrap(*on, cx)))
-/// ```
-#[derive(IntoElement)]
-pub struct SwitchField {
-    id: ElementId,
-    checked: bool,
-    label: Option<SharedString>,
-    name: Option<SharedString>,
-    size: FieldSize,
-    disabled: bool,
-    on_change: Option<Changed>,
-    style: StyleRefinement,
-}
-
-impl SwitchField {
-    /// A switch of the medium size.
-    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
-        Self {
-            id: id.into(),
-            checked,
-            label: None,
-            name: None,
-            size: FieldSize::default(),
-            disabled: false,
-            on_change: None,
-            style: StyleRefinement::default(),
-        }
-    }
-
-    /// The text beside the switch, which also names it to screen readers.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
-
-    /// What screen readers announce when there is no visible label.
-    #[must_use]
-    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
-        self.name = Some(name.into());
-        self
-    }
-
-    /// The size of the track and of the label.
-    #[must_use]
-    pub fn size(mut self, size: FieldSize) -> Self {
-        self.size = size;
-        self
-    }
-
-    /// Fades the switch and ignores the pointer.
-    #[must_use]
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    /// Runs `handler` with the new state when the switch is flipped.
-    #[must_use]
-    pub fn on_change(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
-        self.on_change = Some(Rc::new(handler));
-        self
-    }
-}
-
-impl Styled for SwitchField {
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
-    }
-}
-
-impl RenderOnce for SwitchField {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let track = match self.size {
-            FieldSize::Small => Size::XSmall,
-            FieldSize::Medium => Size::Small,
-            FieldSize::Large => Size::Medium,
-        };
-        let text = zoomed(self.size.text());
-        let mut switch = Switch::new(self.id)
-            .with_size(track)
-            .checked(self.checked)
-            .disabled(self.disabled);
-        if let Some(name) = self.name {
-            switch = switch.accessibility_label(name);
-        }
-        if let Some(label) = self.label {
-            switch = switch.label(label).text_size(text);
-        }
-        if let Some(handler) = self.on_change {
-            switch = switch.on_change(move |checked, window, cx| handler(checked, window, cx));
-        }
-        if !self.disabled {
-            switch = switch.cursor_pointer();
-        }
-        switch.refine_style(&self.style)
-    }
-}
 
 /// A checkbox with a label beside it.
 ///

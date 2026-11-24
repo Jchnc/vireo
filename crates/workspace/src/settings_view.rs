@@ -19,7 +19,7 @@ use serde_json::{Number, Value};
 use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::form::{
     Button, ButtonKind, FieldSize, IconButton, NumberField, SearchField, Segment, SegmentedControl,
-    SelectField, SwitchField, TextField,
+    SelectField, Switch, TextField,
 };
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::input::{InputEvent, InputState, NumberInputEvent, StepAction};
@@ -1106,7 +1106,7 @@ impl SettingsView {
         let id = SharedString::from(format!("field-{}", spec.key));
         let invalid = self.errors.contains_key(spec.key);
         match spec.kind {
-            Kind::Bool => SwitchField::new(spec.key, value.as_bool().unwrap_or_default())
+            Kind::Bool => Switch::new(spec.key, value.as_bool().unwrap_or_default())
                 .name(spec.title)
                 .disabled(locked)
                 .on_change(cx.listener(move |this, checked: &bool, window, cx| {

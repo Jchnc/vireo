@@ -15,6 +15,7 @@ pub mod form;
 mod keys;
 pub mod list;
 pub mod menu;
+pub mod motion;
 pub mod popup;
 mod resize_handle;
 mod scrollbar;

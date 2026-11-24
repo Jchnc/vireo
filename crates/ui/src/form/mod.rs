@@ -14,6 +14,7 @@
 //! widgets by hand.
 
 mod button;
+mod check_field;
 mod frame;
 mod icon_button;
 mod number_field;
@@ -22,11 +23,12 @@ mod segmented;
 mod select_field;
 mod size;
 mod split_button;
-mod switch_field;
+mod switch;
 mod text_area;
 mod text_field;
 
 pub use button::{Button, ButtonKind};
+pub use check_field::CheckField;
 pub use frame::FieldFrame;
 pub use icon_button::IconButton;
 pub use number_field::NumberField;
@@ -35,6 +37,6 @@ pub use segmented::{Segment, SegmentedControl};
 pub use select_field::SelectField;
 pub use size::FieldSize;
 pub use split_button::SplitButton;
-pub use switch_field::{CheckField, SwitchField};
+pub use switch::Switch;
 pub use text_area::TextArea;
 pub use text_field::TextField;

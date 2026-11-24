@@ -11,7 +11,7 @@ mod preview;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use vireo_ui::form::{Button, ButtonKind, SwitchField};
+use vireo_ui::form::{Button, ButtonKind, Switch};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::dialog::DialogEntrance;
 use vireo_ui::gpui::component::{
@@ -399,7 +399,7 @@ impl Onboarding {
                         ),
                 )
                 .child(
-                    SwitchField::new(("preference", index), (toggle.get)(&settings))
+                    Switch::new(("preference", index), (toggle.get)(&settings))
                         .name(toggle.title)
                         .on_change(cx.listener(move |this, on: &bool, window, cx| {
                             this.set_toggle(index, *on, window, cx);
