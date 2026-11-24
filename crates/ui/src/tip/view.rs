@@ -5,8 +5,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
-    Window, anchored, canvas, deferred, div, font, point, px,
+    IntoElement as _, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, anchored, canvas, deferred, div, font, point, px,
 };
 
 use super::Tip;
@@ -32,12 +32,12 @@ const MARGIN: f32 = 8.0;
 fn text(
     order: u64,
     text: &str,
+    family: SharedString,
     weight: FontWeight,
     color: Hsla,
     selection: Hsla,
-    cx: &App,
 ) -> SelectableText {
-    let mut face = font(cx.theme().font_family.clone());
+    let mut face = font(family);
     face.weight = weight;
     SelectableText::plain(
         ("tip-text", order),
@@ -77,10 +77,14 @@ pub(super) fn popup(
         .child(div().min_w_0().flex_1().child(text(
             0,
             &tip.label,
+            if tip.monospace {
+                theme.mono_font_family.clone()
+            } else {
+                theme.font_family.clone()
+            },
             FontWeight::NORMAL,
             theme.popover_foreground,
             selection,
-            cx,
         )));
     if let Some(keys) = &tip.keys {
         head = head.child(Shortcut::new(keys).small());
@@ -93,10 +97,10 @@ pub(super) fn popup(
         body = body.child(text(
             1,
             detail,
+            theme.font_family.clone(),
             FontWeight::NORMAL,
             theme.muted_foreground,
             selection,
-            cx,
         ));
     }
     deferred(

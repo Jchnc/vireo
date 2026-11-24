@@ -13,6 +13,7 @@ mod appearance;
 mod blame;
 mod box_select;
 mod changes;
+mod completion_tip;
 mod display;
 mod edit_map;
 mod element;

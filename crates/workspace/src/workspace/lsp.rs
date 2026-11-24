@@ -18,7 +18,7 @@ use futures::channel::mpsc;
 use ropey::Rope;
 use vireo_editor_view::{Completion, CompletionKind, Diagnostic, EditorView, Severity};
 use vireo_lsp::lsp_types::{
-    self, CompletionItemKind, CompletionTextEdit, DiagnosticSeverity, NumberOrString,
+    self, CompletionItemKind, CompletionTextEdit, DiagnosticSeverity, Documentation, NumberOrString,
 };
 use vireo_lsp::{
     LanguageServer, PositionEncoding, ServerEvent, ServerRegistry, hover_markdown, offset_from_lsp,
@@ -561,6 +561,12 @@ impl Workspace {
                             filter_text: item.filter_text.unwrap_or_else(|| item.label.clone()),
                             label: item.label,
                             detail: detail.map(|detail| detail.trim().to_owned()),
+                            documentation: item.documentation.map(|documentation| {
+                                match documentation {
+                                    Documentation::String(text) => text,
+                                    Documentation::MarkupContent(markup) => markup.value,
+                                }
+                            }),
                             kind: completion_kind(item.kind),
                             insert_text,
                             replace,

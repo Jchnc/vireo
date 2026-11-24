@@ -32,6 +32,8 @@ pub struct Tip {
     keys: Option<SharedString>,
     detail: Option<SharedString>,
     copyable: bool,
+    /// Whether the label is drawn in the code font.
+    monospace: bool,
     /// What the copy button copies when that is not what is shown.
     copy: Option<SharedString>,
 }
@@ -44,6 +46,7 @@ impl Tip {
             keys: None,
             detail: None,
             copyable: false,
+            monospace: false,
             copy: None,
         }
     }
@@ -69,6 +72,14 @@ impl Tip {
     #[must_use]
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// Draws the label in the code font, for a signature or a name from the
+    /// code, which wraps at its spaces and punctuation.
+    #[must_use]
+    pub fn monospace(mut self) -> Self {
+        self.monospace = true;
         self
     }
 
