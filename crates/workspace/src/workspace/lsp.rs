@@ -716,6 +716,7 @@ impl Workspace {
                     .map(|description| description.href.as_str().to_owned()),
                 range: d.range,
                 encoding,
+                related: Vec::new(),
             })
             .collect();
         self.lsp.problems.insert(path.clone(), problems);

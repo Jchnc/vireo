@@ -116,6 +116,7 @@ mod tests {
                 Position::new(line, character + 1),
             ),
             encoding: PositionEncoding::Utf16,
+            related: Vec::new(),
         }
     }
 

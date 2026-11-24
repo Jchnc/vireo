@@ -1,8 +1,9 @@
 //! Every problem the language servers report, grouped by file, in the
 //! bottom panel.
 
+use std::collections::HashSet;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types;
@@ -10,9 +11,10 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, UniformListScrollHandle, Window, div, uniform_list,
+    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div,
+    uniform_list,
 };
 
 use vireo_ui::form::IconButton;
@@ -25,12 +27,26 @@ use vireo_ui::zoom::zoomed;
 /// Side of the slot at the end of a row that holds the button that explains it.
 const EXPLAIN_SIDE: f32 = 20.0;
 
+/// How far the related places of a problem are set in, to stand under its message.
+const RELATED_INDENT: f32 = 18.0;
+
 /// How serious a problem is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Level {
     Error,
     Warning,
     Info,
+}
+
+/// A place a problem points at besides its own, such as where a moved value was moved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Related {
+    /// What the tool says of the place, such as `value moved here`.
+    pub message: String,
+    pub path: PathBuf,
+    pub position: lsp_types::Position,
+    /// Where it is, as people read it: `src/main.rs:10:16`.
+    pub place: String,
 }
 
 /// One reported problem.
@@ -45,6 +61,8 @@ pub(crate) struct Problem {
     pub code_url: Option<String>,
     pub range: lsp_types::Range,
     pub encoding: PositionEncoding,
+    /// The other places it points at, listed under it when the row is opened.
+    pub related: Vec<Related>,
 }
 
 impl Problem {
@@ -88,21 +106,66 @@ pub(crate) enum ProblemsEvent {
     Explain { path: PathBuf, problem: Problem },
 }
 
+/// A row of the list, by the place of what it shows in the files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
-    File {
-        name: SharedString,
-        dir: SharedString,
-        count: usize,
-    },
+    File(usize),
     Problem {
         file: usize,
         index: usize,
     },
+    /// A related place of a problem that is open.
+    Related {
+        file: usize,
+        index: usize,
+        at: usize,
+    },
+}
+
+/// Names a problem for as long as the list is read again with it in: where it is and what it
+/// says, which an update keeps while the places in the lists of problems change.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Key {
+    path: PathBuf,
+    line: u32,
+    character: u32,
+    message: String,
+}
+
+impl Key {
+    fn of(path: &Path, problem: &Problem) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            line: problem.range.start.line,
+            character: problem.range.start.character,
+            message: problem.message.clone(),
+        }
+    }
+}
+
+/// The rows of `files`, top to bottom: each file, its problems and, under those `open`, the
+/// places they point at.
+fn rows_of(files: &[(PathBuf, Vec<Problem>)], open: &HashSet<Key>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (file, (path, problems)) in files.iter().enumerate() {
+        rows.push(Row::File(file));
+        for (index, problem) in problems.iter().enumerate() {
+            rows.push(Row::Problem { file, index });
+            if open.contains(&Key::of(path, problem)) {
+                rows.extend((0..problem.related.len()).map(|at| Row::Related { file, index, at }));
+            }
+        }
+    }
+    rows
 }
 
 pub(crate) struct ProblemsPanel {
     /// Files with their problems, most serious files first.
     files: Vec<(PathBuf, Vec<Problem>)>,
+    /// How each file is named in the list, and where it is.
+    names: Vec<(SharedString, SharedString)>,
+    /// The problems whose related places are listed under them.
+    open: HashSet<Key>,
     rows: Vec<Row>,
     scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
@@ -122,6 +185,8 @@ impl ProblemsPanel {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         Self {
             files: Vec::new(),
+            names: Vec::new(),
+            open: HashSet::new(),
             rows: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -145,20 +210,37 @@ impl ProblemsPanel {
         cx: &mut Context<Self>,
     ) {
         let files = in_order(files);
-        self.rows = files
+        self.names = files
             .iter()
-            .enumerate()
-            .flat_map(|(file, (path, problems))| {
+            .map(|(path, _)| {
                 let (name, dir) = display(path);
-                std::iter::once(Row::File {
-                    name: name.into(),
-                    dir: dir.into(),
-                    count: problems.len(),
-                })
-                .chain((0..problems.len()).map(move |index| Row::Problem { file, index }))
+                (name.into(), dir.into())
             })
             .collect();
+        // What is gone from the list is not kept open.
+        let present: HashSet<Key> = files
+            .iter()
+            .flat_map(|(path, problems)| problems.iter().map(|problem| Key::of(path, problem)))
+            .collect();
+        self.open.retain(|key| present.contains(key));
         self.files = files;
+        self.rows = rows_of(&self.files, &self.open);
+        cx.notify();
+    }
+
+    /// Lists the related places of a problem under it, or stops listing them.
+    fn toggle_related(&mut self, file: usize, index: usize, cx: &mut Context<Self>) {
+        let Some((path, problems)) = self.files.get(file) else {
+            return;
+        };
+        let Some(problem) = problems.get(index) else {
+            return;
+        };
+        let key = Key::of(path, problem);
+        if !self.open.remove(&key) {
+            self.open.insert(key);
+        }
+        self.rows = rows_of(&self.files, &self.open);
         cx.notify();
     }
 
@@ -167,85 +249,136 @@ impl ProblemsPanel {
         range: Range<usize>,
         cx: &mut Context<Self>,
     ) -> Vec<impl IntoElement + use<>> {
-        let theme = cx.theme().clone();
         range
             .filter_map(|at| {
                 let row = ListRow::new(("problem-row", at)).w_full();
-                Some(match self.rows.get(at)? {
-                    Row::File { name, dir, count } => row
-                        .clickable(false)
-                        .file_icon(file_icons::of_name(name, IconName::File, cx))
-                        .label(div().font_weight(FontWeight::MEDIUM).child(name.clone()))
-                        .detail(dir.clone())
-                        .trailing(CountBadge::new(*count))
-                        .into_any_element(),
-                    Row::Problem { file, index } => {
-                        let (path, problems) = &self.files[*file];
-                        let problem = &problems[*index];
-                        let (icon, color) = match problem.level {
-                            Level::Error => (IconName::CircleX, theme.danger),
-                            Level::Warning => (IconName::TriangleAlert, theme.warning),
-                            Level::Info => (IconName::Info, theme.info),
-                        };
-                        let (path, range, encoding) =
-                            (path.clone(), problem.range, problem.encoding);
-                        // Rows without a code keep the room, so the places line up.
-                        let explain = div().flex_none().w(zoomed(EXPLAIN_SIDE)).when(
-                            problem.code.is_some(),
-                            |slot| {
-                                let (path, problem) = (path.clone(), problem.clone());
-                                slot.child(
-                                    IconButton::new(
-                                        ("explain-problem", at as u64),
-                                        IconName::Lightbulb,
-                                    )
-                                    .row()
-                                    .tooltip("Explain this error")
-                                    .on_click(cx.listener(
-                                        move |_, _, _, cx| {
-                                            cx.emit(ProblemsEvent::Explain {
-                                                path: path.clone(),
-                                                problem: problem.clone(),
-                                            });
-                                        },
-                                    )),
-                                )
-                            },
-                        );
-                        row.disclosure(Disclosure::Leaf)
-                            .icon(icon)
-                            .icon_color(color)
-                            .label(
-                                problem
-                                    .message
-                                    .lines()
-                                    .next()
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                            )
-                            .trailing(
-                                h_flex()
-                                    .gap_1p5()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_color(theme.muted_foreground)
-                                            .child(problem.place()),
-                                    )
-                                    .child(explain),
-                            )
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(ProblemsEvent::Open {
-                                    path: path.clone(),
-                                    range,
-                                    encoding,
-                                });
-                            }))
-                            .into_any_element()
+                Some(match *self.rows.get(at)? {
+                    Row::File(file) => self.render_file(row, file, cx),
+                    Row::Problem { file, index } => self.render_problem(row, at, (file, index), cx),
+                    Row::Related { file, index, at } => {
+                        self.render_related(row, (file, index, at), cx)
                     }
                 })
             })
             .collect()
+    }
+
+    /// The row of a file: its name, where it is and how many problems it has.
+    fn render_file(&self, row: ListRow, file: usize, cx: &App) -> AnyElement {
+        let (name, dir) = &self.names[file];
+        row.clickable(false)
+            .file_icon(file_icons::of_name(name, IconName::File, cx))
+            .label(div().font_weight(FontWeight::MEDIUM).child(name.clone()))
+            .detail(dir.clone())
+            .trailing(CountBadge::new(self.files[file].1.len()))
+            .into_any_element()
+    }
+
+    /// The row of a related place, under its problem: what the tool says of it, and where it is.
+    fn render_related(
+        &self,
+        row: ListRow,
+        (file, index, at): (usize, usize, usize),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let related = &self.files[file].1[index].related[at];
+        let (path, position) = (related.path.clone(), related.position);
+        row.indent(RELATED_INDENT)
+            .disclosure(Disclosure::Leaf)
+            .icon(IconName::CornerDownRight)
+            .label(related.message.clone())
+            .trailing(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(related.place.clone()),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(ProblemsEvent::Open {
+                    path: path.clone(),
+                    range: lsp_types::Range::new(position, position),
+                    encoding: PositionEncoding::Utf16,
+                });
+            }))
+            .into_any_element()
+    }
+
+    /// The row of a problem at row `at` of the list, which is the `index`th of `file`: its
+    /// message, where it is and the button that explains it, and a chevron to list the places
+    /// it points at when there are any.
+    fn render_problem(
+        &self,
+        row: ListRow,
+        at: usize,
+        (file, index): (usize, usize),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (path, problems) = &self.files[file];
+        let problem = &problems[index];
+        let opened = self.open.contains(&Key::of(path, problem));
+        let (icon, color) = match problem.level {
+            Level::Error => (IconName::CircleX, theme.danger),
+            Level::Warning => (IconName::TriangleAlert, theme.warning),
+            Level::Info => (IconName::Info, theme.info),
+        };
+        let (path, range, encoding) = (path.clone(), problem.range, problem.encoding);
+        // Rows without a code keep the room, so the places line up.
+        let explain =
+            div()
+                .flex_none()
+                .w(zoomed(EXPLAIN_SIDE))
+                .when(problem.code.is_some(), |slot| {
+                    let (path, problem) = (path.clone(), problem.clone());
+                    slot.child(
+                        IconButton::new(("explain-problem", at as u64), IconName::Lightbulb)
+                            .row()
+                            .tooltip("Explain this error")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ProblemsEvent::Explain {
+                                    path: path.clone(),
+                                    problem: problem.clone(),
+                                });
+                            })),
+                    )
+                });
+        let disclosure = match (problem.related.is_empty(), opened) {
+            (true, _) => Disclosure::Leaf,
+            (false, true) => Disclosure::Expanded,
+            (false, false) => Disclosure::Collapsed,
+        };
+        row.disclosure(disclosure)
+            .on_disclose(cx.listener(move |this, _, _, cx| {
+                this.toggle_related(file, index, cx);
+            }))
+            .icon(icon)
+            .icon_color(color)
+            .label(
+                problem
+                    .message
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+            .trailing(
+                h_flex()
+                    .gap_1p5()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(problem.place()),
+                    )
+                    .child(explain),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(ProblemsEvent::Open {
+                    path: path.clone(),
+                    range,
+                    encoding,
+                });
+            }))
+            .into_any_element()
     }
 }
 
@@ -282,5 +415,111 @@ impl Render for ProblemsPanel {
                 cx,
             ))
             .child(div().flex_1().min_h_0().p_1().child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_lsp::lsp_types::{Position, Range};
+
+    use super::*;
+
+    fn related(message: &str, line: u32) -> Related {
+        Related {
+            message: message.to_owned(),
+            path: PathBuf::from("src/lib.rs"),
+            position: Position::new(line, 4),
+            place: format!("src/lib.rs:{}:5", line + 1),
+        }
+    }
+
+    fn problem(message: &str, line: u32, places: Vec<Related>) -> Problem {
+        Problem {
+            level: Level::Error,
+            message: message.to_owned(),
+            source: Some("rustc".to_owned()),
+            code: None,
+            code_url: None,
+            range: Range::new(Position::new(line, 0), Position::new(line, 3)),
+            encoding: PositionEncoding::Utf16,
+            related: places,
+        }
+    }
+
+    fn files() -> Vec<(PathBuf, Vec<Problem>)> {
+        vec![
+            (
+                PathBuf::from("src/main.rs"),
+                vec![
+                    problem(
+                        "borrow of moved value",
+                        9,
+                        vec![related("value moved here", 3), related("move occurs", 1)],
+                    ),
+                    problem("unused variable", 20, Vec::new()),
+                ],
+            ),
+            (
+                PathBuf::from("src/lib.rs"),
+                vec![problem("dead code", 2, Vec::new())],
+            ),
+        ]
+    }
+
+    #[test]
+    fn related_places_are_listed_only_under_a_problem_that_is_open() {
+        let files = files();
+        assert_eq!(
+            rows_of(&files, &HashSet::new()),
+            [
+                Row::File(0),
+                Row::Problem { file: 0, index: 0 },
+                Row::Problem { file: 0, index: 1 },
+                Row::File(1),
+                Row::Problem { file: 1, index: 0 },
+            ]
+        );
+        let open = HashSet::from([Key::of(&files[0].0, &files[0].1[0])]);
+        assert_eq!(
+            rows_of(&files, &open),
+            [
+                Row::File(0),
+                Row::Problem { file: 0, index: 0 },
+                Row::Related {
+                    file: 0,
+                    index: 0,
+                    at: 0
+                },
+                Row::Related {
+                    file: 0,
+                    index: 0,
+                    at: 1
+                },
+                Row::Problem { file: 0, index: 1 },
+                Row::File(1),
+                Row::Problem { file: 1, index: 0 },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_problem_without_related_places_has_nothing_to_list_when_open() {
+        let files = files();
+        let open = HashSet::from([Key::of(&files[0].0, &files[0].1[1])]);
+        assert_eq!(rows_of(&files, &open), rows_of(&files, &HashSet::new()));
+    }
+
+    #[test]
+    fn a_problem_is_the_same_one_when_the_list_is_read_again() {
+        let files = files();
+        let (path, first) = (&files[0].0, &files[0].1[0]);
+        let moved = problem(&first.message, 9, Vec::new());
+        assert_eq!(Key::of(path, first), Key::of(path, &moved));
+        let elsewhere = problem(&first.message, 10, Vec::new());
+        assert_ne!(Key::of(path, first), Key::of(path, &elsewhere));
+        assert_ne!(
+            Key::of(path, first),
+            Key::of(Path::new("src/other.rs"), first)
+        );
     }
 }
