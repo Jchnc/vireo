@@ -20,8 +20,8 @@ use crate::actions::{
     GitStashDrop, GitStashIncludeUntracked, GitStashKeepIndex, GitStashPop, GitStashShowChanges,
     GitStashStaged, GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace,
     InsertSnippet, NavigateBack, NavigateForward, NewFile, NewTerminal, NextProblem, NextTab, Open,
-    OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile, OpenSettings,
-    OpenSettingsJson, PreviousProblem, PreviousTab, RefreshExplorer, RefreshTests,
+    OpenChanges, OpenExtensionsFolder, OpenFolder, OpenFolderSettingsJson, OpenKeybindingsFile,
+    OpenSettings, OpenSettingsJson, PreviousProblem, PreviousTab, RefreshExplorer, RefreshTests,
     ReloadExtensions, ResetZoom, RestartLanguageServers, RestartTask, RevealActiveFile,
     RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs,
     SelectIndentation, SelectLanguage, SelectLineEnding, SelectTheme, ShowAbout, ShowCommitGraph,
@@ -200,6 +200,10 @@ fn workbench_commands() -> Vec<Command> {
         command!("Preferences: Color Theme…", SelectTheme),
         command!("Preferences: Settings", OpenSettings),
         command!("Preferences: Open Settings (JSON)", OpenSettingsJson),
+        command!(
+            "Preferences: Open Folder Settings (JSON)",
+            OpenFolderSettingsJson
+        ),
         command!("Preferences: Keyboard Shortcuts", ShowKeybindings),
         command!("Help: About Vireo", ShowAbout),
         command!(
@@ -477,6 +481,8 @@ impl Workspace {
             };
             let language = registry.by_name(name);
             editor.update(cx, |view, cx| view.set_language(language, cx));
+            // Each language can have settings of its own.
+            Self::apply_language_settings(&editor, window, cx);
             this.focus_active(window, cx);
             cx.notify();
         });

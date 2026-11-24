@@ -10,7 +10,7 @@ use vireo_ui::gpui::component::{Icon, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, Styled, div, px,
+    ParentElement as _, Pixels, SharedString, Stateful, Styled, div, px,
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::tip::Tipped;
@@ -77,6 +77,57 @@ pub(super) fn group_card(rows: Vec<AnyElement>, theme: &Theme) -> Div {
         card = card.child(row);
     }
     card
+}
+
+/// A quiet line of explanation above the rows of a page.
+pub(super) fn note_row(icon: Lucide, text: impl Into<SharedString>, theme: &Theme) -> Div {
+    h_flex()
+        .w_full()
+        .mt_3()
+        .px_3()
+        .py_2()
+        .gap_2p5()
+        .items_start()
+        .rounded(CARD_RADIUS)
+        .border_1()
+        .border_color(theme.primary.opacity(0.28))
+        .bg(theme.primary.opacity(0.07))
+        .text_size(zoomed(12.5))
+        .line_height(px(18.0))
+        .text_color(theme.foreground.opacity(0.85))
+        .child(
+            div()
+                .flex_none()
+                .pt(px(2.0))
+                .child(Icon::new(icon).size(zoomed(14.0)).text_color(theme.primary)),
+        )
+        .child(div().flex_1().min_w_0().child(text.into()))
+}
+
+/// The small mark that says the folder sets a value; the caller adds what a
+/// click does.
+pub(super) fn folder_badge(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .px_1p5()
+        .h(zoomed(18.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.primary.opacity(0.4))
+        .bg(theme.primary.opacity(0.14))
+        .text_size(zoomed(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.primary)
+        .cursor_pointer()
+        .hover({
+            let fill = theme.primary.opacity(0.24);
+            move |style| style.bg(fill)
+        })
+        .child(Icon::new(Lucide::FolderOpen).size(zoomed(10.0)))
+        .child("Folder")
 }
 
 /// What is shown when a search finds nothing.
@@ -146,6 +197,8 @@ pub(super) struct SettingRow {
     key: Option<&'static str>,
     description: &'static str,
     modified: bool,
+    modified_tip: &'static str,
+    badge: Option<AnyElement>,
     error: Option<String>,
     control: AnyElement,
     reset: Option<AnyElement>,
@@ -166,6 +219,8 @@ impl SettingRow {
             key: None,
             description,
             modified: false,
+            modified_tip: "Changed from the default",
+            badge: None,
             error: None,
             control,
             reset: None,
@@ -194,6 +249,18 @@ impl SettingRow {
         self
     }
 
+    /// What the dot of a modified row says when the pointer rests on it.
+    pub(super) fn modified_tip(mut self, tip: &'static str) -> Self {
+        self.modified_tip = tip;
+        self
+    }
+
+    /// A mark after the title, such as where the value is set.
+    pub(super) fn badge(mut self, badge: Option<AnyElement>) -> Self {
+        self.badge = badge;
+        self
+    }
+
     /// Why what was typed is not accepted, shown under the control.
     pub(super) fn error(mut self, error: Option<String>) -> Self {
         self.error = error;
@@ -219,6 +286,7 @@ impl SettingRow {
                     .text_color(theme.foreground)
                     .child(self.title),
             )
+            .children(self.badge)
             .when_some(self.key, |el, key| {
                 el.child(
                     div()
@@ -273,7 +341,9 @@ impl SettingRow {
             .when(self.first, |el| el.rounded_t(CARD_RADIUS - px(1.0)))
             .when(self.last, |el| el.rounded_b(CARD_RADIUS - px(1.0)))
             .hover(move |style| style.bg(hover))
-            .when(self.modified, |el| el.child(modified_dot(id, theme)))
+            .when(self.modified, |el| {
+                el.child(modified_dot(id, self.modified_tip, theme))
+            })
             .child(
                 v_flex()
                     .flex_1()
@@ -288,7 +358,7 @@ impl SettingRow {
 }
 
 /// The dot in the margin of a row whose value is not the default.
-fn modified_dot(id: &'static str, theme: &Theme) -> impl IntoElement {
+fn modified_dot(id: &'static str, tip: &'static str, theme: &Theme) -> impl IntoElement {
     let id = ElementId::from(SharedString::from(format!("modified-{id}")));
     let dot = div()
         .id(id.clone())
@@ -298,5 +368,5 @@ fn modified_dot(id: &'static str, theme: &Theme) -> impl IntoElement {
         .size(zoomed(6.0))
         .rounded_full()
         .bg(theme.primary);
-    Tipped::new(id, "Changed from the default", dot)
+    Tipped::new(id, tip, dot)
 }

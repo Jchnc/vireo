@@ -11,8 +11,10 @@ use vireo_ui::gpui::{App, Global};
 
 pub(crate) mod catalogue;
 pub(crate) mod document;
+pub(crate) mod editorconfig;
+pub(crate) mod layers;
 
-const SETTINGS_FILE: &str = "settings.json";
+const SETTINGS_FILE: &str = layers::FILE_NAME;
 
 /// All settings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -639,22 +641,15 @@ pub fn settings_path() -> Option<PathBuf> {
 }
 
 impl Settings {
-    /// Parses settings; the error names the line.
-    /// A byte order mark, which some editors write, is ignored.
+    /// Parses the text of a user's settings file; the error names the line.
+    /// A byte order mark, which some editors write, is ignored, and so are
+    /// the `"[language]"` blocks, which only apply to the editors of a
+    /// language.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        serde_json::from_str(text).map_err(|err| err.to_string())
-    }
-
-    /// The settings on disk, or the defaults when there are none. A broken
-    /// file is reported and the defaults are used.
-    pub fn load() -> (Self, Option<String>) {
-        let Some(text) = settings_path().and_then(|path| std::fs::read_to_string(path).ok()) else {
-            return (Self::default(), None);
-        };
-        match Self::parse(&text) {
-            Ok(settings) => (settings, None),
-            Err(err) => (Self::default(), Some(err)),
+        let analysis = layers::analyze(text, layers::Origin::User);
+        match analysis.error(text) {
+            Some(error) => Err(error),
+            None => Ok(analysis.layer.settings()),
         }
     }
 

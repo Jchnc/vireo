@@ -38,6 +38,7 @@ mod preferences;
 mod preview;
 mod problems;
 mod project;
+mod project_settings;
 mod recent;
 mod refactor;
 mod remote;
@@ -298,6 +299,7 @@ impl Workspace {
         };
         Self::report_key_problems(window, cx);
         Self::watch_search_settings(cx);
+        Self::watch_user_settings(window, cx);
         this.start_autofetch(cx);
         this.watch_snippets(window, cx);
         Self::load_recent_folders(cx);
@@ -362,6 +364,7 @@ impl Workspace {
         match event {
             EditorEvent::Changed => {
                 self.sync_settings_guard(cx);
+                self.sync_settings_diagnostics(editor, cx);
                 self.schedule_auto_save(editor, window, cx);
                 self.lsp_changed(editor, cx);
                 self.schedule_outline(editor, window, cx);
@@ -479,6 +482,7 @@ impl Workspace {
         self.schedule_outline(&view, window, cx);
         self.load_git_base(&view, cx);
         Self::apply_editor_settings(&view, window, cx);
+        self.sync_settings_diagnostics(&view, cx);
         self.restore_file_state(&view, cx);
         self.apply_task_diagnostics(&view, cx);
         self.apply_run_states(&view, cx);
@@ -530,17 +534,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
-            if Self::settings_saved(&path, window, cx) {
-                self.sync_outlines(window, cx);
-                self.settings_file_saved(window, cx);
-                self.apply_terminal_settings(cx);
-            }
+            self.settings_saved(&path, window, cx);
             Self::keybindings_saved(&path, window, cx);
             self.snippets_saved(&path, window, cx);
             self.task_files_saved(&path);
             self.tests_file_saved(&path, window, cx);
             self.apply_view_settings(window, cx);
-            self.apply_saved_inlay_setting(&path, window, cx);
         }
         Self::emit_extension_event(editor, true, cx);
         self.lsp_saved(editor, window, cx);
@@ -1067,7 +1066,11 @@ impl Workspace {
         then: Then,
     ) {
         // Formatting first, when asked for and a server can, then the save.
-        if crate::settings::settings(cx).files.format_on_save && editor.read(cx).path().is_some() {
+        let format_on_save = preferences::editor_settings(editor, cx)
+            .settings
+            .files
+            .format_on_save;
+        if format_on_save && editor.read(cx).path().is_some() {
             let target = editor.clone();
             self.lsp_format(
                 editor,
@@ -1090,7 +1093,8 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: Then,
     ) {
-        let files = crate::settings::settings(cx).files;
+        let resolved = preferences::editor_settings(editor, cx);
+        let files = &resolved.settings.files;
         editor.update(cx, |view, cx| {
             view.prepare_for_save(
                 files.trim_trailing_whitespace,
@@ -1098,6 +1102,18 @@ impl Workspace {
                 window,
                 cx,
             );
+            // What .editorconfig asks of the bytes written, without a
+            // change of the text.
+            if let Some(ending) = resolved.line_ending
+                && view.editor().buffer().line_ending() != ending
+            {
+                view.editor_mut(cx).set_line_ending(ending);
+            }
+            if let Some(mark) = resolved.byte_order_mark
+                && view.editor().buffer().has_bom() != mark
+            {
+                view.editor_mut(cx).set_bom(mark);
+            }
         });
         let remote = editor
             .read(cx)
@@ -1449,6 +1465,7 @@ impl Workspace {
             .on_action(cx.listener(Self::reload_extensions))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_settings_json))
+            .on_action(cx.listener(Self::open_folder_settings_json))
             .on_action(cx.listener(Self::open_keybindings_file))
             .on_action(cx.listener(Self::show_keybindings))
             .on_action(cx.listener(Self::next_problem))

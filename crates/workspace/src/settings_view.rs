@@ -5,15 +5,21 @@
 //! changes on disk or is saved from an editor, and writes only the values
 //! that differ from the defaults, so the file stays as short as the user
 //! keeps it.
+//!
+//! A switch at the top picks which file the rows edit: the user's, or the
+//! open folder's `.vireo/settings.json`, which overrides it for that folder.
+//! In the folder's scope only the settings a folder may set are listed, and
+//! what the folder sets is kept in its file even when it equals a default.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Number, Value};
 use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::form::{
-    Button, ButtonKind, FieldSize, IconButton, NumberField, SearchField, SelectField, SwitchField,
-    TextField,
+    Button, ButtonKind, FieldSize, IconButton, NumberField, SearchField, Segment, SegmentedControl,
+    SelectField, SwitchField, TextField,
 };
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::input::{InputEvent, InputState, NumberInputEvent, StepAction};
@@ -23,22 +29,30 @@ use vireo_ui::gpui::component::select::{SelectEvent, SelectState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Action, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
     px,
 };
+use vireo_ui::tip::{Tip, Tipped};
 
-use crate::actions::{OpenKeybindingsFile, OpenSettingsJson, SelectTheme, ShowKeybindings};
-use crate::settings::catalogue::{CATALOGUE, Kind, Section, SettingSpec, groups, matches_query};
-use crate::settings::document::{Document, default_of};
-use crate::settings::settings_path;
+use crate::actions::{
+    OpenFolderSettingsJson, OpenKeybindingsFile, OpenSettingsJson, SelectTheme, ShowKeybindings,
+};
+use crate::settings::catalogue::{
+    CATALOGUE, Kind, Scope, Section, SettingSpec, groups, matches_query,
+};
+use crate::settings::document::default_of;
 
 mod controls;
+mod file_state;
 
 use controls::{
-    CONTROL_WIDTH, SettingRow, empty_state, group_card, group_title, nav_item, page_header,
+    CONTROL_WIDTH, SettingRow, empty_state, folder_badge, group_card, group_title, nav_item,
+    note_row, page_header,
 };
+pub(crate) use file_state::Target;
+use file_state::{FileState, Notice};
 use vireo_ui::zoom::zoomed;
 
 /// Pause after the last keystroke in a field before it is written.
@@ -56,7 +70,12 @@ const CONTENT_WIDTH: f32 = 816.0;
 /// What the view tells the workspace.
 pub(crate) enum SettingsEvent {
     /// The file was written with this text; apply it.
-    Written(String),
+    Written {
+        /// Which file it is.
+        target: Target,
+        /// What it holds now.
+        text: String,
+    },
 }
 
 /// The pages of the section list.
@@ -81,6 +100,11 @@ impl Page {
         Self::Appearance,
         Self::Keyboard,
     ];
+
+    /// Whether the page has anything to show in the file `target`.
+    fn is_listed_in(self, target: Target) -> bool {
+        !Group::of(self, target).is_empty()
+    }
 
     fn title(self) -> &'static str {
         match self {
@@ -177,38 +201,48 @@ struct Group {
 }
 
 impl Group {
-    /// The groups of `page`.
-    fn of(page: Page) -> Vec<Self> {
-        match page {
+    /// The groups of `page` that the file `target` has rows for: a folder's
+    /// file has no rows for what belongs to the window, nor for the links.
+    fn of(page: Page, target: Target) -> Vec<Self> {
+        let groups = match page {
             Page::Section(section) => groups(section)
                 .into_iter()
                 .map(|group| Self {
                     title: Some(group.title),
-                    rows: group.settings.into_iter().map(Row::Setting).collect(),
+                    rows: group
+                        .settings
+                        .into_iter()
+                        .filter(|spec| target == Target::User || spec.scope.allows_folder())
+                        .map(Row::Setting)
+                        .collect(),
                 })
                 .collect(),
             _ => vec![Self {
                 title: None,
                 rows: LINKS
                     .iter()
-                    .filter(|link| link.page == page)
+                    .filter(|link| link.page == page && target == Target::User)
                     .map(Row::Link)
                     .collect(),
             }],
-        }
+        };
+        groups
+            .into_iter()
+            .filter(|group| !group.rows.is_empty())
+            .collect()
     }
 }
 
 /// What to list: the groups of `page`, or with a search every matching row
 /// of every page, one untitled group per page.
-fn listing(page: Page, query: &str) -> Vec<(Page, Vec<Group>)> {
+fn listing(page: Page, query: &str, target: Target) -> Vec<(Page, Vec<Group>)> {
     if query.trim().is_empty() {
-        return vec![(page, Group::of(page))];
+        return vec![(page, Group::of(page, target))];
     }
     Page::ALL
         .into_iter()
         .filter_map(|page| {
-            let rows: Vec<Row> = Group::of(page)
+            let rows: Vec<Row> = Group::of(page, target)
                 .into_iter()
                 .flat_map(|group| group.rows)
                 .filter(|row| row.matches(query))
@@ -234,23 +268,6 @@ impl SearchableListItem for Choice {
 
     fn value(&self) -> &Self::Value {
         &self.value
-    }
-}
-
-/// Why the controls cannot be used.
-enum Notice {
-    /// The file does not parse.
-    Broken(String),
-    /// An editor tab holds changes to the file that are not saved.
-    Unsaved,
-    /// Writing the file failed.
-    WriteFailed(String),
-}
-
-impl Notice {
-    /// Whether changes would be lost or refused.
-    fn locks(&self) -> bool {
-        !matches!(self, Self::WriteFailed(_))
     }
 }
 
@@ -294,13 +311,12 @@ fn is_whole(spec: &SettingSpec) -> bool {
 
 /// The settings tab.
 pub(crate) struct SettingsView {
-    document: Document,
-    /// The file as last read or written; `None` while there is none.
-    known: Option<String>,
-    problem: Option<String>,
-    write_failure: Option<String>,
-    /// An editor tab holds unsaved changes to the file.
-    json_unsaved: bool,
+    user: FileState,
+    folder: FileState,
+    /// The file the rows edit.
+    target: Target,
+    /// The open folder, when it is on this machine.
+    folder_root: Option<PathBuf>,
     page: Page,
     query: Entity<InputState>,
     inputs: HashMap<&'static str, Entity<InputState>>,
@@ -326,7 +342,11 @@ impl Focusable for SettingsView {
 }
 
 impl SettingsView {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        folder_root: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let mut subscriptions = vec![cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -392,11 +412,10 @@ impl SettingsView {
             }
         });
         let mut this = Self {
-            document: Document::default(),
-            known: None,
-            problem: None,
-            write_failure: None,
-            json_unsaved: false,
+            user: FileState::new(Target::User),
+            folder: FileState::new(Target::Folder),
+            target: Target::User,
+            folder_root,
             page: Page::Section(Section::Editor),
             query,
             inputs,
@@ -409,7 +428,7 @@ impl SettingsView {
             _poll: poll,
             _subscriptions: subscriptions,
         };
-        this.load(read_file(), window, cx);
+        this.reload(window, cx);
         this
     }
 
@@ -419,92 +438,159 @@ impl SettingsView {
         window.focus(&handle, cx);
     }
 
-    /// Tells whether an editor tab holds unsaved changes to the file; they
-    /// would be overwritten, so the controls wait.
-    pub(crate) fn set_json_unsaved(&mut self, unsaved: bool, cx: &mut Context<Self>) {
-        if self.json_unsaved != unsaved {
-            self.json_unsaved = unsaved;
+    /// Tells whether an editor tab holds unsaved changes to the user's file
+    /// or the folder's; they would be overwritten, so the controls wait.
+    pub(crate) fn set_json_unsaved(&mut self, user: bool, folder: bool, cx: &mut Context<Self>) {
+        if self.user.unsaved != user || self.folder.unsaved != folder {
+            self.user.unsaved = user;
+            self.folder.unsaved = folder;
             cx.notify();
         }
     }
 
-    /// Reads the file again, as after it was saved from an editor.
+    /// Tells which folder is open, if it is on this machine, as the folder's
+    /// settings file is in it.
+    pub(crate) fn set_folder(
+        &mut self,
+        root: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.folder_root == root {
+            return;
+        }
+        self.flush(cx);
+        self.folder_root = root;
+        self.folder = FileState::new(Target::Folder);
+        if self.folder_root.is_none() {
+            self.target = Target::User;
+            self.keep_page_listed();
+        }
+        self.reload(window, cx);
+    }
+
+    /// Reads both files again, as after one was saved from an editor.
     pub(crate) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.load(read_file(), window, cx);
-    }
-
-    /// Writes changes still waiting for their pause to end; returns the
-    /// text written, if any.
-    pub(crate) fn flush(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        if !std::mem::take(&mut self.write_pending) {
-            return None;
+        for target in Target::ALL {
+            let text = target.read(self.folder_root.as_deref());
+            self.load(target, text);
         }
-        self.write = Task::ready(());
-        let path = settings_path()?;
-        let text = self.document.to_text();
-        let unchanged = match &self.known {
-            Some(known) => *known == text,
-            None => self.document == Document::default(),
-        };
-        if unchanged {
-            return None;
-        }
-        let result = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&path, &text));
-        let written = match result {
-            Ok(()) => {
-                self.write_failure = None;
-                self.known = Some(text.clone());
-                cx.emit(SettingsEvent::Written(text.clone()));
-                Some(text)
-            }
-            Err(err) => {
-                self.write_failure = Some(err.to_string());
-                None
-            }
-        };
-        cx.notify();
-        written
-    }
-
-    /// Picks up changes other programs made to the file.
-    fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = read_file();
-        if text != self.known && !self.write_pending {
-            self.load(text, window, cx);
-        }
-    }
-
-    fn load(&mut self, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        match Document::parse(text.as_deref().unwrap_or_default()) {
-            Ok(document) => {
-                self.document = document;
-                self.problem = None;
-            }
-            Err(err) => self.problem = Some(err),
-        }
-        self.known = text;
         self.errors.clear();
         self.sync_controls(window, cx);
         cx.notify();
     }
 
-    fn notice(&self) -> Option<Notice> {
-        if let Some(problem) = &self.problem {
-            return Some(Notice::Broken(problem.clone()));
+    /// Writes changes still waiting for their pause to end; returns the
+    /// file and the text written, if any.
+    pub(crate) fn flush(&mut self, cx: &mut Context<Self>) -> Option<(Target, String)> {
+        if !std::mem::take(&mut self.write_pending) {
+            return None;
         }
-        if self.json_unsaved {
-            return Some(Notice::Unsaved);
+        self.write = Task::ready(());
+        let target = self.target;
+        let path = target.path(self.folder_root.as_deref())?;
+        let written = self.state_mut(target).write(target, &path);
+        if let Some(text) = &written {
+            cx.emit(SettingsEvent::Written {
+                target,
+                text: text.clone(),
+            });
         }
-        self.write_failure.clone().map(Notice::WriteFailed)
+        cx.notify();
+        written.map(|text| (target, text))
     }
 
-    /// Shows the file's values in the fields and dropdowns.
+    /// Picks up changes other programs made to the files.
+    fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for target in Target::ALL {
+            let text = target.read(self.folder_root.as_deref());
+            let writing = self.write_pending && target == self.target;
+            if text != self.state(target).known && !writing {
+                self.load(target, text);
+                changed = true;
+            }
+        }
+        if changed {
+            self.errors.clear();
+            self.sync_controls(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn state(&self, target: Target) -> &FileState {
+        match target {
+            Target::User => &self.user,
+            Target::Folder => &self.folder,
+        }
+    }
+
+    fn state_mut(&mut self, target: Target) -> &mut FileState {
+        match target {
+            Target::User => &mut self.user,
+            Target::Folder => &mut self.folder,
+        }
+    }
+
+    fn load(&mut self, target: Target, text: Option<String>) {
+        self.state_mut(target).load(target, text);
+    }
+
+    fn notice(&self) -> Option<Notice> {
+        self.state(self.target).notice()
+    }
+
+    /// The value `spec` has in the file being edited: the folder's file
+    /// gives what it sets, and what it does not set is the user's.
+    fn value_of(&self, spec: &SettingSpec) -> Value {
+        match self.target {
+            Target::User => self.user.document.value(spec),
+            Target::Folder => self
+                .folder
+                .document
+                .explicit(spec)
+                .cloned()
+                .unwrap_or_else(|| self.user.document.value(spec)),
+        }
+    }
+
+    /// Whether the file being edited sets `spec`: to other than the default
+    /// in the user's file, at all in the folder's.
+    fn is_set(&self, spec: &SettingSpec) -> bool {
+        self.state(self.target).document.is_modified(spec)
+    }
+
+    /// Whether the open folder sets `spec`, whatever file is edited.
+    fn folder_overrides(&self, spec: &SettingSpec) -> bool {
+        spec.scope == Scope::Folder && self.folder.document.is_modified(spec)
+    }
+
+    /// Switches to the file `target`, once changes still waiting are written.
+    fn set_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        if self.target == target || (target == Target::Folder && self.folder_root.is_none()) {
+            return;
+        }
+        self.flush(cx);
+        self.target = target;
+        self.errors.clear();
+        self.keep_page_listed();
+        self.sync_controls(window, cx);
+        cx.notify();
+    }
+
+    /// Goes to the first page when the one shown has nothing in the file
+    /// being edited.
+    fn keep_page_listed(&mut self) {
+        if !self.page.is_listed_in(self.target) {
+            self.page = Page::Section(Section::Editor);
+        }
+    }
+
+    /// Shows the values of the file being edited in the fields and
+    /// dropdowns.
     fn sync_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for spec in CATALOGUE {
-            let value = self.document.value(spec);
+            let value = self.value_of(spec);
             if let Some(input) = self.inputs.get(spec.key) {
                 let text = match &value {
                     Value::String(text) => text.clone(),
@@ -542,7 +628,8 @@ impl SettingsView {
         if self.notice().is_some_and(|notice| notice.locks()) {
             return;
         }
-        self.document.set(spec, value);
+        let target = self.target;
+        self.state_mut(target).document.set(spec, value);
         self.write_pending = true;
         if now {
             self.flush(cx);
@@ -627,7 +714,7 @@ impl SettingsView {
         let whole = is_whole(spec);
         let current = parse_number(&input.read(cx).value(), min, max, whole)
             .ok()
-            .or_else(|| self.document.value(spec).as_f64())
+            .or_else(|| self.value_of(spec).as_f64())
             .unwrap_or(min);
         let next = match action {
             StepAction::Increment => current + step,
@@ -645,7 +732,8 @@ impl SettingsView {
         if self.notice().is_some_and(|notice| notice.locks()) {
             return;
         }
-        self.document.reset(spec);
+        let target = self.target;
+        self.state_mut(target).document.reset(spec);
         self.errors.remove(spec.key);
         self.write_pending = true;
         self.flush(cx);
@@ -664,7 +752,12 @@ impl SettingsView {
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let items = Page::ALL.into_iter().enumerate().map(|(index, page)| {
+        let target = self.target;
+        let pages = Page::ALL
+            .into_iter()
+            .enumerate()
+            .filter(|(_, page)| page.is_listed_in(target));
+        let items = pages.map(|(index, page)| {
             let select = cx.listener(move |this, _, window, cx| {
                 this.select_page(page, window, cx);
             });
@@ -711,6 +804,14 @@ impl SettingsView {
             .size(FieldSize::Large)
             .flex_1()
             .text_size(zoomed(ROW_TEXT));
+        let target = self.target;
+        let (open, open_tip): (fn() -> Box<dyn Action>, _) = match target {
+            Target::User => (|| Box::new(OpenSettingsJson), "Open settings.json"),
+            Target::Folder => (
+                || Box::new(OpenFolderSettingsJson),
+                "Open .vireo/settings.json",
+            ),
+        };
         h_flex()
             .flex_none()
             .h(zoomed(56.0))
@@ -725,36 +826,83 @@ impl SettingsView {
                     .max_w(zoomed(CONTENT_WIDTH - 48.0))
                     .gap_3()
                     .items_center()
+                    .child(self.render_scope_switch(cx))
                     .child(search)
                     .child(
                         Button::new("settings-open-json", "Open JSON")
                             .kind(ButtonKind::Ghost)
                             .size(FieldSize::Large)
                             .icon(Lucide::Braces)
-                            .tooltip("Open settings.json")
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(OpenSettingsJson), cx);
+                            .tooltip(open_tip)
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(open(), cx);
                             }),
                     ),
             )
     }
 
-    fn render_notice(notice: &Notice, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// The switch between the user's settings and the folder's.
+    fn render_scope_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let folder = match &self.folder_root {
+            Some(root) => Segment::new("Folder").icon(Lucide::FolderOpen).tooltip(
+                Tip::new(folder_name(root))
+                    .detail("Settings for this folder only. They override your own."),
+            ),
+            None => Segment::new("Folder")
+                .icon(Lucide::FolderOpen)
+                .disabled(true)
+                .tooltip(
+                    Tip::new("No folder is open")
+                        .detail("Open a folder to give it settings of its own."),
+                ),
+        };
+        let user = Segment::new("User").icon(Lucide::User).tooltip(
+            Tip::new("Your settings").detail("Used in every folder. Saved in settings.json."),
+        );
+        SegmentedControl::new("settings-scope", [user, folder])
+            .size(FieldSize::Large)
+            .selected(
+                Target::ALL
+                    .iter()
+                    .position(|t| *t == self.target)
+                    .unwrap_or(0),
+            )
+            .on_select(cx.listener(|this, index: &usize, window, cx| {
+                if let Some(&target) = Target::ALL.get(*index) {
+                    this.set_target(target, window, cx);
+                }
+            }))
+    }
+
+    fn render_notice(
+        notice: &Notice,
+        target: Target,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (message, button) = match notice {
             Notice::Broken(err) => (
-                format!("settings.json has a mistake, so it is left as it is. {err}"),
-                "Open settings.json",
+                format!(
+                    "{} has a mistake, so it is left as it is. {err}",
+                    target.file_name()
+                ),
+                format!("Open {}", target.file_name()),
             ),
             Notice::Unsaved => (
-                "settings.json has unsaved changes in an editor tab. Save or close it to edit settings here."
-                    .to_owned(),
-                "Show settings.json",
+                format!(
+                    "{} has unsaved changes in an editor tab. Save or close it to edit settings here.",
+                    target.file_name()
+                ),
+                format!("Show {}", target.file_name()),
             ),
             Notice::WriteFailed(err) => (
-                format!("settings.json could not be written. {err}"),
-                "Open settings.json",
+                format!("{} could not be written. {err}", target.file_name()),
+                format!("Open {}", target.file_name()),
             ),
+        };
+        let open = match target {
+            Target::User => || -> Box<dyn Action> { Box::new(OpenSettingsJson) },
+            Target::Folder => || -> Box<dyn Action> { Box::new(OpenFolderSettingsJson) },
         };
         h_flex().flex_none().px_6().pt_4().justify_center().child(
             h_flex()
@@ -778,8 +926,8 @@ impl SettingsView {
                 .child(
                     Button::new("settings-notice", button)
                         .size(FieldSize::Small)
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(OpenSettingsJson), cx);
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(open(), cx);
                         }),
                 ),
         )
@@ -788,7 +936,7 @@ impl SettingsView {
     fn render_rows(&self, locked: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let query = self.query.read(cx).value().to_string();
         let searching = !query.trim().is_empty();
-        let listed = listing(self.page, &query);
+        let listed = listing(self.page, &query, self.target);
         let theme = cx.theme().clone();
         let mut content = v_flex()
             .w_full()
@@ -797,6 +945,9 @@ impl SettingsView {
             .pb_10()
             .when(!searching, |el| {
                 el.child(page_header(self.page.title(), self.page.summary(), &theme))
+            })
+            .when(self.target == Target::Folder, |el| {
+                el.children(self.folder_notes(searching, &theme))
             })
             .when(searching && listed.is_empty(), |el| {
                 el.child(empty_state(&query, &theme))
@@ -834,6 +985,27 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// What to know about editing the folder's file: how it relates to the
+    /// user's, and, on the terminal page, what a folder may not set.
+    fn folder_notes(&self, searching: bool, theme: &Theme) -> Vec<Div> {
+        let mut notes = vec![note_row(
+            Lucide::FolderOpen,
+            format!(
+                "These settings are saved in {} and apply to this folder only. What they leave out keeps its value from your own settings.",
+                Target::Folder.file_name()
+            ),
+            theme,
+        )];
+        if self.page == Page::Section(Section::Terminal) || searching {
+            notes.push(note_row(
+                Lucide::ShieldCheck,
+                "The shell and its arguments are only set in your own settings. A folder that could choose them could run any program when its terminal opens.",
+                theme,
+            ));
+        }
+        notes
+    }
+
     fn setting_row(
         &self,
         spec: &'static SettingSpec,
@@ -841,9 +1013,10 @@ impl SettingsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> SettingRow {
-        let value = self.document.value(spec);
+        let value = self.value_of(spec);
         let control = self.render_control(spec, &value, locked, cx);
-        let modified = self.document.is_modified(spec);
+        let modified = self.is_set(spec);
+        let folder = self.target == Target::Folder;
         let reset = modified.then(|| {
             let holder = self.resets.get(spec.key).cloned();
             // Shown while the pointer is over the row or the button has the
@@ -861,7 +1034,11 @@ impl SettingsView {
                         Lucide::RotateCcw,
                     )
                     .size(FieldSize::Small)
-                    .tooltip("Reset to Default")
+                    .tooltip(if folder {
+                        "Reset to Your Setting"
+                    } else {
+                        "Reset to Default"
+                    })
                     .focusable(true)
                     .disabled(locked)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -873,8 +1050,41 @@ impl SettingsView {
         SettingRow::new(spec.key, spec.title, spec.description, control)
             .key(spec.key)
             .modified(modified)
+            .modified_tip(if folder {
+                "Set by this folder"
+            } else {
+                "Changed from the default"
+            })
+            .badge(
+                self.folder_overrides(spec)
+                    .then(|| self.folder_badge(spec, cx)),
+            )
             .error(self.errors.get(spec.key).cloned())
             .reset(reset)
+    }
+
+    /// The mark on a row the folder sets: in the user's file it leads to the
+    /// folder's, in the folder's file it only says where the value is from.
+    fn folder_badge(&self, spec: &'static SettingSpec, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = SharedString::from(format!("folder-badge-{}", spec.key));
+        let value = self
+            .folder
+            .document
+            .explicit(spec)
+            .map(display_value)
+            .unwrap_or_default();
+        let badge = folder_badge(id.clone(), &theme);
+        if self.target == Target::Folder {
+            return Tipped::new(id, "Set by this folder", badge).into_any_element();
+        }
+        let tip = Tip::new("Overridden by this folder").detail(format!(
+            "It is {value} here. Click to edit the folder's setting."
+        ));
+        let badge = badge.on_click(cx.listener(|this, _, window, cx| {
+            this.set_target(Target::Folder, window, cx);
+        }));
+        Tipped::new(id, tip, badge).into_any_element()
     }
 
     fn render_control(
@@ -950,9 +1160,21 @@ impl SettingsView {
     }
 }
 
-/// The settings file's text, when there is a file.
-fn read_file() -> Option<String> {
-    settings_path().and_then(|path| std::fs::read_to_string(path).ok())
+/// The name of the folder at `root`, as the last part of its path.
+fn folder_name(root: &Path) -> String {
+    root.file_name().map_or_else(
+        || root.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// A value as a person writes it: text without its quotes.
+fn display_value(value: &Value) -> String {
+    match value {
+        Value::String(text) if text.is_empty() => "empty".to_owned(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
 }
 
 impl Render for SettingsView {
@@ -962,7 +1184,7 @@ impl Render for SettingsView {
         let background = vireo_ui::color(cx.vireo_theme().colors.editor_background);
         let nav = self.render_nav(cx);
         let header = self.render_header(cx);
-        let banner = notice.map(|notice| Self::render_notice(&notice, cx));
+        let banner = notice.map(|notice| Self::render_notice(&notice, self.target, cx));
         let rows = self.render_rows(locked, window, cx);
         h_flex()
             .id("settings-view")
@@ -1000,7 +1222,7 @@ mod tests {
 
     #[test]
     fn a_page_lists_its_own_rows() {
-        let listed = listing(Page::Section(Section::Files), "");
+        let listed = listing(Page::Section(Section::Files), "", Target::User);
         assert_eq!(listed.len(), 1);
         assert_eq!(
             keys(&listed[0].1),
@@ -1012,7 +1234,7 @@ mod tests {
                 "files.env_censor"
             ]
         );
-        let keyboard = listing(Page::Keyboard, "   ");
+        let keyboard = listing(Page::Keyboard, "   ", Target::User);
         assert_eq!(
             keys(&keyboard[0].1),
             ["Keyboard Shortcuts", "Keyboard Shortcuts File"]
@@ -1021,34 +1243,94 @@ mod tests {
 
     #[test]
     fn a_page_lists_titled_groups_and_a_search_does_not() {
-        let editor = listing(Page::Section(Section::Editor), "");
+        let editor = listing(Page::Section(Section::Editor), "", Target::User);
         let titles: Vec<_> = editor[0].1.iter().map(|group| group.title).collect();
         assert_eq!(titles.first(), Some(&Some("Font")));
         assert!(titles.iter().all(Option::is_some));
-        let keyboard = listing(Page::Keyboard, "");
+        let keyboard = listing(Page::Keyboard, "", Target::User);
         assert_eq!(keyboard[0].1.len(), 1);
         assert_eq!(keyboard[0].1[0].title, None);
 
-        let found = listing(Page::Section(Section::Editor), "cursor");
+        let found = listing(Page::Section(Section::Editor), "cursor", Target::User);
         assert!(found.iter().all(|(_, groups)| groups.len() == 1));
         assert!(found.iter().all(|(_, groups)| groups[0].title.is_none()));
     }
 
     #[test]
     fn a_search_spans_every_page_and_drops_empty_ones() {
-        let listed = listing(Page::Section(Section::Window), "wrap");
+        let listed = listing(Page::Section(Section::Window), "wrap", Target::User);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].0, Page::Section(Section::Editor));
         assert_eq!(keys(&listed[0].1), ["editor.word_wrap"]);
 
-        let listed = listing(Page::Section(Section::Window), "color theme");
+        let listed = listing(Page::Section(Section::Window), "color theme", Target::User);
         assert_eq!(listed.len(), 1);
         assert_eq!(keys(&listed[0].1), ["Color Theme"]);
 
-        let listed = listing(Page::Section(Section::Window), "save");
+        let listed = listing(Page::Section(Section::Window), "save", Target::User);
         let pages: Vec<_> = listed.iter().map(|(page, _)| *page).collect();
         assert!(pages.contains(&Page::Section(Section::Files)));
-        assert!(listing(Page::Appearance, "no such setting").is_empty());
+        assert!(listing(Page::Appearance, "no such setting", Target::User).is_empty());
+    }
+
+    #[test]
+    fn the_folders_file_lists_only_what_a_folder_may_set() {
+        let folder = |page| Group::of(page, Target::Folder);
+        // The window's own settings and the links have no page there.
+        for page in [
+            Page::Section(Section::Window),
+            Page::Section(Section::Workbench),
+            Page::Appearance,
+            Page::Keyboard,
+        ] {
+            assert!(folder(page).is_empty(), "{}", page.title());
+            assert!(!page.is_listed_in(Target::Folder));
+            assert!(page.is_listed_in(Target::User));
+        }
+        // The terminal's shell is left to the user, the rest is not.
+        let terminal = folder(Page::Section(Section::Terminal));
+        let listed = keys(&terminal);
+        assert!(!listed.contains(&"terminal.shell"));
+        assert!(listed.contains(&"terminal.scrollback"));
+        // The user's file lists every setting of the catalogue.
+        let every: usize = Page::ALL
+            .into_iter()
+            .flat_map(|page| Group::of(page, Target::User))
+            .flat_map(|group| group.rows)
+            .filter(|row| matches!(row, Row::Setting(_)))
+            .count();
+        assert_eq!(every, CATALOGUE.len());
+    }
+
+    #[test]
+    fn a_search_in_the_folders_file_skips_what_it_cannot_set() {
+        assert!(
+            listing(Page::Section(Section::Editor), "zoom", Target::Folder)
+                .iter()
+                .all(|(_, groups)| !keys(groups).contains(&"window.zoom"))
+        );
+        let user = listing(Page::Section(Section::Editor), "zoom", Target::User);
+        assert!(
+            user.iter()
+                .any(|(_, groups)| keys(groups).contains(&"window.zoom"))
+        );
+        assert!(
+            listing(
+                Page::Section(Section::Editor),
+                "color theme",
+                Target::Folder
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn values_are_shown_as_a_person_writes_them() {
+        assert_eq!(display_value(&serde_json::json!("on")), "on");
+        assert_eq!(display_value(&serde_json::json!("")), "empty");
+        assert_eq!(display_value(&serde_json::json!(4)), "4");
+        assert_eq!(display_value(&serde_json::json!(false)), "false");
+        assert_eq!(folder_name(Path::new("/work/project")), "project");
     }
 
     #[test]
