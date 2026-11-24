@@ -356,17 +356,9 @@ fn file_item(change: &Change, root: &Path) -> QuickItem {
 /// changed the file; a new file the stash took lives on the stash's third parent, which has no
 /// parent of its own and so compares with nothing.
 pub(crate) fn stash_file_commit(stash: &Stash, change: &Change, root: &Path) -> FileCommit {
-    let rela = |path: &Path| {
-        path.strip_prefix(root)
-            .unwrap_or(path)
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/")
-    };
-    let path = rela(&change.path);
+    let path = slash_path(&change.path, root);
     let previous_path = match &change.kind {
-        FileChange::Renamed { from } => rela(from),
+        FileChange::Renamed { from } => slash_path(from, root),
         _ => path.clone(),
     };
     let id = if change.kind == FileChange::Untracked {
@@ -385,6 +377,16 @@ pub(crate) fn stash_file_commit(stash: &Stash, change: &Change, root: &Path) -> 
     }
 }
 
+/// `path` relative to `root` with `/` separators, as git names files.
+pub(super) fn slash_path(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// What to tell when a stash was brought back: the files in conflict make it a warning, and the
 /// stash is kept.
 fn finish(outcome: StashOutcome, root: &Path, stash: &Stash, did: &str) -> Outcome {
@@ -396,19 +398,30 @@ fn finish(outcome: StashOutcome, root: &Path, stash: &Stash, did: &str) -> Outco
     }
 }
 
+/// The files in conflict, one to a line: as many as a notification lists by name, and how many
+/// more there are.
+pub(super) fn conflict_lines(files: &[PathBuf], root: &Path) -> Vec<String> {
+    let mut lines: Vec<String> = files
+        .iter()
+        .take(LISTED_FILES)
+        .map(|file| {
+            let shown = file.strip_prefix(root).unwrap_or(file);
+            format!("  \u{2022} {}", shown.display())
+        })
+        .collect();
+    if files.len() > LISTED_FILES {
+        lines.push(format!("  and {} more", files.len() - LISTED_FILES));
+    }
+    lines
+}
+
 /// Says which files the stash's changes conflict in, and that it is still there.
 fn conflict_message(files: &[PathBuf], root: &Path, stash: &Stash) -> String {
     let mut lines = vec![format!(
         "The stash “{}” conflicts with your changes in:",
         label(stash)
     )];
-    for file in files.iter().take(LISTED_FILES) {
-        let shown = file.strip_prefix(root).unwrap_or(file);
-        lines.push(format!("  \u{2022} {}", shown.display()));
-    }
-    if files.len() > LISTED_FILES {
-        lines.push(format!("  and {} more", files.len() - LISTED_FILES));
-    }
+    lines.extend(conflict_lines(files, root));
     lines.push(
         "The stash is kept. Resolve the conflicts under Merge Changes in Source Control, \
          then drop it."

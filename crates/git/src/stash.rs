@@ -271,7 +271,7 @@ impl Repository {
     }
 
     /// The files with unresolved conflicts.
-    fn unmerged(&self) -> Vec<PathBuf> {
+    pub(crate) fn unmerged(&self) -> Vec<PathBuf> {
         self.changes()
             .map(|changes| changes.conflicted.into_iter().map(|c| c.path).collect())
             .unwrap_or_default()
@@ -341,7 +341,7 @@ fn split_subject(subject: &str) -> (Option<String>, String) {
 }
 
 /// Parses `git diff --name-status -z`: a status, then one path, or two for a rename or a copy.
-fn parse_name_status(workdir: &std::path::Path, bytes: &[u8]) -> Vec<Change> {
+pub(crate) fn parse_name_status(workdir: &std::path::Path, bytes: &[u8]) -> Vec<Change> {
     let mut parts = bytes
         .split(|byte| *byte == 0)
         .map(|part| String::from_utf8_lossy(part).into_owned());

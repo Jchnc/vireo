@@ -15,6 +15,8 @@ mod extension_requests;
 mod focus;
 mod folds;
 mod git;
+mod graph_ops;
+mod graph_tab;
 mod groups;
 mod history;
 mod hunks;
@@ -73,6 +75,7 @@ use vireo_ui::{Press, ResizeHandle};
 
 use self::documents::{Closed, Documents};
 use self::git::Git;
+use self::graph_tab::CommitGraphTab;
 use self::groups::EditorArea;
 pub(crate) use self::groups::TabKey;
 use self::lsp::Lsp;
@@ -173,6 +176,8 @@ pub struct Workspace {
     diff: Option<(Entity<crate::diff_view::DiffView>, Subscription)>,
     /// The settings tab, after the files' tabs, while it is open.
     settings: Option<SettingsTab>,
+    /// The Commits tab, while it is open.
+    commit_graph: Option<CommitGraphTab>,
     remote_status: Option<String>,
     /// The developer panel of frame times and the like, while it is shown.
     perf_overlay: Option<Entity<PerfOverlay>>,
@@ -254,6 +259,7 @@ impl Workspace {
             diff_share: DIFF_SHARE_DEFAULT,
             diff: None,
             settings: None,
+            commit_graph: None,
             remote_status: None,
             perf_overlay: None,
             _search_events: search_events,
@@ -668,6 +674,11 @@ impl Workspace {
             window.focus(&handle, cx);
             return;
         }
+        if let Some(graph) = self.active_commit_graph() {
+            let handle = graph.focus_handle(cx);
+            window.focus(&handle, cx);
+            return;
+        }
         if let Some(diff) = self.active_diff(cx) {
             let handle = diff.focus_handle(cx);
             window.focus(&handle, cx);
@@ -725,6 +736,8 @@ impl Workspace {
             parts.push(file_name(editor.read(cx).path()).to_string());
         } else if self.settings_active() {
             parts.push("Settings".to_owned());
+        } else if self.commit_graph_active() {
+            parts.push("Commits".to_owned());
         }
         if let Some(name) = self.folder_name() {
             parts.push(name);
@@ -956,6 +969,8 @@ impl Workspace {
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_active() {
             self.close_settings(window, cx);
+        } else if self.commit_graph_active() {
+            self.close_commit_graph(window, cx);
         } else if let Some(editor) = self.active_editor().cloned() {
             self.close_item(&editor, window, cx);
         }
@@ -1240,6 +1255,10 @@ impl Workspace {
             || {
                 self.settings_active()
                     .then(|| SharedString::from("Settings"))
+                    .or_else(|| {
+                        self.commit_graph_active()
+                            .then(|| SharedString::from("Commits"))
+                    })
             },
             |editor| {
                 let path = editor.read(cx).path();

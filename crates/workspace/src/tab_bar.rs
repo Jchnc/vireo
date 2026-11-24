@@ -113,10 +113,11 @@ struct Tab {
     styling: Styling,
 }
 
-/// What the tab of the settings editor, which has no file, depends on.
-struct SettingsTab {
+/// What the tab of a view that has no file, such as the settings, depends on.
+struct ViewTab {
     group: GroupId,
     index: usize,
+    key: TabKey,
     carried: Vec<TabKey>,
     is_active: bool,
     styling: Styling,
@@ -271,10 +272,11 @@ fn tab_child(
             cx,
         )
         .into_any_element(),
-        None => render_settings_tab(
-            SettingsTab {
+        None => render_view_tab(
+            ViewTab {
                 group,
                 index,
+                key,
                 carried,
                 is_active,
                 styling,
@@ -672,35 +674,39 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
         .context_menu(move |_, cx| menu.build(cx))
 }
 
-/// The tab of the settings editor.
-fn render_settings_tab(tab: SettingsTab, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
-    let SettingsTab {
+/// The tab of a view that has no file: its name, its icon and what closing it does depend on
+/// which view it is.
+fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
+    let ViewTab {
         group,
         index,
+        key,
         carried,
         is_active,
         styling,
     } = tab;
-    let label = SharedString::from("Settings");
-    let icon = tab_icon(
-        FileIcon::plain(Lucide::Settings),
-        Lucide::Settings,
-        styling,
-        cx,
-    );
-    let click = click_tab(group, index, TabKey::Settings);
-    TabItem::new(("settings-tab", group.get()))
+    let (name, icon, id) = match key {
+        TabKey::Commits => ("Commits", Lucide::GitGraph, "commits-tab"),
+        TabKey::Settings | TabKey::Editor(_) => ("Settings", Lucide::Settings, "settings-tab"),
+    };
+    let label = SharedString::from(name);
+    let shown = tab_icon(FileIcon::plain(icon), icon, styling, cx);
+    let click = click_tab(group, index, key);
+    TabItem::new((id, group.get()))
         .label(label.clone())
         .selected(is_active)
-        .map(|tab| apply(tab, styling, icon))
+        .map(|tab| apply(tab, styling, shown))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             click(this, event, window, cx);
         }))
-        .on_close(cx.listener(|this, (), window, cx| this.close_settings(window, cx)))
+        .on_close(cx.listener(move |this, (), window, cx| match key {
+            TabKey::Commits => this.close_commit_graph(window, cx),
+            TabKey::Settings | TabKey::Editor(_) => this.close_settings(window, cx),
+        }))
         .on_drag(
             DraggedTab {
                 group,
-                key: TabKey::Settings,
+                key,
                 keys: carried,
                 label,
                 width: styling.width,

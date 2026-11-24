@@ -14,7 +14,7 @@ pub use error::{LoadError, ThemeError};
 pub use registry::ThemeRegistry;
 pub use schema::json_schema;
 pub use theme::{
-    Appearance, Backdrop, FileIconColors, Fonts, MergeColors, Radius, SyntaxStyle, TerminalColors,
-    Theme, UiColors, WindowStyle,
+    Appearance, Backdrop, FileIconColors, Fonts, GraphColors, MergeColors, Radius, SyntaxStyle,
+    TerminalColors, Theme, UiColors, WindowStyle,
 };
 pub use watcher::ThemeWatcher;

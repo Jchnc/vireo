@@ -66,6 +66,8 @@ pub(crate) enum DiffBase {
     Index,
     /// The commit's first parent.
     Parent,
+    /// The commit itself, which the working tree is compared with.
+    Commit,
     /// A copy kept in the local history, see [`DiffView::show_copy`].
     Copy,
 }
@@ -274,6 +276,9 @@ impl DiffView {
                         DiffBase::Index => repo.index_text(&path),
                         DiffBase::Parent => revision.map_or(Ok(None), |commit| {
                             repo.revision_text(&format!("{}^", commit.id), &commit.previous_path)
+                        }),
+                        DiffBase::Commit => revision.map_or(Ok(None), |commit| {
+                            repo.revision_text(&commit.id, &commit.previous_path)
                         }),
                         DiffBase::Copy => Ok(None),
                     };
@@ -749,6 +754,7 @@ impl DiffView {
             DiffBase::Head => "HEAD".into(),
             DiffBase::Index => "Staged".into(),
             DiffBase::Parent => commit("^").into(),
+            DiffBase::Commit => commit("").into(),
             DiffBase::Copy => self
                 .copy
                 .as_ref()

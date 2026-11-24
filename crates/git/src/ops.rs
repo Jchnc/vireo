@@ -246,7 +246,7 @@ impl Repository {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    fn has_head(&self) -> bool {
+    pub(crate) fn has_head(&self) -> bool {
         run(
             self.workdir(),
             &["rev-parse", "--verify", "--quiet", "HEAD"],

@@ -39,6 +39,8 @@ pub(crate) struct Place {
 pub(crate) enum TabKey {
     Editor(EntityId),
     Settings,
+    /// The history of the repository as a graph.
+    Commits,
 }
 
 /// A place in the editor area whose size is measured as it is drawn.
@@ -150,7 +152,7 @@ impl Workspace {
         self.area.groups.len()
     }
 
-    /// The editor of a tab; `None` for the settings tab.
+    /// The editor of a tab; `None` for the settings and the commits.
     pub(crate) fn editor_for(&self, key: TabKey) -> Option<&Entity<EditorView>> {
         let TabKey::Editor(id) = key else {
             return None;
@@ -202,10 +204,10 @@ impl Workspace {
         };
         target.activate(index);
         self.reveal_editor_area(cx);
-        if key == TabKey::Settings {
-            self.show_settings(window, cx);
-        } else {
-            self.focus_group(group, window, cx);
+        match key {
+            TabKey::Settings => self.show_settings(window, cx),
+            TabKey::Commits => self.show_commit_graph_tab(window, cx),
+            TabKey::Editor(_) => self.focus_group(group, window, cx),
         }
     }
 
@@ -549,6 +551,12 @@ impl Workspace {
             .is_some_and(|group| group.tabs.contains(&TabKey::Settings))
         {
             self.close_settings(window, cx);
+        }
+        if self
+            .group(id)
+            .is_some_and(|group| group.tabs.contains(&TabKey::Commits))
+        {
+            self.close_commit_graph(window, cx);
         }
         self.close_group_if_empty(id);
         let editors = self.without_locked(self.group_editors(id));

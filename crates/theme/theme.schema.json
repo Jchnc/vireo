@@ -123,6 +123,45 @@
       },
       "type": "object"
     },
+    "GraphColors": {
+      "additionalProperties": false,
+      "description": "The colors the lanes of the commit graph are drawn in, one per lane in turn.\n\nThey are meant to be muted so that a long history reads as a calm weave, and to stay apart\nfrom each other next to one another.",
+      "properties": {
+        "lane_1": {
+          "$ref": "#/$defs/Color",
+          "description": "First lane, usually the main line."
+        },
+        "lane_2": {
+          "$ref": "#/$defs/Color",
+          "description": "Second lane."
+        },
+        "lane_3": {
+          "$ref": "#/$defs/Color",
+          "description": "Third lane."
+        },
+        "lane_4": {
+          "$ref": "#/$defs/Color",
+          "description": "Fourth lane."
+        },
+        "lane_5": {
+          "$ref": "#/$defs/Color",
+          "description": "Fifth lane."
+        },
+        "lane_6": {
+          "$ref": "#/$defs/Color",
+          "description": "Sixth lane."
+        },
+        "lane_7": {
+          "$ref": "#/$defs/Color",
+          "description": "Seventh lane."
+        },
+        "lane_8": {
+          "$ref": "#/$defs/Color",
+          "description": "Eighth lane."
+        }
+      },
+      "type": "object"
+    },
     "MergeColors": {
       "additionalProperties": false,
       "description": "The colors of a merge conflict: the side that was checked out (current), the side being\nmerged in (incoming) and, for diff3 conflicts, the common ancestor.\n\nEach side has a faint tint for its lines, a stronger one for its marker lines, and an opaque\nedge color for the scrollbar. The tints are translucent so that syntax colors stay legible\non them, and are meant to be muted.",
@@ -460,6 +499,17 @@
     "fonts": {
       "$ref": "#/$defs/Fonts",
       "description": "Typography."
+    },
+    "graph": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GraphColors"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Lane colors of the commit graph. Themes written before the graph existed leave it out;\n[`Theme::graph_colors`] then borrows the file icon colors."
     },
     "merge": {
       "anyOf": [

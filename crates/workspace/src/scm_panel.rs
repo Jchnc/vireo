@@ -49,6 +49,8 @@ pub(crate) enum ScmEvent {
     Changed,
     /// Do something with the stashes.
     Stash(StashRequest),
+    /// Show the history of the repository as a graph.
+    ShowCommitGraph,
 }
 
 /// What follows a successful commit.
@@ -553,7 +555,7 @@ pub(crate) fn open(root: &Path) -> Result<Repository, GitError> {
     Repository::discover(root)?.ok_or_else(|| GitError::OutsideRepository(root.to_path_buf()))
 }
 
-fn letter_and_color(
+pub(crate) fn letter_and_color(
     kind: &FileChange,
     theme: &vireo_ui::gpui::component::Theme,
 ) -> (&'static str, Hsla) {
@@ -728,6 +730,12 @@ impl ScmPanel {
                         }),
                 )
                 .child(div().flex_1())
+                .child(
+                    IconButton::new("scm-commit-graph", IconName::GitGraph)
+                        .row()
+                        .tooltip("Show Commit Graph")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ScmEvent::ShowCommitGraph))),
+                )
                 .children(sync),
         )
     }

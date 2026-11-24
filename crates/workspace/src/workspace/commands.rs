@@ -21,10 +21,10 @@ use crate::actions::{
     NewTerminal, NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenKeybindingsFile,
     OpenSettings, OpenSettingsJson, PreviousTab, ReloadExtensions, RestartLanguageServers,
     RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAs, SelectIndentation,
-    SelectLanguage, SelectLineEnding, SelectTheme, ShowExplorer, ShowKeybindings, ShowLocalHistory,
-    ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleBreadcrumbs,
-    ToggleInlayHints, ToggleMaximizedPanel, TogglePerformanceOverlay, TogglePreview,
-    ToggleProblems, ToggleSidebar, ToggleTerminal, ToggleWordWrap, ViewFileHistory,
+    SelectLanguage, SelectLineEnding, SelectTheme, ShowCommitGraph, ShowExplorer, ShowKeybindings,
+    ShowLocalHistory, ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput, TerminateTask,
+    ToggleBreadcrumbs, ToggleInlayHints, ToggleMaximizedPanel, TogglePerformanceOverlay,
+    TogglePreview, ToggleProblems, ToggleSidebar, ToggleTerminal, ToggleWordWrap, ViewFileHistory,
 };
 use crate::go_to::{CommandEntry, CommandId};
 use crate::group_actions::{
@@ -139,6 +139,7 @@ fn workbench_commands() -> Vec<Command> {
         command!("Git: Publish Branch", GitPublish),
         command!("Git: Sync", GitSync),
         command!("Git: View File History", ViewFileHistory),
+        command!("Git: Show Commit Graph", ShowCommitGraph),
         command!("Git: Stash…", GitStash),
         command!("Git: Stash (Include Untracked)…", GitStashIncludeUntracked),
         command!("Git: Stash (Keep Index)…", GitStashKeepIndex),
@@ -607,6 +608,9 @@ impl Workspace {
     ) {
         if !self.area.groups.is_locked(&TabKey::Settings) {
             self.close_settings(window, cx);
+        }
+        if !self.area.groups.is_locked(&TabKey::Commits) {
+            self.close_commit_graph(window, cx);
         }
         let all = self.tabs().cloned().collect();
         let all = self.without_locked(all);

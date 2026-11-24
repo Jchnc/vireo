@@ -13,16 +13,29 @@ mod changes;
 mod cli;
 #[cfg(test)]
 mod cli_tests;
+mod commit_info;
+#[cfg(test)]
+mod commit_info_tests;
 mod diff;
 mod error;
+mod graph;
+#[cfg(test)]
+mod graph_tests;
+mod graph_walk;
 mod history;
 #[cfg(test)]
 mod history_tests;
 mod hunks;
 #[cfg(test)]
 mod hunks_tests;
+mod lanes;
+#[cfg(test)]
+mod lanes_tests;
 mod ops;
 mod repository;
+mod rewrite;
+#[cfg(test)]
+mod rewrite_tests;
 #[cfg(test)]
 mod sandbox;
 mod side_by_side;
@@ -41,10 +54,15 @@ mod testutil;
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use branch::{Branch, BranchKind};
 pub use changes::{Change, Changes, FileChange};
+pub use commit_info::{CommitInfo, Person};
 pub use diff::{ChangeKind, Hunk, LineChange, hunks, line_changes};
 pub use error::GitError;
+pub use graph::{GraphCommit, GraphPage, GraphQuery, GraphRef, GraphScope, RefKind};
+pub use graph_walk::GraphWalk;
 pub use history::FileCommit;
+pub use lanes::{Edge, GraphRow, LaneLayout, PALETTE};
 pub use repository::Repository;
+pub use rewrite::{PickOutcome, ResetMode};
 pub use side_by_side::{DiffRow, RowKind, aligned_rows, changed_span};
 pub use stash::{Stash, StashKind, StashOutcome};
 pub use status::{FileStatus, Status};

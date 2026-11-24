@@ -7,6 +7,7 @@ mod actions;
 mod bottom_tabs;
 mod branch_summary;
 mod breadcrumbs;
+mod commit_graph;
 mod diff_view;
 mod drag;
 mod extensions;
@@ -65,6 +66,7 @@ pub fn init(cx: &mut App) {
     go_to::init(cx);
     search_panel::init(cx);
     diff_view::init(cx);
+    commit_graph::init(cx);
     markdown_preview::init(cx);
     quick_input::init(cx);
     terminal_panel::init(cx);

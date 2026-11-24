@@ -109,6 +109,7 @@ impl TabChip {
         let (icon, generic) = match tab.key {
             TabKey::Editor(_) => (FileIcon::of_name(&tab.label), IconName::File),
             TabKey::Settings => (FileIcon::plain(IconName::Settings), IconName::Settings),
+            TabKey::Commits => (FileIcon::plain(IconName::GitGraph), IconName::GitGraph),
         };
         Self {
             label: tab.label.clone(),

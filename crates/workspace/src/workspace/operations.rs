@@ -28,6 +28,12 @@ pub(crate) enum Operation {
     StashPop,
     StashDrop,
     StashBranch,
+    CheckoutCommit,
+    CreateBranch,
+    Tag,
+    CherryPick,
+    Revert,
+    Reset,
 }
 
 impl Operation {
@@ -45,6 +51,12 @@ impl Operation {
             Self::StashPop => "Popping the stash…",
             Self::StashDrop => "Dropping the stash…",
             Self::StashBranch => "Creating a branch from the stash…",
+            Self::CheckoutCommit => "Checking out the commit…",
+            Self::CreateBranch => "Creating the branch…",
+            Self::Tag => "Creating the tag…",
+            Self::CherryPick => "Cherry-picking…",
+            Self::Revert => "Reverting…",
+            Self::Reset => "Resetting…",
         }
     }
 
@@ -70,6 +82,12 @@ impl Operation {
             Self::StashPop => "Cannot pop the stash",
             Self::StashDrop => "Cannot drop the stash",
             Self::StashBranch => "Cannot create a branch from the stash",
+            Self::CheckoutCommit => "Cannot check out the commit",
+            Self::CreateBranch => "Cannot create the branch",
+            Self::Tag => "Cannot create the tag",
+            Self::CherryPick => "Cannot cherry-pick the commit",
+            Self::Revert => "Cannot revert the commit",
+            Self::Reset => "Cannot reset the branch",
         }
     }
 }

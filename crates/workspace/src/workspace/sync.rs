@@ -26,6 +26,7 @@ impl Workspace {
             .on_action(cx.listener(Self::git_publish))
             .on_action(cx.listener(Self::git_sync))
             .on_action(cx.listener(Self::view_file_history))
+            .on_action(cx.listener(Self::show_commit_graph))
     }
 
     pub(super) fn git_fetch(&mut self, _: &GitFetch, window: &mut Window, cx: &mut Context<Self>) {
