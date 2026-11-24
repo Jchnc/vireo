@@ -674,7 +674,7 @@ impl Workspace {
     fn sync_task_problems(&mut self, cx: &mut Context<Self>) {
         let all = self.all_problems();
         self.refresh_problems(all, cx);
-        let editors: Vec<_> = self.tabs().cloned().collect();
+        let editors: Vec<_> = self.hosts().cloned().collect();
         for editor in &editors {
             self.apply_task_diagnostics(editor, cx);
         }
@@ -704,7 +704,7 @@ impl Workspace {
                     let finding = &reported.finding;
                     Some(Diagnostic {
                         range: place::underline(
-                            buffer,
+                            &buffer,
                             finding.line,
                             finding.column,
                             finding.end_column,
@@ -721,6 +721,7 @@ impl Workspace {
                     })
                 })
                 .collect();
+            drop(buffer);
             view.set_diagnostics_from(DIAGNOSTICS_ORIGIN, version, diagnostics, cx);
         });
     }

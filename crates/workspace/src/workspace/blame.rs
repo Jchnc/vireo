@@ -58,7 +58,7 @@ impl Workspace {
     /// what it says out of date.
     pub(super) fn reload_blame(&mut self, cx: &mut Context<Self>) {
         let editors: Vec<_> = self
-            .tabs()
+            .hosts()
             .filter(|editor| editor.read(cx).has_blame())
             .cloned()
             .collect();

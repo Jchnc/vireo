@@ -42,6 +42,20 @@ pub const PILL_RADIUS: f32 = 6.0;
 /// Maximum width of a pill, past which its label is cut off.
 const PILL_MAX_WIDTH: f32 = 240.0;
 
+/// Height of a row of a tab list.
+pub const ROW_HEIGHT: f32 = 30.0;
+
+/// The accent mark at the left of the selected row: how long and wide it
+/// is, and how far from the edge.
+const MARK_LENGTH: f32 = 14.0;
+const MARK_WIDTH: f32 = 3.0;
+const MARK_INSET: f32 = 5.0;
+
+/// How much accent the selected row of a focused list is tinted with, and
+/// a row picked together with others.
+const ROW_FOCUS_FILL: f32 = 0.08;
+const ROW_MARK_FILL: f32 = 0.16;
+
 /// How much of the theme's border color the edge of a selected pill keeps.
 const PILL_EDGE: f32 = 0.8;
 
@@ -73,6 +87,10 @@ pub enum TabShape {
     /// A fully rounded tab on a calm strip: the selected one is raised, and
     /// rings in the accent color when its group has the focus.
     Pill,
+    /// A row of a list of tabs down the side of a group: as wide as the
+    /// list, the selected one raised and marked with a short accent bar at
+    /// its left, and a close button only under the pointer.
+    Row,
 }
 
 /// The surface a selected pill is raised to, standing on `track`.
@@ -129,6 +147,7 @@ impl Look {
         };
         match (shape, selected) {
             (TabShape::Pill, _) => Self::pill(tones, selected, false, false),
+            (TabShape::Row, _) => Self::row(tones, selected, false, false),
             (TabShape::Bar, true) => Self {
                 text: tones.tab_selected_foreground,
                 hover_text: tones.tab_selected_foreground,
@@ -177,6 +196,38 @@ impl Look {
                 underline: if selected { tones.accent } else { clear },
                 dot,
                 border: clear,
+            },
+        }
+    }
+
+    /// The look of a row of a tab list. The selected one is raised, and
+    /// tinted with the accent while its group is `focused`; one `marked`
+    /// with others is tinted more; the rest are bare until the pointer is
+    /// on them.
+    pub(crate) fn row(tones: Tones, selected: bool, focused: bool, marked: bool) -> Self {
+        let clear = Hsla::transparent_black();
+        let tint = |alpha: f32| tones.raised.blend(tones.accent.opacity(alpha));
+        let (text, background) = if marked {
+            (tones.foreground, tint(ROW_MARK_FILL))
+        } else if selected && focused {
+            (tones.foreground, tint(ROW_FOCUS_FILL))
+        } else if selected {
+            (tones.foreground, tones.raised)
+        } else {
+            (tones.muted, clear)
+        };
+        let lit = selected || marked;
+        Self {
+            text,
+            hover_text: tones.foreground,
+            background,
+            hover_background: if lit { background } else { tones.hover },
+            underline: clear,
+            dot: if lit { tones.foreground } else { tones.muted },
+            border: if selected {
+                if focused { tones.accent } else { tones.muted }
+            } else {
+                clear
             },
         }
     }
@@ -389,11 +440,13 @@ impl RenderOnce for TabItem {
         let (shape, selected) = (self.shape, self.selected);
         let look = if shape == TabShape::Pill {
             Look::pill(tones, selected, self.focused, self.marked)
+        } else if shape == TabShape::Row {
+            Look::row(tones, selected, self.focused, self.marked)
         } else {
             Look::resolve(tones, shape, selected)
         };
         let (hover, hover_text) = (look.hover_background, look.hover_text);
-        let marked = self.marked && !selected && shape != TabShape::Pill;
+        let marked = self.marked && !selected && !matches!(shape, TabShape::Pill | TabShape::Row);
         let marked_background = theme.list_active;
         let underline = self.underline.map(|color| {
             div()
@@ -409,7 +462,7 @@ impl RenderOnce for TabItem {
         let close = closable.clone().map(|handler| {
             close_slot(
                 &self.id,
-                close_shows_at_rest(selected, self.dirty),
+                close_shows_at_rest(selected && shape != TabShape::Row, self.dirty),
                 self.dirty.then_some(look.dot),
                 handler,
             )
@@ -445,7 +498,9 @@ impl RenderOnce for TabItem {
                 hue.opacity(QUIET_ICON)
             }
         });
-        let icon_color = hue.or((shape == TabShape::Pill).then_some(look.dot));
+        let icon_color =
+            hue.or(matches!(shape, TabShape::Pill | TabShape::Row).then_some(look.dot));
+        let mark = (shape == TabShape::Row && selected).then(|| row_mark(look.border));
         base.when_some(self.icon, |el, icon| {
             let icon = icon.with_size(px(FieldSize::Small.icon())).flex_none();
             el.child(match icon_color {
@@ -453,20 +508,34 @@ impl RenderOnce for TabItem {
                 None => icon,
             })
         })
-        .child(if matches!(shape, TabShape::Chip | TabShape::Pill) {
-            label.overflow_hidden().text_ellipsis()
-        } else {
-            label
+        .child(match shape {
+            TabShape::Chip | TabShape::Pill => label.overflow_hidden().text_ellipsis(),
+            // The label takes what the row has, which keeps the close slot at its end.
+            TabShape::Row => label.flex_1().overflow_hidden().text_ellipsis(),
+            _ => label,
         })
         .children(hint)
         .children(close)
         .children(underline)
+        .children(mark)
         .when_some(closable, |el, handler| {
             el.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                 handler(&(), window, cx);
             })
         })
     }
+}
+
+/// The short bar of `color` at the left of the selected row of a list.
+fn row_mark(color: Hsla) -> Div {
+    div()
+        .absolute()
+        .left(px(MARK_INSET))
+        .top(px((ROW_HEIGHT - MARK_LENGTH) / 2.0))
+        .w(px(MARK_WIDTH))
+        .h(px(MARK_LENGTH))
+        .rounded_full()
+        .bg(color)
 }
 
 /// The size, spacing and borders a tab of `shape` has.
@@ -516,6 +585,14 @@ fn shaped(
             .border_color(border)
             .text_size(px(12.5))
             .when(selected, Styled::shadow_sm),
+        TabShape::Row => base
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .pl(px(16.0))
+            .pr(px(4.0))
+            .gap(px(7.0))
+            .rounded(px(PILL_RADIUS))
+            .text_size(px(12.5)),
     }
 }
 
@@ -646,6 +723,40 @@ mod tests {
         assert_eq!(marked.hover_background, marked.background);
     }
 
+    #[test]
+    fn a_selected_row_is_raised_and_marked_in_the_accent_only_when_focused() {
+        let neutral = Look::row(tones(), true, false, false);
+        assert_eq!(neutral.background, tones().raised);
+        assert_eq!(neutral.text, tones().foreground);
+        assert_eq!(neutral.border, tones().muted);
+        let focused = Look::row(tones(), true, true, false);
+        assert_ne!(focused.background, neutral.background);
+        assert_eq!(focused.border, tones().accent);
+        assert_eq!(focused.hover_background, focused.background);
+        assert_eq!(Look::resolve(tones(), TabShape::Row, true), neutral);
+    }
+
+    #[test]
+    fn a_bare_row_lights_up_under_the_pointer_and_has_no_mark() {
+        let idle = Look::row(tones(), false, true, false);
+        assert_eq!(idle.background, Hsla::transparent_black());
+        assert_eq!(idle.border, Hsla::transparent_black());
+        assert_eq!(idle.text, tones().muted);
+        assert_eq!(idle.hover_background, tones().hover);
+        assert_eq!(idle.hover_text, tones().foreground);
+    }
+
+    #[test]
+    fn a_row_picked_with_others_is_tinted_more_than_a_focused_one() {
+        let marked = Look::row(tones(), false, false, true);
+        assert_ne!(marked.background, Hsla::transparent_black());
+        assert_ne!(
+            marked.background,
+            Look::row(tones(), true, true, false).background
+        );
+        assert_eq!(marked.text, tones().foreground);
+        assert_eq!(marked.hover_background, marked.background);
+    }
     #[test]
     fn pills_stand_lighter_than_their_strip_on_dark_and_light_themes() {
         let dark = hsla(0.62, 0.15, 0.1, 1.0);

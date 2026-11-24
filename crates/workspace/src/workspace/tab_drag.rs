@@ -58,7 +58,7 @@ impl Workspace {
         };
         let probe = dragged
             .filter(|_| bounds.contains(&position))
-            .map(|dragged| (position.x.as_f32(), dragged));
+            .map(|dragged| (strip.along(position), dragged));
         if strip.point(probe) {
             cx.notify();
         }
@@ -102,7 +102,7 @@ impl Workspace {
         let Some(strip) = self.area.strips.get(&group) else {
             return;
         };
-        let aim = strip.aim_at(window.mouse_position().x.as_f32(), dragged);
+        let aim = strip.aim_at(strip.along(window.mouse_position()), dragged);
         if aim.noop {
             cx.notify();
             return;
@@ -112,7 +112,12 @@ impl Workspace {
             index: aim.insertion.index,
             join: aim.insertion.join,
         };
-        self.place_tabs(&tab.keys, tab.key, place, window, cx);
+        if window.modifiers().alt {
+            // The tabs stay where they are; their documents show here too.
+            self.copy_tabs(&tab.keys, place, window, cx);
+        } else {
+            self.place_tabs(&tab.keys, tab.key, place, window, cx);
+        }
     }
 
     /// A tab group dropped on the strip it comes from, which moves it, with
@@ -131,7 +136,7 @@ impl Workspace {
         let Some(strip) = self.area.strips.get(&group) else {
             return;
         };
-        let aim = strip.aim_at(window.mouse_position().x.as_f32(), kind);
+        let aim = strip.aim_at(strip.along(window.mouse_position()), kind);
         if !aim.noop
             && let Some(group) = self.area.groups.get_mut(group)
         {

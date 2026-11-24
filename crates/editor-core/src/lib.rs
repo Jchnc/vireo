@@ -18,6 +18,7 @@ mod pairs;
 mod reindent;
 mod search;
 mod selection;
+mod shared;
 
 pub use buffer::{Buffer, Edit, EditError, Point, TextChange};
 pub use column::{BoxCorner, ColumnBox};

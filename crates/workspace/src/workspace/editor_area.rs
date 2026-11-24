@@ -20,6 +20,7 @@ use crate::actions::GoToFile;
 use crate::drag::{DraggedFile, DraggedTab};
 use crate::group::{Axis, Group, Node, Side, Split, Zone};
 use crate::keybindings::shortcut;
+use crate::settings::{self, TabPosition};
 use crate::{breadcrumbs, tab_bar};
 
 impl Workspace {
@@ -208,7 +209,7 @@ fn render_divider(
         .into_any_element()
 }
 
-/// One group: its tab strip over its body.
+/// One group: its tabs, as a strip over its body or as a list beside it.
 fn render_group(
     workspace: &Workspace,
     group: &Group<TabKey>,
@@ -218,9 +219,23 @@ fn render_group(
     let id = group.id;
     // A lone, empty group is the welcome page, which needs no tabs.
     let welcome = group.tabs.is_empty() && workspace.group_count() == 1;
-    let strip = (!welcome).then(|| tab_bar::render(workspace, id, cx));
-    let body = render_body(workspace, group, width, cx);
-    v_flex()
+    let listed = !welcome && settings::tab_position(cx) == TabPosition::Side;
+    let list_width = if listed {
+        workspace.tab_list_width()
+    } else {
+        0.0
+    };
+    let strip = (!welcome && !listed).then(|| tab_bar::render(workspace, id, cx));
+    let list = listed.then(|| tab_bar::render_list(workspace, id, list_width, cx));
+    let body = render_body(workspace, group, width - list_width, cx);
+    let column = v_flex()
+        .id(("group-column", id.get()))
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .children(strip)
+        .child(body);
+    h_flex()
         .id(("group", id.get()))
         .size_full()
         .min_w_0()
@@ -230,8 +245,8 @@ fn render_group(
         .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
             this.pointer_focus(id, window, cx);
         }))
-        .children(strip)
-        .child(body)
+        .children(list)
+        .child(column)
         .into_any_element()
 }
 
@@ -286,7 +301,8 @@ fn render_body(
         .children(overlay)
         .on_drag_move::<DraggedTab>(cx.listener(
             move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
-                let payload = this.tab_payload(event.drag(cx), id);
+                let copy = event.event.modifiers.alt;
+                let payload = this.tab_payload(event.drag(cx), id, copy);
                 this.drag_over_group(id, event.bounds, event.event.position, payload, cx);
             },
         ))
@@ -406,11 +422,17 @@ fn render_placeholder(cx: &mut Context<Workspace>) -> AnyElement {
         .into_any_element()
 }
 
-/// What a drop in `zone` does, as the label of its highlight.
-fn zone_label(zone: Zone, files: bool) -> &'static str {
+/// What a drop in `zone` does, as the label of its highlight; `copy` when
+/// the tab dragged is shown there as well and stays where it is.
+fn zone_label(zone: Zone, files: bool, copy: bool) -> &'static str {
     match zone {
         Zone::Center if files => "Open Here",
+        Zone::Center if copy => "Copy Here",
         Zone::Center => "Move Here",
+        Zone::Edge(Side::Left) if copy => "Copy to the Left",
+        Zone::Edge(Side::Right) if copy => "Copy to the Right",
+        Zone::Edge(Side::Top) if copy => "Copy Above",
+        Zone::Edge(Side::Bottom) if copy => "Copy Below",
         Zone::Edge(Side::Left) => "Split Left",
         Zone::Edge(Side::Right) => "Split Right",
         Zone::Edge(Side::Top) => "Split Up",
@@ -453,7 +475,7 @@ fn render_drop_zone(drop: DropTarget, theme: &Theme) -> AnyElement {
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .shadow_md()
-                        .child(zone_label(drop.zone, drop.files)),
+                        .child(zone_label(drop.zone, drop.files, drop.copy)),
                 ),
         )
         .into_any_element()
@@ -465,11 +487,26 @@ mod tests {
 
     #[test]
     fn a_zone_says_what_dropping_in_it_does() {
-        assert_eq!(zone_label(Zone::Center, false), "Move Here");
-        assert_eq!(zone_label(Zone::Center, true), "Open Here");
-        assert_eq!(zone_label(Zone::Edge(Side::Right), false), "Split Right");
-        assert_eq!(zone_label(Zone::Edge(Side::Bottom), true), "Split Down");
-        assert_eq!(zone_label(Zone::Edge(Side::Left), false), "Split Left");
-        assert_eq!(zone_label(Zone::Edge(Side::Top), false), "Split Up");
+        assert_eq!(zone_label(Zone::Center, false, false), "Move Here");
+        assert_eq!(zone_label(Zone::Center, true, false), "Open Here");
+        assert_eq!(
+            zone_label(Zone::Edge(Side::Right), false, false),
+            "Split Right"
+        );
+        assert_eq!(
+            zone_label(Zone::Edge(Side::Bottom), true, false),
+            "Split Down"
+        );
+        assert_eq!(
+            zone_label(Zone::Edge(Side::Left), false, false),
+            "Split Left"
+        );
+        assert_eq!(zone_label(Zone::Edge(Side::Top), false, false), "Split Up");
+        // With Alt held the tab is copied.
+        assert_eq!(zone_label(Zone::Center, false, true), "Copy Here");
+        assert_eq!(
+            zone_label(Zone::Edge(Side::Right), false, true),
+            "Copy to the Right"
+        );
     }
 }

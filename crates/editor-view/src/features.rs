@@ -157,7 +157,8 @@ struct Cached {
 }
 
 /// The diagnostics one origin reported, for the text of one version.
-struct DiagnosticSet {
+#[derive(Clone)]
+pub(crate) struct DiagnosticSet {
     origin: String,
     version: u64,
     items: Vec<Diagnostic>,
@@ -179,6 +180,16 @@ pub(crate) struct Features {
 }
 
 impl Features {
+    /// What every origin reported, for another view of the document.
+    pub(crate) fn diagnostic_sets(&self) -> Vec<DiagnosticSet> {
+        self.diagnostics.clone()
+    }
+
+    pub(crate) fn set_diagnostic_sets(&mut self, sets: Vec<DiagnosticSet>) {
+        self.diagnostics = sets;
+        self.generation += 1;
+    }
+
     pub(crate) fn menu_open(&self) -> bool {
         self.menu.is_some()
     }
@@ -394,6 +405,14 @@ impl EditorView {
         diagnostics: Vec<Diagnostic>,
         cx: &mut Context<Self>,
     ) {
+        self.tell_peers(cx, {
+            let (origin, diagnostics) = (origin.to_owned(), diagnostics.clone());
+            move |peer, cx| {
+                peer.features
+                    .set_diagnostics(&origin, version, diagnostics.clone());
+                cx.notify();
+            }
+        });
         self.features.set_diagnostics(origin, version, diagnostics);
         cx.notify();
     }
@@ -404,9 +423,9 @@ impl EditorView {
         &self,
         rows: &Visible,
     ) -> Vec<(usize, Range<usize>, Severity)> {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let mut out = Vec::new();
-        let current = self.features.current(buffer);
+        let current = self.features.current(&buffer);
         let mut diagnostics: Vec<&Diagnostic> = current.iter().collect();
         diagnostics.sort_by_key(|diagnostic| std::cmp::Reverse(diagnostic.severity));
         for diagnostic in diagnostics {
@@ -500,7 +519,7 @@ impl EditorView {
             self.features.menu = None;
             return;
         }
-        let typed = self.editor().buffer().slice(start..head).to_string();
+        let typed = self.editor.buffer().slice(start..head).to_string();
         if let Some(menu) = self.features.menu.as_mut() {
             menu.visible = filter(&menu.items, &typed);
             menu.selected = 0;
@@ -514,7 +533,7 @@ impl EditorView {
     /// Closes the menu when the cursor left the word being completed.
     pub(crate) fn close_menu_if_left(&mut self) {
         let head = self.editor().selections().newest().head;
-        let word = word_at(self.editor().buffer(), head);
+        let word = word_at(&self.editor.buffer(), head);
         if let Some(menu) = &self.features.menu
             && (head < menu.start || word.start > menu.start)
         {
@@ -527,7 +546,7 @@ impl EditorView {
         let Some(signature) = &self.features.signature else {
             return;
         };
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let head = self.editor().selections().newest().head;
         if head < signature.offset.saturating_sub(1)
             || buffer.offset_to_point(head).row != buffer.offset_to_point(signature.offset).row
@@ -562,7 +581,7 @@ impl EditorView {
                 return;
             }
             let head = self.editor().selections().newest().head;
-            let word = word_at(self.editor().buffer(), head);
+            let word = word_at(&self.editor.buffer(), head);
             if word.end - word.start == c.len_utf8() {
                 self.request_completions(None, cx);
             }
@@ -603,11 +622,12 @@ impl EditorView {
         let head = self.editor().selections().newest().head;
         let start = item.replace.start.min(head);
         // The word may have grown past the requested range while typing.
-        let end = word_at(self.editor().buffer(), head).end.max(head);
+        let end = word_at(&self.editor.buffer(), head).end.max(head);
         // Lines after the first line up with the line the text goes into.
         let (insert_text, tab_stops) = {
             let editor = self.editor();
-            let rope = editor.buffer().rope();
+            let buffer = editor.buffer();
+            let rope = buffer.rope();
             let line_start = rope.line_to_byte(rope.byte_to_line(start));
             let base: String = rope
                 .byte_slice(line_start..start)
@@ -641,7 +661,7 @@ impl EditorView {
             self.features.snippet = Some(Snippet {
                 stops,
                 current: 0,
-                version: self.editor().buffer().version(),
+                version: self.editor.buffer().version(),
             });
         }
     }
@@ -695,7 +715,7 @@ impl EditorView {
         let Some(mut snippet) = self.features.snippet.take() else {
             return;
         };
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         if snippet.version != buffer.version() {
             let Some(changes) = buffer.changes_since(snippet.version) else {
                 return;

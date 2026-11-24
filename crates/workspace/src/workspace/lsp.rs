@@ -247,7 +247,7 @@ impl Workspace {
         self.outlines.clear();
         self.lsp.problems.clear();
         self.lsp.raw_diagnostics.clear();
-        let editors: Vec<_> = self.tabs().cloned().collect();
+        let editors: Vec<_> = self.hosts().cloned().collect();
         for editor in &editors {
             editor.update(cx, |view, cx| {
                 let version = view.editor().buffer().version();
@@ -333,8 +333,10 @@ impl Workspace {
         if self.remote_fs(&path).is_some() {
             return;
         }
-        let buffer = view.editor().buffer();
-        let (rope, version) = (buffer.rope().clone(), buffer.version());
+        let (rope, version) = {
+            let buffer = view.editor().buffer();
+            (buffer.rope().clone(), buffer.version())
+        };
         let Some(server) = self.server_for(&language, &path, window, cx) else {
             return;
         };
@@ -349,7 +351,7 @@ impl Workspace {
             return;
         }
         self.lsp.documents.insert(
-            editor.entity_id(),
+            self.doc_id(editor),
             Document {
                 path,
                 language,
@@ -362,7 +364,7 @@ impl Workspace {
 
     /// The language of the document of `editor`, when a server has it open.
     pub(super) fn document_language(&self, editor: &Entity<EditorView>) -> Option<&str> {
-        let document = self.lsp.documents.get(&editor.entity_id())?;
+        let document = self.lsp.documents.get(&self.doc_id(editor))?;
         Some(&document.language)
     }
 
@@ -370,7 +372,7 @@ impl Workspace {
     pub(super) fn has_language_server(&self, editor: &Entity<EditorView>) -> bool {
         self.lsp
             .documents
-            .get(&editor.entity_id())
+            .get(&self.doc_id(editor))
             .and_then(|document| self.lsp.servers.get(&document.language))
             .is_some_and(|server| server.status != ServerStatus::Exited)
     }
@@ -378,14 +380,14 @@ impl Workspace {
     /// The text the server has of the document of `editor`, with the buffer
     /// version it is from.
     pub(super) fn document_text(&self, editor: &Entity<EditorView>) -> Option<(u64, Rope)> {
-        let (_, version, rope) = self.lsp.documents.get(&editor.entity_id())?.latest();
+        let (_, version, rope) = self.lsp.documents.get(&self.doc_id(editor))?.latest();
         Some((*version, rope.clone()))
     }
 
     pub(super) fn lsp_close(&mut self, editor: &Entity<EditorView>) {
-        self.inlay_tasks.remove(&editor.entity_id());
-        self.fold_tasks.remove(&editor.entity_id());
-        let Some(document) = self.lsp.documents.remove(&editor.entity_id()) else {
+        self.inlay_tasks.remove(&self.doc_id(editor));
+        self.fold_tasks.remove(&self.doc_id(editor));
+        let Some(document) = self.lsp.documents.remove(&self.doc_id(editor)) else {
             return;
         };
         if let Some(server) = self.lsp.servers.get(&document.language) {
@@ -395,7 +397,7 @@ impl Workspace {
 
     /// Sends the edits made since the last sync.
     pub(super) fn lsp_changed(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
-        let Some(document) = self.lsp.documents.get_mut(&editor.entity_id()) else {
+        let Some(document) = self.lsp.documents.get_mut(&self.doc_id(editor)) else {
             return;
         };
         let Some(server) = self.lsp.servers.get(&document.language) else {
@@ -438,13 +440,13 @@ impl Workspace {
         let same = self
             .lsp
             .documents
-            .get(&editor.entity_id())
+            .get(&self.doc_id(editor))
             .is_some_and(|document| {
                 Some(&document.path) == path.as_ref()
                     && Some(&document.language) == language.as_ref()
             });
         if same {
-            if let Some(document) = self.lsp.documents.get(&editor.entity_id())
+            if let Some(document) = self.lsp.documents.get(&self.doc_id(editor))
                 && let Some(server) = self.lsp.servers.get(&document.language)
             {
                 let _ = server.handle.did_save(&document.path, None);
@@ -460,7 +462,7 @@ impl Workspace {
         &self,
         editor: &Entity<EditorView>,
     ) -> Option<(PathBuf, Arc<LanguageServer>)> {
-        let document = self.lsp.documents.get(&editor.entity_id())?;
+        let document = self.lsp.documents.get(&self.doc_id(editor))?;
         let server = self.lsp.servers.get(&document.language)?;
         (server.status != ServerStatus::Exited)
             .then(|| (document.path.clone(), Arc::clone(&server.handle)))
@@ -729,8 +731,10 @@ impl Workspace {
             return;
         }
         editor.update(cx, |view, cx| {
-            let rope = view.editor().buffer().rope();
+            let buffer = view.editor().buffer();
+            let rope = buffer.rope();
             let start = rope.line_to_byte(line.min(rope.len_lines().saturating_sub(1)));
+            drop(buffer);
             view.select_range(start..start, window, cx);
         });
     }

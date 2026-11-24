@@ -1,9 +1,9 @@
 //! The editor groups of the window: which tabs each holds and which has the
 //! focus, and the commands that split, move, focus and close them.
 //!
-//! A document lives in one group at a time, as an editor owns its text:
-//! splitting moves the active tab over to the new group rather than
-//! showing the same text twice, and opening a file that is open elsewhere
+//! A tab shows one view of a document, and a document can have a view in
+//! each group (see [`views`](super::views)): splitting shows the active
+//! tab in the new group too, while opening a file that is open elsewhere
 //! brings that tab forward where it is.
 
 use std::cell::RefCell;
@@ -48,6 +48,8 @@ pub(super) enum Spot {
     Split(Vec<usize>),
     /// The body of a group, below its tabs.
     Group(GroupId),
+    /// The list of tabs down the side of a group.
+    TabList(GroupId),
 }
 
 /// The sizes found while drawing, which dragging needs to turn pointer
@@ -82,6 +84,8 @@ pub(super) struct DropTarget {
     pub(super) zone: Zone,
     /// Whether files are dragged rather than a tab.
     pub(super) files: bool,
+    /// Whether Alt is held, so the tab dragged is copied rather than moved.
+    pub(super) copy: bool,
 }
 
 /// Everything the editor area keeps besides the tabs' editors.
@@ -103,6 +107,8 @@ pub(super) struct EditorArea {
     /// The tab group a file asked for in the quick open panel joins.
     pub(super) joining: Option<(GroupId, TabGroupId)>,
     pub(super) measured: Measured,
+    /// The lists of tabs down the side of groups.
+    pub(super) list: super::tab_list::TabList,
 }
 
 impl EditorArea {
@@ -375,14 +381,20 @@ impl Workspace {
 
     // --- Commands --------------------------------------------------------
 
-    /// Opens a group on `side` of the focused one and moves the active tab
-    /// into it, unless that is the only tab there: then the new group is
-    /// left empty for a file to be opened in.
+    /// Opens a group on `side` of the focused one that shows the same
+    /// document as the active tab, in a view of its own. With no editor to
+    /// show, as when the settings are, the active tab moves there instead,
+    /// unless it is the only one: then the new group is left empty for a
+    /// file to be opened in.
     pub(crate) fn split_editor(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.focused_group();
         let Some(to) = self.area.groups.split(from, side) else {
             return;
         };
+        if let Some(source) = self.group_editor(from).cloned() {
+            self.show_in_group(&source, to, 0, window, cx);
+            return;
+        }
         let group = self.area.groups.focused_group();
         if group.tabs.len() > 1
             && let Some(&key) = group.active_tab()
@@ -556,6 +568,17 @@ impl Workspace {
         self.area.groups.join_all();
         let groups = &self.area.groups;
         self.area.strips.retain(|id, _| groups.get(*id).is_some());
+        // Views of one document that now share a group are one tab too many.
+        let joined = self.focused_group();
+        let mut shown = std::collections::HashSet::new();
+        let extra: Vec<_> = self
+            .group_editors_ref(joined)
+            .filter(|view| !shown.insert(self.doc_id(view)))
+            .cloned()
+            .collect();
+        for view in &extra {
+            self.remove_item(view, window, cx);
+        }
         self.groups_changed(window, cx);
     }
 }
@@ -575,7 +598,7 @@ impl Workspace {
         files
             .iter()
             .map(|file| {
-                let editor = self.open_editor(file, cx)?;
+                let editor = self.view_of_path_in_group(id, file, cx)?;
                 let key = TabKey::Editor(editor.entity_id());
                 group.tabs.iter().position(|tab| *tab == key)
             })
@@ -597,8 +620,7 @@ impl Workspace {
         let ids = self.area.groups.ids();
         for (id, (files, _)) in ids.iter().zip(shape.groups()) {
             for file in files {
-                self.area.groups.focus(*id);
-                self.open_path(file.clone(), window, cx);
+                self.reopen_file(file, *id, window, cx);
             }
         }
         let tab_groups = shape.tab_groups();
@@ -619,5 +641,28 @@ impl Workspace {
             let first = self.area.groups.ids()[0];
             self.area.groups.focus(first);
         }
+    }
+}
+
+impl Workspace {
+    /// Opens `file` in `group` as the layout of an earlier run had it. A
+    /// file that a group before this one showed is shown here in a view of
+    /// its own.
+    fn reopen_file(
+        &mut self,
+        file: &std::path::Path,
+        group: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.view_of_path_in_group(group, file, cx).is_some() {
+            return;
+        }
+        if let Some(source) = self.open_editor(file, cx) {
+            self.show_in_group(&source, group, usize::MAX, window, cx);
+            return;
+        }
+        self.area.groups.focus(group);
+        self.open_path(file.to_path_buf(), window, cx);
     }
 }

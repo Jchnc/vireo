@@ -1,0 +1,209 @@
+//! The tabs of an editor group as a list down its left side, for
+//! `workbench.tab_position` set to `side`.
+//!
+//! The list is the strip turned a quarter: it draws the same tabs and tab
+//! group labels in the same order, takes the same drags, and keeps the same
+//! [`TabStrip`](super::TabStrip) for its scroll and the gap a drop would
+//! land in, which here runs from top to bottom. Its rows are
+//! [`TabItem`](vireo_ui::list::TabItem)s of the row shape, so the file icon,
+//! the name, the dot of unsaved changes and the close button on hover are
+//! the ones the strip's tabs have.
+
+use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, canvas, div, px,
+};
+use vireo_ui::{Edge, Press, ResizeHandle};
+
+use super::{
+    Children, Look, Metrics, TabStrip, accept_tab_drops, palette, strip_children, strip_end,
+    toolbar,
+};
+use crate::group::{Axis, GroupId};
+use crate::settings;
+use crate::workspace::Workspace;
+
+/// Room around the rows, and between them.
+const PAD: f32 = 6.0;
+const GAP: f32 = 2.0;
+
+/// Width of the line that marks the tabs of a tab group, and its margins.
+const GUIDE: f32 = 2.0;
+const GUIDE_BEFORE: f32 = 7.0;
+const GUIDE_AFTER: f32 = 3.0;
+
+/// How tall the bar that shows where a drop lands is, and its glow.
+const DROP_BAR: f32 = 2.0;
+
+/// One entry of the list: its row, with the line that marks a tab group
+/// before it when it is one of the group's tabs, and the gap below.
+pub(super) fn row(element: AnyElement, group_color: Option<Hsla>) -> AnyElement {
+    h_flex()
+        .w_full()
+        .flex_none()
+        .pb(px(GAP))
+        .when_some(group_color, |el, color| {
+            el.child(
+                div()
+                    .flex_none()
+                    .w(px(GUIDE))
+                    .ml(px(GUIDE_BEFORE))
+                    .mr(px(GUIDE_AFTER))
+                    .rounded_full()
+                    .bg(color.opacity(0.7)),
+            )
+        })
+        .child(div().flex_1().min_w_0().child(element))
+        .into_any_element()
+}
+
+/// The list of the tabs of `group`, `width` pixels wide, with the buttons
+/// for its active file above it and the edge that resizes it.
+pub(crate) fn render(
+    workspace: &Workspace,
+    group: GroupId,
+    width: f32,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let Some(data) = workspace.group(group) else {
+        return div().into_any_element();
+    };
+    let style = settings::tab_style(cx);
+    let look = Look {
+        style,
+        metrics: style.metrics(),
+        dark: theme.is_dark(),
+        track: theme.tab_bar,
+        focused: workspace.focused_group() == group,
+        axis: Axis::Vertical,
+    };
+    let Children { elements, kinds } = strip_children(workspace, group, look, cx);
+    let strip = workspace.tab_strip(group);
+    if let Some(strip) = strip {
+        strip.set_layout(Axis::Vertical, kinds, data.tabs.len());
+        strip.clamp();
+        if strip.reveal(data.active) | strip.autoscroll() {
+            cx.notify();
+        }
+    }
+    let bar = strip.and_then(TabStrip::bar).map(|(y, join)| {
+        let color = join
+            .and_then(|id| data.tab_groups.get(id))
+            .map_or(theme.primary, |tab_group| {
+                palette::color(tab_group.color, look.dark)
+            });
+        drop_bar(y, color)
+    });
+    let measure = workspace.tab_list_measurer(group);
+    let resizing = workspace.resizing_tab_list() == Some(group);
+    // The row has its own line below, so the buttons add none.
+    let header = toolbar(
+        workspace,
+        group,
+        &Metrics {
+            ruled: true,
+            ..look.metrics
+        },
+        &theme,
+        cx,
+    );
+    let list = accept_tab_drops(
+        v_flex()
+            .id(("tab-list", group.get()))
+            .size_full()
+            .p(px(PAD))
+            .overflow_y_scroll()
+            .when_some(strip, |el, strip| el.track_scroll(strip.scroll()))
+            .children(elements)
+            .child(strip_end(group, Axis::Vertical, &look.metrics, &theme, cx)),
+        group,
+        cx,
+    );
+    v_flex()
+        .id(("tab-list-column", group.get()))
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .h_full()
+        .bg(theme.tab_bar)
+        .border_r_1()
+        .border_color(theme.border)
+        .child(header_row(
+            look.metrics.bar,
+            data.tabs.len(),
+            header,
+            &theme,
+        ))
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(list)
+                .children(bar),
+        )
+        .child(
+            canvas(move |bounds, _, _| measure(bounds), |_, (), _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(
+            ResizeHandle::new(("tab-list-resize", group.get()), Edge::Right)
+                .active(resizing)
+                .on_press(cx.listener(move |this, press: &Press, _, cx| {
+                    this.press_tab_list_edge(group, *press, cx);
+                })),
+        )
+        .into_any_element()
+}
+
+/// The row above the list, as tall as the tab bar of a strip so it lines up
+/// with the headers beside it: how many tabs the group has, and the buttons
+/// for its active file.
+fn header_row(
+    height: f32,
+    tabs: usize,
+    buttons: impl IntoElement,
+    theme: &Theme,
+) -> impl IntoElement {
+    let count = if tabs == 1 {
+        "1 tab".to_owned()
+    } else {
+        format!("{tabs} tabs")
+    };
+    h_flex()
+        .flex_none()
+        .w_full()
+        .h(px(height))
+        .items_center()
+        .justify_between()
+        .pl(px(PAD + 6.0))
+        .pr(px(PAD))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .child(count),
+        )
+        .child(buttons)
+}
+
+/// The bar that shows where a dragged tab or tab group would land, `y`
+/// pixels from the top of the list: a line with rounded ends in the color
+/// of the tab group the drop would join.
+fn drop_bar(y: f32, color: Hsla) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(px(PAD))
+        .right(px(PAD))
+        .top(px(y - DROP_BAR / 2.0))
+        .h(px(DROP_BAR))
+        .rounded_full()
+        .bg(color)
+}

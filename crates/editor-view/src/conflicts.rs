@@ -76,7 +76,8 @@ impl ConflictState {
 impl EditorView {
     /// Brings the conflicts up to date with the text, reading it only when that is needed.
     pub(crate) fn sync_conflicts(&mut self) {
-        let buffer = self.editor.buffer();
+        let guard = self.editor.buffer();
+        let buffer = &*guard;
         let version = buffer.version();
         let state = &mut self.conflicts;
         if !state.checked {
@@ -117,8 +118,7 @@ impl EditorView {
         let Some(index) = step(&self.conflicts.blocks, row, forward) else {
             return;
         };
-        let buffer = self.editor.buffer();
-        let offset = buffer.point_to_offset(Point {
+        let offset = self.editor.buffer().point_to_offset(Point {
             row: self.conflicts.blocks[index].start,
             column: 0,
         });
@@ -176,7 +176,8 @@ impl EditorView {
         let Some(conflict) = self.conflicts.blocks.get(index) else {
             return;
         };
-        let rope = self.editor.buffer().rope();
+        let guard = self.editor.buffer();
+        let rope = guard.rope();
         let settled = |how| {
             let edit = conflict.resolve(rope, how);
             let mut text = rope.to_string();
@@ -189,6 +190,7 @@ impl EditorView {
             incoming_label: side_label(&conflict.incoming_label, "Incoming"),
             incoming_text: settled(Resolution::Incoming),
         };
+        drop(guard);
         self.dismiss_popups(cx);
         cx.emit(event);
     }

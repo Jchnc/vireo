@@ -326,6 +326,8 @@ impl Default for LocalHistorySettings {
 pub struct WorkbenchSettings {
     /// `pills` or `classic`.
     pub tab_style: TabStyle,
+    /// `top` or `side`.
+    pub tab_position: TabPosition,
     /// Draw files with an icon and a color for their language, rather than
     /// with one generic icon.
     pub file_icons: bool,
@@ -335,6 +337,7 @@ impl Default for WorkbenchSettings {
     fn default() -> Self {
         Self {
             tab_style: TabStyle::default(),
+            tab_position: TabPosition::default(),
             file_icons: true,
         }
     }
@@ -351,10 +354,28 @@ pub enum TabStyle {
     Classic,
 }
 
+/// Where the tabs of an editor group are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabPosition {
+    /// A strip along the top of the group.
+    #[default]
+    Top,
+    /// A list down the left side of the group.
+    Side,
+}
+
 /// The tab style in effect.
 pub fn tab_style(cx: &App) -> TabStyle {
     cx.try_global::<Settings>()
         .map(|settings| settings.workbench.tab_style)
+        .unwrap_or_default()
+}
+
+/// Where the tabs are in effect.
+pub fn tab_position(cx: &App) -> TabPosition {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.workbench.tab_position)
         .unwrap_or_default()
 }
 
@@ -806,6 +827,15 @@ mod tests {
         assert_eq!(classic.workbench.tab_style, TabStyle::Classic);
         assert!(Settings::parse(r#"{ "workbench": { "tab_style": "flat" } }"#).is_err());
         assert!(Settings::parse(r#"{ "workbench": { "tabstyle": "pills" } }"#).is_err());
+    }
+
+    #[test]
+    fn tabs_are_on_top_unless_set_to_the_side() {
+        assert_eq!(Settings::default().workbench.tab_position, TabPosition::Top);
+        let side =
+            Settings::parse(r#"{ "workbench": { "tab_position": "side" } }"#).expect("valid");
+        assert_eq!(side.workbench.tab_position, TabPosition::Side);
+        assert!(Settings::parse(r#"{ "workbench": { "tab_position": "left" } }"#).is_err());
     }
 
     #[test]

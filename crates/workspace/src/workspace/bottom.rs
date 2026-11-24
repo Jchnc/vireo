@@ -156,6 +156,7 @@ impl Workspace {
                 .nth(wanted)
                 .map_or(text.len(), |(byte, _)| byte);
             let offset = buffer.point_to_offset(Point { row, column });
+            drop(buffer);
             view.select_range(offset..offset, window, cx);
         });
     }

@@ -110,7 +110,8 @@ impl Workspace {
             let settings = settings::settings(cx);
             (settings.editor, settings.git)
         };
-        for editor in self.tabs() {
+        // Every view, a host out of sight too: it decides what the others show.
+        for editor in self.items.iter().map(|item| &item.editor) {
             editor.update(cx, |view, cx| {
                 view.set_soft_wrap(config.word_wrap.is_on(), cx);
                 view.set_appearance(config.appearance(), window, cx);
@@ -298,7 +299,7 @@ impl Workspace {
         {
             return;
         }
-        let id = editor.entity_id();
+        let id = self.doc_id(editor);
         let target = editor.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(AUTO_SAVE_DELAY).await;
@@ -318,7 +319,7 @@ impl Workspace {
             return;
         }
         let dirty: Vec<_> = self
-            .tabs()
+            .hosts()
             .filter(|editor| {
                 let view = editor.read(cx);
                 view.path().is_some() && view.editor().is_dirty()

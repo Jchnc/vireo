@@ -46,14 +46,14 @@ fn word_around(rope: &Rope, offset: usize) -> String {
 }
 
 impl Workspace {
+    /// The view of the open file at `path`, the one in the focused group if
+    /// it has one there.
     pub(super) fn editor_for_path(
         &self,
         path: &Path,
         cx: &Context<Self>,
     ) -> Option<Entity<EditorView>> {
-        self.tabs()
-            .find(|editor| editor.read(cx).path() == Some(path))
-            .cloned()
+        self.open_editor(path, cx)
     }
 
     /// Applies a workspace edit: open files change in their editors, others
@@ -104,6 +104,7 @@ impl Workspace {
         let buffer = editor.read(cx).editor().buffer();
         let rope = buffer.rope().clone();
         let point = buffer.offset_to_point(offset);
+        drop(buffer);
         let word = word_around(&rope, offset);
         if word.is_empty() {
             return;

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use vireo_ui::gpui::{Bounds, Context, Pixels, Point, Window};
 
 use super::Workspace;
-use super::groups::{DropTarget, TabKey};
+use super::groups::{DropTarget, Place, TabKey};
 use crate::drag::DraggedTab;
 use crate::group::{GroupId, Zone};
 
@@ -16,8 +16,13 @@ use crate::group::{GroupId, Zone};
 pub(super) enum Payload {
     /// A tab, from the same group when `own`. `splittable` is false when
     /// splitting would leave it alone in a group of its own, which is what
-    /// it already is.
-    Tab { own: bool, splittable: bool },
+    /// it already is. A `copy` shows its document where it drops and leaves
+    /// the tab where it is.
+    Tab {
+        own: bool,
+        splittable: bool,
+        copy: bool,
+    },
     /// Files, from the file tree or the system.
     Files,
 }
@@ -34,9 +39,13 @@ impl Workspace {
         payload: Payload,
         cx: &mut Context<Self>,
     ) {
-        let (own, splittable, files) = match payload {
-            Payload::Tab { own, splittable } => (own, splittable, false),
-            Payload::Files => (false, true, true),
+        let (own, splittable, files, copy) = match payload {
+            Payload::Tab {
+                own,
+                splittable,
+                copy,
+            } => (own, splittable, false, copy),
+            Payload::Files => (false, true, true, false),
         };
         let target = bounds
             .contains(&position)
@@ -51,6 +60,7 @@ impl Workspace {
                     group: id,
                     zone: if splittable { zone } else { Zone::Center },
                     files,
+                    copy,
                 }
             })
             .filter(|target| !(own && target.zone == Zone::Center));
@@ -62,10 +72,12 @@ impl Workspace {
     }
 
     /// What a tab dragged over the body of `group` would do there.
-    pub(super) fn tab_payload(&self, tab: &DraggedTab, group: GroupId) -> Payload {
+    pub(super) fn tab_payload(&self, tab: &DraggedTab, group: GroupId, copy: bool) -> Payload {
         Payload::Tab {
             own: tab.group == group,
-            splittable: self.splits_for(tab, group),
+            // A copy of a lone tab can split its own group: both stay.
+            splittable: copy || self.splits_for(tab, group),
+            copy,
         }
     }
 
@@ -93,7 +105,8 @@ impl Workspace {
     }
 
     /// A tab dropped on the body of `group`. In its own group's middle it
-    /// stays where it is.
+    /// stays where it is. With Alt held its document is shown there as
+    /// well, and the tab stays where it came from.
     pub(crate) fn drop_tab_on_group(
         &mut self,
         tab: &DraggedTab,
@@ -105,7 +118,8 @@ impl Workspace {
         if self.area.groups.locate(&tab.key).is_none() {
             return;
         }
-        let zone = if self.splits_for(tab, group) {
+        let copy = window.modifiers().alt;
+        let zone = if copy || self.splits_for(tab, group) {
             zone
         } else {
             Zone::Center
@@ -113,7 +127,17 @@ impl Workspace {
         if tab.group == group && zone == Zone::Center {
             return;
         }
-        if let Some(target) = self.drop_group(group, zone) {
+        let Some(target) = self.drop_group(group, zone) else {
+            return;
+        };
+        if copy {
+            let place = Place {
+                group: target,
+                index: usize::MAX,
+                join: None,
+            };
+            self.copy_tabs(&tab.keys, place, window, cx);
+        } else {
             self.move_tab(tab.key, target, usize::MAX, window, cx);
         }
     }
@@ -141,7 +165,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         for path in paths.into_iter().filter(|path| !path.is_dir()) {
-            if let Some(editor) = self.open_editor(&path, cx) {
+            if let Some(shown) = self.view_of_path_in_group(group, &path, cx).cloned() {
+                self.activate_editor(&shown, window, cx);
+            } else if let Some(editor) = self.open_editor(&path, cx) {
                 let key = TabKey::Editor(editor.entity_id());
                 self.move_tab(key, group, usize::MAX, window, cx);
             } else {

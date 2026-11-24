@@ -34,6 +34,7 @@ mod menu;
 mod minimap;
 mod occurrences;
 mod peek;
+mod peers;
 mod popup;
 mod rows;
 mod runs;

@@ -112,7 +112,8 @@ impl EditorView {
             syntax: self.syntax.generation(),
             hints: self.inlays.generation(),
         };
-        let buffer = self.editor.buffer();
+        let guard = self.editor.buffer();
+        let buffer = &*guard;
         self.minimap.tiles.validate(buffer, shape);
         let places: Vec<(usize, usize, usize)> = metrics
             .visible()

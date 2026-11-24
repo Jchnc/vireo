@@ -710,7 +710,7 @@ impl EditorView {
             self.reveal_cursors();
         }
         if self.lines.validate(
-            self.editor().buffer().version(),
+            self.editor.buffer().version(),
             self.syntax.generation(),
             self.inlays.generation(),
             &style,
@@ -797,7 +797,7 @@ impl EditorView {
     /// The line of the newest cursor.
     fn newest_row(&self) -> usize {
         let head = self.editor().selections().newest().head;
-        self.editor().buffer().offset_to_point(head).row
+        self.editor.buffer().offset_to_point(head).row
     }
 
     /// Lines with a row in the viewport as of the last frame, or none
@@ -825,7 +825,7 @@ impl EditorView {
     /// one batch for each stretch of lines they form, for shaping. Frames
     /// that only blink the cursor or scroll a little query next to nothing.
     fn batch_highlights(&mut self, rows: &Visible) {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let rope = buffer.rope();
         let unshaped = Visible::new(
             rows.iter()
@@ -838,7 +838,7 @@ impl EditorView {
             .map(|lines| {
                 let start = rope.line_to_byte(lines.start);
                 let end = rope.line_to_byte(lines.end.min(rope.len_lines()));
-                (start..end, self.syntax.highlights(buffer, start..end))
+                (start..end, self.syntax.highlights(&buffer, start..end))
             })
             .collect();
     }
@@ -891,7 +891,7 @@ impl EditorView {
     /// One line per indentation level of each visible line, left of its
     /// text. Blank lines continue the guides of the lines around them.
     fn indent_guides(&self, rows: &Visible, grid: &Grid, digit_width: f32) -> Vec<Bounds<Pixels>> {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let tab_width = self.editor().settings().tab_width.max(1);
         let indent = |row: usize| indent_columns(buffer.line(row).chars(), tab_width);
         let nearest = |mut lines: Box<dyn Iterator<Item = usize> + '_>| {
@@ -928,7 +928,7 @@ impl EditorView {
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
     ) -> Vec<Bounds<Pixels>> {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let from = buffer.offset_to_point(range.start);
         let to = buffer.offset_to_point(range.end);
         let mut out = Vec::new();
@@ -1010,7 +1010,7 @@ impl EditorView {
         let Some((first_line, last_line)) = rows.bounds() else {
             return Vec::new();
         };
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let first = buffer.rope().line_to_byte(first_line);
         let last = buffer.point_to_offset(BufferPoint {
             row: last_line,
@@ -1180,7 +1180,7 @@ impl EditorView {
     /// The selections that touch the visible lines `rows`, which must not
     /// be empty.
     fn visible_selections(&self, rows: &Visible) -> &[Selection] {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let (first_line, last_line) = rows.bounds().unwrap_or_default();
         let first = buffer.point_to_offset(BufferPoint {
             row: first_line,
@@ -1223,7 +1223,7 @@ impl EditorView {
         if rows.is_empty() {
             return out;
         }
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         for selection in self.visible_selections(rows) {
             let range = selection.range();
             let from = buffer.offset_to_point(range.start);
@@ -1299,7 +1299,7 @@ impl EditorView {
 
     /// The character at `at`, unless that is the end of its line.
     fn char_at(&self, at: BufferPoint) -> Option<char> {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         if at.column >= buffer.line_len(at.row) {
             return None;
         }
@@ -1320,7 +1320,7 @@ impl EditorView {
         if mode == Whitespace::Off || rows.is_empty() {
             return out;
         }
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let selected = if mode == Whitespace::Selection {
             self.selected_columns(rows)
         } else {
@@ -1360,7 +1360,7 @@ impl EditorView {
     /// The byte columns of each visible line that are selected, as
     /// `(line, columns)` in order.
     fn selected_columns(&self, rows: &Visible) -> Vec<(usize, Range<usize>)> {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let mut out = Vec::new();
         for selection in self.visible_selections(rows) {
             let range = selection.range();
@@ -1383,7 +1383,7 @@ impl EditorView {
             return;
         };
         let head = self.editor().selections().newest().head;
-        let at = self.editor().buffer().offset_to_point(head);
+        let at = self.editor.buffer().offset_to_point(head);
         let Some(shaped) = self.shaped_row(at.row, window) else {
             return;
         };

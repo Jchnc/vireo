@@ -7,6 +7,7 @@ mod crumbs;
 mod definition_peek;
 mod diff;
 mod dnd;
+mod documents;
 mod editor_area;
 mod editor_menu;
 mod extension_requests;
@@ -39,7 +40,9 @@ mod symbols;
 mod sync;
 mod tab_drag;
 mod tab_groups;
+mod tab_list;
 mod tasks;
+mod views;
 mod visits;
 
 use std::ops::Range;
@@ -53,10 +56,10 @@ use vireo_editor_view::{EditorEvent, EditorView};
 use vireo_ui::gpui::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action, AnyElement, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _,
-    PathPromptOptions, Pixels, PromptLevel, Render, SharedString, Styled as _, Subscription,
-    Window, div, px,
+    Action, AnyElement, AppContext as _, Context, Div, Entity, EntityId, FocusHandle,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseMoveEvent,
+    ParentElement as _, PathPromptOptions, Pixels, PromptLevel, Render, SharedString, Styled as _,
+    Subscription, Window, div, px,
 };
 
 use vireo_ui::ActiveVireoTheme as _;
@@ -64,6 +67,7 @@ use vireo_ui::form::FieldSize;
 use vireo_ui::list::LinkRow;
 use vireo_ui::{Press, ResizeHandle};
 
+use self::documents::{Closed, Documents};
 use self::git::Git;
 use self::groups::EditorArea;
 pub(crate) use self::groups::TabKey;
@@ -109,6 +113,8 @@ struct Item {
 pub struct Workspace {
     /// Every open editor, whichever group shows it.
     items: Vec<Item>,
+    /// Which views show which document.
+    docs: Documents,
     /// The groups of tabs the editors are shown in.
     area: EditorArea,
     project: Option<Project>,
@@ -126,11 +132,11 @@ pub struct Workspace {
     quick_input: Option<(Entity<QuickInput>, Subscription)>,
     recent_commands: Vec<&'static str>,
     /// Pending saves of `auto_save = after_delay`, by editor.
-    auto_saves: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
+    auto_saves: std::collections::HashMap<EntityId, vireo_ui::gpui::Task<()>>,
     /// Pending inlay hint requests, by editor; a newer one replaces them.
-    inlay_tasks: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
+    inlay_tasks: std::collections::HashMap<EntityId, vireo_ui::gpui::Task<()>>,
     /// Pending folding range requests, by editor; a newer one replaces them.
-    fold_tasks: std::collections::HashMap<vireo_ui::gpui::EntityId, vireo_ui::gpui::Task<()>>,
+    fold_tasks: std::collections::HashMap<EntityId, vireo_ui::gpui::Task<()>>,
     /// Set while a session is reopened, so it is not saved half done.
     restoring: bool,
     /// The folders the welcome page offers, read in the background.
@@ -205,6 +211,7 @@ impl Workspace {
         let scm = Self::new_scm_panel(window, cx);
         let mut this = Self {
             items: Vec::new(),
+            docs: Documents::default(),
             area: EditorArea::default(),
             project: None,
             lsp: Lsp::default(),
@@ -383,10 +390,9 @@ impl Workspace {
             view.set_path(path, cx);
             view
         });
-        let events = cx.subscribe_in(&view, window, |this, editor, event, window, cx| {
-            this.editor_event(editor, event.clone(), window, cx);
-        });
+        let events = Self::watch_editor(&view, window, cx);
         Self::install_menu_context(&view, cx);
+        self.docs.open(view.entity_id());
         self.lsp_open(&view, window, cx);
         self.schedule_outline(&view, window, cx);
         self.load_git_base(&view, cx);
@@ -404,12 +410,17 @@ impl Workspace {
         // A fresh untitled tab nobody typed in is replaced rather than kept.
         let pristine = self
             .active_editor()
-            .filter(|editor| replace_pristine && is_pristine(editor, cx))
+            .filter(|editor| {
+                replace_pristine
+                    && is_pristine(editor, cx)
+                    && !self.docs.has_other_views(editor.entity_id())
+            })
             .cloned();
         self.items.push(item);
         match pristine {
             Some(replaced) => {
                 self.lsp_close(&replaced);
+                self.docs.close(replaced.entity_id());
                 self.items.retain(|item| item.editor != replaced);
                 self.area
                     .groups
@@ -479,7 +490,7 @@ impl Workspace {
             Self::open_large(path, window, cx);
             return;
         }
-        match load(&path) {
+        match load(&path).map(Editor::new) {
             Ok(editor) => self.add_item(editor, Some(path), true, window, cx),
             Err(message) => report(window, cx, "The file could not be opened.", &message),
         }
@@ -496,16 +507,11 @@ impl Workspace {
             let loaded = reading.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // Opened twice while the first read was in flight.
-                if let Some(editor) = this
-                    .items
-                    .iter()
-                    .find(|item| item.editor.read(cx).path() == Some(path.as_path()))
-                    .map(|item| item.editor.clone())
-                {
+                if let Some(editor) = this.open_editor(&path, cx) {
                     this.activate_editor(&editor, window, cx);
                     return;
                 }
-                match loaded {
+                match loaded.map(Editor::new) {
                     Ok(editor) => this.add_item(editor, Some(path), true, window, cx),
                     Err(message) => report(window, cx, "The file could not be opened.", &message),
                 }
@@ -544,10 +550,17 @@ impl Workspace {
         .detach();
     }
 
-    /// The editor of the file at `path`, when it is open.
-    fn open_editor(&self, path: &Path, cx: &Context<Self>) -> Option<Entity<EditorView>> {
-        self.tabs()
-            .find(|editor| editor.read(cx).path() == Some(path))
+    /// The view of the file at `path`, when it is open: the one in the
+    /// focused group if it has one there, else the first by group and tab.
+    pub(super) fn open_editor(
+        &self,
+        path: &Path,
+        cx: &Context<Self>,
+    ) -> Option<Entity<EditorView>> {
+        let shows = |editor: &&Entity<EditorView>| editor.read(cx).path() == Some(path);
+        self.group_editors_ref(self.focused_group())
+            .find(shows)
+            .or_else(|| self.tabs().find(shows))
             .cloned()
     }
 
@@ -564,12 +577,18 @@ impl Workspace {
         self.remember_file(editor, cx);
         self.remember_soon(cx);
         self.leave_visit(editor, cx);
-        self.lsp_close(editor);
-        self.outlines.forget(editor.entity_id());
-        self.forget_git(editor);
-        self.auto_saves.remove(&editor.entity_id());
-        self.items.remove(index);
+        self.forget_blame(editor);
         self.remove_tab(TabKey::Editor(editor.entity_id()));
+        match self.docs.close(editor.entity_id()) {
+            // Another view keeps the document open. The host stays, out of
+            // sight, when it was the one closed: it holds what the window
+            // knows of the document.
+            Closed::View { host } if host == editor.entity_id() => {}
+            Closed::View { .. } => {
+                self.items.remove(index);
+            }
+            Closed::Document { host } => self.release_document(host, editor),
+        }
         if self
             .preview
             .as_ref()
@@ -585,6 +604,22 @@ impl Workspace {
         self.sync_window_title(window, cx);
         self.track_visit(cx);
         cx.notify();
+    }
+
+    /// Forgets what the window knew of a document, once its last view is
+    /// closed: `host` held it, `last` was the view closed.
+    fn release_document(&mut self, host: EntityId, last: &Entity<EditorView>) {
+        let host = self
+            .items
+            .iter()
+            .find(|item| item.editor.entity_id() == host)
+            .map_or_else(|| last.clone(), |item| item.editor.clone());
+        self.lsp_close(&host);
+        self.outlines.forget(host.entity_id());
+        self.forget_git(&host);
+        self.auto_saves.remove(&host.entity_id());
+        self.items
+            .retain(|item| item.editor != host && item.editor != *last);
     }
 
     pub(crate) fn close_item(
@@ -724,6 +759,7 @@ impl Workspace {
                 row,
                 column: range.end,
             });
+            drop(buffer);
             view.select_range(start..end, window, cx);
         });
     }
@@ -1042,8 +1078,24 @@ impl Workspace {
         .detach();
     }
 
-    // Asks to save unsaved changes in `editor` before `then` discards it.
+    // Asks to save unsaved changes in `editor` before `then` discards it. A
+    // document other views still show is not discarded by closing one.
     fn confirm_discard(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Then,
+    ) {
+        if self.docs.has_other_views(editor.entity_id()) {
+            then(self, window, cx);
+        } else {
+            self.ask_to_save(editor, window, cx, then);
+        }
+    }
+
+    // Asks to save unsaved changes in `editor` before `then` goes on.
+    fn ask_to_save(
         &mut self,
         editor: &Entity<EditorView>,
         window: &mut Window,
@@ -1110,10 +1162,9 @@ impl Workspace {
             return true;
         }
         let dirty: Vec<_> = self
-            .items
-            .iter()
-            .map(|item| item.editor.clone())
+            .hosts()
             .filter(|editor| is_dirty(editor, cx))
+            .cloned()
             .collect();
         let close: Then = Box::new(|this, window, _| {
             this.close_confirmed = true;
@@ -1123,7 +1174,7 @@ impl Workspace {
             [] => return true,
             [editor] => {
                 let editor = editor.clone();
-                self.confirm_discard(&editor, window, cx, close);
+                self.ask_to_save(&editor, window, cx, close);
             }
             _ => {
                 let names = dirty
@@ -1427,6 +1478,7 @@ impl Render for Workspace {
             .track_focus(&self.focus_handle)
             .on_mouse_move(cx.listener(Self::resize_preview))
             .on_mouse_move(cx.listener(Self::resize_groups))
+            .on_mouse_move(cx.listener(Self::resize_tab_list))
             .capture_key_down(cx.listener(Self::cancel_drag_on_escape))
             .relative()
             .size_full()
@@ -1490,11 +1542,13 @@ fn is_large(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.len() >= LARGE_FILE_BYTES)
 }
 
-fn load(path: &Path) -> Result<Editor, String> {
+/// Reads a file into a buffer, which can cross threads where an editor, with
+/// its shared text, cannot.
+fn load(path: &Path) -> Result<Buffer, String> {
     if !path.exists() {
-        return Ok(Editor::new(Buffer::default()));
+        return Ok(Buffer::default());
     }
-    Editor::open(path).map_err(|err| err.to_string())
+    Buffer::open(path).map_err(|err| err.to_string())
 }
 
 fn report(window: &mut Window, cx: &mut Context<Workspace>, message: &str, detail: &str) {

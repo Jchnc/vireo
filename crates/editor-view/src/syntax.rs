@@ -36,6 +36,7 @@ pub fn languages(cx: &App) -> Arc<LanguageRegistry> {
     Arc::clone(&cx.global::<Languages>().0)
 }
 
+#[derive(Clone)]
 struct Parsed {
     syntax: Syntax,
     /// The text `syntax` was parsed from; node text and query predicates
@@ -141,7 +142,7 @@ impl EditorView {
     /// scripts without an extension, and parses the document with it.
     pub(crate) fn detect_language(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
         let language = path.and_then(|path| {
-            let buffer = self.editor().buffer();
+            let buffer = self.editor.buffer();
             let first_line = (buffer.line_count() > 0)
                 .then(|| buffer.line(0).to_string())
                 .filter(|line| line.starts_with("#!"));
@@ -153,15 +154,40 @@ impl EditorView {
 
     /// Sets the language and parses the whole document anew.
     pub fn set_language(&mut self, language: Option<Arc<Language>>, cx: &mut Context<Self>) {
+        self.forget_syntax(language.clone());
+        self.parse_in_background(None, cx);
+        self.schedule_fold_ranges(cx);
+        self.tell_peers(cx, move |peer, cx| {
+            peer.forget_syntax(language.clone());
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Takes `language`, whose tree is yet to come.
+    fn forget_syntax(&mut self, language: Option<Arc<Language>>) {
         let state = &mut self.syntax;
         state.cancel_pending();
         state.language = language;
         state.parsed = None;
         state.generation += 1;
         self.set_runnables(Vec::new(), 0);
-        self.parse_in_background(None, cx);
-        self.schedule_fold_ranges(cx);
-        cx.notify();
+    }
+
+    /// Takes the language and tree another view of the document has.
+    pub(crate) fn adopt_syntax(
+        &mut self,
+        language: Option<Arc<Language>>,
+        parsed: Option<(Syntax, Rope, u64)>,
+    ) {
+        self.forget_syntax(language);
+        if let Some((syntax, rope, version)) = parsed {
+            self.syntax.parsed = Some(Parsed {
+                syntax,
+                rope,
+                version,
+            });
+        }
     }
 
     /// The document's language, if it has one.
@@ -171,6 +197,9 @@ impl EditorView {
 
     /// Brings the tree up to date with the buffer. Cheap when it already is.
     pub(crate) fn reparse(&mut self, cx: &mut Context<Self>) {
+        if !self.leads() {
+            return;
+        }
         let Some(language) = self.syntax.language.clone() else {
             return;
         };
@@ -179,7 +208,7 @@ impl EditorView {
         if self.syntax.task.is_some() {
             return;
         }
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let Some(parsed) = &self.syntax.parsed else {
             return;
         };
@@ -194,6 +223,7 @@ impl EditorView {
         {
             let rope = buffer.rope().clone();
             let version = buffer.version();
+            drop(buffer);
             if let Some(syntax) = Syntax::parse(
                 language,
                 &rope,
@@ -205,6 +235,7 @@ impl EditorView {
             }
             return;
         }
+        drop(buffer);
         self.parse_in_background(previous, cx);
     }
 
@@ -234,6 +265,19 @@ impl EditorView {
         (version, runnables): (u64, Vec<Runnable>),
         cx: &mut Context<Self>,
     ) {
+        self.tell_peers(cx, {
+            let (syntax, rope, runnables) = (syntax.clone(), rope.clone(), runnables.clone());
+            move |peer, cx| {
+                peer.set_runnables(runnables.clone(), version);
+                peer.syntax.parsed = Some(Parsed {
+                    syntax: syntax.clone(),
+                    rope: rope.clone(),
+                    version,
+                });
+                peer.syntax.generation += 1;
+                cx.notify();
+            }
+        });
         self.set_runnables(runnables, version);
         let state = &mut self.syntax;
         state.parsed = Some(Parsed {
@@ -250,12 +294,16 @@ impl EditorView {
         previous: Option<(Syntax, Vec<TextChange>)>,
         cx: &mut Context<Self>,
     ) {
+        if !self.leads() {
+            return;
+        }
         let Some(language) = self.syntax.language.clone() else {
             return;
         };
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let rope = buffer.rope().clone();
         let version = buffer.version();
+        drop(buffer);
         let cancel = Arc::clone(&self.syntax.cancel);
         let with_runnables = self.appearance.run_buttons;
         let parse = cx.background_spawn(async move {

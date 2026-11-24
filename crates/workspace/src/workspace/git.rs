@@ -93,7 +93,7 @@ impl Workspace {
                 }
                 this.reload_diff(cx);
                 // Commits and checkouts change what the gutter compares to.
-                let editors: Vec<_> = this.tabs().cloned().collect();
+                let editors: Vec<_> = this.hosts().cloned().collect();
                 for editor in editors {
                     this.load_git_base(&editor, cx);
                 }
@@ -138,7 +138,7 @@ impl Workspace {
         if self.git_root().is_none() || self.remote_fs(&path).is_some() {
             return;
         }
-        let id = editor.entity_id();
+        let id = self.doc_id(editor);
         let editor = editor.clone();
         let task = cx.spawn(async move |this, cx| {
             let base = cx
@@ -157,10 +157,10 @@ impl Workspace {
 
     /// Diffs an editor against its committed text after a short pause.
     pub(super) fn schedule_diff(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
-        if !self.git.bases.contains_key(&editor.entity_id()) {
+        if !self.git.bases.contains_key(&self.doc_id(editor)) {
             return;
         }
-        let id = editor.entity_id();
+        let id = self.doc_id(editor);
         let editor = editor.clone();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DIFF_DELAY).await;
@@ -170,7 +170,7 @@ impl Workspace {
     }
 
     fn diff_now(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
-        let id = editor.entity_id();
+        let id = self.doc_id(editor);
         let Some(base) = self.git.bases.get(&id).cloned() else {
             return;
         };
@@ -196,18 +196,23 @@ impl Workspace {
     /// Whether `editor`'s file is in a local repository, so it can be
     /// compared with the last commit.
     pub(crate) fn has_git_base(&self, editor: &Entity<EditorView>) -> bool {
-        self.git.bases.contains_key(&editor.entity_id())
+        self.git.bases.contains_key(&self.doc_id(editor))
     }
 
     /// Whether `editor`'s file is known to be new to the repository, with no committed text.
     pub(super) fn is_new_to_git(&self, editor: &Entity<EditorView>) -> bool {
-        matches!(self.git.bases.get(&editor.entity_id()), Some(None))
+        matches!(self.git.bases.get(&self.doc_id(editor)), Some(None))
     }
 
-    /// Forgets a closed editor's diff state.
+    /// Forgets the diff state of a closed document.
     pub(super) fn forget_git(&mut self, editor: &Entity<EditorView>) {
-        self.git.bases.remove(&editor.entity_id());
-        self.git.diff_tasks.remove(&editor.entity_id());
+        let id = self.doc_id(editor);
+        self.git.bases.remove(&id);
+        self.git.diff_tasks.remove(&id);
+    }
+
+    /// Forgets the blame request of a closed view.
+    pub(super) fn forget_blame(&mut self, editor: &Entity<EditorView>) {
         self.git.blame_tasks.remove(&editor.entity_id());
     }
 }

@@ -3,7 +3,9 @@
 //!
 //! All of it is arithmetic on the positions of what the strip draws, so it
 //! is exact and testable without a window. Positions are in pixels along the
-//! strip, all measured from the same point.
+//! strip, all measured from the same point: the strip of tabs runs left to
+//! right and the list of tabs down the side runs top to bottom, and the
+//! arithmetic does not tell them apart.
 
 use std::ops::Range;
 
@@ -19,8 +21,8 @@ const TOP_SPEED: f32 = 900.0;
 /// One thing a strip draws, and where.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Item {
-    pub left: f32,
-    pub right: f32,
+    pub start: f32,
+    pub end: f32,
     pub kind: Kind,
 }
 
@@ -85,7 +87,7 @@ pub(crate) struct Insertion {
 /// item: left of it is before the item. Where a tab group ends, its right
 /// half joins the group and the next item's left half leaves it.
 pub(crate) fn tab_insertion(items: &[Item], count: usize, x: f32) -> Insertion {
-    let at = items.partition_point(|item| f32::midpoint(item.left, item.right) <= x);
+    let at = items.partition_point(|item| f32::midpoint(item.start, item.end) <= x);
     let before = at.checked_sub(1).map(|place| &items[place]);
     let after = items.get(at);
     let next_group = after.and_then(|item| match item.kind {
@@ -94,7 +96,7 @@ pub(crate) fn tab_insertion(items: &[Item], count: usize, x: f32) -> Insertion {
     });
     let join = match (before.and_then(|item| item.kind.group()), next_group) {
         (Some(inside), Some(next)) if inside == next => Some(inside),
-        (Some(inside), _) => before.and_then(|item| (x < item.right).then_some(inside)),
+        (Some(inside), _) => before.and_then(|item| (x < item.end).then_some(inside)),
         (None, _) => None,
     };
     Insertion {
@@ -119,11 +121,11 @@ fn group_insertion(items: &[Item], count: usize, x: f32) -> Insertion {
     let mut units: Vec<Item> = Vec::with_capacity(items.len());
     for item in items {
         match (&item.kind, units.last_mut()) {
-            (Kind::Tab { group: Some(_), .. }, Some(unit)) => unit.right = item.right,
+            (Kind::Tab { group: Some(_), .. }, Some(unit)) => unit.end = item.end,
             _ => units.push(item.clone()),
         }
     }
-    let at = units.partition_point(|unit| f32::midpoint(unit.left, unit.right) <= x);
+    let at = units.partition_point(|unit| f32::midpoint(unit.start, unit.end) <= x);
     let before = at.checked_sub(1).map(|place| &units[place]);
     let after = units.get(at);
     Insertion {
@@ -136,8 +138,8 @@ fn group_insertion(items: &[Item], count: usize, x: f32) -> Insertion {
 /// Where the gap between two neighbors is.
 fn gap_x(before: Option<&Item>, after: Option<&Item>) -> f32 {
     before
-        .map(|item| item.right)
-        .or_else(|| after.map(|item| item.left))
+        .map(|item| item.end)
+        .or_else(|| after.map(|item| item.start))
         .unwrap_or_default()
 }
 
@@ -189,16 +191,16 @@ mod tests {
 
     fn tab(index: usize, left: f32, group: Option<TabGroupId>) -> Item {
         Item {
-            left,
-            right: left + 100.0,
+            start: left,
+            end: left + 100.0,
             kind: Kind::Tab { index, group },
         }
     }
 
     fn label(group: TabGroupId, tabs: Range<usize>, left: f32) -> Item {
         Item {
-            left,
-            right: left + 40.0,
+            start: left,
+            end: left + 40.0,
             kind: Kind::Label { group, tabs },
         }
     }

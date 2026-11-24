@@ -291,22 +291,22 @@ impl EditorView {
 
     /// The diagnostic or word around `offset`.
     fn hover_range_at(&self, offset: usize) -> Option<Range<usize>> {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let diagnostic = self
             .features
-            .current(buffer)
+            .current(&buffer)
             .iter()
             .find(|diagnostic| diagnostic.range.start <= offset && offset < diagnostic.range.end)
             .map(|diagnostic| diagnostic.range.clone());
-        let word = word_at(buffer, offset);
+        let word = word_at(&buffer, offset);
         diagnostic.or((!word.is_empty()).then_some(word))
     }
 
     fn open_hover(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let diagnostics: Vec<Diagnostic> = self
             .features
-            .current(buffer)
+            .current(&buffer)
             .iter()
             .filter(|diagnostic| {
                 diagnostic.range.start < range.end.max(range.start + 1)
@@ -314,6 +314,7 @@ impl EditorView {
             })
             .cloned()
             .collect();
+        drop(buffer);
         let local = self.local_docs(range.start);
         let inline = self
             .features
@@ -346,7 +347,7 @@ impl EditorView {
     /// tree is up to date.
     fn local_docs(&self, offset: usize) -> Option<Local> {
         let (syntax, rope, version) = self.syntax.snapshot()?;
-        (version == self.editor().buffer().version()).then_some(())?;
+        (version == self.editor.buffer().version()).then_some(())?;
         Some(Local {
             docs: syntax.documentation_at(&rope, offset)?,
             language: syntax.language().name().to_lowercase(),
@@ -359,7 +360,7 @@ impl EditorView {
     /// about the word under it.
     pub fn show_hover(&mut self, offset: usize, text: &str, cx: &mut Context<Self>) {
         let snapshot = self.syntax.snapshot();
-        let current = self.editor().buffer().version();
+        let current = self.editor.buffer().version();
         // References in the text that no server resolved may be defined in
         // this file.
         let resolve = |name: &str| {
@@ -457,8 +458,8 @@ impl EditorView {
     /// Where the name at `offset` is defined in this file, read from the
     /// syntax tree, for going to a definition without a language server.
     pub fn local_definition(&self, offset: usize) -> Option<usize> {
-        let buffer = self.editor().buffer();
-        let name = buffer.slice(word_at(buffer, offset)).to_string();
+        let buffer = self.editor.buffer();
+        let name = buffer.slice(word_at(&buffer, offset)).to_string();
         if name.is_empty() {
             return None;
         }

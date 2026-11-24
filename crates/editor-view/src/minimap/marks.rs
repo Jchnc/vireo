@@ -127,7 +127,7 @@ impl EditorView {
     /// Ticks in the right lane for the diagnostics, the most serious of those on a row.
     fn problem_marks(&self, metrics: &Metrics, width: f32, cx: &Context<Self>) -> Vec<Mark> {
         let buffer = self.editor.buffer();
-        let diagnostics = self.features.current(buffer);
+        let diagnostics = self.features.current(&buffer);
         let mut found: Vec<(usize, Severity)> = thinned(&diagnostics)
             .filter_map(|diagnostic| {
                 let line = buffer.offset_to_point(diagnostic.range.start).row;

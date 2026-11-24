@@ -113,7 +113,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|preview| preview.read(cx).source() == editor);
         let state = editor.update(cx, |view, _| {
-            let mut state = FileState::of(view.editor().buffer(), view.editor().selections());
+            let mut state = FileState::of(&view.editor().buffer(), view.editor().selections());
             state.top_line = view.top_line();
             state.folds = view.folded_lines();
             state.preview = preview;
@@ -175,6 +175,7 @@ impl Workspace {
             bottom_maximized: self.bottom.is_some() && self.panel.maximized,
             preview_share: self.preview_share,
             diff_share: self.diff_share,
+            tab_list_width: self.area.list.width,
             settings: if self.settings_active() {
                 SettingsTab::Showing
             } else if self.settings_open() {
@@ -213,6 +214,7 @@ impl Workspace {
         };
         self.preview_share = layout.preview_share;
         self.diff_share = layout.diff_share;
+        self.area.list.width = layout.tab_list_width;
         self.panel.height = layout.bottom_height;
         // Only the panel comes back: the shell in it starts afresh.
         match layout.bottom {
@@ -270,7 +272,7 @@ impl Workspace {
         let Some(saved) = self.remembered_state().files.get(&path) else {
             return;
         };
-        let restored = saved.fit(editor.read(cx).editor().buffer());
+        let restored = saved.fit(&editor.read(cx).editor().buffer());
         editor.update(cx, |view, cx| {
             view.restore_folds(&restored.folds, cx);
             if !restored.selections.is_empty() {

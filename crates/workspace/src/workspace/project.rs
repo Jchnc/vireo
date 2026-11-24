@@ -302,12 +302,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let moved: Vec<_> = self
-            .items
-            .iter()
-            .filter_map(|item| {
-                let path = item.editor.read(cx).path()?;
+            .hosts()
+            .filter_map(|editor| {
+                let path = editor.read(cx).path()?;
                 let rest = path.strip_prefix(from).ok()?;
-                Some((item.editor.clone(), to.join(rest)))
+                Some((editor.clone(), to.join(rest)))
             })
             .collect();
         for (editor, path) in moved {

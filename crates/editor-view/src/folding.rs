@@ -112,11 +112,37 @@ impl EditorView {
         ranges: Vec<FoldRange>,
         cx: &mut Context<Self>,
     ) {
+        self.install_fold_ranges(ranges, version, true, cx);
+    }
+
+    /// Takes `ranges` for the text at `version`, here and in the other views
+    /// of the document, which do not work them out themselves.
+    fn install_fold_ranges(
+        &mut self,
+        ranges: Vec<FoldRange>,
+        version: u64,
+        from_server: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.tell_peers(cx, {
+            let ranges = ranges.clone();
+            move |peer, cx| peer.take_fold_ranges(ranges.clone(), version, from_server, cx)
+        });
+        self.take_fold_ranges(ranges, version, from_server, cx);
+    }
+
+    fn take_fold_ranges(
+        &mut self,
+        ranges: Vec<FoldRange>,
+        version: u64,
+        from_server: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.wants_fold_ranges() {
             return;
         }
         self.folds
-            .install(ranges, version, self.editor.buffer(), true);
+            .install(ranges, version, &self.editor.buffer(), from_server);
         cx.notify();
     }
 
@@ -136,7 +162,7 @@ impl EditorView {
     /// can fold are worked out later and take over the stretches that start
     /// on the same line.
     pub fn restore_folds(&mut self, stretches: &[(usize, usize)], cx: &mut Context<Self>) {
-        if self.appearance.folding && self.folds.restore(self.editor.buffer(), stretches) {
+        if self.appearance.folding && self.folds.restore(&self.editor.buffer(), stretches) {
             self.reveal_cursors();
             cx.notify();
         }
@@ -188,13 +214,13 @@ impl EditorView {
 
     /// Moves the folds along the edits made since the last call.
     pub(crate) fn sync_folds(&mut self) {
-        self.folds.sync(self.editor.buffer());
+        self.folds.sync(&self.editor.buffer());
     }
 
     /// Works out the ranges that can fold once edits have settled, unless a
     /// language server provides them.
     pub(crate) fn schedule_fold_ranges(&mut self, cx: &mut Context<Self>) {
-        if !self.wants_fold_ranges() || self.folds.has_server_ranges() {
+        if !self.wants_fold_ranges() || self.folds.has_server_ranges() || !self.leads() {
             self.fold_ui.task = Task::ready(());
             return;
         }
@@ -209,9 +235,7 @@ impl EditorView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.wants_fold_ranges() && !this.folds.has_server_ranges() {
-                    this.folds
-                        .install(ranges, version, this.editor.buffer(), false);
-                    cx.notify();
+                    this.install_fold_ranges(ranges, version, false, cx);
                 }
             });
         });
@@ -249,7 +273,7 @@ impl EditorView {
                 let range = selection.range();
                 opened |= self
                     .folds
-                    .reveal(line, |fold| takes_in(buffer, &range, fold));
+                    .reveal(line, |fold| takes_in(&buffer, &range, fold));
             }
         }
         opened
@@ -316,6 +340,7 @@ impl EditorView {
             .selections()
             .iter()
             .any(|selection| hidden.contains(buffer.offset_to_point(selection.head).row));
+        drop(buffer);
         if !hides_one {
             return;
         }

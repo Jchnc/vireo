@@ -5,6 +5,7 @@ use std::slice;
 
 use ropey::Rope;
 
+use crate::buffer::TextChange;
 use crate::movement;
 
 /// A caret (`head`) with the other end of the selection (`anchor`).
@@ -178,6 +179,16 @@ impl Selections {
                 Selection::new(start, end)
             }
         });
+    }
+
+    /// Moves selections through `changes` made by someone else, in the order
+    /// they were applied, each against the text the one before left. The
+    /// rules are those of [`Selections::transform_ranges`].
+    pub fn follow(&mut self, changes: &[TextChange]) {
+        for change in changes {
+            let range = change.start..change.old_end;
+            self.transform_ranges(&[(range, change.new_end - change.start)]);
+        }
     }
 
     /// Applies `motion` to every selection.

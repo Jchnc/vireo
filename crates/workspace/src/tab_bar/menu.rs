@@ -43,7 +43,7 @@ impl TabMenu {
             })
     }
 
-    /// Splits this tab off into a new group on `side`.
+    /// Shows this tab in a new group on `side` as well.
     fn split_item(&self, label: &'static str, icon: Lucide, side: Side) -> MenuItem {
         self.item(label, icon, move |this, editor, window, cx| {
             this.activate_editor(editor, window, cx);
@@ -101,6 +101,11 @@ impl TabMenu {
                 .hint(CloseAllTabs),
             )
             .separator()
+            .item(self.item(
+                "Open to the Side",
+                Lucide::PanelRight,
+                Workspace::open_to_side,
+            ))
             .item(self.split_menu())
             .separator()
             .when_some(workspace.as_ref(), |menu, workspace| {
@@ -146,7 +151,7 @@ impl TabMenu {
             .when(markdown, |menu| menu.separator().item(self.preview_item()))
     }
 
-    /// The submenu that splits this tab off to any side.
+    /// The submenu that shows this tab in a new group on any side.
     fn split_menu(&self) -> MenuItem {
         let this = self.clone();
         MenuItem::submenu("Split", move |menu| {

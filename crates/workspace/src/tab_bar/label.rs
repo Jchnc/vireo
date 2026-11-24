@@ -13,6 +13,7 @@ use vireo_ui::gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
+use vireo_ui::list::PILL_RADIUS;
 use vireo_ui::menu::ContextMenuExt as _;
 
 use super::group_panel::GroupPanel;
@@ -30,6 +31,11 @@ const LINE: f32 = 2.0;
 
 /// Width of the box the name is typed in.
 const FIELD_WIDTH: f32 = 128.0;
+
+/// Height of the row that heads a tab group in a list, and the side of the
+/// chevron that says whether it is open.
+const ROW: f32 = 26.0;
+const CHEVRON: f32 = 12.0;
 
 /// Side of the icon a group wears, and of the lock that marks it.
 const ICON: f32 = 12.0;
@@ -54,6 +60,9 @@ pub(super) struct Label {
     pub width: Option<Pixels>,
     pub metrics: Metrics,
     pub capsule: Capsule,
+    /// Whether the label heads a tab group of a list down the side, as a
+    /// row of its own, rather than starting it in a strip.
+    pub listed: bool,
 }
 
 impl Label {
@@ -143,6 +152,7 @@ impl Label {
     pub(super) fn render(self, cx: &mut Context<Workspace>) -> AnyElement {
         let theme = cx.theme();
         let (border, line) = (theme.border, self.color);
+        let (hover, muted) = (theme.list_hover, theme.muted_foreground);
         let (group, id) = (self.group, self.id);
         let panel = GroupPanel {
             workspace: cx.entity().downgrade(),
@@ -169,6 +179,25 @@ impl Label {
         );
         let base = div().id(key).relative().flex().flex_none().items_center();
         let base = match self.metrics.mark {
+            _ if self.listed => base
+                .w_full()
+                .h(px(ROW))
+                .pl(px(8.0))
+                .pr(px(6.0))
+                .gap(px(5.0))
+                .rounded(px(PILL_RADIUS))
+                .hover(move |style| style.bg(hover))
+                .child(
+                    Icon::new(if self.collapsed {
+                        Lucide::ChevronRight
+                    } else {
+                        Lucide::ChevronDown
+                    })
+                    .with_size(px(CHEVRON))
+                    .flex_none()
+                    .text_color(muted),
+                )
+                .child(content),
             Mark::Underline => base
                 .h(px(self.metrics.bar))
                 .px(px(if self.is_dot() && !editing { 9.0 } else { 5.0 }))

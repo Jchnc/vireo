@@ -98,13 +98,13 @@ impl EditorView {
         let Some((first, last)) = rows.bounds().filter(|_| mode != InlineDiagnostics::Off) else {
             return Vec::new();
         };
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let from = buffer.rope().line_to_byte(first);
         let to = buffer.point_to_offset(BufferPoint {
             row: last,
             column: usize::MAX,
         });
-        let diagnostics = self.features.current(buffer);
+        let diagnostics = self.features.current(&buffer);
         summaries(
             diagnostics
                 .iter()

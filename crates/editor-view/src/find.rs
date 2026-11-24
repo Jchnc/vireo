@@ -206,7 +206,7 @@ impl EditorView {
             return;
         };
         let finder = options.finder();
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let rope = buffer.rope().clone();
         let version = buffer.version();
         // The matches of before the edit, to draw until the new ones come.
@@ -215,6 +215,7 @@ impl EditorView {
             .as_ref()
             .filter(|_| !follow && rope.len_bytes() > SYNC_SEARCH_BYTES)
             .and_then(|bar| buffer.changes_since(bar.version));
+        drop(buffer);
         let Some(bar) = self.find.as_mut() else {
             return;
         };
