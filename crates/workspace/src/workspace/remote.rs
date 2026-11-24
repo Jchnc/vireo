@@ -13,7 +13,7 @@ use futures::{FutureExt as _, StreamExt as _};
 use vireo_editor_view::EditorView;
 use vireo_fs::Fs;
 use vireo_remote::{
-    ConnectOptions, HostConfig, KeyringStore, PasswordAnswer, Prompts, RemoteFs, Session,
+    ConnectOptions, HostConfig, KeyringStore, PasswordAnswer, Prompts, Proxy, RemoteFs, Session,
     default_config_path, resolve, ssh_config_hosts,
 };
 use vireo_ui::confirm::{Kind, Prompt, alert, confirm};
@@ -132,13 +132,13 @@ impl Workspace {
             .iter()
             .map(|host| QuickItem {
                 label: host.alias.clone().into(),
-                detail: format!("{}@{}:{}", host.user, host.host_name, host.port).into(),
+                detail: describe_host(host).into(),
                 ..QuickItem::default()
             })
             .collect();
         let options = QuickInputOptions {
             title: Some("Connect to a host over SSH".into()),
-            placeholder: "user@host, or a host from your SSH config".into(),
+            placeholder: "user@host, or a host from your SSH config (add -J jump to hop)".into(),
             items,
             free_text: Some("Connect".into()),
             ..QuickInputOptions::default()
@@ -504,8 +504,53 @@ impl Workspace {
     }
 }
 
+/// What the host picker shows under a host's name: where it is, and how it
+/// is reached when that is not directly.
+fn describe_host(host: &HostConfig) -> String {
+    let address = format!("{}@{}:{}", host.user, host.host_name, host.port);
+    match &host.proxy {
+        Some(Proxy::Jump(hops)) => {
+            let hops: Vec<_> = hops.iter().map(|hop| hop.alias.as_str()).collect();
+            format!("{address} via {}", hops.join(", "))
+        }
+        Some(Proxy::Command(_)) => format!("{address} via a proxy command"),
+        None => address,
+    }
+}
+
 fn take<T>(slot: &std::sync::Mutex<Option<T>>) -> Option<T> {
     slot.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(alias: &str, proxy: Option<Proxy>) -> HostConfig {
+        HostConfig {
+            alias: alias.to_owned(),
+            host_name: format!("{alias}.example.com"),
+            port: 22,
+            user: "me".to_owned(),
+            identity_files: Vec::new(),
+            proxy,
+        }
+    }
+
+    #[test]
+    fn the_picker_says_how_a_host_is_reached() {
+        assert_eq!(describe_host(&host("a", None)), "me@a.example.com:22");
+        let jumped = host(
+            "b",
+            Some(Proxy::Jump(vec![host("g1", None), host("g2", None)])),
+        );
+        assert_eq!(describe_host(&jumped), "me@b.example.com:22 via g1, g2");
+        let command = host("c", Some(Proxy::Command("x".to_owned())));
+        assert_eq!(
+            describe_host(&command),
+            "me@c.example.com:22 via a proxy command"
+        );
+    }
 }

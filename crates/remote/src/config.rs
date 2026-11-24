@@ -21,9 +21,46 @@ pub struct HostConfig {
     pub user: String,
     /// Private keys to try, in order.
     pub identity_files: Vec<PathBuf>,
-    /// A `ProxyJump` chain. Parsed so it can be reported; connecting through
-    /// one is not supported yet.
-    pub proxy_jump: Option<String>,
+    /// How to reach the host other than directly: through jump hosts or a
+    /// local command.
+    pub proxy: Option<Proxy>,
+}
+
+/// The detour a connection takes to reach a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Proxy {
+    /// `ProxyJump`: the hosts to hop through, outermost first. Each is
+    /// resolved against the same configuration, so aliases, ports and keys
+    /// of the hops are honoured.
+    Jump(Vec<HostConfig>),
+    /// `ProxyCommand`: a local command whose standard input and output carry
+    /// the connection. `%h`, `%p` and `%r` are already substituted.
+    Command(String),
+}
+
+impl HostConfig {
+    /// The hosts to authenticate on, in order, ending with this one. Only
+    /// the first can reach its host by a command; every later one is reached
+    /// through its predecessor. A hop's own jump hosts come before it, as
+    /// `ssh -J` would run them.
+    pub fn route(&self) -> Vec<&HostConfig> {
+        let mut route = Vec::new();
+        self.push_route(&mut route);
+        route
+    }
+
+    fn push_route<'a>(&'a self, route: &mut Vec<&'a HostConfig>) {
+        if let Some(Proxy::Jump(hops)) = &self.proxy {
+            for (index, hop) in hops.iter().enumerate() {
+                if index == 0 {
+                    hop.push_route(route);
+                } else {
+                    route.push(hop);
+                }
+            }
+        }
+        route.push(self);
+    }
 }
 
 /// Facts about the local machine that fill gaps in a configuration.
@@ -119,15 +156,47 @@ pub(crate) fn hosts_in(text: &str, env: &Environment) -> Vec<HostConfig> {
             },
             &blocks,
             env,
+            &mut vec![name.to_owned()],
         ));
     }
     hosts
 }
 
 pub(crate) fn resolve_in(target: &str, text: &str, env: &Environment) -> HostConfig {
-    let target = target.trim();
-    let parsed = Target::parse(target);
-    build(target, &parsed, &parse(text), env)
+    let (target, jump) = split_jump_flag(target.trim());
+    let blocks = parse(text);
+    let mut host = build(
+        target,
+        &Target::parse(target),
+        &blocks,
+        env,
+        &mut vec![target.to_owned()],
+    );
+    if let Some(jump) = jump {
+        // Typed jump hosts beat the file, like `ssh -J`.
+        host.proxy = jump_proxy(jump, &blocks, env, &mut vec![target.to_owned()]);
+    }
+    host
+}
+
+/// Splits a typed `target -J jump,hosts` into its parts. `-J` may come
+/// before or after the target, as on the `ssh` command line.
+fn split_jump_flag(text: &str) -> (&str, Option<&str>) {
+    let mut words = text.split_whitespace();
+    let (mut target, mut jump) = (None, None);
+    while let Some(word) = words.next() {
+        if word == "-J" {
+            jump = words.next();
+        } else if let Some(spec) = word.strip_prefix("-J") {
+            jump = Some(spec);
+        } else if target.is_none() {
+            target = Some(word);
+        }
+    }
+    match target {
+        Some(target) => (target, jump.filter(|jump| !jump.is_empty())),
+        None => (text, None),
+    }
 }
 
 /// A typed destination split into its parts.
@@ -169,12 +238,22 @@ fn split_port(text: &str) -> (&str, Option<u16>) {
     }
 }
 
-fn build(alias: &str, target: &Target, blocks: &[Block], env: &Environment) -> HostConfig {
+/// `visiting` holds the aliases being resolved, which stops a jump host
+/// that names its own client from recursing forever.
+fn build(
+    alias: &str,
+    target: &Target,
+    blocks: &[Block],
+    env: &Environment,
+    visiting: &mut Vec<String>,
+) -> HostConfig {
     let mut host_name = None;
     let mut port = None;
     let mut user = None;
     let mut identities: Vec<String> = Vec::new();
-    let mut proxy_jump = None;
+    let mut proxy: Option<String> = None;
+    let mut proxy_command: Option<String> = None;
+    let mut proxy_order = Vec::new();
 
     // The first value wins for every option except `IdentityFile`, which
     // accumulates, exactly as in OpenSSH.
@@ -188,7 +267,14 @@ fn build(alias: &str, target: &Target, blocks: &[Block], env: &Environment) -> H
             "port" => port = port.or_else(|| option.value.parse::<u16>().ok()),
             "user" => user = user.or_else(|| Some(option.value.clone())),
             "identityfile" => identities.push(option.value.clone()),
-            "proxyjump" => proxy_jump = proxy_jump.or_else(|| Some(option.value.clone())),
+            "proxyjump" if proxy.is_none() => {
+                proxy = Some(option.value.clone());
+                proxy_order.push(false);
+            }
+            "proxycommand" if proxy_command.is_none() => {
+                proxy_command = Some(option.value.clone());
+                proxy_order.push(true);
+            }
             _ => {}
         }
     }
@@ -211,14 +297,82 @@ fn build(alias: &str, target: &Target, blocks: &[Block], env: &Environment) -> H
             .collect()
     };
 
+    let port = target.port.or(port).unwrap_or(22);
+    // OpenSSH uses whichever of the two the file names first.
+    let proxy = match (proxy, proxy_command, proxy_order.first()) {
+        (_, Some(command), Some(true)) => command_proxy(&command, &host_name, port, &user),
+        (Some(jump), _, _) => jump_proxy(&jump, blocks, env, visiting),
+        _ => None,
+    };
+
     HostConfig {
         alias: alias.to_owned(),
         host_name,
-        port: target.port.or(port).unwrap_or(22),
+        port,
         user,
         identity_files,
-        proxy_jump: proxy_jump.filter(|jump| !jump.eq_ignore_ascii_case("none")),
+        proxy,
     }
+}
+
+/// How many jump hosts deep a configuration is followed.
+const MAX_JUMP_DEPTH: usize = 8;
+
+/// Resolves a comma separated `ProxyJump` list; `none` and a list that only
+/// leads back to a host being resolved yield no proxy.
+fn jump_proxy(
+    list: &str,
+    blocks: &[Block],
+    env: &Environment,
+    visiting: &mut Vec<String>,
+) -> Option<Proxy> {
+    if list.eq_ignore_ascii_case("none") || visiting.len() >= MAX_JUMP_DEPTH {
+        return None;
+    }
+    let mut hops = Vec::new();
+    for hop in list.split(',').map(str::trim).filter(|hop| !hop.is_empty()) {
+        if visiting.iter().any(|seen| seen == hop) {
+            continue;
+        }
+        visiting.push(hop.to_owned());
+        hops.push(build(hop, &Target::parse(hop), blocks, env, visiting));
+        visiting.pop();
+    }
+    (!hops.is_empty()).then_some(Proxy::Jump(hops))
+}
+
+fn command_proxy(command: &str, host: &str, port: u16, user: &str) -> Option<Proxy> {
+    if command.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let port = port.to_string();
+    let command = expand_tokens(command, &[('h', host), ('p', &port), ('r', user)]);
+    Some(Proxy::Command(command))
+}
+
+/// Replaces `%x` tokens by the value listed for `x`; `%%` is a percent sign
+/// and unknown tokens are kept as written.
+fn expand_tokens(text: &str, tokens: &[(char, &str)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('%') | None => out.push('%'),
+            Some(token) => {
+                if let Some((_, value)) = tokens.iter().find(|(name, _)| *name == token) {
+                    out.push_str(value);
+                } else {
+                    out.push('%');
+                    out.push(token);
+                }
+            }
+        }
+    }
+    out
 }
 
 fn expand_identity(path: &str, host: &str, user: &str, env: &Environment) -> PathBuf {
@@ -438,7 +592,7 @@ Match host plain
                 PathBuf::from("/nonexistent-home/.ssh/common"),
             ]
         );
-        assert_eq!(web.proxy_jump, None);
+        assert_eq!(web.proxy, None);
     }
 
     #[test]
@@ -448,7 +602,12 @@ Match host plain
         assert_eq!(db.host_name, "10.0.0.5");
         assert_eq!(db.user, "admin");
         assert_eq!(db.port, 2022);
-        assert_eq!(db.proxy_jump.as_deref(), Some("bastion"));
+        let Some(Proxy::Jump(hops)) = &db.proxy else {
+            panic!("db jumps through bastion");
+        };
+        assert_eq!(hops.len(), 1);
+        assert_eq!(hops[0].alias, "bastion");
+        assert_eq!(hops[0].host_name, "bastion");
         assert_eq!(hosts[2].alias, "backup");
         assert_eq!(hosts[2].host_name, "10.0.0.5");
     }
@@ -507,12 +666,139 @@ Match host plain
 
     #[test]
     fn proxy_jump_none_clears_it() {
-        let text = "Host a\n  ProxyJump none\nHost *\n  ProxyJump hop\n";
-        assert_eq!(resolve_in("a", text, &env()).proxy_jump, None);
+        let text = "Host a
+  ProxyJump none
+Host *
+  ProxyJump hop
+";
+        assert_eq!(resolve_in("a", text, &env()).proxy, None);
+        let b = resolve_in("b", text, &env());
+        assert_eq!(b.route().len(), 2);
+    }
+
+    const CHAIN: &str = r"
+Host edge
+    HostName edge.example.com
+    User jump
+    Port 2222
+    IdentityFile ~/.ssh/edge_key
+Host mid
+    HostName 10.0.0.2
+    ProxyJump edge
+Host inner
+    HostName 10.0.1.9
+    ProxyJump mid,carol@10.0.0.3:2200
+";
+
+    fn route_names(host: &HostConfig) -> Vec<String> {
+        host.route().iter().map(|hop| hop.alias.clone()).collect()
+    }
+
+    #[test]
+    fn jump_chains_resolve_every_hop_from_the_file() {
+        let inner = resolve_in("inner", CHAIN, &env());
+        // `mid` reaches the world through `edge`, so `edge` comes first.
         assert_eq!(
-            resolve_in("b", text, &env()).proxy_jump.as_deref(),
-            Some("hop")
+            route_names(&inner),
+            ["edge", "mid", "carol@10.0.0.3:2200", "inner"]
         );
+        let route = inner.route();
+        assert_eq!(route[0].host_name, "edge.example.com");
+        assert_eq!((route[0].user.as_str(), route[0].port), ("jump", 2222));
+        assert_eq!(
+            route[0].identity_files,
+            [PathBuf::from("/nonexistent-home/.ssh/edge_key")]
+        );
+        assert_eq!(route[2].user, "carol");
+        assert_eq!(route[2].port, 2200);
+        assert_eq!(route[2].host_name, "10.0.0.3");
+    }
+
+    #[test]
+    fn a_host_without_proxy_routes_to_itself() {
+        let edge = resolve_in("edge", CHAIN, &env());
+        assert_eq!(route_names(&edge), ["edge"]);
+    }
+
+    #[test]
+    fn jump_cycles_are_cut() {
+        let text = "Host a
+  ProxyJump b
+Host b
+  ProxyJump a
+";
+        let a = resolve_in("a", text, &env());
+        assert_eq!(route_names(&a), ["b", "a"]);
+        let selfish = "Host s
+  ProxyJump s
+";
+        assert_eq!(route_names(&resolve_in("s", selfish, &env())), ["s"]);
+    }
+
+    #[test]
+    fn typed_jump_flag_beats_the_file() {
+        let typed = resolve_in("inner -J me@gate:2022", CHAIN, &env());
+        assert_eq!(typed.alias, "inner");
+        assert_eq!(route_names(&typed), ["me@gate:2022", "inner"]);
+        let gate = typed.route()[0];
+        assert_eq!((gate.user.as_str(), gate.port), ("me", 2022));
+
+        let before = resolve_in("-J edge,mid box", "", &env());
+        assert_eq!(before.alias, "box");
+        assert_eq!(route_names(&before), ["edge", "mid", "box"]);
+
+        let glued = resolve_in("box -Jedge", "", &env());
+        assert_eq!(route_names(&glued), ["edge", "box"]);
+
+        let none = resolve_in("mid -J none", CHAIN, &env());
+        assert_eq!(none.proxy, None);
+    }
+
+    #[test]
+    fn proxy_command_substitutes_tokens() {
+        let text = "Host far
+  HostName far.example.com
+  Port 2200
+  User ops
+                      ProxyCommand nc-wrap %h %p %r 100%%
+";
+        let far = resolve_in("far", text, &env());
+        assert_eq!(
+            far.proxy,
+            Some(Proxy::Command(
+                "nc-wrap far.example.com 2200 ops 100%".to_owned()
+            ))
+        );
+        assert_eq!(route_names(&far), ["far"]);
+    }
+
+    #[test]
+    fn the_first_proxy_option_in_the_file_wins() {
+        let jump_first = "Host x
+  ProxyJump hop
+  ProxyCommand cmd
+";
+        assert!(matches!(
+            resolve_in("x", jump_first, &env()).proxy,
+            Some(Proxy::Jump(_))
+        ));
+        let command_first = "Host x
+  ProxyCommand cmd
+  ProxyJump hop
+";
+        assert!(matches!(
+            resolve_in("x", command_first, &env()).proxy,
+            Some(Proxy::Command(_))
+        ));
+        let none = "Host x
+  ProxyCommand none
+";
+        assert_eq!(resolve_in("x", none, &env()).proxy, None);
+    }
+
+    #[test]
+    fn token_expansion() {
+        assert_eq!(expand_tokens("a%hb%%c%z%", &[('h', "H")]), "aHb%c%z%");
     }
 
     #[test]

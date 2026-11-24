@@ -56,6 +56,7 @@ mod testutil;
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use branch::{Branch, BranchKind};
 pub use changes::{Change, Changes, FileChange};
+pub use cli::REDIRECTING_VARS;
 pub use clone::{CloneProgress, clone, repository_name};
 pub use commit_info::{CommitInfo, Person};
 pub use diff::{ChangeKind, Hunk, LineChange, hunks, line_changes};

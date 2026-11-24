@@ -115,6 +115,10 @@ pub enum SearchError {
     /// A glob of the include or exclude list does not parse.
     #[error("invalid glob: {0}")]
     InvalidGlob(#[from] ignore::Error),
+    /// The search could not run at all, for instance because the machine it
+    /// runs on could not be reached.
+    #[error("{0}")]
+    Failed(String),
 }
 
 /// Searches the files under `root` for `query`.
@@ -332,6 +336,32 @@ pub(crate) fn walk_builder(
         builder.overrides(globs.build()?);
     }
     Ok(builder)
+}
+
+/// Finds what a query matches within single lines.
+///
+/// It is the matcher [`search`] uses, for callers that get their candidate
+/// lines elsewhere (a program on another machine) and still want the same
+/// highlighting, windowing and regex behaviour.
+#[derive(Clone)]
+pub struct LineMatcher(RegexMatcher);
+
+impl LineMatcher {
+    /// Compiles `query`.
+    ///
+    /// # Errors
+    /// [`SearchError::EmptyQuery`] or [`SearchError::InvalidRegex`].
+    pub fn new(query: &SearchQuery) -> Result<Self, SearchError> {
+        build_matcher(query).map(Self)
+    }
+
+    /// The matches within `text`, the line numbered `line` (zero-based)
+    /// without its terminator. The ranges are empty when the query does not
+    /// match the line.
+    #[must_use]
+    pub fn line(&self, line: u32, text: &str) -> LineMatch {
+        line_match(&self.0, line, text)
+    }
 }
 
 fn build_matcher(query: &SearchQuery) -> Result<RegexMatcher, SearchError> {

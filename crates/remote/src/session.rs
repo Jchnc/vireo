@@ -14,11 +14,13 @@ use russh_sftp::client::SftpSession;
 
 use crate::agent::AgentConfig;
 use crate::auth;
-use crate::config::{Environment, HostConfig};
+use crate::config::{Environment, HostConfig, Proxy};
 use crate::credentials::{CredentialStore, KeyringStore};
 use crate::error::RemoteError;
+use crate::exec::{CommandRunner, ExecEvent, ExecStream};
 use crate::prompts::Prompts;
 use crate::runtime::{self, Task};
+use crate::transport::{self, DynStream};
 
 /// How long opening the SFTP subsystem may take.
 const SFTP_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -109,6 +111,9 @@ pub(crate) type Handle = client::Handle<ClientHandler>;
 struct Inner {
     host: HostConfig,
     handle: Handle,
+    /// The jump hosts the connection is forwarded through. They must stay
+    /// open as long as `handle` is used.
+    _jumps: Vec<Handle>,
     sftp: tokio::sync::Mutex<Option<Arc<SftpSession>>>,
     closed: AtomicBool,
 }
@@ -125,6 +130,12 @@ impl std::fmt::Debug for Session {
             .field("host", &self.inner.host.alias)
             .field("connected", &self.is_connected())
             .finish()
+    }
+}
+
+impl CommandRunner for Session {
+    fn stream(&self, command: &str) -> ExecStream {
+        self.exec_stream(command)
     }
 }
 
@@ -217,6 +228,74 @@ impl Session {
         flatten(runtime::spawn_cancellable(async move {
             session.run(command, limit).await
         }))
+    }
+
+    /// Runs a command and reports what it prints as it happens, for
+    /// programs that produce results over time or never end. Dropping the
+    /// stream closes the command's channel.
+    pub fn exec_stream(&self, command: &str) -> ExecStream {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let session = self.clone();
+        let command = command.to_owned();
+        let (abandon, abandoned) = futures::channel::oneshot::channel();
+        // Not cancelled by dropping: the task closes the channel itself when
+        // it is told the stream is gone, so the program on the host does not
+        // sit blocked on a window nobody reads.
+        drop(runtime::spawn(async move {
+            if let Err(error) = session.feed(command, &sender, abandoned).await {
+                let _ = sender.send(ExecEvent::Stderr(error.to_string().into_bytes()));
+                let _ = sender.send(ExecEvent::Exit(None));
+            }
+        }));
+        ExecStream::from_task(receiver, abandon)
+    }
+
+    async fn feed(
+        &self,
+        command: String,
+        sender: &std::sync::mpsc::Sender<ExecEvent>,
+        mut abandoned: futures::channel::oneshot::Receiver<()>,
+    ) -> Result<(), RemoteError> {
+        self.ensure_connected()?;
+        let mut channel = self
+            .inner
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(ssh_error)?;
+        channel.exec(true, command).await.map_err(ssh_error)?;
+        let mut status = None;
+        loop {
+            let message = tokio::select! {
+                message = channel.wait() => message,
+                // The stream was dropped (its sender is gone, which this
+                // receiver reports as cancelled).
+                _ = &mut abandoned => {
+                    let _ = channel.close().await;
+                    return Ok(());
+                }
+            };
+            let Some(message) = message else {
+                break;
+            };
+            let event = match message {
+                ChannelMsg::Data { data } => ExecEvent::Stdout(data.to_vec()),
+                ChannelMsg::ExtendedData { data, ext: 1 } => ExecEvent::Stderr(data.to_vec()),
+                ChannelMsg::ExitStatus { exit_status } => {
+                    status = Some(exit_status);
+                    continue;
+                }
+                ChannelMsg::Failure => return Err(ssh_error("the server refused the command")),
+                _ => continue,
+            };
+            // Nobody is listening any more: close the channel.
+            if sender.send(event).is_err() {
+                let _ = channel.close().await;
+                return Ok(());
+            }
+        }
+        let _ = sender.send(ExecEvent::Exit(status));
+        Ok(())
     }
 
     async fn run(&self, command: String, limit: usize) -> Result<ExecOutput, RemoteError> {
@@ -313,30 +392,84 @@ async fn connect(
     prompts: Arc<dyn Prompts>,
     options: ConnectOptions,
 ) -> Result<Session, RemoteError> {
-    if let Some(jump) = &host.proxy_jump {
-        return Err(RemoteError::Unsupported(format!("ProxyJump {jump}")));
+    // Every hop is logged in on before the next one is asked to forward to
+    // its successor, so each gets its own host key check and prompts.
+    let route = host.route();
+    let mut hops: Vec<Handle> = Vec::with_capacity(route.len());
+    for hop in route {
+        let stream = open_transport(hop, hops.last(), &options).await?;
+        hops.push(login(hop, stream, &*prompts, &options).await?);
     }
+    let Some(handle) = hops.pop() else {
+        return Err(ssh_error("no host to connect to"));
+    };
 
+    Ok(Session {
+        inner: Arc::new(Inner {
+            host,
+            handle,
+            _jumps: hops,
+            sftp: tokio::sync::Mutex::new(None),
+            closed: AtomicBool::new(false),
+        }),
+    })
+}
+
+/// The stream that carries the SSH connection to `hop`: forwarded by the
+/// previous host, run by its `ProxyCommand`, or a plain socket.
+async fn open_transport(
+    hop: &HostConfig,
+    previous: Option<&Handle>,
+    options: &ConnectOptions,
+) -> Result<DynStream, RemoteError> {
+    let opening = async {
+        match (previous, &hop.proxy) {
+            (Some(previous), _) => {
+                let channel = previous
+                    .channel_open_direct_tcpip(
+                        hop.host_name.clone(),
+                        u32::from(hop.port),
+                        "127.0.0.1",
+                        0,
+                    )
+                    .await
+                    .map_err(|error| {
+                        ssh_error(format!(
+                            "cannot reach {} through the jump host: {error}",
+                            hop.alias
+                        ))
+                    })?;
+                Ok::<DynStream, RemoteError>(Box::new(channel.into_stream()))
+            }
+            (None, Some(Proxy::Command(command))) => transport::command(command),
+            (None, _) => transport::tcp(hop).await,
+        }
+    };
+    tokio::time::timeout(options.timeout, opening)
+        .await
+        .map_err(|_| RemoteError::Timeout)?
+}
+
+/// Runs the handshake over `stream`, checks the host key and authenticates.
+async fn login(
+    host: &HostConfig,
+    stream: DynStream,
+    prompts: &dyn Prompts,
+    options: &ConnectOptions,
+) -> Result<Handle, RemoteError> {
     let server_key = Arc::new(Mutex::new(None));
     let handler = ClientHandler {
         server_key: Arc::clone(&server_key),
     };
-    let config = Arc::new(client_config(&host, &options));
+    let config = Arc::new(client_config(host, options));
 
-    let handshake = async {
-        let socket = tokio::net::TcpStream::connect((host.host_name.as_str(), host.port))
-            .await
-            .map_err(RemoteError::Connect)?;
-        // Small request/reply packets dominate; Nagle's delay would add
-        // latency to every one.
-        let _ = socket.set_nodelay(true);
-        client::connect_stream(config, socket, handler)
-            .await
-            .map_err(ssh_error)
-    };
-    let mut handle = tokio::time::timeout(options.timeout, handshake)
-        .await
-        .map_err(|_| RemoteError::Timeout)??;
+    let mut handle = tokio::time::timeout(
+        options.timeout,
+        client::connect_stream(config, stream, handler),
+    )
+    .await
+    .map_err(|_| RemoteError::Timeout)?
+    .map_err(ssh_error)?;
 
     let key = server_key
         .lock()
@@ -344,23 +477,15 @@ async fn connect(
         .take()
         .ok_or_else(|| ssh_error("the server presented no host key"))?;
 
-    let outcome = match verify_host_key(&host, &key, &*prompts, &options.known_hosts).await {
-        Ok(()) => auth::authenticate(&mut handle, &host, &*prompts, &options).await,
+    let outcome = match verify_host_key(host, &key, prompts, &options.known_hosts).await {
+        Ok(()) => auth::authenticate(&mut handle, host, prompts, options).await,
         Err(error) => Err(error),
     };
     if let Err(error) = outcome {
         let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
         return Err(error);
     }
-
-    Ok(Session {
-        inner: Arc::new(Inner {
-            host,
-            handle,
-            sftp: tokio::sync::Mutex::new(None),
-            closed: AtomicBool::new(false),
-        }),
-    })
+    Ok(handle)
 }
 
 fn client_config(host: &HostConfig, options: &ConnectOptions) -> client::Config {

@@ -16,7 +16,7 @@ use crate::testing::{
     HOME, KeyLogin, ScriptedPrompts, ServerOptions, TestServer, connect, generate_key, options,
     write_key,
 };
-use crate::{CREDENTIAL_SERVICE, CredentialStore, MemoryStore, RemoteError};
+use crate::{CREDENTIAL_SERVICE, CredentialStore, MemoryStore, Proxy, RemoteError};
 
 fn password_server(methods: Option<Vec<MethodKind>>, keyboard_interactive: bool) -> TestServer {
     TestServer::start(ServerOptions {
@@ -412,15 +412,117 @@ fn closed_port_is_a_connect_error() {
     assert!(matches!(result, Err(RemoteError::Connect(_))));
 }
 
+/// A `ProxyCommand` that relays its standard streams to `port` on this
+/// machine, or `None` where no runtime to write one with is installed.
+fn write_relay(directory: &std::path::Path, port: u16) -> Option<String> {
+    let works = std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !works {
+        return None;
+    }
+    let script = directory.join("relay.js");
+    std::fs::write(
+        &script,
+        format!(
+            "const s=require('net').connect({port},'127.0.0.1');             process.stdin.pipe(s);s.pipe(process.stdout);s.on('close',()=>process.exit());"
+        ),
+    )
+    .unwrap();
+    Some(format!("node \"{}\"", script.display()))
+}
+
 #[test]
-fn proxy_jump_is_reported_as_unsupported() {
+fn jump_host_forwards_the_connection_to_the_target() {
+    let target = KeyLogin::new();
+    // The jump host accepts the same key, and trusts nothing else.
+    let jump_server = TestServer::start(ServerOptions {
+        client_keys: vec![target.client_key.clone()],
+        ..ServerOptions::default()
+    });
+    jump_server.trust(&target.options.known_hosts);
+    let mut host = target.host.clone();
+    host.proxy = Some(Proxy::Jump(vec![
+        jump_server.host("jump", target.host.identity_files.clone()),
+    ]));
+
+    let session = connect(host, &ScriptedPrompts::new(), target.options.clone()).unwrap();
+
+    assert_eq!(block_on(session.exec("echo hop")).unwrap().stdout, b"hop\n");
+    let forwarded = jump_server.state.forwarded.lock().unwrap().clone();
+    assert_eq!(forwarded, [format!("127.0.0.1:{}", target.server.port)]);
+}
+
+#[test]
+fn jump_chains_log_in_to_every_hop_and_stay_open() {
+    let target = KeyLogin::new();
+    let key = target.client_key.clone();
+    let first = TestServer::start(ServerOptions {
+        client_keys: vec![key.clone()],
+        ..ServerOptions::default()
+    });
+    let second = TestServer::start(ServerOptions {
+        client_keys: vec![key],
+        ..ServerOptions::default()
+    });
+    first.trust(&target.options.known_hosts);
+    second.trust(&target.options.known_hosts);
+    let identities = target.host.identity_files.clone();
+    let mut host = target.host.clone();
+    host.proxy = Some(Proxy::Jump(vec![
+        first.host("first", identities.clone()),
+        second.host("second", identities),
+    ]));
+
+    let session = connect(host, &ScriptedPrompts::new(), target.options.clone()).unwrap();
+
+    assert!(session.is_connected());
+    assert_eq!(block_on(session.exec("echo far")).unwrap().stdout, b"far\n");
+    assert_eq!(
+        first.state.forwarded.lock().unwrap().clone(),
+        [format!("127.0.0.1:{}", second.port)]
+    );
+    assert_eq!(
+        second.state.forwarded.lock().unwrap().clone(),
+        [format!("127.0.0.1:{}", target.server.port)]
+    );
+}
+
+#[test]
+fn a_jump_host_that_refuses_login_stops_the_connection() {
+    let target = KeyLogin::new();
+    let strict = TestServer::start(ServerOptions::default());
+    strict.trust(&target.options.known_hosts);
+    let mut host = target.host.clone();
+    host.proxy = Some(Proxy::Jump(vec![
+        strict.host("strict", target.host.identity_files.clone()),
+    ]));
+
+    let result = connect(host, &ScriptedPrompts::new(), target.options.clone());
+
+    assert!(result.is_err());
+    assert!(target.server.state.forwarded.lock().unwrap().is_empty());
+}
+
+#[test]
+fn proxy_command_carries_the_connection() {
     let login = KeyLogin::new();
+    // A tiny relay: the command's standard streams are the server's socket.
+    let relay = write_relay(login.directory.path(), login.server.port);
+    let Some(command) = relay else {
+        eprintln!("skipped: no scripting runtime to relay with");
+        return;
+    };
     let mut host = login.host.clone();
-    host.proxy_jump = Some("bastion".to_owned());
+    host.proxy = Some(Proxy::Command(command));
 
-    let result = connect(host, &ScriptedPrompts::new(), login.options.clone());
+    let session = connect(host, &ScriptedPrompts::new(), login.options.clone()).unwrap();
 
-    assert!(matches!(result, Err(RemoteError::Unsupported(_))));
+    assert_eq!(
+        block_on(session.exec("echo via-proxy")).unwrap().stdout,
+        b"via-proxy\n"
+    );
 }
 
 #[test]
@@ -473,6 +575,53 @@ fn exec_stops_at_the_output_cap() {
     let all = block_on(session.exec_limited("flood", 8 * 16 * 1024)).unwrap();
     assert_eq!(all.stdout.len(), 8 * 16 * 1024);
     assert_eq!(crate::MAX_EXEC_OUTPUT, 32 * 1024 * 1024);
+}
+
+#[test]
+fn streamed_commands_report_output_while_they_run() {
+    use crate::{ExecEvent, Wait};
+    let session = KeyLogin::new().connect();
+    let stream = session.exec_stream("trickle");
+
+    // The first line is there while the command still has two to go.
+    let first = stream.next(Duration::from_secs(5));
+    assert_eq!(first, Ok(ExecEvent::Stdout(b"one\n".to_vec())));
+    let mut text = String::new();
+    let mut status = None;
+    loop {
+        match stream.next(Duration::from_secs(5)) {
+            Ok(ExecEvent::Stdout(data)) => text.push_str(&String::from_utf8_lossy(&data)),
+            Ok(ExecEvent::Exit(code)) => status = code,
+            Ok(ExecEvent::Stderr(_)) => {}
+            Err(wait) => {
+                assert_eq!(wait, Wait::Finished);
+                break;
+            }
+        }
+    }
+    assert_eq!(text, "two\nthree\n");
+    assert_eq!(status, Some(0));
+}
+
+#[test]
+fn streamed_commands_can_be_collected_and_report_failures() {
+    let session = KeyLogin::new().connect();
+    let failed = session
+        .exec_stream("fail")
+        .collect(Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(
+        (failed.status, failed.stderr_text().as_str()),
+        (Some(7), "boom")
+    );
+
+    session.disconnect();
+    let refused = session
+        .exec_stream("echo x")
+        .collect(Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(refused.status, None);
+    assert!(refused.stderr_text().contains("disconnected"));
 }
 
 #[test]

@@ -8,8 +8,8 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::time::Duration;
 
 use vireo_search::{
-    FileMatches, IndexHandle, LineMatch, Replacement, SearchError, SearchOptions, SearchQuery,
-    SearchSummary,
+    FileMatches, LineMatch, Replacement, SearchError, SearchOptions, SearchQuery, SearchSummary,
+    TextSearch,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::form::{IconButton, SearchField, TextField};
@@ -151,9 +151,9 @@ enum Row {
 }
 
 pub(crate) struct SearchPanel {
-    root: Option<PathBuf>,
-    // What lets a search skip files that cannot match; empty until built.
-    index: IndexHandle,
+    // Where the open folder's files are searched, on this machine or on
+    // another; `None` while no folder is open.
+    search: Option<Arc<dyn TextSearch>>,
     query: Entity<InputState>,
     replacement: Entity<InputState>,
     show_replace: bool,
@@ -194,8 +194,7 @@ impl SearchPanel {
         });
         let (filters, [include_events, exclude_events]) = Filters::new(window, cx);
         Self {
-            root: None,
-            index: IndexHandle::default(),
+            search: None,
             query,
             replacement,
             show_replace: false,
@@ -221,17 +220,14 @@ impl SearchPanel {
         }
     }
 
-    /// Sets the folder to search, or `None` when no folder is open, and the
-    /// index of its text, which may still be empty. Results of the previous
-    /// folder are dropped.
-    pub(crate) fn set_root(
+    /// Sets how the open folder is searched, or `None` when no folder is
+    /// open. Results of the previous folder are dropped.
+    pub(crate) fn set_search(
         &mut self,
-        root: Option<PathBuf>,
-        index: IndexHandle,
+        search: Option<Arc<dyn TextSearch>>,
         cx: &mut Context<Self>,
     ) {
-        self.root = root;
-        self.index = index;
+        self.search = search;
         self.debounce = None;
         self.stop();
         self.clear();
@@ -317,7 +313,7 @@ impl SearchPanel {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         self.stop();
-        let Some(root) = self.root.clone() else {
+        let Some(search) = self.search.clone() else {
             return;
         };
         let text = self.query.read(cx).value().to_string();
@@ -345,23 +341,15 @@ impl SearchPanel {
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
         let worker_cancel = Arc::clone(&cancel);
-        let index = self.index.clone();
         let options = SearchOptions {
             include: globs.include,
             exclude: globs.exclude,
             ..SearchOptions::default()
         };
         cx.background_spawn(async move {
-            let result = vireo_search::search_indexed(
-                &root,
-                &query,
-                &options,
-                &index,
-                &worker_cancel,
-                |file| {
-                    let _ = sender.send(Message::File(file));
-                },
-            );
+            let result = search.search(&query, &options, &worker_cancel, &|file| {
+                let _ = sender.send(Message::File(file));
+            });
             let _ = sender.send(Message::Done(result));
         })
         .detach();
@@ -661,7 +649,7 @@ impl Render for SearchPanel {
             .text_color(theme.foreground)
             .text_size(zoomed(TEXT_SIZE));
 
-        if self.root.is_none() {
+        if self.search.is_none() {
             return root
                 .items_center()
                 .justify_center()
@@ -853,7 +841,9 @@ fn describe_error(error: &SearchError) -> String {
                 .map_or_else(|| message.lines().next().unwrap_or_default(), str::trim);
             format!("Invalid regular expression: {detail}")
         }
-        SearchError::EmptyQuery | SearchError::InvalidGlob(_) => error.to_string(),
+        SearchError::EmptyQuery | SearchError::InvalidGlob(_) | SearchError::Failed(_) => {
+            error.to_string()
+        }
     }
 }
 

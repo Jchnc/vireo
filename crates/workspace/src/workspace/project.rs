@@ -1,12 +1,17 @@
 //! The open folder: file tree, file index and watching for outside changes.
 
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
+use vireo_editor_view::EditorView;
 use vireo_fs::Fs;
 use vireo_project::{ChangeKind, FileIndex, IgnoreCache, PathChange, ProjectWatcher};
+use vireo_remote::WatchTargets;
+use vireo_search::{LocalSearch, TextSearch};
 use vireo_ui::gpui::{
     AppContext as _, Context, Entity, Focusable as _, Subscription, Task, Window,
 };
@@ -23,6 +28,14 @@ use super::search_index::SearchIndex;
 // network is slow, so very large trees are cut short.
 const REMOTE_INDEX_LIMIT: usize = 100_000;
 
+// How long after a change to the files of a remote folder its file index is
+// listed again, so that a burst of changes costs one listing.
+const REMOTE_RESCAN_DELAY: Duration = Duration::from_secs(5);
+
+// How often the files and folders a polling remote watcher looks at are
+// brought up to date.
+const WATCH_TARGETS_EVERY: Duration = Duration::from_secs(2);
+
 /// Where an open folder lives.
 pub(super) enum ProjectSource {
     Local,
@@ -37,6 +50,10 @@ pub(super) enum ProjectSource {
     },
 }
 
+/// What notices changes other programs make to the open folder, a local
+/// watcher or one for a remote host, which stops when dropped.
+type Watching = Box<dyn Any>;
+
 pub(super) struct Project {
     pub(super) root: PathBuf,
     pub(super) source: ProjectSource,
@@ -49,9 +66,18 @@ pub(super) struct Project {
     queued: Vec<PathChange>,
     /// Whether a background task is bringing the index up to date.
     updating: bool,
-    _watcher: Option<ProjectWatcher>,
+    /// What a remote folder's polling watcher looks at; `None` for local
+    /// folders.
+    watch_targets: Option<WatchTargets>,
+    /// Ignore files read while listing a remote folder.
+    ignore: IgnoreCache,
+    /// The remote file index is out of date.
+    index_stale: bool,
+    /// A task is listing the remote folder again for the index.
+    rescanning: bool,
+    _watcher: Option<Watching>,
     _panel_events: Subscription,
-    _tasks: [Task<()>; 2],
+    _tasks: Vec<Task<()>>,
 }
 
 impl Workspace {
@@ -73,7 +99,7 @@ impl Workspace {
     fn drop_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.project = None;
         self.search_panel.update(cx, |panel, cx| {
-            panel.set_root(None, SearchIndex::default().handle(), cx);
+            panel.set_search(None, cx);
         });
         self.scm.0.update(cx, |panel, cx| panel.set_root(None, cx));
         self.refresh_git(cx);
@@ -229,21 +255,9 @@ impl Workspace {
             }
         });
 
-        // Remote folders are not watched; they refresh when reopened.
         let (sender, mut receiver) = mpsc::unbounded::<Vec<PathChange>>();
-        let watcher = if remote_fs.is_some() {
-            None
-        } else {
-            match ProjectWatcher::new(&root, move |changes| {
-                let _ = sender.unbounded_send(changes);
-            }) {
-                Ok(watcher) => Some(watcher),
-                Err(err) => {
-                    tracing::warn!(root = %root.display(), "file watching is off: {err}");
-                    None
-                }
-            }
-        };
+        let watch_targets = remote_fs.is_some().then(WatchTargets::default);
+        let watcher = start_watching(&root, &source, watch_targets.as_ref(), sender);
         let changes = cx.spawn_in(window, async move |this, cx| {
             while let Some(changes) = receiver.next().await {
                 if this
@@ -257,14 +271,15 @@ impl Workspace {
             }
         });
 
-        // Searching file contents runs locally for now.
-        let search_root = remote_fs.is_none().then(|| root.clone());
-        let scm_root = search_root.clone();
         let search_index = SearchIndex::default();
-        let index_handle = search_index.handle();
-        self.search_panel.update(cx, |panel, cx| {
-            panel.set_root(search_root, index_handle, cx);
-        });
+        let search = text_search(&root, &source, &search_index);
+        self.search_panel
+            .update(cx, |panel, cx| panel.set_search(search, cx));
+        let scm_root = remote_fs.is_none().then(|| root.clone());
+        let mut tasks = vec![scan, changes];
+        if watch_targets.is_some() {
+            tasks.push(Self::keep_watch_targets_current(cx));
+        }
         self.project = Some(Project {
             root,
             source,
@@ -273,9 +288,13 @@ impl Workspace {
             search_index,
             queued: Vec::new(),
             updating: false,
+            watch_targets,
+            ignore,
+            index_stale: false,
+            rescanning: false,
             _watcher: watcher,
             _panel_events: panel_events,
-            _tasks: [scan, changes],
+            _tasks: tasks,
         });
         self.sidebar.visible = true;
         self.scm
@@ -328,6 +347,100 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Reads a file of a remote folder again and shows it in its editor,
+    /// unless the editor has unsaved edits by the time the read is done,
+    /// which win as they do for local files.
+    fn reload_remote(
+        editor: &Entity<EditorView>,
+        fs: &dyn Fs,
+        path: PathBuf,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reading = fs.read(&path);
+        let editor = editor.downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(bytes) = reading.await else {
+                return;
+            };
+            let _ = editor.update_in(cx, |view, window, cx| {
+                if view.editor().is_dirty() || view.path() != Some(path.as_path()) {
+                    return;
+                }
+                if let Err(err) = view.reload_from_bytes(&bytes, window, cx) {
+                    tracing::debug!(path = %path.display(), "reload failed: {err}");
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Lists the remote folder again for the file index once its files have
+    /// stopped changing, one listing at a time.
+    fn rescan_remote_index(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        let ProjectSource::Remote { fs, .. } = &project.source else {
+            return;
+        };
+        if project.rescanning || !project.index_stale {
+            return;
+        }
+        project.rescanning = true;
+        project.index_stale = false;
+        let (fs, ignore, root) = (Arc::clone(fs), project.ignore.clone(), project.root.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REMOTE_RESCAN_DELAY).await;
+            let index = cx
+                .background_spawn(async move {
+                    FileIndex::scan_with_cache(fs, &ignore, &root, REMOTE_INDEX_LIMIT).await
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(project) = this.project.as_mut()
+                    && project.root == index.root()
+                {
+                    project.index = Some(index);
+                    project.rescanning = false;
+                    cx.notify();
+                    this.rescan_remote_index(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Tells a polling remote watcher what to look at: the open files and
+    /// the folders the explorer shows open. Runs on a timer, since both
+    /// change in many places.
+    fn keep_watch_targets_current(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                if this.update(cx, Self::sync_watch_targets).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(WATCH_TARGETS_EVERY).await;
+            }
+        })
+    }
+
+    fn sync_watch_targets(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = &self.project else {
+            return;
+        };
+        let Some(targets) = &project.watch_targets else {
+            return;
+        };
+        let files = self
+            .items
+            .iter()
+            .filter_map(|item| item.editor.read(cx).path().map(Path::to_path_buf))
+            .filter(|path| path.starts_with(&project.root))
+            .collect();
+        targets.set(files, project.panel.read(cx).expanded_dirs());
     }
 
     /// Moves open tabs along with a renamed file or folder.
@@ -384,10 +497,19 @@ impl Workspace {
         let Some(project) = self.project.as_mut() else {
             return;
         };
-        project.queued.extend_from_slice(changes);
+        if matches!(project.source, ProjectSource::Remote { .. }) {
+            // The index applies changes by looking at the local disk, which
+            // a remote folder is not on; it is listed again instead.
+            project.index_stale |= changes
+                .iter()
+                .any(|change| change.kind != ChangeKind::Modified);
+            self.rescan_remote_index(cx);
+        } else {
+            project.queued.extend_from_slice(changes);
+            self.refresh_search_index(changes, cx);
+            self.update_index(cx);
+        }
         self.project_files_changed(changes, window, cx);
-        self.refresh_search_index(changes, cx);
-        self.update_index(cx);
         self.refresh_git(cx);
         let Some(project) = self.project.as_mut() else {
             return;
@@ -413,6 +535,10 @@ impl Workspace {
             if editor.read(cx).editor().is_dirty() {
                 continue;
             }
+            if let Some(fs) = self.remote_fs(&change.path) {
+                Self::reload_remote(&editor, fs.as_ref(), change.path.clone(), window, cx);
+                continue;
+            }
             // The text about to be replaced is kept, if the reload changes it.
             let taken = self.take_text(&editor, cx);
             match editor.update(cx, |view, cx| view.reload(window, cx)) {
@@ -428,6 +554,49 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+}
+
+/// Starts the watcher for a folder: the operating system's for a local one,
+/// the host's for a remote one. Changes go to `sender`. Failing is not an
+/// error: the folder is then not watched.
+fn start_watching(
+    root: &Path,
+    source: &ProjectSource,
+    targets: Option<&WatchTargets>,
+    sender: mpsc::UnboundedSender<Vec<PathChange>>,
+) -> Option<Watching> {
+    let deliver = move |changes| {
+        let _ = sender.unbounded_send(changes);
+    };
+    let started: Result<Watching, String> = match (source, targets) {
+        (ProjectSource::Remote { sftp, .. }, Some(targets)) => sftp
+            .watch(root, targets.clone(), deliver)
+            .map(|watcher| Box::new(watcher) as Watching)
+            .map_err(|err| err.to_string()),
+        _ => ProjectWatcher::new(root, deliver)
+            .map(|watcher| Box::new(watcher) as Watching)
+            .map_err(|err| err.to_string()),
+    };
+    started
+        .inspect_err(|err| tracing::warn!(root = %root.display(), "file watching is off: {err}"))
+        .ok()
+}
+
+/// How the text of a folder's files is searched.
+fn text_search(
+    root: &Path,
+    source: &ProjectSource,
+    index: &SearchIndex,
+) -> Option<Arc<dyn TextSearch>> {
+    match source {
+        ProjectSource::Local => Some(Arc::new(LocalSearch::new(
+            root.to_path_buf(),
+            index.handle(),
+        ))),
+        ProjectSource::Remote { sftp, .. } => sftp
+            .text_search(root)
+            .map(|search| Arc::new(search) as Arc<dyn TextSearch>),
     }
 }
 

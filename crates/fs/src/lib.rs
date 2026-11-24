@@ -5,6 +5,7 @@
 //! synchronously when polled, so callers poll them off the UI thread (on a
 //! background executor); remote ones complete when the network answers.
 
+mod change;
 mod local;
 
 use std::io;
@@ -14,6 +15,7 @@ use std::time::SystemTime;
 
 use futures::future::BoxFuture;
 
+pub use change::{ChangeBatch, ChangeKind, PathChange};
 pub use local::{LocalFs, write_atomic};
 
 /// What a directory entry is.

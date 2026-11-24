@@ -18,11 +18,16 @@ mod auth;
 mod config;
 mod credentials;
 mod error;
+mod exec;
 mod fs;
 mod paths;
 mod prompts;
 mod runtime;
+mod search;
 mod session;
+mod shell;
+mod transport;
+mod watch;
 
 #[cfg(test)]
 mod agent_tests;
@@ -35,10 +40,13 @@ mod testing;
 
 pub use agent::AgentConfig;
 pub use auth::CREDENTIAL_SERVICE;
-pub use config::{HostConfig, default_config_path, resolve, ssh_config_hosts};
+pub use config::{HostConfig, Proxy, default_config_path, resolve, ssh_config_hosts};
 pub use credentials::{CredentialStore, KeyringStore, MemoryStore};
 pub use error::RemoteError;
+pub use exec::{Collected, CommandRunner, ExecEvent, ExecStream, Wait};
 pub use fs::RemoteFs;
 pub use paths::{alias_of, is_remote_path, root_for, root_name};
 pub use prompts::{PasswordAnswer, Prompts};
+pub use search::RemoteSearch;
 pub use session::{ConnectOptions, ExecOutput, MAX_EXEC_OUTPUT, Session};
+pub use watch::{PollPace, RemoteWatcher, WatchConfig, WatchTargets};
