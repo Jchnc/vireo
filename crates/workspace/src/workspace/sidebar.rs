@@ -136,6 +136,7 @@ impl Workspace {
             }
             ScmEvent::Changed => this.refresh_git(cx),
             ScmEvent::Stash(request) => this.handle_stash_request(request, window, cx),
+            ScmEvent::ShowCommitGraph => this.open_commit_graph(window, cx),
         });
         (panel, events)
     }

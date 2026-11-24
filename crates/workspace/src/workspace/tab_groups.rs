@@ -546,6 +546,9 @@ impl Workspace {
         if keys.contains(&TabKey::Settings) {
             self.close_settings(window, cx);
         }
+        if keys.contains(&TabKey::Commits) {
+            self.close_commit_graph(window, cx);
+        }
         let editors: Vec<_> = keys
             .iter()
             .filter_map(|key| self.editor_for(*key).cloned())

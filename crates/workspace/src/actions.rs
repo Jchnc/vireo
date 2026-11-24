@@ -57,6 +57,7 @@ actions!(
         GitPublish,
         GitSync,
         ViewFileHistory,
+        ShowCommitGraph,
         GitStash,
         GitStashIncludeUntracked,
         GitStashKeepIndex,

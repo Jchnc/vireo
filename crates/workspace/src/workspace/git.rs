@@ -92,6 +92,7 @@ impl Workspace {
                         .update(cx, |panel, cx| panel.set_git_status(status, cx));
                 }
                 this.reload_diff(cx);
+                this.refresh_commit_graph(cx);
                 // Commits and checkouts change what the gutter compares to.
                 let editors: Vec<_> = this.hosts().cloned().collect();
                 for editor in editors {

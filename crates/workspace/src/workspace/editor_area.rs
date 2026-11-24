@@ -264,6 +264,9 @@ fn render_body(
         Some(TabKey::Settings) => workspace
             .settings_view()
             .map(|view| view.clone().into_any_element()),
+        Some(TabKey::Commits) => workspace
+            .commit_graph_view()
+            .map(|view| view.clone().into_any_element()),
         Some(key) => workspace
             .editor_for(*key)
             .cloned()

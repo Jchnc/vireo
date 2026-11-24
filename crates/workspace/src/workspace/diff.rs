@@ -73,6 +73,21 @@ impl Workspace {
         self.show_diff(&editor, sides, Some(commit.clone()), window, cx);
     }
 
+    /// Opens a file as the comparison of what it has changed since `commit`.
+    pub(super) fn open_compare_diff(
+        &mut self,
+        path: &Path,
+        commit: &FileCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.open_for_diff(path, window, cx) else {
+            return;
+        };
+        let sides = (DiffBase::Commit, DiffTarget::WorkingTree);
+        self.show_diff(&editor, sides, Some(commit.clone()), window, cx);
+    }
+
     /// Opens a file as the comparison of what it has changed since the last commit.
     pub(super) fn open_head_diff(
         &mut self,
