@@ -65,6 +65,7 @@ impl Workspace {
         let Some(Preview { editor, session }) = self.go_to_preview.take() else {
             return;
         };
+        self.request_nav_sync(cx);
         editor.update(cx, |view, cx| match session.end(keep) {
             Some(viewpoint) => view.return_to(&viewpoint, cx),
             None => view.end_peek(cx),

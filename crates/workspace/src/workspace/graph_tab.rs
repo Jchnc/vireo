@@ -48,6 +48,40 @@ impl Workspace {
         self.show_commit_graph_tab(window, cx);
     }
 
+    /// Shows `id` in the Commits tab, opened when it is not: from a comparison of that commit's
+    /// change, which Back returns to.
+    pub(super) fn show_commit_in_graph(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_commit_graph(window, cx);
+        if let Some(view) = self.commit_graph_view() {
+            view.update(cx, |view, cx| view.show_commit(id, cx));
+        }
+    }
+
+    /// Shows the Commits tab as `place` and `filter` say, opening it when it is not open.
+    pub(super) fn show_commits_at(
+        &mut self,
+        place: &CommitPlace,
+        filter: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.git_root() else {
+            return;
+        };
+        if self.commit_graph.is_none() {
+            self.create_commit_graph(root, place.clone(), window, cx);
+        }
+        if let Some(view) = self.commit_graph_view().cloned() {
+            view.update(cx, |view, cx| view.go_to(place, filter, window, cx));
+        }
+        self.show_commit_graph_tab(window, cx);
+    }
+
     /// Opens the Commits tab as it was left, when the window is laid out as it was. Does
     /// nothing outside a repository, and says nothing about it.
     pub(super) fn restore_commit_graph(
@@ -106,6 +140,7 @@ impl Workspace {
         self.sync_diff(cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
+        self.request_nav_sync(cx);
         cx.notify();
     }
 

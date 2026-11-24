@@ -20,6 +20,8 @@ actions!(
         ShowSearch,
         ShowReplace,
         GoToFile,
+        NavigateBack,
+        NavigateForward,
         ConnectToHost,
         TogglePreview,
         CommandPalette,
@@ -207,6 +209,15 @@ pub(crate) fn init(cx: &mut App) {
         ),
     ]);
 
+    bind_breadcrumbs(cx);
+    if cfg!(not(target_os = "macos")) {
+        cx.bind_keys([KeyBinding::new("ctrl-f4", CloseTab, context)]);
+    }
+    bind_navigation(cx, context);
+}
+
+/// The keys of the breadcrumbs while they have the focus.
+fn bind_breadcrumbs(cx: &mut App) {
     let crumbs = Some(BREADCRUMBS_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("left", BreadcrumbPrevious, crumbs),
@@ -215,7 +226,19 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("down", BreadcrumbOpen, crumbs),
         KeyBinding::new("escape", BreadcrumbExit, crumbs),
     ]);
+}
+
+/// Back and Forward: Ctrl+- and Ctrl+Shift+-, and Alt+Left and Alt+Right where those are not
+/// moving by words, as they are on macOS.
+fn bind_navigation(cx: &mut App, context: Option<&str>) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl--", NavigateBack, context),
+        KeyBinding::new("ctrl-shift--", NavigateForward, context),
+    ]);
     if cfg!(not(target_os = "macos")) {
-        cx.bind_keys([KeyBinding::new("ctrl-f4", CloseTab, context)]);
+        cx.bind_keys([
+            KeyBinding::new("alt-left", NavigateBack, context),
+            KeyBinding::new("alt-right", NavigateForward, context),
+        ]);
     }
 }

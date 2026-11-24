@@ -26,6 +26,7 @@ impl Workspace {
     /// Notes the file that is active now, if it is not the one noted last,
     /// and where the one before it was left.
     pub(super) fn track_visit(&mut self, cx: &mut Context<Self>) {
+        self.request_nav_sync(cx);
         if self.restoring {
             return;
         }

@@ -175,7 +175,7 @@ const BUTTON_HEIGHT: f32 = 18.0;
 /// what it opens is showing.
 pub(crate) fn trailing_button(
     id: impl Into<ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     icon: Lucide,
     lit: Option<Hsla>,
 ) -> Button {
