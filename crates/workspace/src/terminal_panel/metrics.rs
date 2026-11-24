@@ -4,8 +4,6 @@ use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{App, SharedString, Window, font, px};
 
-use crate::settings::Settings;
-
 /// Line height per point of text; 13 points on 18 pixels is how the
 /// terminal was drawn before its size became a setting.
 const LINE_HEIGHT_RATIO: f32 = 18.0 / 13.0;
@@ -22,11 +20,9 @@ pub(super) struct Metrics {
 }
 
 impl Metrics {
-    /// The font and size the settings and theme ask for right now.
-    pub(super) fn wanted(cx: &App) -> (SharedString, f32) {
-        let configured = cx
-            .try_global::<Settings>()
-            .map_or(0.0, |settings| settings.terminal.font_size);
+    /// The font and size the theme and the terminal's `configured` font
+    /// size, 0 for the editor's, ask for right now.
+    pub(super) fn wanted(configured: f32, cx: &App) -> (SharedString, f32) {
         let size = if configured > 0.0 {
             configured.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
         } else {

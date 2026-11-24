@@ -673,10 +673,12 @@ impl Workspace {
         &mut self,
         key: &str,
         value: Value,
-        change: impl FnOnce(&mut Settings),
+        change: impl Fn(&mut Settings),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The window's own, and the user's that the other windows start from.
+        change(&mut self.window_settings);
         let mut settings = settings::settings(cx);
         change(&mut settings);
         cx.set_global(settings);

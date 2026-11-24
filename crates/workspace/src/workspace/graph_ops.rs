@@ -15,7 +15,6 @@ use super::operations::{Operation, Outcome};
 use super::stash::conflict_lines;
 use crate::commit_graph::CommitOperation;
 use crate::quick_input::QuickInputOptions;
-use crate::settings::settings;
 
 impl Workspace {
     /// Carries out what the Commits tab asked.
@@ -43,7 +42,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !settings(cx).git.confirm_checkout {
+        if !self.window_settings.git.confirm_checkout {
             self.checkout_commit(commit, window, cx);
             return;
         }
@@ -64,7 +63,7 @@ impl Workspace {
             if answer.accepted() {
                 let _ = this.update_in(cx, |this, window, cx| {
                     if answer.dont_ask_again {
-                        Self::stop_asking(
+                        this.stop_asking(
                             "git.confirm_checkout",
                             |settings| settings.git.confirm_checkout = false,
                             window,

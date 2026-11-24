@@ -10,7 +10,6 @@ use super::Workspace;
 use super::operations::Operation;
 use crate::actions::{GitFetch, GitPublish, GitPull, GitPush, GitSync};
 use crate::scm_panel;
-use crate::settings::settings;
 
 /// How long after startup the remote is first fetched in the background.
 const AUTOFETCH_FIRST: Duration = Duration::from_secs(15);
@@ -90,7 +89,7 @@ impl Workspace {
     /// Asks before creating the branch on the remote, as pushing it would, unless the user
     /// asked not to be.
     fn confirm_publish(&mut self, branch: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !settings(cx).git.confirm_publish {
+        if !self.window_settings.git.confirm_publish {
             self.publish(window, cx);
             return;
         }
@@ -108,7 +107,7 @@ impl Workspace {
             if answer.accepted() {
                 let _ = this.update_in(cx, |this, window, cx| {
                     if answer.dont_ask_again {
-                        Self::stop_asking(
+                        this.stop_asking(
                             "git.confirm_publish",
                             |settings| settings.git.confirm_publish = false,
                             window,
@@ -140,7 +139,7 @@ impl Workspace {
     /// One background fetch. Quiet: a remote that cannot be reached right now is not news.
     fn autofetch(&mut self, cx: &mut Context<Self>) {
         let idle = self.git.running.is_none() && self.git.autofetch.is_none();
-        if !idle || !self.git.sync.has_remote || !settings(cx).git.autofetch {
+        if !idle || !self.git.sync.has_remote || !self.window_settings.git.autofetch {
             return;
         }
         let Some(root) = self.git_root() else {

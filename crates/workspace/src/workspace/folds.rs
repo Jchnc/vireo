@@ -12,7 +12,6 @@ use vireo_editor_view::{EditorView, FoldKind, FoldRange};
 use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
-use crate::settings;
 
 /// The ranges of a response as the editor takes them.
 fn editor_ranges(ranges: Vec<vireo_lsp::FoldingRange>) -> Vec<FoldRange> {
@@ -42,7 +41,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = self.doc_id(editor);
-        let config = settings::settings(cx).editor;
+        let config = &self.window_settings.editor;
         let wanted = config.folding || config.sticky_scroll;
         if !wanted || self.document_language(editor).is_none() {
             self.fold_tasks.remove(&id);

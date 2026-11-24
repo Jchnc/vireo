@@ -109,6 +109,7 @@ use crate::perf_overlay::PerfOverlay;
 use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::session::Session;
+use crate::settings::layers::Layers;
 use crate::settings::{self, Settings};
 use crate::status_bar;
 use crate::terminal_panel::TerminalPanel;
@@ -218,6 +219,15 @@ pub struct Workspace {
     comparing: Option<PathBuf>,
     /// The settings tab, after the files' tabs, while it is open.
     settings: Option<SettingsTab>,
+    /// The settings of this window: the user's with those of its folder over
+    /// them, and what a menu or a button changed since.
+    window_settings: Settings,
+    /// What the settings files make of this window's settings, to tell when
+    /// they change for it.
+    files_settings: Settings,
+    /// The folder whose settings this window holds a layer for: the open
+    /// folder, when it is on this computer.
+    settings_folder: Option<PathBuf>,
     /// The Commits tab, while it is open.
     commit_graph: Option<CommitGraphTab>,
     /// How tall the pane of a commit's details is, which the tab is opened with.
@@ -307,6 +317,9 @@ impl Workspace {
             diff_tab: None,
             comparing: None,
             settings: None,
+            window_settings: settings::settings(cx),
+            files_settings: settings::settings(cx),
+            settings_folder: None,
             commit_graph: None,
             commit_details_height: COMMIT_DETAILS_HEIGHT_DEFAULT,
             commit_columns: CommitColumns::default(),
@@ -319,7 +332,6 @@ impl Workspace {
             window: window.window_handle(),
         };
         Self::report_key_problems(window, cx);
-        Self::watch_search_settings(cx);
         Self::watch_user_settings(window, cx);
         this.start_autofetch(cx);
         this.watch_snippets(window, cx);
@@ -365,6 +377,7 @@ impl Workspace {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 crate::windows::activated(window.window_handle(), cx);
+                this.apply_window_fonts(window, cx);
                 // Another window may have opened folders meanwhile.
                 Self::load_recent_folders(cx);
             } else {
@@ -372,8 +385,9 @@ impl Workspace {
             }
         })
         .detach();
-        cx.observe_global_in::<Settings>(window, Self::settings_changed)
+        cx.observe_global_in::<Layers>(window, Self::layers_changed)
             .detach();
+        cx.on_release(Self::release_settings_folder).detach();
         window.on_window_should_close(cx, move |window, cx| {
             workspace
                 .update(cx, |this, cx| this.should_close(window, cx))
@@ -455,7 +469,7 @@ impl Workspace {
             }
             EditorEvent::FormatRequested => self.lsp_format(editor, window, cx, None),
             EditorEvent::Pasted { range, version } => {
-                if settings::settings(cx).editor.format_on_paste {
+                if self.window_settings.editor.format_on_paste {
                     self.lsp_format_pasted(editor, range, version, window, cx);
                 }
             }
@@ -518,7 +532,7 @@ impl Workspace {
         self.lsp_open(&view, window, cx);
         self.schedule_outline(&view, window, cx);
         self.load_git_base(&view, cx);
-        Self::apply_editor_settings(&view, window, cx);
+        self.apply_editor_settings(&view, window, cx);
         self.sync_settings_diagnostics(&view, cx);
         self.restore_file_state(&view, cx);
         self.apply_task_diagnostics(&view, cx);
@@ -1109,7 +1123,8 @@ impl Workspace {
         then: Then,
     ) {
         // Formatting first, when asked for and a server can, then the save.
-        let format_on_save = preferences::editor_settings(editor, cx)
+        let format_on_save = self
+            .editor_settings(editor, cx)
             .settings
             .files
             .format_on_save;
@@ -1136,7 +1151,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: Then,
     ) {
-        let resolved = preferences::editor_settings(editor, cx);
+        let resolved = self.editor_settings(editor, cx);
         let files = &resolved.settings.files;
         editor.update(cx, |view, cx| {
             view.prepare_for_save(

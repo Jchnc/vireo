@@ -58,7 +58,8 @@ impl Workspace {
     /// Lets the open shells follow the settings that were just applied.
     pub(super) fn apply_terminal_settings(&self, cx: &mut Context<Self>) {
         if let Some((terminal, _)) = &self.terminal {
-            terminal.update(cx, TerminalPanel::apply_settings);
+            let settings = self.window_settings.terminal.clone();
+            terminal.update(cx, |panel, cx| panel.apply_settings(settings, cx));
         }
     }
 
@@ -113,7 +114,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let terminal = cx.new(|cx| TerminalPanel::new(working_dir, window, cx));
+        let settings = self.window_settings.terminal.clone();
+        let terminal = cx.new(|cx| TerminalPanel::new(working_dir, settings, window, cx));
         let events = cx.subscribe_in(
             &terminal,
             window,

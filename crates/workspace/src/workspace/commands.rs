@@ -491,7 +491,7 @@ impl Workspace {
             let language = registry.by_name(name);
             editor.update(cx, |view, cx| view.set_language(language, cx));
             // Each language can have settings of its own.
-            Self::apply_language_settings(&editor, window, cx);
+            this.apply_language_settings(&editor, window, cx);
             this.focus_active(window, cx);
             cx.notify();
         });

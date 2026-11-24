@@ -10,7 +10,6 @@ use vireo_ui::gpui::{
 
 use super::Workspace;
 use crate::actions::{BreadcrumbExit, FocusBreadcrumbs};
-use crate::settings::settings;
 
 /// Width of one character when the text cannot be shaped yet, on average,
 /// with a margin for wide letters.
@@ -90,7 +89,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !settings(cx).editor.breadcrumbs || self.active_editor().is_none() {
+        if !self.window_settings.editor.breadcrumbs || self.active_editor().is_none() {
             return;
         }
         self.reveal_editor_area(cx);

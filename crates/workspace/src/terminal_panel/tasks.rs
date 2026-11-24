@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use vireo_terminal::{OutputReader, TerminalOptions, shell_kind};
-use vireo_ui::gpui::{App, Context, SharedString, Task as Spawned, Window};
+use vireo_ui::gpui::{Context, SharedString, Task as Spawned, Window};
 
 use super::{Session, TerminalPanel, TerminalPanelEvent};
 use crate::tasks::Task;
@@ -77,7 +77,7 @@ impl TerminalPanel {
     /// a new one, and shows that session. A run still going is replaced.
     /// `clear` empties the session first instead of keeping its output.
     pub(crate) fn run_task(&mut self, task: Task, cwd: &Path, clear: bool, cx: &mut Context<Self>) {
-        let options = self.task_options(&task, cwd, cx);
+        let options = self.task_options(&task, cwd);
         let key = task.key();
         let existing = self.sessions.iter().position(|session| {
             session
@@ -102,8 +102,8 @@ impl TerminalPanel {
     }
 
     /// How a task's shell starts: the user's shell, running the command line.
-    fn task_options(&self, task: &Task, cwd: &Path, cx: &App) -> TerminalOptions {
-        let mut options = self.session_options(cx);
+    fn task_options(&self, task: &Task, cwd: &Path) -> TerminalOptions {
+        let mut options = self.session_options();
         options.working_dir = Some(cwd.to_path_buf());
         options.env.clone_from(&task.env);
         options.command = Some(task.launch_line(shell_kind(&options), cwd));

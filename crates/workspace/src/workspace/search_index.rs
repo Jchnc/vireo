@@ -13,7 +13,6 @@ use vireo_ui::gpui::{App, AppContext as _, Context};
 
 use super::Workspace;
 use super::project::ProjectSource;
-use crate::settings::{self, Settings};
 
 /// What the open folder keeps for searching.
 #[derive(Default)]
@@ -68,7 +67,7 @@ impl Workspace {
     /// the file scan, so that nothing else competes with the first listing of
     /// the folder, and does nothing for remote folders.
     pub(super) fn sync_search_index(&mut self, cx: &mut Context<Self>) {
-        let wanted = settings::search_settings(cx).index_limits();
+        let wanted = self.window_settings.search.index_limits();
         let Some(project) = self.project.as_mut() else {
             return;
         };
@@ -88,11 +87,5 @@ impl Workspace {
         if let Some(project) = &self.project {
             project.search_index.refresh(changes, cx);
         }
-    }
-
-    /// Follows the settings from now on.
-    pub(super) fn watch_search_settings(cx: &mut Context<Self>) {
-        cx.observe_global::<Settings>(Self::sync_search_index)
-            .detach();
     }
 }

@@ -8,14 +8,15 @@ use std::time::Duration;
 use vireo_editor_view::{Diagnostic, DiagnosticDetails, EditorView, Severity};
 use vireo_project::PathChange;
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{Context, Entity, Window};
+use vireo_ui::gpui::{App, Context, Entity, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use super::project::ProjectSource;
 use crate::actions::OpenFolderSettingsJson;
+use crate::local_history;
 use crate::settings::layers::{self, Analysis, Origin};
-use crate::settings::settings_path;
+use crate::settings::{Settings, settings_path};
 use crate::settings_view::Target;
 
 /// How often the user's settings file is looked at for changes made by
@@ -119,6 +120,68 @@ impl Workspace {
         self.local_folder().map(layers::folder_settings_path)
     }
 
+    /// The settings of this window: the user's with the open folder's over
+    /// them, and what a menu or a button changed since. Another window's
+    /// folder has no say in them.
+    pub(crate) fn window_settings(&self) -> &Settings {
+        &self.window_settings
+    }
+
+    /// Takes in what the settings files make of this window's settings, and
+    /// tells whether that is not what they made before. `reset` has what a
+    /// menu or a button changed since given up even when the files say the
+    /// same.
+    fn take_in_settings_files(&mut self, reset: bool, cx: &App) -> bool {
+        let files = layers::window_settings(cx, self.local_folder());
+        let changed = files != self.files_settings;
+        if changed || reset {
+            self.window_settings = files.clone();
+            self.files_settings = files;
+        }
+        changed
+    }
+
+    /// Has this window's layer for its folder's settings follow the open
+    /// folder: the last folder's is let go of, the new one's is held.
+    fn follow_settings_folder(&mut self, cx: &mut App) {
+        let folder = self.local_folder().map(Path::to_path_buf);
+        if folder == self.settings_folder {
+            return;
+        }
+        self.release_settings_folder(cx);
+        if let Some(root) = &folder {
+            layers::hold_folder(root, cx);
+        }
+        self.settings_folder = folder;
+    }
+
+    /// Lets go of the folder's layer this window holds, as when the folder
+    /// is closed or the window is. The layer stays for the windows that have
+    /// the same folder open.
+    pub(super) fn release_settings_folder(&mut self, cx: &mut App) {
+        if let Some(root) = self.settings_folder.take() {
+            layers::release_folder(&root, cx);
+        }
+    }
+
+    /// Has the theme use this window's editor fonts when it is the window in
+    /// use, as the theme is shared by all.
+    pub(super) fn apply_window_fonts(&self, window: &Window, cx: &mut App) {
+        if window.is_window_active() {
+            self.window_settings.apply_fonts(cx);
+        }
+    }
+
+    /// Applies what changed in the settings files, which every window
+    /// shares, when it is something this window sees: the window that
+    /// changed them has applied them already.
+    pub(super) fn layers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_in_settings_files(false, cx) {
+            self.settings_files_applied(window, cx);
+            window.refresh();
+        }
+    }
+
     /// Looks at the user's settings file now and then, so that changes made
     /// by other programs apply.
     pub(super) fn watch_user_settings(window: &mut Window, cx: &mut Context<Self>) {
@@ -151,6 +214,7 @@ impl Workspace {
     ) {
         let result = layers::apply_user_file(text, cx);
         report(File::User, result, Some(applied), window, cx);
+        self.take_in_settings_files(true, cx);
         self.settings_files_applied(window, cx);
     }
 
@@ -162,34 +226,40 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (file, result) = match target {
-            Target::User => (File::User, layers::apply_user_file(Some(text), cx)),
-            Target::Folder => (File::Folder, layers::apply_folder_file(Some(text), cx)),
+        let (file, result) = match (target, self.settings_folder.clone()) {
+            (Target::User, _) => (File::User, layers::apply_user_file(Some(text), cx)),
+            (Target::Folder, Some(root)) => (
+                File::Folder,
+                layers::apply_folder_file(&root, Some(text), cx),
+            ),
+            (Target::Folder, None) => return,
         };
         report(file, result, None, window, cx);
+        self.take_in_settings_files(true, cx);
         self.apply_settings_everywhere(window, cx);
     }
 
-    /// Reads the settings file of the open folder, or lets go of the last
-    /// folder's, and brings the window up to date with it. `announce` tells
-    /// whether a file that was applied is said so.
+    /// Reads the settings file of the open folder, and brings the window up
+    /// to date with it. `announce` tells whether a file that was applied is
+    /// said so.
     pub(super) fn reload_folder_settings(
         &mut self,
         announce: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self
-            .folder_settings_file()
-            .and_then(|path| std::fs::read_to_string(path).ok());
-        if text.is_none() {
-            layers::clear_folder(cx);
-        } else {
-            let result = layers::apply_folder_file(text.as_deref(), cx);
-            let applied = announce.then_some("Folder settings applied.");
-            report(File::Folder, result, applied, window, cx);
+        self.follow_settings_folder(cx);
+        if let Some(root) = self.settings_folder.clone() {
+            let text = std::fs::read_to_string(layers::folder_settings_path(&root)).ok();
+            let result = layers::apply_folder_file(&root, text.as_deref(), cx);
+            // A folder without a file has nothing to report.
+            if text.is_some() {
+                let applied = announce.then_some("Folder settings applied.");
+                report(File::Folder, result, applied, window, cx);
+            }
         }
         layers::reload_editorconfig(cx);
+        self.take_in_settings_files(true, cx);
         self.settings_files_applied(window, cx);
     }
 
@@ -209,11 +279,15 @@ impl Workspace {
     /// Brings every editor and the rest of the window in line with the
     /// settings now in effect, but not the settings tab.
     fn apply_settings_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_window_fonts(window, cx);
         self.sync_outlines(window, cx);
         self.apply_view_settings(window, cx);
         self.apply_indentation_settings(cx);
         self.apply_inlay_hints(window, cx);
         self.apply_terminal_settings(cx);
+        self.sync_search_index(cx);
+        let history = local_history::limits(&self.window_settings.local_history);
+        self.scm.0.update(cx, |panel, _| panel.set_history(history));
         let editors: Vec<_> = self.items.iter().map(|item| item.editor.clone()).collect();
         for editor in &editors {
             self.sync_settings_diagnostics(editor, cx);
@@ -259,10 +333,10 @@ impl Workspace {
                 .file_name()
                 .is_some_and(|name| name == EDITORCONFIG)
         });
-        if settings_changed {
+        if settings_changed && let Some(root) = self.settings_folder.clone() {
             let text = settings_file.and_then(|path| std::fs::read_to_string(path).ok());
             // What was just saved from an editor was applied already.
-            if layers::folder_file_changed(text.as_deref(), cx) {
+            if layers::folder_file_changed(&root, text.as_deref(), cx) {
                 self.reload_folder_settings(true, window, cx);
                 return;
             }
@@ -275,8 +349,9 @@ impl Workspace {
 
     /// Lets go of the settings of the folder that was open.
     pub(super) fn drop_folder_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        layers::clear_folder(cx);
+        self.follow_settings_folder(cx);
         layers::reload_editorconfig(cx);
+        self.take_in_settings_files(true, cx);
         self.settings_files_applied(window, cx);
     }
 
