@@ -526,6 +526,22 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "git.confirm_publish",
+        section: Section::Git,
+        group: "Confirmations",
+        title: "Confirm Publishing",
+        description: "Ask before creating a branch on the remote when it has no upstream branch.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "git.confirm_checkout",
+        section: Section::Git,
+        group: "Confirmations",
+        title: "Confirm Checking Out a Commit",
+        description: "Ask before checking out a commit from the graph, which detaches HEAD.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "git.inline_blame",
         section: Section::Git,
         group: "Blame",

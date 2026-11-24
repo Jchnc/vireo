@@ -65,11 +65,12 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, AppContext as _, Context, Div, Entity, EntityId, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseMoveEvent,
-    ParentElement as _, PathPromptOptions, Pixels, PromptLevel, Render, SharedString, Styled as _,
-    Subscription, Window, div, px,
+    ParentElement as _, PathPromptOptions, Pixels, Render, SharedString, Styled as _, Subscription,
+    Window, div, px,
 };
 
 use vireo_ui::ActiveVireoTheme as _;
+use vireo_ui::confirm::{Choice, Prompt, alert, confirm};
 use vireo_ui::form::FieldSize;
 use vireo_ui::list::LinkRow;
 use vireo_ui::{Press, ResizeHandle};
@@ -507,7 +508,7 @@ impl Workspace {
         // A remote path must never reach the local file system: on Windows
         // it would make the system look for a network server.
         if vireo_remote::is_remote_path(&path) {
-            report(
+            alert(
                 window,
                 cx,
                 "The file could not be opened.",
@@ -521,7 +522,7 @@ impl Workspace {
         }
         match load(&path).map(Editor::new) {
             Ok(editor) => self.add_item(editor, Some(path), true, window, cx),
-            Err(message) => report(window, cx, "The file could not be opened.", &message),
+            Err(message) => alert(window, cx, "The file could not be opened.", &message),
         }
     }
 
@@ -542,7 +543,7 @@ impl Workspace {
                 }
                 match loaded.map(Editor::new) {
                     Ok(editor) => this.add_item(editor, Some(path), true, window, cx),
-                    Err(message) => report(window, cx, "The file could not be opened.", &message),
+                    Err(message) => alert(window, cx, "The file could not be opened.", &message),
                 }
             });
         })
@@ -571,7 +572,7 @@ impl Workspace {
                 match editor {
                     Ok(editor) => this.add_item(editor, Some(path), true, window, cx),
                     Err(message) => {
-                        report(window, cx, "The file could not be opened.", &message);
+                        alert(window, cx, "The file could not be opened.", &message);
                     }
                 }
             });
@@ -1057,7 +1058,7 @@ impl Workspace {
                     Ok(()) => then(this, window, cx),
                     Err(err) => {
                         editor.update(cx, EditorView::mark_unsaved);
-                        report(window, cx, "The file could not be saved.", &err.to_string());
+                        alert(window, cx, "The file could not be saved.", &err.to_string());
                     }
                 });
             })
@@ -1068,7 +1069,7 @@ impl Workspace {
         match editor.update(cx, EditorView::save) {
             None => Self::save_as_then(editor, window, cx, then),
             Some(Ok(())) => then(self, window, cx),
-            Some(Err(err)) => report(window, cx, "The file could not be saved.", &err.to_string()),
+            Some(Err(err)) => alert(window, cx, "The file could not be saved.", &err.to_string()),
         }
     }
 
@@ -1135,22 +1136,21 @@ impl Workspace {
             "Do you want to save the changes you made to {}?",
             file_name(editor.read(cx).path())
         );
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &message,
-            Some("Your changes will be lost if you don't save them."),
-            &["Save", "Don't Save", "Cancel"],
+        let answer = confirm(
+            window,
             cx,
+            Prompt::new(message)
+                .message("Your changes will be lost if you don't save them.")
+                .primary("Save")
+                .secondary("Don't Save"),
         );
         let editor = editor.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(answer) = answer.await else {
-                return;
-            };
-            let _ = this.update_in(cx, |this, window, cx| match answer {
-                0 => this.save_then(&editor, window, cx, then),
-                1 => then(this, window, cx),
-                _ => {}
+            let answer = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| match answer.choice {
+                Choice::Primary => this.save_then(&editor, window, cx, then),
+                Choice::Secondary => then(this, window, cx),
+                Choice::Cancel => {}
             });
         })
         .detach();
@@ -1203,29 +1203,26 @@ impl Workspace {
             _ => {
                 let names = dirty
                     .iter()
-                    .map(|editor| file_name(editor.read(cx).path()).to_string())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let answer = window.prompt(
-                    PromptLevel::Warning,
-                    &format!(
+                    .map(|editor| file_name(editor.read(cx).path()))
+                    .collect::<Vec<_>>();
+                let answer = confirm(
+                    window,
+                    cx,
+                    Prompt::new(format!(
                         "Do you want to save the changes to the following {} files?",
                         dirty.len()
-                    ),
-                    Some(&format!(
-                        "{names}\n\nYour changes will be lost if you don't save them."
-                    )),
-                    &["Save All", "Don't Save", "Cancel"],
-                    cx,
+                    ))
+                    .message("Your changes will be lost if you don't save them.")
+                    .items(names)
+                    .primary("Save All")
+                    .secondary("Don't Save"),
                 );
                 cx.spawn_in(window, async move |this, cx| {
-                    let Ok(answer) = answer.await else {
-                        return;
-                    };
-                    let _ = this.update_in(cx, |this, window, cx| match answer {
-                        0 => this.save_all_then(dirty, window, cx, close),
-                        1 => close(this, window, cx),
-                        _ => {}
+                    let answer = answer.await;
+                    let _ = this.update_in(cx, |this, window, cx| match answer.choice {
+                        Choice::Primary => this.save_all_then(dirty, window, cx, close),
+                        Choice::Secondary => close(this, window, cx),
+                        Choice::Cancel => {}
                     });
                 })
                 .detach();
@@ -1585,13 +1582,4 @@ fn load(path: &Path) -> Result<Buffer, String> {
         return Ok(Buffer::default());
     }
     Buffer::open(path).map_err(|err| err.to_string())
-}
-
-fn report(window: &mut Window, cx: &mut Context<Workspace>, message: &str, detail: &str) {
-    let answer = window.prompt(PromptLevel::Critical, message, Some(detail), &["OK"], cx);
-    cx.background_executor()
-        .spawn(async move {
-            let _ = answer.await;
-        })
-        .detach();
 }

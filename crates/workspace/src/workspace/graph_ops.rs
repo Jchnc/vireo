@@ -7,13 +7,15 @@
 use std::path::PathBuf;
 
 use vireo_git::{GitError, GraphCommit, PickOutcome, Repository, ResetMode};
-use vireo_ui::gpui::{Context, PromptLevel, Window};
+use vireo_ui::confirm::{Kind, Prompt, confirm};
+use vireo_ui::gpui::{Context, Window};
 
 use super::Workspace;
 use super::operations::{Operation, Outcome};
 use super::stash::conflict_lines;
 use crate::commit_graph::CommitOperation;
 use crate::quick_input::QuickInputOptions;
+use crate::settings::settings;
 
 impl Workspace {
     /// Carries out what the Commits tab asked.
@@ -24,7 +26,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match operation {
-            CommitOperation::Checkout(commit) => Self::confirm_checkout(commit, window, cx),
+            CommitOperation::Checkout(commit) => self.confirm_checkout(commit, window, cx),
             CommitOperation::CreateBranch(commit) => self.ask_branch_at(commit, window, cx),
             CommitOperation::CreateTag(commit) => self.ask_tag_name(commit, window, cx),
             CommitOperation::CherryPick(commit) => self.cherry_pick(commit, window, cx),
@@ -33,29 +35,59 @@ impl Workspace {
         }
     }
 
-    /// Asks before leaving the branch: `HEAD` is on no branch afterwards.
-    fn confirm_checkout(commit: GraphCommit, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = window.prompt(
-            PromptLevel::Info,
-            &format!("Check out {}?", commit.short_id),
-            Some(
-                "HEAD is detached there: commits made on it belong to no branch until you \
-                 create one.",
-            ),
-            &["Checkout", "Cancel"],
+    /// Asks before leaving the branch, unless the user asked not to be: `HEAD` is on no branch
+    /// afterwards.
+    fn confirm_checkout(
+        &mut self,
+        commit: GraphCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !settings(cx).git.confirm_checkout {
+            self.checkout_commit(commit, window, cx);
+            return;
+        }
+        let answer = confirm(
+            window,
             cx,
+            Prompt::new(format!("Check out {}?", commit.short_id))
+                .kind(Kind::Info)
+                .message(
+                    "HEAD is detached there: commits made on it belong to no branch until you \
+                     create one.",
+                )
+                .primary("Checkout")
+                .dont_ask_again("Don't ask again"),
         );
         cx.spawn_in(window, async move |this, cx| {
-            if matches!(answer.await, Ok(0)) {
+            let answer = answer.await;
+            if answer.accepted() {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    this.run_git(Operation::CheckoutCommit, window, cx, move |repo| {
-                        repo.checkout_commit(&commit.id)?;
-                        Ok(Some(format!("Checked out {}.", commit.short_id)))
-                    });
+                    if answer.dont_ask_again {
+                        Self::stop_asking(
+                            "git.confirm_checkout",
+                            |settings| settings.git.confirm_checkout = false,
+                            window,
+                            cx,
+                        );
+                    }
+                    this.checkout_commit(commit, window, cx);
                 });
             }
         })
         .detach();
+    }
+
+    fn checkout_commit(
+        &mut self,
+        commit: GraphCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_git(Operation::CheckoutCommit, window, cx, move |repo| {
+            repo.checkout_commit(&commit.id)?;
+            Ok(Some(format!("Checked out {}.", commit.short_id)))
+        });
     }
 
     fn ask_branch_at(&mut self, commit: GraphCommit, window: &mut Window, cx: &mut Context<Self>) {
@@ -130,19 +162,20 @@ impl Workspace {
             .detach();
             return;
         }
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Reset hard to {}?", commit.short_id),
-            Some(
-                "The files and the index are put back as they were at that commit. Changes \
-                 not committed are lost, and so are the commits after it that no other branch \
-                 holds. You can't undo this action.",
-            ),
-            &["Reset Hard", "Cancel"],
+        let answer = confirm(
+            window,
             cx,
+            Prompt::new(format!("Reset hard to {}?", commit.short_id))
+                .message(
+                    "The files and the index are put back as they were at that commit. Changes \
+                     not committed are lost, and so are the commits after it that no other branch \
+                     holds. You can't undo this action.",
+                )
+                .destructive()
+                .primary("Reset Hard"),
         );
         cx.spawn_in(window, async move |this, cx| {
-            if matches!(answer.await, Ok(0)) {
+            if answer.await.accepted() {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.reset_to(commit, mode, window, cx);
                 });

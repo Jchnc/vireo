@@ -5,12 +5,13 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use vireo_search::{LineMatch, ReplaceError, Replacement};
+use vireo_ui::confirm::{Prompt, confirm};
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::Theme;
 use vireo_ui::gpui::{
-    Context, FontWeight, HighlightStyle, IntoElement, PromptLevel, StrikethroughStyle, Styled,
-    StyledText, Window, px,
+    Context, FontWeight, HighlightStyle, IntoElement, StrikethroughStyle, Styled, StyledText,
+    Window, px,
 };
 
 use super::{
@@ -180,15 +181,13 @@ impl SearchPanel {
         } else {
             "Files that are open are edited in place and can be undone; the others are rewritten on disk."
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &what,
-            Some(detail),
-            &["Replace", "Cancel"],
+        let answer = confirm(
+            window,
             cx,
+            Prompt::new(what).message(detail).primary("Replace"),
         );
         cx.spawn_in(window, async move |this, cx| {
-            if matches!(answer.await, Ok(0)) {
+            if answer.await.accepted() {
                 let _ = this.update(cx, |this, cx| {
                     let files = this
                         .files

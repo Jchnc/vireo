@@ -3,9 +3,9 @@
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, Window, div, px,
+    App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, div, px,
 };
 
 use super::frame::DISABLED_OPACITY;
@@ -115,6 +115,7 @@ pub struct Button {
     size: FieldSize,
     disabled: bool,
     busy: bool,
+    focus: Option<FocusHandle>,
     tooltip: Option<Tip>,
     on_click: Option<Handler>,
     style: StyleRefinement,
@@ -131,6 +132,7 @@ impl Button {
             size: FieldSize::default(),
             disabled: false,
             busy: false,
+            focus: None,
             tooltip: None,
             on_click: None,
             style: StyleRefinement::default(),
@@ -176,6 +178,15 @@ impl Button {
     #[must_use]
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
+        self
+    }
+
+    /// Lets the caller tell whether the button has the focus, or give it
+    /// the focus, through `handle`. Tab reaches the button only if the
+    /// handle is a tab stop, see `FocusHandle::tab_stop`.
+    #[must_use]
+    pub fn focus_handle(mut self, handle: &FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
         self
     }
 
@@ -247,6 +258,9 @@ impl RenderOnce for Button {
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .when(inert, |el| el.opacity(DISABLED_OPACITY))
+            .when_some(self.focus.filter(|_| !inert), |el, handle| {
+                el.track_focus(&handle)
+            })
             .when(!inert, |el| {
                 el.cursor_pointer()
                     .tab_index(0)

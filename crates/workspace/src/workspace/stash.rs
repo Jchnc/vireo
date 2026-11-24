@@ -7,8 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use vireo_git::{Change, FileChange, FileCommit, GitError, Stash, StashKind, StashOutcome};
+use vireo_ui::confirm::{Prompt, confirm};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{AppContext as _, Context, Div, InteractiveElement as _, PromptLevel, Window};
+use vireo_ui::gpui::{AppContext as _, Context, Div, InteractiveElement as _, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
@@ -142,15 +143,16 @@ impl Workspace {
 
     /// Asks before deleting a stash: nothing keeps its changes once it is gone.
     fn confirm_drop_stash(stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Drop the stash “{}”?", label(&stash)),
-            Some("Its changes are deleted. You can't undo this action."),
-            &["Drop Stash", "Cancel"],
+        let answer = confirm(
+            window,
             cx,
+            Prompt::new(format!("Drop the stash “{}”?", label(&stash)))
+                .message("Its changes are deleted. You can't undo this action.")
+                .destructive()
+                .primary("Drop Stash"),
         );
         cx.spawn_in(window, async move |this, cx| {
-            if matches!(answer.await, Ok(0)) {
+            if answer.await.accepted() {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.run_git(Operation::StashDrop, window, cx, move |repo| {
                         repo.stash_drop(&stash.id)?;

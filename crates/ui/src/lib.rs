@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod assets;
+pub mod confirm;
 mod file_icon;
 pub mod form;
 mod keys;

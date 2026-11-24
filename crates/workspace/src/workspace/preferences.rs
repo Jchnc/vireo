@@ -121,6 +121,20 @@ impl Workspace {
         Self::save_flag("editor.completion_docs", visible, window, cx);
     }
 
+    /// Stops asking a question the user ticked "Don't ask again" on: `update` turns its setting
+    /// off for the session, and the settings file keeps `key` off.
+    pub(super) fn stop_asking(
+        key: &str,
+        update: fn(&mut Settings),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = settings::settings(cx);
+        update(&mut settings);
+        cx.set_global(settings);
+        Self::save_flag(key, false, window, cx);
+    }
+
     /// Writes the switch `key` into the settings file, so a choice made from
     /// a button outlives the session.
     pub(super) fn save_flag(key: &str, on: bool, window: &mut Window, cx: &mut Context<Self>) {
