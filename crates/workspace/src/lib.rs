@@ -20,6 +20,7 @@ mod keybindings;
 mod keymap;
 mod local_history;
 mod markdown_preview;
+mod menus;
 mod nav_history;
 mod perf_overlay;
 mod persist;

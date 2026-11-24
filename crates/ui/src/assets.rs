@@ -19,6 +19,7 @@ icon_assets!(
         ArrowRightToLine,
         ArrowUp,
         Ban,
+        Bird,
         BookOpen,
         BookOpenText,
         Bookmark,

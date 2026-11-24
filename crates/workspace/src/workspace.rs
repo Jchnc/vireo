@@ -25,6 +25,7 @@ mod hunks;
 mod inlays;
 mod local_history;
 mod lsp;
+mod menu_bar;
 mod nav;
 mod navigate;
 mod operations;
@@ -198,6 +199,8 @@ pub struct Workspace {
     /// The developer panel of frame times and the like, while it is shown.
     perf_overlay: Option<Entity<PerfOverlay>>,
     focus_handle: FocusHandle,
+    /// The menus in the title bar.
+    menu_bar: Entity<vireo_ui::menu::MenuBar>,
     _search_events: Subscription,
     close_confirmed: bool,
 }
@@ -209,20 +212,7 @@ impl Workspace {
     /// A file path that does not exist yet opens as an empty file saved
     /// there.
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.save_all_on_blur(window, cx);
-            }
-        })
-        .detach();
-        let workspace = cx.entity().downgrade();
-        crate::extensions::set_target(window.window_handle(), workspace.clone(), cx);
-        window.on_window_should_close(cx, move |window, cx| {
-            workspace
-                .update(cx, |this, cx| this.should_close(window, cx))
-                .unwrap_or(true)
-        });
-
+        Self::watch_window(window, cx);
         let search_panel = cx.new(|cx| SearchPanel::new(window, cx));
         let search_events = cx.subscribe_in(
             &search_panel,
@@ -239,6 +229,8 @@ impl Workspace {
 
         let problems = Self::new_problems_panel(window, cx);
         let scm = Self::new_scm_panel(window, cx);
+        let focus_handle = cx.focus_handle();
+        let menu_bar = Self::new_menu_bar(focus_handle.clone(), window, cx);
         let mut this = Self {
             items: Vec::new(),
             docs: Documents::default(),
@@ -283,7 +275,8 @@ impl Workspace {
             remote_status: None,
             perf_overlay: None,
             _search_events: search_events,
-            focus_handle: cx.focus_handle(),
+            focus_handle,
+            menu_bar,
             close_confirmed: false,
         };
         Self::report_key_problems(window, cx);
@@ -309,6 +302,24 @@ impl Workspace {
         }
         this.sync_window_title(window, cx);
         this
+    }
+
+    /// Saves on leaving the window when auto save asks for it, asks before
+    /// the window closes, and points extensions at this workspace.
+    fn watch_window(window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.save_all_on_blur(window, cx);
+            }
+        })
+        .detach();
+        let workspace = cx.entity().downgrade();
+        crate::extensions::set_target(window.window_handle(), workspace.clone(), cx);
+        window.on_window_should_close(cx, move |window, cx| {
+            workspace
+                .update(cx, |this, cx| this.should_close(window, cx))
+                .unwrap_or(true)
+        });
     }
 
     // --- Items -----------------------------------------------------------
@@ -1258,7 +1269,6 @@ impl Workspace {
 
     fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let nav = self.render_nav_buttons(cx);
-        let theme = cx.theme();
         let folder = self.folder_name();
         // The path inside the folder tells apart files of the same name.
         let file = self.active_editor().map_or_else(
@@ -1278,18 +1288,35 @@ impl Workspace {
                 )
             },
         );
+        self.menu_bar.update(cx, |bar, cx| {
+            bar.set_layout(crate::settings::menu_bar_style(cx).layout(), cx);
+        });
+        let theme = cx.theme();
+        let title = h_flex()
+            .flex_1()
+            .min_w_0()
+            .justify_center()
+            .gap_1p5()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_size(px(12.0))
+            .when_some(folder, |el, folder| {
+                el.child(div().text_color(theme.foreground).child(folder))
+            })
+            .when_some(file, |el, file| {
+                el.child(div().text_color(theme.muted_foreground).child(file))
+            });
         TitleBar::new().child(
-            h_flex().gap_3().child(nav).child(
-                h_flex()
-                    .gap_1p5()
-                    .text_size(px(12.0))
-                    .when_some(folder, |el, folder| {
-                        el.child(div().text_color(theme.foreground).child(folder))
-                    })
-                    .when_some(file, |el, file| {
-                        el.child(div().text_color(theme.muted_foreground).child(file))
-                    }),
-            ),
+            h_flex()
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .items_center()
+                .gap(px(6.0))
+                .child(Self::render_logo(cx))
+                .child(self.menu_bar.clone())
+                .child(nav)
+                .child(title),
         )
     }
 
@@ -1445,6 +1472,12 @@ impl Workspace {
             .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
+            .on_action(cx.listener(Self::save_all))
+            .on_action(cx.listener(Self::toggle_auto_save))
+            .on_action(cx.listener(Self::toggle_minimap))
+            .on_action(cx.listener(Self::toggle_sticky_scroll))
+            .on_action(cx.listener(Self::exit))
+            .on_action(cx.listener(Self::show_about))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
@@ -1545,6 +1578,8 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(Self::resize_groups))
             .on_mouse_move(cx.listener(Self::resize_tab_list))
             .capture_key_down(cx.listener(Self::cancel_drag_on_escape))
+            .capture_key_down(cx.listener(Self::menu_bar_key_down))
+            .on_modifiers_changed(cx.listener(Self::menu_bar_modifiers))
             .relative()
             .size_full()
             .bg(theme.background)

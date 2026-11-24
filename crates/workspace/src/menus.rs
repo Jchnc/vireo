@@ -1,0 +1,585 @@
+//! The menus of the title bar, as one declarative list.
+//!
+//! Adding a command to a menu is one line in [`GROUPS`]: its label and the
+//! action it dispatches, with the condition it needs ([`When`]) and the setting
+//! it shows as a checkmark ([`Mark`]) if it has any. The keys beside each
+//! command come from the keymap, so a rebinding shows at once. A test checks
+//! that every action in the list is registered.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use vireo_editor_view::actions as editor;
+use vireo_ui::gpui::{Action, App, Window};
+use vireo_ui::menu::{Build, Menu, MenuItem, Title};
+
+use crate::actions::{
+    CloseAllTabs, CloseBottomPanel, CloseTab, CommandPalette, ConfigureSnippets, ConfigureTasks,
+    ConnectToHost, Exit, ExplainError, FocusTerminal, GoToFile, GoToLine, GoToSymbolInFile,
+    GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile, NewTerminal, NextTab, Open,
+    OpenExtensionsFolder, OpenFolder, OpenSettings, OpenSettingsJson, PreviousTab,
+    ReloadExtensions, RestartTask, RunBuildTask, RunTask, RunTestTask, Save, SaveAll, SaveAs,
+    SelectTheme, ShowAbout, ShowExplorer, ShowKeybindings, ShowReplace, ShowSearch,
+    ShowSourceControl, ShowTaskOutput, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs,
+    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
+    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleWordWrap,
+};
+use crate::group_actions::{JoinAllGroups, SplitDown, SplitRight};
+use crate::settings::{AutoSave, Settings};
+
+/// What a command needs before it can be chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum When {
+    /// Always.
+    Always,
+    /// A text file is the tab in view.
+    Editor,
+    /// Any tab is in view, such as settings.
+    Tab,
+    /// A folder is open.
+    Folder,
+    /// A file has changes that are not saved.
+    Unsaved,
+    /// A task is running.
+    Task,
+}
+
+/// A setting a command turns on and off, which shows as a checkmark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mark {
+    AutoSave,
+    WordWrap,
+    Minimap,
+    StickyScroll,
+    Breadcrumbs,
+    InlayHints,
+    Explorer,
+    Search,
+    SourceControl,
+    Terminal,
+    Problems,
+}
+
+/// A command of a menu.
+pub(crate) struct Item {
+    pub label: &'static str,
+    /// Makes the action the command dispatches.
+    pub action: fn() -> Box<dyn Action>,
+    pub when: When,
+    pub mark: Option<Mark>,
+}
+
+impl Item {
+    const fn new(label: &'static str, action: fn() -> Box<dyn Action>) -> Self {
+        Self {
+            label,
+            action,
+            when: When::Always,
+            mark: None,
+        }
+    }
+
+    /// Available only while `when` holds.
+    const fn when(mut self, when: When) -> Self {
+        self.when = when;
+        self
+    }
+
+    /// Checked while the setting `mark` is on.
+    const fn marked(mut self, mark: Mark) -> Self {
+        self.mark = Some(mark);
+        self
+    }
+}
+
+/// One line of a menu.
+pub(crate) enum Node {
+    Item(Item),
+    Separator,
+    /// A command that opens a menu of its own beside it.
+    Submenu(&'static str, &'static [Node]),
+    /// A submenu of the folders opened lately.
+    Recent(&'static str),
+}
+
+/// A menu of the bar, with the letter that opens it from the keyboard.
+pub(crate) struct Group {
+    pub title: &'static str,
+    pub mnemonic: char,
+    pub nodes: &'static [Node],
+}
+
+/// A command that dispatches `$action`.
+macro_rules! command {
+    ($label:literal, $action:expr) => {
+        Item::new($label, || Box::new($action))
+    };
+}
+
+/// The menus of the title bar, in order.
+pub(crate) static GROUPS: &[Group] = &[
+    Group {
+        title: "File",
+        mnemonic: 'f',
+        nodes: FILE,
+    },
+    Group {
+        title: "Edit",
+        mnemonic: 'e',
+        nodes: EDIT,
+    },
+    Group {
+        title: "Selection",
+        mnemonic: 's',
+        nodes: SELECTION,
+    },
+    Group {
+        title: "View",
+        mnemonic: 'v',
+        nodes: VIEW,
+    },
+    Group {
+        title: "Go",
+        mnemonic: 'g',
+        nodes: GO,
+    },
+    Group {
+        title: "Run",
+        mnemonic: 'r',
+        nodes: RUN,
+    },
+    Group {
+        title: "Terminal",
+        mnemonic: 't',
+        nodes: TERMINAL,
+    },
+    Group {
+        title: "Help",
+        mnemonic: 'h',
+        nodes: HELP,
+    },
+];
+
+const FILE: &[Node] = &[
+    Node::Item(command!("New File", NewFile)),
+    Node::Separator,
+    Node::Item(command!("Open File…", Open)),
+    Node::Item(command!("Open Folder…", OpenFolder)),
+    Node::Recent("Open Recent"),
+    Node::Item(command!("Connect to Host…", ConnectToHost)),
+    Node::Separator,
+    Node::Item(command!("Save", Save).when(When::Editor)),
+    Node::Item(command!("Save As…", SaveAs).when(When::Editor)),
+    Node::Item(command!("Save All", SaveAll).when(When::Unsaved)),
+    Node::Separator,
+    Node::Item(command!("Auto Save", ToggleAutoSave).marked(Mark::AutoSave)),
+    Node::Separator,
+    Node::Submenu("Preferences", PREFERENCES),
+    Node::Separator,
+    Node::Item(command!("Close Editor", CloseTab).when(When::Tab)),
+    Node::Item(command!("Close All Editors", CloseAllTabs).when(When::Tab)),
+    Node::Separator,
+    Node::Item(command!("Exit", Exit)),
+];
+
+const PREFERENCES: &[Node] = &[
+    Node::Item(command!("Settings", OpenSettings)),
+    Node::Item(command!("Open Settings (JSON)", OpenSettingsJson)),
+    Node::Separator,
+    Node::Item(command!("Keyboard Shortcuts", ShowKeybindings)),
+    Node::Item(command!("Color Theme…", SelectTheme)),
+    Node::Item(command!("Configure User Snippets", ConfigureSnippets)),
+];
+
+const EDIT: &[Node] = &[
+    Node::Item(command!("Undo", editor::Undo).when(When::Editor)),
+    Node::Item(command!("Redo", editor::Redo).when(When::Editor)),
+    Node::Separator,
+    Node::Item(command!("Cut", editor::Cut).when(When::Editor)),
+    Node::Item(command!("Copy", editor::Copy).when(When::Editor)),
+    Node::Item(command!("Paste", editor::Paste).when(When::Editor)),
+    Node::Item(command!("Paste Without Formatting", editor::PastePlain).when(When::Editor)),
+    Node::Separator,
+    Node::Item(command!("Find…", editor::Find).when(When::Editor)),
+    Node::Item(command!("Replace…", editor::FindReplace).when(When::Editor)),
+    Node::Separator,
+    Node::Item(command!("Find in Files", ShowSearch).when(When::Folder)),
+    Node::Item(command!("Replace in Files", ShowReplace).when(When::Folder)),
+    Node::Separator,
+    Node::Item(command!("Toggle Line Comment", editor::ToggleComment).when(When::Editor)),
+    Node::Item(command!("Format Document", editor::FormatDocument).when(When::Editor)),
+    Node::Item(command!("Delete Line", editor::DeleteLines).when(When::Editor)),
+    Node::Separator,
+    Node::Submenu("Folding", FOLDING),
+];
+
+const FOLDING: &[Node] = &[
+    Node::Item(command!("Toggle Fold", editor::ToggleFold).when(When::Editor)),
+    Node::Item(command!("Fold", editor::Fold).when(When::Editor)),
+    Node::Item(command!("Unfold", editor::Unfold).when(When::Editor)),
+    Node::Separator,
+    Node::Item(command!("Fold All", editor::FoldAll).when(When::Editor)),
+    Node::Item(command!("Unfold All", editor::UnfoldAll).when(When::Editor)),
+];
+
+const SELECTION: &[Node] = &[
+    Node::Item(command!("Select All", editor::SelectAll).when(When::Editor)),
+    Node::Item(command!("Select Next Occurrence", editor::SelectNextOccurrence).when(When::Editor)),
+    Node::Separator,
+    Node::Item(command!("Add Cursor Above", editor::AddCursorAbove).when(When::Editor)),
+    Node::Item(command!("Add Cursor Below", editor::AddCursorBelow).when(When::Editor)),
+    Node::Item(command!("Single Cursor", editor::CollapseSelections).when(When::Editor)),
+    Node::Separator,
+    Node::Submenu("Column Selection", COLUMN_SELECTION),
+    Node::Separator,
+    Node::Item(command!("Move Line Up", editor::MoveLinesUp).when(When::Editor)),
+    Node::Item(command!("Move Line Down", editor::MoveLinesDown).when(When::Editor)),
+    Node::Item(command!("Duplicate Selection", editor::DuplicateLines).when(When::Editor)),
+];
+
+const COLUMN_SELECTION: &[Node] = &[
+    Node::Item(command!("Extend Up", editor::ColumnSelectUp).when(When::Editor)),
+    Node::Item(command!("Extend Down", editor::ColumnSelectDown).when(When::Editor)),
+    Node::Item(command!("Extend Left", editor::ColumnSelectLeft).when(When::Editor)),
+    Node::Item(command!("Extend Right", editor::ColumnSelectRight).when(When::Editor)),
+];
+
+const VIEW: &[Node] = &[
+    Node::Item(command!("Command Palette…", CommandPalette)),
+    Node::Separator,
+    Node::Item(command!("Explorer", ShowExplorer).marked(Mark::Explorer)),
+    Node::Item(
+        command!("Search", ShowSearch)
+            .marked(Mark::Search)
+            .when(When::Folder),
+    ),
+    Node::Item(command!("Source Control", ShowSourceControl).marked(Mark::SourceControl)),
+    Node::Item(command!("Problems", ToggleProblems).marked(Mark::Problems)),
+    Node::Item(command!("Terminal", ToggleTerminal).marked(Mark::Terminal)),
+    Node::Separator,
+    Node::Submenu("Editor Layout", LAYOUT),
+    Node::Item(command!("Toggle Side Bar", ToggleSidebar)),
+    Node::Item(command!("Maximize Panel", ToggleMaximizedPanel)),
+    Node::Item(command!("Markdown Preview", TogglePreview).when(When::Editor)),
+    Node::Separator,
+    Node::Item(command!("Word Wrap", ToggleWordWrap).marked(Mark::WordWrap)),
+    Node::Item(command!("Minimap", ToggleMinimap).marked(Mark::Minimap)),
+    Node::Item(command!("Sticky Scroll", ToggleStickyScroll).marked(Mark::StickyScroll)),
+    Node::Item(command!("Breadcrumbs", ToggleBreadcrumbs).marked(Mark::Breadcrumbs)),
+    Node::Item(command!("Inlay Hints", ToggleInlayHints).marked(Mark::InlayHints)),
+];
+
+const LAYOUT: &[Node] = &[
+    Node::Item(command!("Split Right", SplitRight).when(When::Editor)),
+    Node::Item(command!("Split Down", SplitDown).when(When::Editor)),
+    Node::Item(command!("Join All Groups", JoinAllGroups)),
+];
+
+const GO: &[Node] = &[
+    Node::Item(command!("Back", NavigateBack)),
+    Node::Item(command!("Forward", NavigateForward)),
+    Node::Separator,
+    Node::Item(command!("Next Editor", NextTab).when(When::Tab)),
+    Node::Item(command!("Previous Editor", PreviousTab).when(When::Tab)),
+    Node::Separator,
+    Node::Item(command!("Go to File…", GoToFile).when(When::Folder)),
+    Node::Item(command!("Go to Symbol in Editor…", GoToSymbolInFile).when(When::Editor)),
+    Node::Item(command!("Go to Symbol in Workspace…", GoToSymbolInWorkspace).when(When::Folder)),
+    Node::Item(command!("Go to Line…", GoToLine).when(When::Editor)),
+    Node::Separator,
+    Node::Item(command!("Go to Definition", editor::GoToDefinition).when(When::Editor)),
+    Node::Item(command!("Find All References", editor::FindReferences).when(When::Editor)),
+    Node::Item(command!("Go to Matching Bracket", editor::JumpToBracket).when(When::Editor)),
+    Node::Separator,
+    Node::Item(command!("Next Change", editor::NextChange).when(When::Editor)),
+    Node::Item(command!("Previous Change", editor::PreviousChange).when(When::Editor)),
+];
+
+const RUN: &[Node] = &[
+    Node::Item(command!("Run Task…", RunTask).when(When::Folder)),
+    Node::Item(command!("Run Build Task", RunBuildTask).when(When::Folder)),
+    Node::Item(command!("Run Test Task", RunTestTask).when(When::Folder)),
+    Node::Separator,
+    Node::Item(command!("Restart Running Task", RestartTask).when(When::Task)),
+    Node::Item(command!("Terminate Task", TerminateTask).when(When::Task)),
+    Node::Item(command!("Show Task Output", ShowTaskOutput).when(When::Task)),
+    Node::Separator,
+    Node::Item(command!("Configure Tasks…", ConfigureTasks).when(When::Folder)),
+];
+
+const TERMINAL: &[Node] = &[
+    Node::Item(command!("New Terminal", NewTerminal)),
+    Node::Separator,
+    Node::Item(command!("Show Terminal", ToggleTerminal).marked(Mark::Terminal)),
+    Node::Item(command!("Focus Terminal", FocusTerminal)),
+    Node::Item(command!("Maximize Panel", ToggleMaximizedPanel)),
+    Node::Item(command!("Close Panel", CloseBottomPanel)),
+];
+
+const HELP: &[Node] = &[
+    Node::Item(command!("Show All Commands", CommandPalette)),
+    Node::Item(command!("Keyboard Shortcuts Reference", ShowKeybindings)),
+    Node::Separator,
+    Node::Item(command!("Explain Error at Cursor", ExplainError).when(When::Editor)),
+    Node::Submenu("Extensions", EXTENSIONS),
+    Node::Submenu("Developer", DEVELOPER),
+    Node::Separator,
+    Node::Item(command!("About Vireo", ShowAbout)),
+];
+
+const EXTENSIONS: &[Node] = &[
+    Node::Item(command!("Open Extensions Folder", OpenExtensionsFolder)),
+    Node::Item(command!("Reload Extensions", ReloadExtensions)),
+];
+
+const DEVELOPER: &[Node] = &[Node::Item(command!(
+    "Toggle Performance Overlay",
+    TogglePerformanceOverlay
+))];
+
+/// Opens a folder in the window.
+type Opener = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A folder opened lately, as a menu lists it.
+pub(crate) struct Recent {
+    pub folder: PathBuf,
+    pub open: Opener,
+}
+
+/// What the window knows that decides how the commands look: which are
+/// available and which are checked.
+pub(crate) struct Facts {
+    /// The conditions that hold now; [`When::Always`] needs no entry.
+    pub holding: Vec<When>,
+    pub settings: Settings,
+    /// The view of the side bar, while it shows.
+    pub sidebar: Option<Mark>,
+    /// The view of the bottom panel, while it shows.
+    pub panel: Option<Mark>,
+    pub recent: Vec<Recent>,
+}
+
+impl Facts {
+    fn allows(&self, when: When) -> bool {
+        when == When::Always || self.holding.contains(&when)
+    }
+
+    fn is_marked(&self, mark: Mark) -> bool {
+        let (editor, files) = (&self.settings.editor, &self.settings.files);
+        match mark {
+            Mark::AutoSave => files.auto_save != AutoSave::Off,
+            Mark::WordWrap => editor.word_wrap.is_on(),
+            Mark::Minimap => editor.minimap,
+            Mark::StickyScroll => editor.sticky_scroll,
+            Mark::Breadcrumbs => editor.breadcrumbs,
+            Mark::InlayHints => editor.inlay_hints.is_on(),
+            Mark::Explorer | Mark::Search | Mark::SourceControl => self.sidebar == Some(mark),
+            Mark::Terminal | Mark::Problems => self.panel == Some(mark),
+        }
+    }
+}
+
+/// The titles of the bar.
+pub(crate) fn titles() -> Vec<Title> {
+    GROUPS
+        .iter()
+        .map(|group| Title::new(group.title).mnemonic(group.mnemonic))
+        .collect()
+}
+
+/// The menus of the bar as `facts` have them, in the order of [`titles`].
+pub(crate) fn builds(facts: Facts) -> Vec<Build> {
+    let facts = Rc::new(facts);
+    GROUPS
+        .iter()
+        .map(|group| {
+            let facts = Rc::clone(&facts);
+            Rc::new(move |menu: Menu| fill(menu, group.nodes, &facts)) as Build
+        })
+        .collect()
+}
+
+/// Adds `nodes` to `menu`.
+fn fill(menu: Menu, nodes: &'static [Node], facts: &Rc<Facts>) -> Menu {
+    nodes.iter().fold(menu, |menu, node| match node {
+        Node::Item(item) => menu.item(entry(item, facts)),
+        Node::Separator => menu.separator(),
+        Node::Submenu(label, nodes) => {
+            let facts = Rc::clone(facts);
+            menu.item(MenuItem::submenu(*label, move |menu| {
+                fill(menu, nodes, &facts)
+            }))
+        }
+        Node::Recent(label) => menu.item(recent(label, facts)),
+    })
+}
+
+/// The row of a command.
+fn entry(item: &Item, facts: &Facts) -> MenuItem {
+    MenuItem::dispatch(item.label, (item.action)())
+        .disabled(!facts.allows(item.when))
+        .checked(item.mark.is_some_and(|mark| facts.is_marked(mark)))
+}
+
+/// The row that opens the list of recent folders; unavailable while there are none.
+fn recent(label: &'static str, facts: &Rc<Facts>) -> MenuItem {
+    let facts = Rc::clone(facts);
+    let none = facts.recent.is_empty();
+    MenuItem::submenu(label, move |menu| {
+        let names = names(&facts.recent);
+        facts
+            .recent
+            .iter()
+            .zip(names)
+            .fold(menu, |menu, (recent, name)| {
+                let open = Rc::clone(&recent.open);
+                menu.item(MenuItem::new(name).on_click(move |window, cx| open(window, cx)))
+            })
+    })
+    .disabled(none)
+}
+
+/// The names to list `recent` folders by: the name of the folder, with its parent
+/// where two folders share a name.
+fn names(recent: &[Recent]) -> Vec<String> {
+    let name = |path: &Path| {
+        path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    };
+    recent
+        .iter()
+        .map(|this| {
+            let own = name(&this.folder);
+            let shared = recent
+                .iter()
+                .filter(|other| name(&other.folder) == own)
+                .count()
+                > 1;
+            match this.folder.parent().filter(|_| shared) {
+                Some(parent) => format!("{own} · {}", name(parent)),
+                None => own,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    fn items(nodes: &'static [Node], found: &mut Vec<&'static Item>) {
+        for node in nodes {
+            match node {
+                Node::Item(item) => found.push(item),
+                Node::Submenu(_, nodes) => items(nodes, found),
+                Node::Separator | Node::Recent(_) => {}
+            }
+        }
+    }
+
+    fn every_item() -> Vec<&'static Item> {
+        let mut found = Vec::new();
+        for group in GROUPS {
+            items(group.nodes, &mut found);
+        }
+        found
+    }
+
+    fn facts() -> Facts {
+        Facts {
+            holding: vec![When::Editor, When::Tab, When::Folder],
+            settings: Settings::default(),
+            sidebar: Some(Mark::Explorer),
+            panel: None,
+            recent: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_action_listed_is_registered() {
+        let registered: HashSet<&str> = vireo_ui::gpui::generate_list_of_all_registered_actions()
+            .map(|action| action.name)
+            .collect();
+        for item in every_item() {
+            let name = (item.action)().name();
+            assert!(
+                registered.contains(name),
+                "{} is not registered",
+                item.label
+            );
+        }
+    }
+
+    #[test]
+    fn every_action_listed_is_handled_by_the_window_or_its_editor() {
+        for item in every_item() {
+            let name = (item.action)().name();
+            assert!(
+                name.starts_with("workspace::") || name.starts_with("editor::"),
+                "{name} is neither a workspace nor an editor action"
+            );
+        }
+    }
+
+    #[test]
+    fn the_mnemonics_are_distinct_letters_of_their_titles() {
+        let mut seen = HashSet::new();
+        for group in GROUPS {
+            assert!(seen.insert(group.mnemonic), "{}", group.title);
+            assert!(
+                group.title.to_ascii_lowercase().contains(group.mnemonic),
+                "{}",
+                group.title
+            );
+        }
+        assert_eq!(titles().len(), GROUPS.len());
+    }
+
+    #[test]
+    fn a_menu_is_built_for_every_title() {
+        assert_eq!(builds(facts()).len(), GROUPS.len());
+    }
+
+    #[test]
+    fn commands_wait_for_what_they_need() {
+        let mut facts = facts();
+        assert!(facts.allows(When::Editor) && !facts.allows(When::Unsaved));
+        facts.holding.retain(|when| *when == When::Tab);
+        assert!(facts.allows(When::Always) && facts.allows(When::Tab));
+        assert!(!facts.allows(When::Editor) && !facts.allows(When::Folder));
+    }
+
+    #[test]
+    fn checkmarks_follow_the_settings_and_the_views_showing() {
+        let mut facts = facts();
+        assert!(!facts.is_marked(Mark::WordWrap));
+        facts.settings.editor.word_wrap = crate::settings::WordWrap::On;
+        facts.settings.files.auto_save = AutoSave::AfterDelay;
+        assert!(facts.is_marked(Mark::WordWrap) && facts.is_marked(Mark::AutoSave));
+        assert!(facts.is_marked(Mark::Explorer) && !facts.is_marked(Mark::Search));
+        assert!(!facts.is_marked(Mark::Terminal));
+        facts.panel = Some(Mark::Terminal);
+        assert!(facts.is_marked(Mark::Terminal) && !facts.is_marked(Mark::Problems));
+    }
+
+    fn recent(folder: &str) -> Recent {
+        Recent {
+            folder: PathBuf::from(folder),
+            open: Rc::new(|_, _| {}),
+        }
+    }
+
+    #[test]
+    fn recent_folders_are_told_apart_only_when_they_share_a_name() {
+        let folders = [
+            recent("/work/api"),
+            recent("/work/web"),
+            recent("/play/web"),
+        ];
+        assert_eq!(names(&folders), ["api", "web · work", "web · play"]);
+    }
+}

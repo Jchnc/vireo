@@ -71,8 +71,14 @@ impl MenuItem {
     /// An item that dispatches `action` to the view that had the focus,
     /// showing the keys currently bound to it.
     pub fn action(label: impl Into<SharedString>, action: impl Action) -> Self {
+        Self::dispatch(label, Box::new(action))
+    }
+
+    /// [`MenuItem::action`] for an action that is already boxed, as a list of
+    /// commands holds them.
+    pub fn dispatch(label: impl Into<SharedString>, action: Box<dyn Action>) -> Self {
         let mut item = Self::new(label);
-        item.action = Some(Box::new(action));
+        item.action = Some(action);
         item
     }
 
@@ -261,6 +267,19 @@ impl Section {
     }
 }
 
+/// Which way the Left and Right keys ask to leave a menu that belongs to a
+/// row of menus, as a menu bar is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The menu before this one.
+    Previous,
+    /// The menu after this one.
+    Next,
+}
+
+/// What a menu does when Left or Right has nowhere further to go in it.
+pub(super) type Sideways = Rc<dyn Fn(Side, &mut Window, &mut App)>;
+
 /// Closes a menu from outside of it, for what it hosts.
 #[derive(Clone, Default)]
 pub struct Closer(Rc<RefCell<Option<WeakEntity<MenuView>>>>);
@@ -317,6 +336,7 @@ pub struct Menu {
     entries: Vec<Entry>,
     pub(super) width: Option<f32>,
     pub(super) closer: Closer,
+    pub(super) sideways: Option<Sideways>,
 }
 
 impl Menu {
@@ -391,6 +411,14 @@ impl Menu {
     #[must_use]
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Runs `run` when Left is pressed in the menu itself, or Right on a row
+    /// that opens nothing, so that the menus of a bar can follow one another.
+    #[must_use]
+    pub fn on_sideways(mut self, run: impl Fn(Side, &mut Window, &mut App) + 'static) -> Self {
+        self.sideways = Some(Rc::new(run));
         self
     }
 

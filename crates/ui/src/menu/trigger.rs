@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, DismissEvent, ElementId, Entity,
+    Anchor, AnyElement, App, AppContext as _, Bounds, DismissEvent, Div, ElementId, Entity,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, Styled,
     Window, anchored, deferred, div, point, px,
 };
@@ -163,9 +163,17 @@ pub(super) fn open_at(
 /// The menu over a backdrop that takes every click and scroll aimed at
 /// what is below, and closes the menu.
 pub(super) fn overlay(open: &Open, window: &Window) -> AnyElement {
-    let view = open.view.clone();
+    overlay_of(&open.view, open.at, window, |backdrop| backdrop)
+}
+
+/// [`overlay`] for the menu `view` at `at`, with `extend` to give the backdrop more to listen to.
+pub(super) fn overlay_of(
+    view: &Entity<MenuView>,
+    at: Point<Pixels>,
+    window: &Window,
+    extend: impl FnOnce(Div) -> Div,
+) -> AnyElement {
     let backdrop = {
-        let view = view.clone();
         let mut backdrop = div()
             .w(window.viewport_size().width)
             .h(window.viewport_size().height)
@@ -177,13 +185,13 @@ pub(super) fn overlay(open: &Open, window: &Window) -> AnyElement {
                 view.update(cx, |view, cx| view.close(window, cx));
             });
         }
-        backdrop.on_scroll(|_, _, cx| cx.stop_propagation())
+        extend(backdrop.on_scroll(|_, _, cx| cx.stop_propagation()))
     };
     deferred(
         anchored()
             .position(point(px(0.0), px(0.0)))
             .anchor(Anchor::TopLeft)
-            .child(backdrop.child(anchored().position(open.at).child(view))),
+            .child(backdrop.child(anchored().position(at).child(view.clone()))),
     )
     .with_priority(gpui_kit::base::POPUP_PRIORITY)
     .into_any_element()
