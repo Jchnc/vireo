@@ -38,14 +38,14 @@ pub(crate) use self::side::render as render_list;
 pub(crate) use self::strip::TabStrip;
 use self::style::{Capsule, Mark};
 pub(crate) use self::style::{Metrics, stack_depth};
-use crate::actions::{OpenChanges, TogglePreview};
+use crate::actions::OpenChanges;
 use crate::drag::{DraggedFile, DraggedTab, DraggedTabGroup, TabChip};
 use crate::file_icons;
 use crate::group::{Axis, Entry, Group, GroupId, TabGroupId};
 use crate::group_actions::SplitRight;
 use crate::keybindings::with_shortcut;
 use crate::settings::{self, TabStyle};
-use crate::workspace::{TabKey, Workspace, file_name, is_dirty, is_markdown};
+use crate::workspace::{TabKey, Workspace, file_name, is_dirty};
 use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::menu::ContextMenuExt as _;
 
@@ -577,9 +577,6 @@ pub(super) fn toolbar(
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
     let editor = workspace.group_editor(group);
-    let markdown = editor.is_some_and(|editor| is_markdown(editor, cx));
-    // The preview follows the focused group.
-    let showing = workspace.focused_group() == group && workspace.preview_open();
     let tracked = editor.is_some_and(|editor| workspace.has_git_base(editor));
     let comparing = editor.is_some_and(|editor| workspace.diff_of(editor, cx).is_some());
     let id = group.get();
@@ -601,18 +598,6 @@ pub(super) fn toolbar(
                 tool_button(("open-changes", id), Lucide::GitCompare, comparing)
                     .tooltip(tip)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenChanges), cx)),
-            )
-        })
-        .when(markdown && !comparing, |el| {
-            let tip = if showing {
-                "Close Preview"
-            } else {
-                "Open Preview to the Side"
-            };
-            el.child(
-                tool_button(("toggle-preview", id), Lucide::BookOpenText, showing)
-                    .tooltip(with_shortcut(tip, &TogglePreview, cx))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePreview), cx)),
             )
         })
         .child(

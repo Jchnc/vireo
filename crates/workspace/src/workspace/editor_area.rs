@@ -11,17 +11,18 @@ use vireo_ui::gpui::{
     ParentElement as _, SharedString, Styled, Window, canvas, div, px, relative,
 };
 
-use super::Workspace;
 use super::dnd::Payload;
 use super::groups::{Divider, DropTarget, Spot, TabKey};
+use super::{Workspace, is_markdown};
 use vireo_ui::{Edge, Press, ResizeHandle};
 
 use crate::actions::GoToFile;
+use crate::breadcrumbs::Trailing;
 use crate::drag::{DraggedFile, DraggedTab};
 use crate::group::{Axis, Group, Node, Side, Split, Zone};
 use crate::keybindings::shortcut;
 use crate::settings::{self, TabPosition};
-use crate::{breadcrumbs, tab_bar};
+use crate::{breadcrumbs, markdown_preview, tab_bar};
 
 impl Workspace {
     /// The editor area, `width` pixels wide.
@@ -357,9 +358,14 @@ fn render_editor(
     } else {
         width
     };
+    // The way to the preview sits at the end of the bar above the file.
+    let trailing = (diff.is_none() && is_markdown(editor, cx)).then(|| Trailing {
+        element: markdown_preview::toggle::button(editor.entity_id().as_u64(), previewing, cx),
+        width: markdown_preview::toggle::WIDTH,
+    });
     let crumbs = diff
         .is_none()
-        .then(|| breadcrumbs::render(workspace, editor, focused, editor_width, cx))
+        .then(|| breadcrumbs::render(workspace, editor, focused, editor_width, trailing, cx))
         .flatten();
     let preview = previewing.then(|| render_preview(workspace, cx)).flatten();
     h_flex()

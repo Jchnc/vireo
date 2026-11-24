@@ -27,7 +27,7 @@ pub use gpui_kit as gpui;
 pub use keys::{KeySize, Shortcut};
 pub use resize_handle::{Edge, Press, ResizeHandle};
 pub use scrollbar::popup_scrollbar;
-pub use selectable_text::{OnLink, SelectableText};
+pub use selectable_text::{LinkHover, OnLink, OnLinkHover, SelectableText};
 pub use theme::{ActiveVireoTheme, FontOverrides, apply_theme, color, window_background};
 pub use theme_state::{
     active_theme_name, install_themes, save_theme, saved_theme, select_theme, set_font_overrides,
