@@ -33,7 +33,7 @@ pub use selectable_text::{LinkHover, OnLink, OnLinkHover, SelectableText};
 pub use theme::{ActiveVireoTheme, FontOverrides, apply_theme, color, window_background};
 pub use theme_state::{
     active_theme_name, install_themes, save_theme, saved_theme, select_theme, set_font_overrides,
-    theme_names, update_themes,
+    theme_named, theme_names, update_themes,
 };
 
 use gpui_kit::{App, Application};

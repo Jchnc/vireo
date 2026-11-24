@@ -16,6 +16,14 @@ pub fn config_dir() -> Option<PathBuf> {
     config_override(std::env::var_os(CONFIG_DIR_VAR)).or_else(platform_config_dir)
 }
 
+/// The user's home folder; `None` when the platform's variable for it is unset or empty.
+pub fn home_dir() -> Option<PathBuf> {
+    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(variable)
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
 /// The override directory, ignored unless it is an absolute path so a stray
 /// relative value cannot scatter configuration across working directories.
 fn config_override(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
