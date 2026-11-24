@@ -21,7 +21,7 @@ mod tool;
 pub use cache::Cache;
 pub use pages::{LinkedPage, WebSearch};
 pub use run::{Output, Process, RunError, Runner};
-pub use rust::{ClippyLints, RustcErrors};
+pub use rust::{ClippyLints, RustcErrors, docs_page};
 
 /// A diagnostic to explain, as its tool reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]

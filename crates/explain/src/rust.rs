@@ -10,6 +10,26 @@ pub(crate) fn is_error_code(code: &str) -> bool {
         .is_some_and(|digits| digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The page that documents a compiler error code or a Clippy lint written as `clippy::name`;
+/// `None` for any other code, such as the name of a compiler lint, whose page depends on its
+/// level.
+#[must_use]
+pub fn docs_page(code: &str) -> Option<String> {
+    if is_error_code(code) {
+        Some(error_page(code))
+    } else {
+        code.strip_prefix("clippy::").map(lint_page)
+    }
+}
+
+fn error_page(code: &str) -> String {
+    format!("https://doc.rust-lang.org/error_codes/{code}.html")
+}
+
+fn lint_page(lint: &str) -> String {
+    format!("https://rust-lang.github.io/rust-clippy/master/index.html#{lint}")
+}
+
 /// The explanations the compiler prints with `rustc --explain`.
 #[derive(Debug, Clone, Copy)]
 pub struct RustcErrors;
@@ -24,10 +44,7 @@ impl Provider for RustcErrors {
             name: "rustc",
             unknown: |output: &Output| output.stderr.contains("not a valid error code"),
         };
-        let page = subject
-            .docs_url
-            .clone()
-            .unwrap_or_else(|| format!("https://doc.rust-lang.org/error_codes/{code}.html"));
+        let page = subject.docs_url.clone().unwrap_or_else(|| error_page(code));
         Some(answer(subject, env, &tool, code, page))
     }
 }
@@ -65,9 +82,7 @@ impl Provider for ClippyLints {
             // It reports a lint it does not have in its text, and succeeds.
             unknown: |output: &Output| output.stdout.trim_start().starts_with("unknown lint"),
         };
-        let page = subject.docs_url.clone().unwrap_or_else(|| {
-            format!("https://rust-lang.github.io/rust-clippy/master/index.html#{lint}")
-        });
+        let page = subject.docs_url.clone().unwrap_or_else(|| lint_page(lint));
         Some(answer(subject, env, &tool, lint, page))
     }
 }

@@ -51,8 +51,8 @@ pub use appearance::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Wh
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use changes::Hunk;
 pub use features::{
-    Completion, CompletionDocs, CompletionKind, Diagnostic, LineChangeKind, ResolvedCompletion,
-    Severity, code_highlights,
+    Completion, CompletionDocs, CompletionKind, Diagnostic, DiagnosticDetails, Fix, LineChangeKind,
+    RelatedPlace, ResolvedCompletion, Severity, code_highlights,
 };
 pub use inlays::{InlayHint, InlayKind};
 pub use menu::MenuContext;

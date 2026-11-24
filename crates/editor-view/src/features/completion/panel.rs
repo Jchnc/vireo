@@ -166,8 +166,8 @@ impl EditorView {
         let muted = cx.theme().muted_foreground;
 
         let view = cx.entity().downgrade();
-        let on_link: OnLink = Rc::new(move |target, _, cx| {
-            let _ = view.update(cx, |this, cx| this.open_link(target, cx));
+        let on_link: OnLink = Rc::new(move |target, window, cx| {
+            let _ = view.update(cx, |this, cx| this.open_link(target, window, cx));
         });
         let sections = Painter::new("completion-panel", on_link, cx).sections(&[], &content, cx);
 

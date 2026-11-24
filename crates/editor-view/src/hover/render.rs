@@ -17,7 +17,7 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, OnLink, SelectableText, color};
 
 use super::content::{Content, message_inline};
-use crate::features::{Diagnostic, Severity, code_highlights};
+use crate::features::{Diagnostic, RelatedPlace, Severity, code_highlights};
 
 /// Size of prose; code is a little smaller.
 const TEXT_SIZE: f32 = 13.0;
@@ -33,6 +33,16 @@ const EXPLAIN_TARGET: &str = "vireo-explain:";
 /// The index of the diagnostic that the link `target` asks to explain.
 pub(crate) fn explain_index(target: &str) -> Option<usize> {
     target.strip_prefix(EXPLAIN_TARGET)?.parse().ok()
+}
+
+/// Starts the target of the link that applies a fix of a diagnostic of the popup, followed by the
+/// diagnostic's index and the fix's, apart by a colon.
+const FIX_TARGET: &str = "vireo-fix:";
+
+/// The diagnostic and the fix among its own that the link `target` asks to apply.
+pub(crate) fn fix_index(target: &str) -> Option<(usize, usize)> {
+    let (diagnostic, fix) = target.strip_prefix(FIX_TARGET)?.split_once(':')?;
+    Some((diagnostic.parse().ok()?, fix.parse().ok()?))
 }
 
 /// The color a plain label is drawn in.
@@ -279,6 +289,7 @@ impl Painter {
             }
         }
         let message = message_inline(&diagnostic.message);
+        let details = &diagnostic.details;
         div()
             .flex()
             .items_start()
@@ -295,46 +306,129 @@ impl Painter {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .gap(px(2.0))
                     .child(self.inline(&message, None, false))
                     .when(!origin.is_empty(), |el| {
-                        let run = |len: usize, fill: Hsla| TextRun {
-                            len,
-                            font: font(self.ui_font.clone()),
-                            color: fill,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
                         el.child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.0))
-                                .child(div().text_size(px(12.0)).line_height(px(17.0)).child(
-                                    self.text_element(
-                                        &origin,
-                                        origin_runs(&origin, &links, run, self.muted, self.link),
-                                        links.clone(),
-                                        true,
-                                    ),
-                                ))
+                                .child(self.linked_line(&origin, &links))
                                 .when(diagnostic.code.is_some(), |row| {
                                     row.child(self.explain_button(index))
                                 }),
+                        )
+                    })
+                    .children(
+                        details
+                            .related
+                            .iter()
+                            .map(|related| self.related_line(related)),
+                    )
+                    .children(details.notes.iter().map(|note| self.note_line(note)))
+                    .when(!details.fixes.is_empty(), |el| {
+                        el.child(
+                            div().flex().flex_col().gap(px(4.0)).mt(px(4.0)).children(
+                                details
+                                    .fixes
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(fix, item)| self.fix_row(index, fix, &item.title)),
+                            ),
                         )
                     }),
             )
             .into_any_element()
     }
 
+    /// One line of small muted text in which the `links` ranges are in the link color.
+    fn linked_line(&self, text: &str, links: &[(Range<usize>, SharedString)]) -> AnyElement {
+        let run = |len: usize, fill: Hsla| TextRun {
+            len,
+            font: font(self.ui_font.clone()),
+            color: fill,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        div()
+            .text_size(px(12.0))
+            .line_height(px(17.0))
+            .child(self.text_element(
+                text,
+                origin_runs(text, links, run, self.muted, self.link),
+                links.to_vec(),
+                true,
+            ))
+            .into_any_element()
+    }
+
+    /// Another place a diagnostic points at: what is said there, and a link to it.
+    fn related_line(&self, related: &RelatedPlace) -> AnyElement {
+        let text = format!("{}  {}", related.message, related.place);
+        let links = [(
+            related.message.len() + 2..text.len(),
+            SharedString::from(related.target.clone()),
+        )];
+        self.linked_line(&text, &links)
+    }
+
+    /// A remark of the tool, such as `help: consider borrowing here`.
+    fn note_line(&self, note: &str) -> AnyElement {
+        div()
+            .text_size(px(12.0))
+            .line_height(px(17.0))
+            .child(self.inline(&message_inline(note), None, false))
+            .into_any_element()
+    }
+
+    /// A suggested change, with the button that makes it.
+    fn fix_row(&self, diagnostic: usize, fix: usize, title: &str) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(px(12.0))
+                    .line_height(px(17.0))
+                    .child(self.inline(&message_inline(title), None, false)),
+            )
+            .child(self.chip(
+                (self.scope, 1000 + diagnostic * 100 + fix),
+                Lucide::Check,
+                "Apply",
+                format!("{FIX_TARGET}{diagnostic}:{fix}"),
+            ))
+            .into_any_element()
+    }
+
     /// The small button that asks for the explanation of a diagnostic's code.
     fn explain_button(&self, index: usize) -> AnyElement {
+        self.chip(
+            (self.scope, index),
+            Lucide::Lightbulb,
+            "Explain",
+            format!("{EXPLAIN_TARGET}{index}"),
+        )
+    }
+
+    /// A small tinted button with an icon that follows the link `target` when clicked.
+    fn chip(
+        &self,
+        id: (&'static str, usize),
+        icon: Lucide,
+        label: &'static str,
+        target: String,
+    ) -> AnyElement {
         let on_link = Rc::clone(&self.on_link);
-        let target = format!("{EXPLAIN_TARGET}{index}");
         let tint = self.link;
         div()
-            .id((self.scope, index))
+            .id(id)
             .flex_none()
             .flex()
             .items_center()
@@ -348,12 +442,8 @@ impl Painter {
             .bg(tint.opacity(0.1))
             .hover(move |style| style.bg(tint.opacity(0.2)))
             .active(move |style| style.bg(tint.opacity(0.28)))
-            .child(
-                Icon::new(Lucide::Lightbulb)
-                    .with_size(px(12.0))
-                    .text_color(tint),
-            )
-            .child("Explain")
+            .child(Icon::new(icon).with_size(px(12.0)).text_color(tint))
+            .child(label)
             .on_click(move |_, window, cx| on_link(&target, window, cx))
             .into_any_element()
     }
@@ -722,6 +812,13 @@ fn origin_runs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fix_link_names_its_diagnostic_and_fix() {
+        assert_eq!(fix_index(&format!("{FIX_TARGET}2:1")), Some((2, 1)));
+        assert_eq!(fix_index(&format!("{FIX_TARGET}2")), None);
+        assert_eq!(fix_index("https://example.com"), None);
+    }
 
     #[test]
     fn the_explain_link_names_its_diagnostic() {

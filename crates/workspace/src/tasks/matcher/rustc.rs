@@ -66,6 +66,8 @@ pub(super) struct Rustc {
     measured: bool,
     /// A panic whose message is on the next line.
     panic: Option<Finding>,
+    /// Whether diagnostics are left to someone else.
+    panics_only: bool,
 }
 
 fn finding(path: &str, line: &str, column: &str) -> Finding {
@@ -76,6 +78,14 @@ fn finding(path: &str, line: &str, column: &str) -> Finding {
 }
 
 impl Rustc {
+    /// A matcher that finds the panics of tests and nothing else.
+    pub(super) fn panics_only() -> Self {
+        Self {
+            panics_only: true,
+            ..Self::default()
+        }
+    }
+
     fn flush(&mut self, out: &mut Vec<Finding>) {
         out.append(&mut self.pending);
         self.measured = false;
@@ -103,6 +113,9 @@ impl LineMatcher for Rustc {
         if let Some(mut panic) = self.panic.take() {
             line.trim().clone_into(&mut panic.message);
             out.push(panic);
+            return;
+        }
+        if self.panics_only && !PANIC.is_match(line) && !PANIC_OLD.is_match(line) {
             return;
         }
         if let Some(found) = HEADER.captures(line) {
@@ -207,6 +220,25 @@ mod tests {
         assert_eq!((missing.line, missing.column), (11, 17));
         assert_eq!(missing.end_column, Some(33));
         assert_eq!(missing.code.as_deref(), Some("E0425"));
+    }
+
+    #[test]
+    fn a_matcher_for_panics_leaves_the_diagnostics_alone() {
+        let panics = find_all(
+            MatcherKind::RustcPanics,
+            include_str!("../fixtures/cargo_test_plain.txt"),
+        );
+        let places: Vec<_> = panics
+            .iter()
+            .map(|panic| (panic.line, panic.column))
+            .collect();
+        assert_eq!(places, [(23, 9)], "{panics:#?}");
+
+        let build = find_all(
+            MatcherKind::RustcPanics,
+            include_str!("../fixtures/cargo_build_plain.txt"),
+        );
+        assert_eq!(build, []);
     }
 
     #[test]

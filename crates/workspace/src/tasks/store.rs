@@ -27,7 +27,8 @@ impl Store {
     }
 
     /// Takes the problems `task` found, printed relative to `cwd` when not
-    /// absolute. A problem already kept for the task, the same message at the
+    /// absolute; so are the places they point at and the files their fixes
+    /// change. A problem already kept for the task, the same message at the
     /// same place, is kept once. Whether anything was added.
     pub fn add(
         &mut self,
@@ -36,8 +37,16 @@ impl Store {
         findings: impl IntoIterator<Item = Finding>,
     ) -> bool {
         let mut added = false;
-        for finding in findings {
+        for mut finding in findings {
             let path = resolve(cwd, &finding.path);
+            // The other places a problem names are resolved as its own is.
+            let full = |printed: &str| resolve(cwd, printed).to_string_lossy().into_owned();
+            for related in &mut finding.related {
+                related.path = full(&related.path);
+            }
+            for edit in finding.fixes.iter_mut().flat_map(|fix| &mut fix.edits) {
+                edit.path = full(&edit.path);
+            }
             let kept = self.by_task.entry(task.to_owned()).or_default();
             let known = kept.iter().any(|known| {
                 known.path == path
@@ -107,11 +116,53 @@ mod tests {
             message: message.to_owned(),
             code: None,
             source: "cargo",
+            code_url: None,
+            related: Vec::new(),
+            notes: Vec::new(),
+            fixes: Vec::new(),
         }
     }
 
     fn root() -> PathBuf {
         std::env::temp_dir().join("vireo-store-test")
+    }
+
+    #[test]
+    fn the_places_a_problem_names_are_resolved_like_its_own() {
+        use super::super::matcher::{Fix, FixEdit, Related};
+        let root = root();
+        let mut problem = finding("src/main.rs", 3, "moved");
+        problem.related.push(Related {
+            path: "src/lib.rs".to_owned(),
+            line: 1,
+            column: 1,
+            message: "first use".to_owned(),
+        });
+        problem.fixes.push(Fix {
+            title: "Clone it".to_owned(),
+            certain: true,
+            edits: vec![FixEdit {
+                path: "./src/main.rs".to_owned(),
+                line: 3,
+                column: 1,
+                end_line: 3,
+                end_column: 1,
+                original: None,
+                text: ".clone()".to_owned(),
+            }],
+        });
+        let mut store = Store::default();
+
+        store.add("cargo:check", &root, [problem]);
+
+        let (_, reported) = store.all().next().expect("a problem");
+        let main = root.join("src").join("main.rs");
+        assert_eq!(
+            Path::new(&reported.finding.related[0].path),
+            root.join("src").join("lib.rs")
+        );
+        assert_eq!(Path::new(&reported.finding.fixes[0].edits[0].path), main);
+        assert_eq!(reported.path, main);
     }
 
     #[test]

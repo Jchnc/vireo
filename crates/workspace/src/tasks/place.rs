@@ -4,6 +4,24 @@ use std::ops::Range;
 
 use vireo_editor_core::{Buffer, Point};
 
+/// The byte offset of the one-based `line` and `column` (counted in
+/// characters). A column past the end of the line is its end. `None` when
+/// the file has no such line.
+pub(crate) fn offset(buffer: &Buffer, line: u32, column: u32) -> Option<usize> {
+    let row = usize::try_from(line.checked_sub(1)?).ok()?;
+    if row >= buffer.line_count() {
+        return None;
+    }
+    let text = buffer.line(row).to_string();
+    let text = text.trim_end_matches(['\n', '\r']);
+    let wanted = usize::try_from(column.saturating_sub(1)).ok()?;
+    let byte = text
+        .char_indices()
+        .nth(wanted)
+        .map_or(text.len(), |(byte, _)| byte);
+    Some(buffer.point_to_offset(Point { row, column: byte }))
+}
+
 /// The bytes to underline for a problem at the one-based `line` and
 /// `column` (counted in characters). The span ends just before
 /// `end_column` when the tool gave one, otherwise it covers the word at the
@@ -49,6 +67,19 @@ mod tests {
 
     fn text(buffer: &Buffer, range: Range<usize>) -> String {
         buffer.slice(range).to_string()
+    }
+
+    #[test]
+    fn an_offset_counts_characters_and_stops_at_the_end_of_the_line() {
+        let buffer = Buffer::new("let s = \"héllo\"; foo();\nnext\n");
+
+        let at = offset(&buffer, 1, 18).expect("an offset");
+        assert_eq!(text(&buffer, at..at + 3), "foo");
+        let end = offset(&buffer, 1, 99).expect("an offset");
+        assert_eq!(end, "let s = \"héllo\"; foo();".len());
+        assert_eq!(offset(&buffer, 2, 1), Some(end + 1));
+        assert_eq!(offset(&buffer, 9, 1), None);
+        assert_eq!(offset(&buffer, 0, 1), None);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
-use vireo_editor_core::{Buffer, Point as BufferPoint};
+use vireo_editor_core::{Buffer, Edit, Point as BufferPoint};
 use vireo_language::Syntax;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
@@ -58,6 +58,39 @@ pub struct Diagnostic {
     pub code: Option<String>,
     /// Page that explains the code, opened from the popup.
     pub code_url: Option<String>,
+    /// What the tool added to the message.
+    pub details: DiagnosticDetails,
+}
+
+/// What a tool says about a diagnostic beyond its message, shown on hover.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiagnosticDetails {
+    /// Other places the diagnostic points at, with what it says of each.
+    pub related: Vec<RelatedPlace>,
+    /// Remarks and hints, each as written: `help: consider borrowing here`.
+    pub notes: Vec<String>,
+    /// Changes that put the problem right.
+    pub fixes: Vec<Fix>,
+}
+
+/// A place a diagnostic points at besides its own range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelatedPlace {
+    /// What the tool says of the place, such as `value moved here`.
+    pub message: String,
+    /// Where it is, as people read it: `src/main.rs:10:16`.
+    pub place: String,
+    /// The link that opens the place, in the form editor links take.
+    pub target: String,
+}
+
+/// A change to the text that a tool suggests as the answer to a diagnostic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fix {
+    /// What the change does, such as `Use is_empty`.
+    pub title: String,
+    /// The replacements, as byte ranges of the text the diagnostics were set for.
+    pub edits: Vec<Edit>,
 }
 
 /// How a range of lines differs from the last committed version.
@@ -190,10 +223,18 @@ fn moved_through_edits(set: &DiagnosticSet, buffer: &Buffer) -> Vec<Diagnostic> 
         .map(|diagnostic| {
             let start = map_forward(diagnostic.range.start, &changes);
             let end = map_forward(diagnostic.range.end, &changes).max(start);
-            Diagnostic {
+            let mut moved = Diagnostic {
                 range: start..end,
                 ..diagnostic.clone()
+            };
+            for fix in &mut moved.details.fixes {
+                for edit in &mut fix.edits {
+                    let from = map_forward(edit.range.start, &changes);
+                    let to = map_forward(edit.range.end, &changes).max(from);
+                    edit.range = from..to;
+                }
             }
+            moved
         })
         .collect()
 }
@@ -279,6 +320,38 @@ impl EditorView {
             });
         let current = self.features.current(&buffer);
         nearest_diagnostic(&current, head, &line).cloned()
+    }
+
+    /// The fixes the diagnostics on the lines `range` touches offer, the
+    /// ones under `range` itself first.
+    #[must_use]
+    pub fn fixes_in(&self, range: &Range<usize>) -> Vec<Fix> {
+        let buffer = self.editor.buffer();
+        let line_of = |offset: usize| buffer.offset_to_point(offset).row;
+        let rows = line_of(range.start)..=line_of(range.end);
+        let current = self.features.current(&buffer);
+        let mut touching: Vec<&Diagnostic> = current
+            .iter()
+            .filter(|diagnostic| {
+                !diagnostic.details.fixes.is_empty()
+                    && line_of(diagnostic.range.start) <= *rows.end()
+                    && *rows.start() <= line_of(diagnostic.range.end)
+            })
+            .collect();
+        touching.sort_by_key(|diagnostic| {
+            let under = diagnostic.range.start <= range.end && range.start <= diagnostic.range.end;
+            (!under, diagnostic.range.start)
+        });
+        touching
+            .into_iter()
+            .flat_map(|diagnostic| diagnostic.details.fixes.iter().cloned())
+            .collect()
+    }
+
+    /// Makes the change `fix` describes, as one step to undo. Whether it
+    /// fit the text.
+    pub fn apply_fix(&mut self, fix: &Fix, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.apply_edits(fix.edits.clone(), window, cx)
     }
 
     /// Underline segments of the visible diagnostics as `(row, column
@@ -561,6 +634,7 @@ mod tests {
             source: None,
             code: None,
             code_url: None,
+            details: DiagnosticDetails::default(),
         }
     }
 
@@ -622,7 +696,7 @@ mod tests {
         let mut features = Features::default();
         features.set_diagnostics("build", before, vec![diagnostic(15..16, "b")]);
         buffer
-            .edit([vireo_editor_core::Edit {
+            .edit([Edit {
                 range: 0..0,
                 text: "// note
 "
@@ -640,10 +714,37 @@ mod tests {
     }
 
     #[test]
+    fn the_edits_of_a_fix_follow_the_text_like_the_diagnostic() {
+        let mut buffer = Buffer::new("let a = 1;\nlet b = 2;\n");
+        let mut with_fix = diagnostic(15..16, "b is never read");
+        with_fix.details.fixes.push(Fix {
+            title: "Rename".to_owned(),
+            edits: vec![Edit {
+                range: 15..16,
+                text: "_b".to_owned(),
+            }],
+        });
+        let mut features = Features::default();
+        features.set_diagnostics("build", buffer.version(), vec![with_fix]);
+        buffer
+            .edit([Edit {
+                range: 0..0,
+                text: "// note\n".to_owned(),
+            }])
+            .expect("edit");
+
+        let found = features.current(&buffer);
+
+        assert_eq!(found[0].range, 23..24);
+        assert_eq!(found[0].details.fixes[0].edits[0].range, 23..24);
+        assert_eq!(found[0].details.fixes[0].edits[0].text, "_b");
+    }
+
+    #[test]
     fn words_stop_at_punctuation() {
         let mut buffer = Buffer::default();
         buffer
-            .edit([vireo_editor_core::Edit {
+            .edit([Edit {
                 range: 0..0,
                 text: "self.value_1 + é".to_owned(),
             }])
