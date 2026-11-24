@@ -123,6 +123,45 @@
       },
       "type": "object"
     },
+    "MergeColors": {
+      "additionalProperties": false,
+      "description": "The colors of a merge conflict: the side that was checked out (current), the side being\nmerged in (incoming) and, for diff3 conflicts, the common ancestor.\n\nEach side has a faint tint for its lines, a stronger one for its marker lines, and an opaque\nedge color for the scrollbar. The tints are translucent so that syntax colors stay legible\non them, and are meant to be muted.",
+      "properties": {
+        "ancestor": {
+          "$ref": "#/$defs/Color",
+          "description": "Lines of the common ancestor in a diff3 conflict."
+        },
+        "ancestor_header": {
+          "$ref": "#/$defs/Color",
+          "description": "The `|||||||` line."
+        },
+        "current": {
+          "$ref": "#/$defs/Color",
+          "description": "Lines of the current side."
+        },
+        "current_edge": {
+          "$ref": "#/$defs/Color",
+          "description": "Mark of the current side on the scrollbar."
+        },
+        "current_header": {
+          "$ref": "#/$defs/Color",
+          "description": "The `<<<<<<<` line, and the `=======` line that ends the current side."
+        },
+        "incoming": {
+          "$ref": "#/$defs/Color",
+          "description": "Lines of the incoming side."
+        },
+        "incoming_edge": {
+          "$ref": "#/$defs/Color",
+          "description": "Mark of the incoming side on the scrollbar."
+        },
+        "incoming_header": {
+          "$ref": "#/$defs/Color",
+          "description": "The `>>>>>>>` line."
+        }
+      },
+      "type": "object"
+    },
     "Radius": {
       "additionalProperties": false,
       "description": "Corner radii in logical pixels.",
@@ -421,6 +460,17 @@
     "fonts": {
       "$ref": "#/$defs/Fonts",
       "description": "Typography."
+    },
+    "merge": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MergeColors"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Colors of merge conflicts in the editor. Themes written before conflicts were\nhighlighted leave it out; [`Theme::merge_colors`] then tints their success, info and\nmuted text colors."
     },
     "name": {
       "description": "Unique theme name, also used by `extends`.",

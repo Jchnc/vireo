@@ -62,6 +62,60 @@ pub struct Theme {
     /// terminal's colors.
     #[serde(default)]
     pub file_icons: Option<FileIconColors>,
+    /// Colors of merge conflicts in the editor. Themes written before conflicts were
+    /// highlighted leave it out; [`Theme::merge_colors`] then tints their success, info and
+    /// muted text colors.
+    #[serde(default)]
+    pub merge: Option<MergeColors>,
+}
+
+/// The colors of a merge conflict: the side that was checked out (current), the side being
+/// merged in (incoming) and, for diff3 conflicts, the common ancestor.
+///
+/// Each side has a faint tint for its lines, a stronger one for its marker lines, and an opaque
+/// edge color for the scrollbar. The tints are translucent so that syntax colors stay legible
+/// on them, and are meant to be muted.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MergeColors {
+    /// Lines of the current side.
+    pub current: Color,
+    /// The `<<<<<<<` line, and the `=======` line that ends the current side.
+    pub current_header: Color,
+    /// Mark of the current side on the scrollbar.
+    pub current_edge: Color,
+    /// Lines of the incoming side.
+    pub incoming: Color,
+    /// The `>>>>>>>` line.
+    pub incoming_header: Color,
+    /// Mark of the incoming side on the scrollbar.
+    pub incoming_edge: Color,
+    /// Lines of the common ancestor in a diff3 conflict.
+    pub ancestor: Color,
+    /// The `|||||||` line.
+    pub ancestor_header: Color,
+}
+
+impl MergeColors {
+    /// Alpha of the tint of a side's lines, and of its marker lines.
+    const BODY_ALPHA: u8 = 0x1f;
+    const HEADER_ALPHA: u8 = 0x38;
+
+    /// Tints of the theme's own colors: green for the current side, blue for the incoming one.
+    fn from_ui(colors: &UiColors) -> Self {
+        let tint = |color: Color, alpha| Color::rgba(color.r, color.g, color.b, alpha);
+        let (current, incoming, ancestor) = (colors.success, colors.info, colors.text_muted);
+        Self {
+            current: tint(current, Self::BODY_ALPHA),
+            current_header: tint(current, Self::HEADER_ALPHA),
+            current_edge: current,
+            incoming: tint(incoming, Self::BODY_ALPHA),
+            incoming_header: tint(incoming, Self::HEADER_ALPHA),
+            incoming_edge: incoming,
+            ancestor: tint(ancestor, Self::BODY_ALPHA),
+            ancestor_header: tint(ancestor, Self::HEADER_ALPHA),
+        }
+    }
 }
 
 /// The accent colors file-type icons are drawn in, one per hue.
@@ -349,6 +403,13 @@ impl Theme {
     pub fn file_icon_colors(&self) -> FileIconColors {
         self.file_icons
             .unwrap_or_else(|| FileIconColors::from_terminal(&self.terminal))
+    }
+
+    /// The colors of merge conflicts: the theme's own, or tints of its success, info and muted
+    /// text colors when it defines none.
+    pub fn merge_colors(&self) -> MergeColors {
+        self.merge
+            .unwrap_or_else(|| MergeColors::from_ui(&self.colors))
     }
 
     /// Parses a standalone theme that does not use `extends`.
