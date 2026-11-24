@@ -5,10 +5,16 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use super::runner::Error;
 
 /// How often a run that prints nothing looks at whether it was cancelled.
 const POLL: Duration = Duration::from_millis(40);
+
+/// How long a tool may take to list its tests before it is given up on.
+/// Builds of a first listing are slow, so this is generous.
+pub(crate) const LIST_LIMIT: Duration = Duration::from_secs(300);
 
 /// `CREATE_NO_WINDOW`: keeps a console from flashing for each tool.
 #[cfg(windows)]
@@ -25,6 +31,38 @@ pub(crate) struct Captured {
     pub success: bool,
 }
 
+impl Captured {
+    /// What the tool said, for a person: its output and error output, the
+    /// error output last, each trimmed.
+    pub fn said(&self) -> String {
+        [self.stdout.trim(), self.stderr.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// How a tool is run besides its program and arguments.
+#[derive(Default)]
+pub(crate) struct Options<'a> {
+    /// Variables the tool is given on top of the environment's.
+    pub env: &'a [(&'a str, &'a str)],
+    /// How long it may run, when it must not run for ever.
+    pub limit: Option<Duration>,
+}
+
+impl Options<'_> {
+    /// The options of a tool that lists tests: it may take long, but not
+    /// for ever, and prints in English where it can.
+    pub const fn listing() -> Options<'static> {
+        Options {
+            env: &[],
+            limit: Some(LIST_LIMIT),
+        }
+    }
+}
+
 /// Runs `program` with `args` in `cwd` and collects its output. A set
 /// `stop` kills it and gives `Err("Stopped")`; a program that cannot start
 /// gives the reason.
@@ -33,11 +71,27 @@ pub(crate) fn capture(
     args: &[&str],
     cwd: &Path,
     stop: &AtomicBool,
-) -> Result<Captured, String> {
-    let mut command = Command::new(program);
+) -> Result<Captured, Error> {
+    capture_with(program, args, cwd, &Options::default(), stop)
+}
+
+/// Runs `program` as [`capture`] does, with `options`. A program that is
+/// not installed gives [`Error::Missing`], so that its runner can say how
+/// to get it.
+pub(crate) fn capture_with(
+    program: &str,
+    args: &[impl AsRef<str>],
+    cwd: &Path,
+    options: &Options<'_>,
+    stop: &AtomicBool,
+) -> Result<Captured, Error> {
+    let path = which::which_in(program, std::env::var_os("PATH"), cwd)
+        .map_err(|_| Error::Missing(format!("{program} was not found on the PATH.")))?;
+    let mut command = Command::new(path);
     command
-        .args(args)
+        .args(args.iter().map(AsRef::as_ref))
         .current_dir(cwd)
+        .envs(options.env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -48,20 +102,28 @@ pub(crate) fn capture(
     }
     let mut child = command
         .spawn()
-        .map_err(|err| format!("{program} could not start: {err}"))?;
+        .map_err(|err| Error::Failed(format!("{program} could not start: {err}")))?;
     // Both pipes are read while the tool runs: a full one would stall it.
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let (out_reader, err_reader) = (drain(stdout), drain(stderr));
+    let started = Instant::now();
     let status = loop {
         if stop.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Stopped".to_owned());
+            return Err(Error::Failed("Stopped".to_owned()));
+        }
+        if options.limit.is_some_and(|limit| started.elapsed() > limit) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::Failed(format!(
+                "{program} took too long to finish, so it was stopped."
+            )));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => thread::sleep(POLL),
-            Err(err) => return Err(err.to_string()),
+            Err(err) => return Err(Error::Failed(err.to_string())),
         }
     };
     let stdout = out_reader.join().unwrap_or_default();
@@ -114,11 +176,29 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_is_not_there_says_so() {
+    fn a_program_that_is_not_there_is_missing() {
         let stop = AtomicBool::new(false);
 
         let result = capture("vireo-no-such-program", &[], Path::new("."), &stop);
 
-        assert!(result.is_err_and(|err| err.contains("could not start")));
+        assert!(matches!(result, Err(Error::Missing(_))));
+    }
+
+    #[test]
+    fn a_tool_that_takes_too_long_is_stopped() {
+        let stop = AtomicBool::new(false);
+        let options = Options {
+            env: &[],
+            limit: Some(Duration::from_millis(100)),
+        };
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("ping", &["-n", "30", "127.0.0.1"])
+        } else {
+            ("sleep", &["30"])
+        };
+
+        let result = capture_with(program, args, Path::new("."), &options, &stop);
+
+        assert!(matches!(result, Err(Error::Failed(reason)) if reason.contains("took too long")));
     }
 }

@@ -47,18 +47,25 @@ impl TestPanel {
                 .into_any_element(),
             ),
             Load::Ready if empty => {
-                let (tool, reason) = self.problems.first().cloned().unwrap_or_default();
-                Some(
-                    state_card(
+                let problem = self.problems.first().cloned().unwrap_or_default();
+                let (icon, color, title) = if problem.missing {
+                    (
+                        IconName::PackageOpen,
+                        theme.primary,
+                        format!("{} needs to be installed", problem.tool),
+                    )
+                } else {
+                    (
                         IconName::TriangleAlert,
                         theme.warning,
-                        &format!("{tool} could not list its tests"),
-                        "",
-                        &theme,
+                        format!("{} could not list its tests", problem.tool),
                     )
-                    .child(reason_box(&reason, cx))
-                    .child(Self::retry_button(cx))
-                    .into_any_element(),
+                };
+                Some(
+                    state_card(icon, color, &title, "", &theme)
+                        .child(reason_box(&problem.reason, cx))
+                        .child(Self::retry_button(cx))
+                        .into_any_element(),
                 )
             }
             _ if self.rows.is_empty() => Some(
@@ -78,7 +85,7 @@ impl TestPanel {
     /// Why there is nothing to list: no tool has tests here, or one has none.
     fn none_found(&self) -> String {
         if self.tools.is_empty() {
-            "Vireo lists the tests of Cargo and pytest projects. Open a folder that has either."
+            "Vireo lists the tests of Rust, JavaScript and TypeScript, Python, Go, .NET, Java, PHP, Ruby, Elixir, Dart and Swift projects. Open a folder that has some."
                 .to_owned()
         } else {
             format!(
@@ -97,40 +104,59 @@ impl TestPanel {
         )
     }
 
-    /// A line over the list for each tool that could not list its tests,
-    /// while others could.
+    /// A card over the list for each tool that could not list its tests,
+    /// while others could: what is missing and how to get it, or that the
+    /// listing failed.
     pub(super) fn render_problems(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.suite.is_empty() || self.problems.is_empty() {
             return None;
         }
         let theme = cx.theme().clone();
-        let lines = self.problems.iter().map(|(tool, _)| {
-            h_flex()
-                .gap_1p5()
-                .items_center()
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .with_size(zoomed(13.0))
-                        .text_color(theme.warning),
+        let cards = self.problems.iter().map(|problem| {
+            let (icon, color, title, hint) = if problem.missing {
+                let mut lines = problem.reason.lines();
+                let title = lines.next().unwrap_or_default().to_owned();
+                let hint = lines.collect::<Vec<_>>().join(" ");
+                (IconName::PackageOpen, theme.primary, title, hint)
+            } else {
+                (
+                    IconName::TriangleAlert,
+                    theme.warning,
+                    format!("{} could not list its tests", problem.tool),
+                    String::new(),
                 )
-                .child(format!("{tool} could not list its tests"))
-        });
-        Some(
-            v_flex()
+            };
+            h_flex()
                 .mx_2()
                 .mt_2()
                 .px_2()
                 .py_1p5()
-                .gap_0p5()
+                .gap_2()
+                .items_start()
                 .rounded(theme.radius)
                 .border_1()
-                .border_color(theme.warning.opacity(0.35))
-                .bg(theme.warning.opacity(0.08))
+                .border_color(color.opacity(0.35))
+                .bg(color.opacity(0.08))
                 .text_size(zoomed(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .children(lines)
-                .into_any_element(),
-        )
+                .child(
+                    div()
+                        .flex_none()
+                        .mt(zoomed(1.0))
+                        .child(Icon::new(icon).with_size(zoomed(14.0)).text_color(color)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                        .children(
+                            (!hint.is_empty())
+                                .then(|| div().text_color(theme.muted_foreground).child(hint)),
+                        ),
+                )
+        });
+        Some(v_flex().children(cards).into_any_element())
     }
 }
 

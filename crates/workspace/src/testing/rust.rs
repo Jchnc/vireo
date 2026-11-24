@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::exec::capture;
 use super::locate::Finder;
 use super::model::{Group, GroupKind, TestCase};
-use super::runner::{OutputParser, Selection, TestRunner};
+use super::runner::{Error, OutputParser, Selection, TestRunner};
 use crate::tasks::detect::{CrateTarget, read_targets};
 use crate::tasks::{MatcherKind, Source, Task};
 
@@ -30,6 +30,9 @@ const ID: &str = "cargo";
 /// with more names runs the packages whole instead.
 const NAMES_BUDGET: usize = 16_000;
 
+/// What a person is told when Cargo is not there.
+const INSTALL: &str = "Cargo was not found on the PATH.\nInstall Rust from https://rustup.rs.";
+
 /// The Rust tests of a Cargo project.
 pub(crate) struct CargoTest;
 
@@ -42,14 +45,18 @@ impl TestRunner for CargoTest {
         "cargo test"
     }
 
+    fn icon(&self) -> &'static str {
+        "Cargo.toml"
+    }
+
     fn detects(&self, root: &Path) -> bool {
         root.join("Cargo.toml").is_file()
     }
 
-    fn discover(&self, root: &Path, stop: &AtomicBool) -> Result<Vec<TestCase>, String> {
+    fn discover(&self, root: &Path, stop: &AtomicBool) -> Result<Vec<TestCase>, Error> {
         let targets = read_targets(root);
         if targets.is_empty() {
-            return Err("Cargo could not read this project.".to_owned());
+            return Err("Cargo could not read this project.".to_owned().into());
         }
         let build = capture(
             "cargo",
@@ -62,15 +69,16 @@ impl TestRunner for CargoTest {
             ],
             root,
             stop,
-        )?;
+        )
+        .map_err(|error| error.hinting(INSTALL))?;
         if !build.success {
-            return Err(format!("The tests did not build.\n{}", build.stderr));
+            return Err(format!("The tests did not build.\n{}", build.stderr).into());
         }
         let mut finder = Finder::new();
         let mut cases = Vec::new();
         for binary in list::binaries(&build.stdout) {
             if stop.load(Ordering::Relaxed) {
-                return Err("Stopped".to_owned());
+                return Err("Stopped".to_owned().into());
             }
             let Some(target) = targets
                 .iter()
@@ -131,7 +139,7 @@ impl TestRunner for CargoTest {
         }
     }
 
-    fn parser(&self) -> Box<dyn OutputParser> {
+    fn parser(&self, _: &Path) -> Box<dyn OutputParser> {
         Box::new(Libtest::default())
     }
 }
@@ -187,6 +195,7 @@ fn cases_of(
                 runner: ID,
                 groups,
                 name: leaf.to_owned(),
+                project: String::new(),
                 unit: target.package.clone(),
                 scope: scope.clone(),
                 filter: name.clone(),
@@ -253,6 +262,7 @@ mod tests {
             runner: ID,
             groups: Vec::new(),
             name: filter.to_owned(),
+            project: String::new(),
             unit: unit.to_owned(),
             scope: None,
             filter: filter.to_owned(),

@@ -12,7 +12,9 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures.workspace = true
+ignore.workspace = true
 regex.workspace = true
+roxmltree.workspace = true
 ropey.workspace = true
 tracing.workspace = true
 vireo-editor-core.workspace = true
@@ -33,6 +35,7 @@ vireo-terminal.workspace = true
 vireo-theme.workspace = true
 vireo-ui.workspace = true
 vireo-update = { workspace = true, features = ["http"] }
+which.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

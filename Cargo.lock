@@ -10071,8 +10071,10 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "futures",
+ "ignore",
  "regex",
  "ropey 1.6.1",
+ "roxmltree 0.21.2",
  "serde",
  "serde_json",
  "tempfile",
@@ -10095,6 +10097,7 @@ dependencies = [
  "vireo-theme",
  "vireo-ui",
  "vireo-update",
+ "which",
 ]
 
 [[package]]

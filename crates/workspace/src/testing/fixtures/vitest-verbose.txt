@@ -1,0 +1,39 @@
+
+ RUN  v5.1.1 /work/vt
+
+ ✓ src/text.test.ts > trims 2ms
+ ✓ src/math.test.ts > math > adds 2ms
+ × src/math.test.ts > math > fails on purpose 5ms
+   → expected 2 to be 3 // Object.is equality
+ ✓ src/math.test.ts > math > division > by zero is infinity 0ms
+ ↓ src/math.test.ts > math > division > is skipped
+ ✓ src/math.test.ts > top level 0ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/math.test.ts > math > fails on purpose
+AssertionError: expected 2 to be 3 // Object.is equality
+
+- Expected
++ Received
+
+- 3
++ 2
+
+ ❯ src/math.test.ts:5:48
+      3| describe('math', () => {
+      4|   it('adds', () => { expect(1 + 1).toBe(2) })
+      5|   it('fails on purpose', () => { expect(1 + 1).toBe(3) })
+       |                                                ^
+      6|   describe('division', () => {
+      7|     test('by zero is infinity', () => { expect(1 / 0).toBe(Infinity) })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 failed | 4 passed | 1 skipped (6)
+   Start at  16:50:54
+   Duration  1.14s (import 59%, worker 15%, tests 14%, transform 11%, environment 1%)
+
+JSON report written to /work/cap/vitest-report.json

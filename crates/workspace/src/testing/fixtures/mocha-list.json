@@ -1,0 +1,45 @@
+{
+ "stats": {
+  "suites": 2,
+  "tests": 4,
+  "passes": 3,
+  "pending": 1,
+  "failures": 0,
+  "start": "2026-11-24T21:51:40.493Z",
+  "end": "2026-11-24T21:51:40.494Z",
+  "duration": 1
+ },
+ "tests": [
+  {
+   "title": "adds",
+   "fullTitle": "math adds",
+   "file": "/work/mc/test/math.test.js",
+   "currentRetry": 0,
+   "speed": "fast",
+   "err": {}
+  },
+  {
+   "title": "fails on purpose",
+   "fullTitle": "math fails on purpose",
+   "file": "/work/mc/test/math.test.js",
+   "currentRetry": 0,
+   "speed": "fast",
+   "err": {}
+  },
+  {
+   "title": "by zero is infinity",
+   "fullTitle": "math division by zero is infinity",
+   "file": "/work/mc/test/math.test.js",
+   "currentRetry": 0,
+   "speed": "fast",
+   "err": {}
+  },
+  {
+   "title": "is skipped",
+   "fullTitle": "math division is skipped",
+   "file": "/work/mc/test/math.test.js",
+   "currentRetry": 0,
+   "err": {}
+  }
+ ]
+}

@@ -1,0 +1,208 @@
+{
+ "config": {
+  "rootDir": "/work/pw/tests"
+ },
+ "suites": [
+  {
+   "title": "math.spec.js",
+   "file": "math.spec.js",
+   "column": 0,
+   "line": 0,
+   "specs": [],
+   "suites": [
+    {
+     "title": "math",
+     "file": "math.spec.js",
+     "line": 2,
+     "column": 6,
+     "specs": [
+      {
+       "title": "adds",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "",
+         "projectName": "",
+         "results": [
+          {
+           "workerIndex": 0,
+           "parallelIndex": 0,
+           "status": "passed",
+           "duration": 6,
+           "errors": [],
+           "retry": 0,
+           "startTime": "2026-11-24T21:52:50.428Z",
+           "annotations": []
+          }
+         ],
+         "status": "expected"
+        }
+       ],
+       "id": "93af9c9a91d1c8d4288c-a15c8514d8484f78a920",
+       "file": "math.spec.js",
+       "line": 3,
+       "column": 3
+      },
+      {
+       "title": "fails on purpose",
+       "ok": false,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "",
+         "projectName": "",
+         "results": [
+          {
+           "workerIndex": 0,
+           "parallelIndex": 0,
+           "status": "failed",
+           "duration": 3,
+           "error": {
+            "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m3\u001b[39m\nReceived: \u001b[31m2\u001b[39m",
+            "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m3\u001b[39m\nReceived: \u001b[31m2\u001b[39m\n    at /work/pw/tests/math.spec.js:4:56",
+            "location": {
+             "file": "/work/pw/tests/math.spec.js",
+             "column": 56,
+             "line": 4
+            }
+           },
+           "errors": [
+            {
+             "location": {
+              "file": "/work/pw/tests/math.spec.js",
+              "column": 56,
+              "line": 4
+             },
+             "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m3\u001b[39m\nReceived: \u001b[31m2\u001b[39m\n\n  2 | test.describe('math', () => {\n  3 |   test('adds', async () => { expect(1 + 1).toBe(2) })\n> 4 |   test('fails on purpose', async () => { expect(1 + 1).toBe(3) })\n    |                                                        ^\n  5 |   test.describe('division', () => {\n  6 |     test('by zero is infinity', async () => { expect(1 / 0).toBe(Infinity) })\n  7 |     test.skip('is skipped', async () => {})\n    at /work/pw/tests/math.spec.js:4:56"
+            }
+           ],
+           "retry": 0,
+           "startTime": "2026-11-24T21:52:50.504Z",
+           "annotations": [],
+           "errorLocation": {
+            "file": "/work/pw/tests/math.spec.js",
+            "column": 56,
+            "line": 4
+           }
+          }
+         ],
+         "status": "unexpected"
+        }
+       ],
+       "id": "93af9c9a91d1c8d4288c-5b7cfc8e0f56dd2da0a7",
+       "file": "math.spec.js",
+       "line": 4,
+       "column": 3
+      }
+     ],
+     "suites": [
+      {
+       "title": "division",
+       "file": "math.spec.js",
+       "line": 5,
+       "column": 8,
+       "specs": [
+        {
+         "title": "by zero is infinity",
+         "ok": true,
+         "tags": [],
+         "tests": [
+          {
+           "timeout": 30000,
+           "annotations": [],
+           "expectedStatus": "passed",
+           "projectId": "",
+           "projectName": "",
+           "results": [
+            {
+             "workerIndex": 1,
+             "parallelIndex": 0,
+             "status": "passed",
+             "duration": 8,
+             "errors": [],
+             "retry": 0,
+             "startTime": "2026-11-24T21:52:52.474Z",
+             "annotations": []
+            }
+           ],
+           "status": "expected"
+          }
+         ],
+         "id": "93af9c9a91d1c8d4288c-9fe7f520396bf93d4261",
+         "file": "math.spec.js",
+         "line": 6,
+         "column": 5
+        },
+        {
+         "title": "is skipped",
+         "ok": true,
+         "tags": [],
+         "tests": [
+          {
+           "timeout": 30000,
+           "annotations": [
+            {
+             "type": "skip",
+             "location": {
+              "file": "/work/pw/tests/math.spec.js",
+              "line": 7,
+              "column": 10
+             }
+            }
+           ],
+           "expectedStatus": "skipped",
+           "projectId": "",
+           "projectName": "",
+           "results": [
+            {
+             "workerIndex": 1,
+             "parallelIndex": 0,
+             "status": "skipped",
+             "duration": 0,
+             "errors": [],
+             "retry": 0,
+             "startTime": "2026-11-24T21:52:52.623Z",
+             "annotations": [
+              {
+               "type": "skip",
+               "location": {
+                "file": "/work/pw/tests/math.spec.js",
+                "line": 7,
+                "column": 10
+               }
+              }
+             ]
+            }
+           ],
+           "status": "skipped"
+          }
+         ],
+         "id": "93af9c9a91d1c8d4288c-0536032f74c7d0e8ab8a",
+         "file": "math.spec.js",
+         "line": 7,
+         "column": 10
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "errors": [],
+ "stats": {
+  "startTime": "2026-11-24T21:52:49.624Z",
+  "duration": 3084.6760000000004,
+  "expected": 2,
+  "skipped": 1,
+  "unexpected": 1,
+  "flaky": 0
+ }
+}

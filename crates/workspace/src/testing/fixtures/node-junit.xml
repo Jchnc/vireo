@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="math" time="0.024513" disabled="0" errors="0" tests="3" failures="1" skipped="1" timestamp="2026-11-24T21:52:53.631Z" hostname="host">
+		<testcase name="adds" time="0.000619" classname="math" file="/work/nt/test/math.test.js"/>
+		<testcase name="fails on purpose" time="0.000837" classname="math" file="/work/nt/test/math.test.js" failure="Expected values to be strictly equal:&#10;&#10;2 !== 3&#10;">
+			<failure type="testCodeFailure" message="Expected values to be strictly equal:&#10;&#10;2 !== 3">
+Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:
+
+2 !== 3
+
+    at async Promise.all (index 0) {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  2 !== 3
+  
+      at TestContext.&lt;anonymous> (/work/nt/test/math.test.js:5:41)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Suite.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1905:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 3,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+}
+			</failure>
+		</testcase>
+		<testsuite name="division" time="0.021611" disabled="0" errors="0" tests="2" failures="0" skipped="1" timestamp="2026-11-24T21:52:53.633Z" hostname="host">
+			<testcase name="by zero is infinity" time="0.000756" classname="math.division" file="/work/nt/test/math.test.js"/>
+			<testcase name="is skipped" time="0.000106" classname="math.division" file="/work/nt/test/math.test.js">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testcase name="top level" time="0.000179" classname="test" file="/work/nt/test/math.test.js"/>
+	<!-- tests 5 -->
+	<!-- suites 2 -->
+	<!-- pass 3 -->
+	<!-- fail 1 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 362.2873 -->
+</testsuites>

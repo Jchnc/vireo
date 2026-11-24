@@ -17,13 +17,16 @@ use regex::Regex;
 use super::exec::capture;
 use super::locate::Finder;
 use super::model::{Event, Failure, Group, GroupKind, Place, Status, TestCase, What};
-use super::runner::{OutputParser, Selection, TestRunner};
+use super::runner::{Error, OutputParser, Selection, TestRunner};
 use crate::tasks::{MatcherKind, Source, Task, ansi};
 
 const ID: &str = "pytest";
 
 /// The most node ids a command carries, as for the other runners.
 const NAMES_BUDGET: usize = 16_000;
+
+/// What a person is told when pytest is not there.
+const INSTALL: &str = "pytest is not installed.\nInstall it with `pip install pytest`.";
 
 /// The tests of a project that uses pytest.
 pub(crate) struct Pytest;
@@ -37,6 +40,10 @@ impl TestRunner for Pytest {
         "pytest"
     }
 
+    fn icon(&self) -> &'static str {
+        "pytest.ini"
+    }
+
     fn detects(&self, root: &Path) -> bool {
         let mentions = |file: &str, section: &str| {
             std::fs::read_to_string(root.join(file)).is_ok_and(|text| text.contains(section))
@@ -48,7 +55,7 @@ impl TestRunner for Pytest {
             || mentions("tox.ini", "[pytest]")
     }
 
-    fn discover(&self, root: &Path, stop: &AtomicBool) -> Result<Vec<TestCase>, String> {
+    fn discover(&self, root: &Path, stop: &AtomicBool) -> Result<Vec<TestCase>, Error> {
         let listed = capture(
             "pytest",
             &[
@@ -60,7 +67,8 @@ impl TestRunner for Pytest {
             ],
             root,
             stop,
-        )?;
+        )
+        .map_err(|error| error.hinting(INSTALL))?;
         let ids = collected(&listed.stdout);
         if ids.is_empty() && !listed.success && !listed.stdout.contains("no tests collected") {
             let reason = [listed.stdout.trim(), listed.stderr.as_str()]
@@ -68,7 +76,7 @@ impl TestRunner for Pytest {
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n");
-            return Err(format!("pytest could not collect the tests.\n{reason}"));
+            return Err(format!("pytest could not collect the tests.\n{reason}").into());
         }
         let mut finder = Finder::new();
         Ok(ids
@@ -104,7 +112,7 @@ impl TestRunner for Pytest {
         }
     }
 
-    fn parser(&self) -> Box<dyn OutputParser> {
+    fn parser(&self, _: &Path) -> Box<dyn OutputParser> {
         Box::new(Report::default())
     }
 }
@@ -145,6 +153,7 @@ fn case_of(id: &str, root: &Path, finder: &mut Finder) -> Option<TestCase> {
         runner: ID,
         groups,
         name: format!("{function}{parameters}"),
+        project: String::new(),
         unit: ID.to_owned(),
         scope: None,
         filter: id.to_owned(),
@@ -461,6 +470,7 @@ FAILED tests/test_math.py::test_table[3-3-7] - assert 6 == 7
             runner: ID,
             groups: Vec::new(),
             name: "test_adds".to_owned(),
+            project: String::new(),
             unit: ID.to_owned(),
             scope: None,
             filter: "tests/test_math.py::test_adds".to_owned(),

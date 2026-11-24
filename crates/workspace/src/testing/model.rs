@@ -39,6 +39,9 @@ pub(crate) struct Failure {
 /// What a group in the tree stands for, which picks its icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum GroupKind {
+    /// A test tool, when the folder has tests of several: the tool's id,
+    /// which picks its icon.
+    Tool(&'static str),
     /// A package of the project: a Cargo package, a runner's project.
     Package,
     /// A file, or the crate root a test binary starts in.
@@ -47,11 +50,30 @@ pub(crate) enum GroupKind {
     Module,
 }
 
-/// One level of the tree above a test.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// One level of the tree above a test. Groups sort by their labels without
+/// regard to case, so `JUnit` is listed with the other J's.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Group {
     pub label: String,
     pub kind: GroupKind,
+}
+
+impl Ord for Group {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        fn lower(label: &str) -> impl Iterator<Item = u8> + '_ {
+            label.bytes().map(|byte| byte.to_ascii_lowercase())
+        }
+        lower(&self.label)
+            .cmp(lower(&other.label))
+            .then_with(|| self.label.cmp(&other.label))
+            .then_with(|| self.kind.cmp(&other.kind))
+    }
+}
+
+impl PartialOrd for Group {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Group {
@@ -82,6 +104,10 @@ pub(crate) struct TestCase {
     pub groups: Vec<Group>,
     /// Its own name in the tree.
     pub name: String,
+    /// The folder of the project the tool found it in, relative to the
+    /// folder the tests are listed for and written with `/`: empty for the
+    /// folder itself. Which of several projects of one tool it is run in.
+    pub project: String,
     /// What it is run together with: the Cargo package, for instance.
     pub unit: String,
     /// What tells a test binary from another of the same package.
@@ -95,8 +121,9 @@ impl TestCase {
     /// What names the case across discoveries.
     pub fn id(&self) -> String {
         format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}",
             self.runner,
+            self.project,
             self.unit,
             self.scope.as_deref().unwrap_or_default(),
             self.filter
@@ -139,6 +166,28 @@ pub(crate) struct Event {
     pub what: What,
 }
 
+impl Event {
+    /// What a test that ended says: the status, how long it took and, for a
+    /// failure, why.
+    pub fn ended(
+        name: impl Into<String>,
+        status: Status,
+        took: Option<Duration>,
+        failure: Option<Failure>,
+    ) -> Vec<Self> {
+        let name = name.into();
+        let event = |what| Self {
+            scope: None,
+            name: name.clone(),
+            what,
+        };
+        let mut events = vec![event(What::Finished(status))];
+        events.extend(took.map(|took| event(What::Took(took))));
+        events.extend(failure.map(|failure| event(What::Failure(failure))));
+        events
+    }
+}
+
 /// Every test listed, and how their last runs went.
 #[derive(Default)]
 pub(crate) struct Suite {
@@ -146,6 +195,9 @@ pub(crate) struct Suite {
     outcomes: Vec<Outcome>,
     /// Cases by the name their runner selects them with.
     by_filter: HashMap<String, Vec<usize>>,
+    /// The tool and project whose command is running: the events its output
+    /// gives are about the tests of that project.
+    focus: Option<(&'static str, String)>,
 }
 
 impl Suite {
@@ -178,6 +230,7 @@ impl Suite {
             cases,
             outcomes,
             by_filter,
+            focus: None,
         }
     }
 
@@ -204,7 +257,18 @@ impl Suite {
     /// The case an event is about: the one `name` selects, in the binary
     /// the event names or, failing that, the only one.
     fn find(&self, event: &Event) -> Option<usize> {
-        let candidates = self.by_filter.get(&event.name)?;
+        let candidates: Vec<usize> = self
+            .by_filter
+            .get(&event.name)?
+            .iter()
+            .copied()
+            .filter(|index| {
+                let case = &self.cases[*index];
+                self.focus.as_ref().is_none_or(|(runner, project)| {
+                    case.runner == *runner && case.project == *project
+                })
+            })
+            .collect();
         if let Some(scope) = &event.scope
             && let Some(found) = candidates
                 .iter()
@@ -218,6 +282,12 @@ impl Suite {
         }
     }
 
+    /// The command of `runner` in `project` runs: what its output says is
+    /// about the tests of that project.
+    pub fn focus(&mut self, runner: &'static str, project: &str) {
+        self.focus = Some((runner, project.to_owned()));
+    }
+
     /// Takes in what a run's output said. Returns whether anything changed.
     pub fn apply(&mut self, event: &Event) -> bool {
         let Some(index) = self.find(event) else {
@@ -226,6 +296,9 @@ impl Suite {
         let outcome = &mut self.outcomes[index];
         let before = outcome.clone();
         match &event.what {
+            // Tools that select tests by name report the others as skipped,
+            // which says nothing of them: only the tests of the run count.
+            What::Finished(Status::Skipped) if outcome.status != Status::Running => {}
             What::Finished(status) => {
                 outcome.status = *status;
                 if *status != Status::Failed {
@@ -254,6 +327,7 @@ impl Suite {
 
     /// A run ended: what it left running did not get to report.
     pub fn settle(&mut self) -> bool {
+        self.focus = None;
         let mut changed = false;
         for outcome in &mut self.outcomes {
             if outcome.status == Status::Running {
@@ -337,6 +411,7 @@ mod tests {
                 .map(|label| Group::new(GroupKind::Module, *label))
                 .collect(),
             name: name.to_owned(),
+            project: String::new(),
             unit: unit.to_owned(),
             scope: (!scope.is_empty()).then(|| scope.to_owned()),
             filter: format!("{}::{name}", groups.join("::")),
@@ -380,6 +455,22 @@ mod tests {
         assert!(suite.apply(&finished(None, "tests::adds", Status::Passed)));
         assert_eq!(suite.status(0), Status::Passed);
         assert!(!suite.apply(&finished(None, "tests::unknown", Status::Passed)));
+    }
+
+    #[test]
+    fn tests_left_out_of_a_run_keep_their_outcome_when_the_tool_calls_them_skipped() {
+        let mut suite = Suite::new(
+            vec![case("c", "", &["t"], "x"), case("c", "", &["t"], "y")],
+            &Suite::default(),
+        );
+        suite.apply(&finished(None, "t::y", Status::Passed));
+        suite.mark([0], Status::Running);
+
+        suite.apply(&finished(None, "t::x", Status::Skipped));
+        suite.apply(&finished(None, "t::y", Status::Skipped));
+
+        assert_eq!(suite.status(0), Status::Skipped);
+        assert_eq!(suite.status(1), Status::Passed);
     }
 
     #[test]
@@ -429,6 +520,21 @@ mod tests {
         assert_eq!(suite.status(0), Status::Passed);
         assert_eq!(suite.status(1), Status::NotRun);
         assert!(!suite.settle());
+    }
+
+    #[test]
+    fn groups_sort_by_their_labels_whatever_the_case() {
+        let mut groups = [
+            Group::new(GroupKind::Tool("cargo"), "cargo test"),
+            Group::new(GroupKind::Tool("junit"), "JUnit"),
+            Group::new(GroupKind::Tool("jest"), "Jest"),
+            Group::new(GroupKind::Tool("net"), ".NET"),
+        ];
+
+        groups.sort();
+
+        let labels: Vec<&str> = groups.iter().map(|group| group.label.as_str()).collect();
+        assert_eq!(labels, [".NET", "cargo test", "Jest", "JUnit"]);
     }
 
     #[test]
