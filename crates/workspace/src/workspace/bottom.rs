@@ -82,48 +82,69 @@ impl Workspace {
         if self.terminal.is_some() {
             return false;
         }
-        {
-            // Remote folders open the shell at home, on this machine.
-            let working_dir = self
-                .project
-                .as_ref()
-                .map(|project| project.root.clone())
-                .filter(|root| !vireo_remote::is_remote_path(root))
-                .or_else(std::env::home_dir);
-            let terminal = cx.new(|cx| TerminalPanel::new(working_dir, window, cx));
-            let events = cx.subscribe_in(
-                &terminal,
-                window,
-                |this, _, event, window, cx| match event {
-                    TerminalPanelEvent::Close => {
-                        this.terminal = None;
-                        this.tasks_lost_terminal(cx);
-                        if this.bottom == Some(Tab::Terminal) {
-                            this.hide_bottom_panel(window, cx);
-                        } else {
-                            this.focus_active(window, cx);
-                            cx.notify();
-                        }
-                    }
-                    TerminalPanelEvent::OpenFile { path, line, column } => {
-                        this.open_file_at(path, *line, *column, window, cx);
-                    }
-                    TerminalPanelEvent::TaskOutput {
-                        key,
-                        lines,
-                        restarted,
-                    } => this.task_output(key, lines, *restarted, cx),
-                    TerminalPanelEvent::TaskExited { key, code } => {
-                        this.task_exited(key, *code, cx);
-                    }
-                    TerminalPanelEvent::TaskClosed { key } => this.task_closed(key, cx),
-                    TerminalPanelEvent::TaskRerun { key } => this.rerun_task(key, window, cx),
-                },
-            );
-            self.terminal = Some((terminal, events));
-            self.sync_problem_count(cx);
-        }
+        // Remote folders open the shell at home, on this machine.
+        let working_dir = self
+            .project
+            .as_ref()
+            .map(|project| project.root.clone())
+            .filter(|root| !vireo_remote::is_remote_path(root))
+            .or_else(std::env::home_dir);
+        self.create_terminal(working_dir, window, cx);
         true
+    }
+
+    /// Starts a shell in `dir` and shows it, creating the panel if it is closed.
+    pub(super) fn open_terminal_in(
+        &mut self,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &self.terminal {
+            Some((terminal, _)) => terminal.update(cx, |panel, cx| panel.add_session_in(dir, cx)),
+            None => self.create_terminal(Some(dir), window, cx),
+        }
+        self.show_terminal(window, cx);
+    }
+
+    fn create_terminal(
+        &mut self,
+        working_dir: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let terminal = cx.new(|cx| TerminalPanel::new(working_dir, window, cx));
+        let events = cx.subscribe_in(
+            &terminal,
+            window,
+            |this, _, event, window, cx| match event {
+                TerminalPanelEvent::Close => {
+                    this.terminal = None;
+                    this.tasks_lost_terminal(cx);
+                    if this.bottom == Some(Tab::Terminal) {
+                        this.hide_bottom_panel(window, cx);
+                    } else {
+                        this.focus_active(window, cx);
+                        cx.notify();
+                    }
+                }
+                TerminalPanelEvent::OpenFile { path, line, column } => {
+                    this.open_file_at(path, *line, *column, window, cx);
+                }
+                TerminalPanelEvent::TaskOutput {
+                    key,
+                    lines,
+                    restarted,
+                } => this.task_output(key, lines, *restarted, cx),
+                TerminalPanelEvent::TaskExited { key, code } => {
+                    this.task_exited(key, *code, cx);
+                }
+                TerminalPanelEvent::TaskClosed { key } => this.task_closed(key, cx),
+                TerminalPanelEvent::TaskRerun { key } => this.rerun_task(key, window, cx),
+            },
+        );
+        self.terminal = Some((terminal, events));
+        self.sync_problem_count(cx);
     }
 
     /// Opens a file and moves to the one-based `line` and `column`, which the terminal's output

@@ -5,24 +5,33 @@
 //!
 //! Files and folders are created, renamed and deleted from the tree itself:
 //! the name is typed into an input inside the row, as in other editors.
+//!
+//! Folders open and close one at a time or a whole subtree at once, and the
+//! tools in the sidebar's header and the context menus work on the tree as a
+//! whole: collapsing and refreshing it, copying it as text.
 
+#[cfg(test)]
+mod disk;
+mod expand;
 mod names;
+mod tree;
 
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use vireo_fs::Fs;
+use futures::executor::block_on;
+use vireo_fs::{FileKind, Fs};
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list_dir_with};
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::FileIcon;
 use vireo_ui::confirm::{Prompt, alert, confirm};
-use vireo_ui::form::{FieldSize, TextField};
+use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, IconName, Theme};
+use vireo_ui::gpui::component::{ActiveTheme as _, IconName, Theme, WindowExt as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
@@ -33,13 +42,15 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
+use vireo_ui::toast::Toast;
 
 use crate::drag::{DragChip, DraggedFile};
 use crate::file_icons;
 
+use self::expand::Opened;
 use self::names::{
-    NameProblem, Rules, check_name, differs_only_by_case, rebase, relative_path, rename_selection,
-    target_dir,
+    NameProblem, Rules, check_name, differs_only_by_case, duplicate_name, rebase, relative_path,
+    rename_selection, target_dir, top_level,
 };
 
 const KEY_CONTEXT: &str = "ProjectPanel";
@@ -58,6 +69,8 @@ actions!(
         SelectNext,
         Expand,
         Collapse,
+        ExpandSubtree,
+        CollapseSubtree,
         Confirm,
         Rename,
         Delete,
@@ -72,6 +85,9 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("down", SelectNext, context),
         KeyBinding::new("right", Expand, context),
         KeyBinding::new("left", Collapse, context),
+        KeyBinding::new("shift-right", ExpandSubtree, context),
+        KeyBinding::new("*", ExpandSubtree, context),
+        KeyBinding::new("shift-left", CollapseSubtree, context),
         KeyBinding::new("enter", Confirm, context),
         KeyBinding::new("space", Confirm, context),
         KeyBinding::new("f2", Rename, context),
@@ -97,6 +113,10 @@ pub(crate) enum ProjectPanelEvent {
     ViewHistory(PathBuf),
     /// Open a Markdown file with its preview beside it.
     OpenPreview(PathBuf),
+    /// Open a shell in the terminal panel, in this folder.
+    OpenTerminal(PathBuf),
+    /// Search the text of the files in this folder.
+    FindInFolder(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +161,11 @@ struct Target {
 }
 
 enum Op {
+    /// A copy of a file, or of a folder with everything in it.
+    Copy {
+        from: PathBuf,
+        to: PathBuf,
+    },
     CreateFile(PathBuf),
     CreateDir(PathBuf),
     Rename {
@@ -479,6 +504,234 @@ impl ProjectPanel {
         }
     }
 
+    fn expand_selected_subtree(
+        &mut self,
+        _: &ExpandSubtree,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(row) = self.selected_index().map(|index| &self.rows[index])
+            && row.is_dir
+        {
+            self.expand_subtree(row.path.clone(), window, cx);
+        }
+    }
+
+    fn collapse_selected_subtree(
+        &mut self,
+        _: &CollapseSubtree,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(row) = self.selected_index().map(|index| &self.rows[index])
+            && row.is_dir
+        {
+            let path = row.path.clone();
+            self.collapse_subtree(&path, cx);
+        }
+    }
+
+    // ---- Opening and closing many folders -------------------------------
+
+    /// How to list a folder of this tree from a background thread; a folder
+    /// that cannot be read lists as empty.
+    fn lister(&self) -> impl FnMut(&Path) -> Vec<DirEntry> + Send + 'static {
+        let (root, remote) = (self.root.clone(), self.remote.clone());
+        move |dir| {
+            match &remote {
+                Some((fs, cache)) => block_on(list_dir_with(fs.as_ref(), cache, &root, dir)),
+                None => list_dir(&root, dir),
+            }
+            .unwrap_or_default()
+        }
+    }
+
+    /// Opens `dir` and the folders below it, as far as [`expand::Limits`]
+    /// allow, listing them in the background.
+    fn expand_subtree(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let ignored = self
+            .rows
+            .iter()
+            .find(|row| row.path == dir)
+            .is_some_and(|row| row.ignored);
+        let mut list = self.lister();
+        let task = cx.background_spawn(async move {
+            expand::open_subtree(&dir, ignored, &mut list, expand::Limits::DEFAULT)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = task.await;
+            let _ = this.update_in(cx, |this, window, cx| this.apply_opened(opened, window, cx));
+        })
+        .detach();
+    }
+
+    fn apply_opened(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
+        let count = opened.folders.len();
+        for (dir, listing) in opened.folders {
+            self.expanded.insert(dir.clone());
+            self.children.insert(dir, listing.into());
+        }
+        self.rebuild_rows();
+        self.scroll_to_reveal();
+        if opened.stopped_short {
+            window.push_notification(
+                Toast::info("The rest are very deep or very many, and stay closed.")
+                    .title(format!("Opened {count} folders")),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Closes `dir` and every folder below it, so that opening it again
+    /// shows only its own children.
+    fn collapse_subtree(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        if dir == self.root {
+            self.collapse_all(cx);
+            return;
+        }
+        self.expanded.retain(|open| !open.starts_with(dir));
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.starts_with(dir))
+        {
+            self.selected = Some(dir.to_path_buf());
+        }
+        self.rebuild_rows();
+        cx.notify();
+    }
+
+    /// Closes every folder, leaving the top level, with the selection on the
+    /// folder that held it.
+    pub(crate) fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.expanded.retain(|open| *open == self.root);
+        if let Some(selected) = self.selected.take() {
+            self.selected = Some(top_level(&self.root, &selected));
+        }
+        self.rebuild_rows();
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// Opens every folder, as far as [`expand::Limits`] allow.
+    fn expand_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.expand_subtree(self.root.clone(), window, cx);
+    }
+
+    /// Lists the open folders again, and drops those that are gone.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, cache)) = &self.remote {
+            cache.clear();
+        }
+        let dirs: Vec<PathBuf> = self.children.keys().cloned().collect();
+        Self::forget_missing(dirs.clone(), cx);
+        for dir in dirs {
+            self.load(dir, cx);
+        }
+    }
+
+    /// Whether a file is open in the editor for [`Self::reveal_active_file`].
+    fn has_active_file(&self) -> bool {
+        self.active_file.is_some()
+    }
+
+    /// Selects the file shown in the editor and scrolls it into view,
+    /// opening the folders above it.
+    pub(crate) fn reveal_active_file(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.active_file.clone() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            self.expand_to(parent, cx);
+        }
+        self.selected = Some(path.clone());
+        self.reveal = Some(path);
+        self.rebuild_rows();
+        self.scroll_to_reveal();
+        cx.notify();
+    }
+
+    /// Starts a new file or folder next to the selected row, or in the
+    /// root when nothing is selected.
+    fn start_new_here(&mut self, kind: NewKind, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, is_dir) = self.selected_index().map_or_else(
+            || (self.root.clone(), true),
+            |index| (self.rows[index].path.clone(), self.rows[index].is_dir),
+        );
+        self.start_new(kind, &path, is_dir, window, cx);
+    }
+
+    // ---- Tools for a folder ---------------------------------------------
+
+    /// Puts the folder drawn as a text tree on the clipboard and says so.
+    fn copy_tree(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let mut list = self.lister();
+        let name = file_name(&dir);
+        let task = cx.background_spawn({
+            let name = name.clone();
+            async move { tree::draw(&name, &dir, &mut list, tree::Limits::DEFAULT) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let tree = task.await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(tree.text.clone()));
+                let (title, message) = tree.announcement(&name);
+                window.push_notification(Toast::success(message).title(title), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Makes a copy of a file or folder beside it, under a name that is free.
+    fn duplicate(
+        &mut self,
+        from: PathBuf,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dir) = from.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        let siblings = self
+            .children
+            .get(&dir)
+            .into_iter()
+            .flat_map(|entries| entries.iter())
+            .map(|entry| entry.name.as_str());
+        let name = duplicate_name(&file_name(&from), is_dir, siblings, self.rules());
+        let to = dir.join(&name);
+        let fs = self.fs();
+        let task = cx.background_spawn({
+            let (from, to) = (from.clone(), to.clone());
+            async move { run_op(fs.as_ref(), Op::Copy { from, to }).await }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(()) => {
+                    this.selected = Some(to.clone());
+                    this.reveal = Some(to);
+                    this.load(dir, cx);
+                }
+                Err(err) => {
+                    let detail = match err {
+                        OpError::Exists => NameProblem::Exists.message(&name),
+                        OpError::Io(err) => err.to_string(),
+                    };
+                    alert(
+                        window,
+                        cx,
+                        &format!("\"{}\" could not be duplicated.", file_name(&from)),
+                        &detail,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if self.edit.is_some() {
             self.commit_edit(window, cx);
@@ -498,12 +751,25 @@ impl ProjectPanel {
         }
     }
 
-    fn click_row(&mut self, index: usize, event: &ClickEvent, cx: &mut Context<Self>) {
+    fn click_row(
+        &mut self,
+        index: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(row) = self.rows.get(index).cloned() else {
             return;
         };
         self.selected = Some(row.path.clone());
-        if row.is_dir {
+        if row.is_dir && event.modifiers().alt {
+            // Alt turns opening and closing into the whole subtree's.
+            if row.expanded {
+                self.collapse_subtree(&row.path, cx);
+            } else {
+                self.expand_subtree(row.path, window, cx);
+            }
+        } else if row.is_dir {
             self.set_expanded(&row.path, !row.expanded, cx);
         } else {
             cx.emit(ProjectPanelEvent::OpenFile {
@@ -1075,7 +1341,7 @@ impl ProjectPanel {
             })
             .on_click(cx.listener(move |this, event, window, cx| {
                 window.focus(&this.focus_handle, cx);
-                this.click_row(index, event, cx);
+                this.click_row(index, event, window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -1148,6 +1414,8 @@ impl Render for ProjectPanel {
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::expand))
             .on_action(cx.listener(Self::collapse))
+            .on_action(cx.listener(Self::expand_selected_subtree))
+            .on_action(cx.listener(Self::collapse_selected_subtree))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::rename))
             .on_action(cx.listener(Self::delete))
@@ -1235,59 +1503,233 @@ fn reveal_label() -> &'static str {
     }
 }
 
+/// The tools over the tree, for the sidebar's header: new items, refreshing,
+/// closing and opening folders, and finding the open file.
+pub(crate) fn tools(panel: &Entity<ProjectPanel>, cx: &App) -> impl IntoElement + use<> {
+    let has_active_file = panel.read(cx).has_active_file();
+    let button =
+        |id: &'static str,
+         icon: Lucide,
+         tip: &'static str,
+         run: fn(&mut ProjectPanel, &mut Window, &mut Context<ProjectPanel>)| {
+            let panel = panel.clone();
+            IconButton::new(id, icon)
+                .size(FieldSize::Small)
+                .tooltip(tip)
+                .on_click(move |_, window, cx| {
+                    panel.update(cx, |this, cx| run(this, window, cx));
+                })
+        };
+    h_flex()
+        .gap_0p5()
+        .child(button(
+            "explorer-new-file",
+            Lucide::FilePlus,
+            "New File…",
+            |this, window, cx| this.start_new_here(NewKind::File, window, cx),
+        ))
+        .child(button(
+            "explorer-new-folder",
+            Lucide::FolderPlus,
+            "New Folder…",
+            |this, window, cx| this.start_new_here(NewKind::Folder, window, cx),
+        ))
+        .child(button(
+            "explorer-refresh",
+            Lucide::RefreshCw,
+            "Refresh Explorer",
+            |this, _, cx| this.refresh(cx),
+        ))
+        .child(button(
+            "explorer-collapse-all",
+            Lucide::ChevronsDownUp,
+            "Collapse All Folders",
+            |this, _, cx| this.collapse_all(cx),
+        ))
+        .child(button(
+            "explorer-expand-all",
+            Lucide::ChevronsUpDown,
+            "Expand All Folders",
+            ProjectPanel::expand_all,
+        ))
+        .child(
+            button(
+                "explorer-reveal-active",
+                Lucide::LocateFixed,
+                "Reveal Active File",
+                |this, _, cx| this.reveal_active_file(cx),
+            )
+            .disabled(!has_active_file),
+        )
+}
+
+/// An item that runs `run` on the tree with the path the menu was opened on.
+fn tool(
+    panel: &WeakEntity<ProjectPanel>,
+    label: &'static str,
+    icon: Lucide,
+    path: &Path,
+    run: impl Fn(&mut ProjectPanel, PathBuf, &mut Window, &mut Context<ProjectPanel>) + 'static,
+) -> MenuItem {
+    let path = path.to_path_buf();
+    MenuItem::new(label)
+        .icon(icon)
+        .on_view(panel, move |this, window, cx| {
+            run(this, path.clone(), window, cx);
+        })
+}
+
 fn build_menu(panel: &WeakEntity<ProjectPanel>, target: &Target, remote: bool) -> Menu {
+    let (path, is_dir) = (target.path.as_path(), target.is_dir);
     let new_item = |label, icon, kind| {
-        let (path, is_dir) = (target.path.clone(), target.is_dir);
+        let path = path.to_path_buf();
         MenuItem::new(label)
             .icon(icon)
             .on_view(panel, move |this, window, cx| {
                 this.start_new(kind, &path, is_dir, window, cx);
             })
     };
-    let path = target.path.clone();
-    let rename = MenuItem::new("Rename…")
-        .icon(Lucide::Pencil)
-        .hint(Rename)
-        .keys("F2")
-        .on_view(panel, move |this, window, cx| {
-            this.start_rename(&path, window, cx);
-        });
-    let (path, is_dir) = (target.path.clone(), target.is_dir);
-    let delete = MenuItem::new("Delete")
-        .icon(Lucide::Trash)
-        .danger()
-        .hint(Delete)
-        .keys("Delete")
-        .on_view(panel, move |_, window, cx| {
-            ProjectPanel::confirm_delete(path.clone(), is_dir, window, cx);
-        });
-    let path = target.path.clone();
-    let reveal = MenuItem::new(reveal_label())
-        .icon(Lucide::FolderOpen)
-        // The path of a remote file means nothing to the local file manager.
-        .disabled(remote)
-        .on_click(move |_, cx| cx.reveal_path(&path));
-    let path = target.path.clone();
-    let history = MenuItem::new("View File History")
-        .icon(Lucide::Clock)
-        .on_view(panel, move |_, _, cx| {
-            cx.emit(ProjectPanelEvent::ViewHistory(path.clone()));
-        });
-    Menu::new()
+    let menu = Menu::new()
         .item(new_item("New File…", Lucide::FilePlus, NewKind::File))
         .item(new_item("New Folder…", Lucide::FolderPlus, NewKind::Folder))
-        .separator()
-        .when(!target.is_root, |menu| {
-            menu.item(rename).item(delete).separator()
-        })
-        .when(!target.is_dir, |menu| {
-            menu.item(open_with_menu(panel, &target.path, remote))
-        })
-        .item(copy_menu(panel, &target.path))
-        .item(reveal)
-        .when(!target.is_dir && !remote, |menu| {
-            menu.separator().item(history)
-        })
+        .separator();
+    let menu = folders_group(menu, panel, target);
+    let menu = edit_group(menu, panel, target);
+    let menu = copy_group(menu, panel, target, remote);
+    places_group(menu, panel, target, remote)
+}
+
+/// Opening and closing the folders below a folder.
+fn folders_group(menu: Menu, panel: &WeakEntity<ProjectPanel>, target: &Target) -> Menu {
+    if !target.is_dir {
+        return menu;
+    }
+    // The empty area below the rows stands for the whole tree.
+    let (expand, collapse) = if target.is_root {
+        ("Expand All Folders", "Collapse All Folders")
+    } else {
+        ("Expand Recursively", "Collapse Recursively")
+    };
+    let path = target.path.as_path();
+    menu.item(tool(
+        panel,
+        expand,
+        Lucide::ChevronsUpDown,
+        path,
+        ProjectPanel::expand_subtree,
+    ))
+    .item(tool(
+        panel,
+        collapse,
+        Lucide::ChevronsDownUp,
+        path,
+        |this, path, _, cx| this.collapse_subtree(&path, cx),
+    ))
+    .separator()
+}
+
+/// Changing the file or folder itself.
+fn edit_group(menu: Menu, panel: &WeakEntity<ProjectPanel>, target: &Target) -> Menu {
+    if target.is_root {
+        return menu;
+    }
+    let (path, is_dir) = (target.path.as_path(), target.is_dir);
+    let rename = tool(
+        panel,
+        "Rename…",
+        Lucide::Pencil,
+        path,
+        |this, path, window, cx| this.start_rename(&path, window, cx),
+    )
+    .hint(Rename)
+    .keys("F2");
+    let duplicate = tool(
+        panel,
+        "Duplicate",
+        Lucide::CopyPlus,
+        path,
+        move |this, path, window, cx| this.duplicate(path, is_dir, window, cx),
+    );
+    let delete = tool(
+        panel,
+        "Delete",
+        Lucide::Trash,
+        path,
+        move |_, path, window, cx| ProjectPanel::confirm_delete(path, is_dir, window, cx),
+    )
+    .danger()
+    .hint(Delete)
+    .keys("Delete");
+    menu.item(rename).item(duplicate).item(delete).separator()
+}
+
+/// Taking the file, its name or its place in the tree elsewhere.
+fn copy_group(menu: Menu, panel: &WeakEntity<ProjectPanel>, target: &Target, remote: bool) -> Menu {
+    let path = target.path.as_path();
+    let tree = tool(
+        panel,
+        "Copy Structure as Tree",
+        Lucide::FolderTree,
+        path,
+        ProjectPanel::copy_tree,
+    );
+    menu.when(!target.is_dir, |menu| {
+        menu.item(open_with_menu(panel, path, remote))
+    })
+    .item(copy_menu(panel, path))
+    .when(target.is_dir, |menu| menu.item(tree))
+    .separator()
+}
+
+/// Seeing the file or folder in other tools.
+fn places_group(
+    menu: Menu,
+    panel: &WeakEntity<ProjectPanel>,
+    target: &Target,
+    remote: bool,
+) -> Menu {
+    let (path, is_dir) = (target.path.as_path(), target.is_dir);
+    let reveal = {
+        let path = path.to_path_buf();
+        MenuItem::new(reveal_label())
+            .icon(Lucide::FolderOpen)
+            // The path of a remote file means nothing to the local file manager.
+            .disabled(remote)
+            .on_click(move |_, cx| cx.reveal_path(&path))
+    };
+    // A file opens the shell in the folder that holds it.
+    let terminal = tool(
+        panel,
+        "Open in Terminal",
+        Lucide::SquareTerminal,
+        path,
+        move |this, path, _, cx| {
+            let dir = target_dir(&this.root, &path, is_dir);
+            cx.emit(ProjectPanelEvent::OpenTerminal(dir));
+        },
+    )
+    // The shell runs on this machine, where a remote path means nothing.
+    .disabled(remote);
+    let find = tool(
+        panel,
+        "Find in Folder…",
+        Lucide::FolderSearch,
+        path,
+        |_, path, _, cx| cx.emit(ProjectPanelEvent::FindInFolder(path)),
+    )
+    // Searching file contents runs locally for now.
+    .disabled(remote);
+    let history = tool(
+        panel,
+        "View File History",
+        Lucide::Clock,
+        path,
+        |_, path, _, cx| cx.emit(ProjectPanelEvent::ViewHistory(path)),
+    );
+    menu.item(reveal)
+        .item(terminal)
+        .when(is_dir && !target.is_root, |menu| menu.item(find))
+        .when(!is_dir && !remote, |menu| menu.separator().item(history))
 }
 
 /// The submenu that chooses how a file is opened.
@@ -1357,6 +1799,10 @@ fn is_markdown_file(path: &Path) -> bool {
 
 async fn run_op(fs: &dyn Fs, op: Op) -> Result<(), OpError> {
     match op {
+        Op::Copy { from, to } => {
+            ensure_absent(fs, &to).await?;
+            copy_all(fs, &from, &to).await?;
+        }
         Op::CreateFile(path) => {
             ensure_absent(fs, &path).await?;
             fs.write(&path, Vec::new()).await?;
@@ -1374,6 +1820,30 @@ async fn run_op(fs: &dyn Fs, op: Op) -> Result<(), OpError> {
                 ensure_absent(fs, &to).await?;
             }
             fs.rename(&from, &to).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies the file or folder `from` to `to`, which is not there yet. Links
+/// to folders are left out, since they may lead back up into what is copied.
+async fn copy_all(fs: &dyn Fs, from: &Path, to: &Path) -> io::Result<()> {
+    let kind = fs.metadata(from).await?.kind;
+    let mut pending = vec![(from.to_path_buf(), to.to_path_buf(), kind)];
+    while let Some((from, to, kind)) = pending.pop() {
+        match kind {
+            FileKind::Dir => {
+                fs.create_dir(&to).await?;
+                for entry in fs.read_dir(&from).await? {
+                    let kind = match entry.kind {
+                        FileKind::Symlink => fs.metadata(&entry.path).await?.kind,
+                        kind => kind,
+                    };
+                    pending.push((entry.path, to.join(&entry.name), kind));
+                }
+            }
+            FileKind::File => fs.write(&to, fs.read(&from).await?).await?,
+            FileKind::Symlink | FileKind::Other => {}
         }
     }
     Ok(())

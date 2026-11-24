@@ -12,7 +12,7 @@ use vireo_ui::gpui::{
 };
 
 use super::{Workspace, is_markdown};
-use crate::actions::OpenFolder;
+use crate::actions::{OpenFolder, ShowSearch};
 use crate::local_history::Reason;
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
 
@@ -136,6 +136,8 @@ impl Workspace {
             ProjectPanelEvent::ViewHistory(path) => {
                 self.show_file_history(path.clone(), window, cx);
             }
+            ProjectPanelEvent::OpenTerminal(dir) => self.open_terminal_in(dir.clone(), window, cx),
+            ProjectPanelEvent::FindInFolder(dir) => self.find_in_folder(dir, window, cx),
             ProjectPanelEvent::OpenPreview(path) => {
                 self.open_path(path.clone(), window, cx);
                 // A file read in the background has no editor yet, and opens without a preview.
@@ -152,6 +154,19 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Shows the search, limited to the files inside `dir`.
+    fn find_in_folder(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = &self.project else {
+            return;
+        };
+        let Ok(relative) = dir.strip_prefix(&project.root) else {
+            return;
+        };
+        self.search_panel
+            .update(cx, |panel, cx| panel.scope_to_folder(relative, window, cx));
+        self.show_search(&ShowSearch, window, cx);
     }
 
     /// Opens `root` from `source` as the folder of this window.

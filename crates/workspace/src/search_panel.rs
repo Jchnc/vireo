@@ -237,6 +237,20 @@ impl SearchPanel {
         cx.notify();
     }
 
+    /// Limits the search to the files inside `folder`, a path relative to
+    /// the searched folder, and searches again.
+    pub(crate) fn scope_to_folder(
+        &mut self,
+        folder: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.filters
+            .include_only(filters::folder_glob(folder), window, cx);
+        self.schedule(true, cx);
+        cx.notify();
+    }
+
     pub(crate) fn focus_query(
         &self,
         select_all: bool,

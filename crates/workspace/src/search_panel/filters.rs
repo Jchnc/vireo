@@ -1,5 +1,7 @@
 //! The "files to include / exclude" row of the search panel.
 
+use std::path::Path;
+
 use vireo_search::{SearchError, check_glob, parse_globs};
 use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
@@ -62,6 +64,19 @@ impl Filters {
         )
     }
 
+    /// Narrows the search to `glob`, replacing what was typed to include,
+    /// and shows the row so that the narrowing is in view.
+    pub(super) fn include_only(
+        &mut self,
+        glob: String,
+        window: &mut Window,
+        cx: &mut Context<SearchPanel>,
+    ) {
+        self.shown = true;
+        self.include
+            .update(cx, |state, cx| state.set_value(glob, window, cx));
+    }
+
     /// Whether any glob is typed, shown or not, so a folded row cannot hide
     /// a filter that is still in effect.
     pub(super) fn is_active(&self, cx: &App) -> bool {
@@ -85,6 +100,33 @@ impl Filters {
             .child(TextField::new("search-include", &self.include).error(problem(&globs.include)))
             .child(TextField::new("search-exclude", &self.exclude).error(problem(&globs.exclude)))
     }
+}
+
+/// The glob that matches everything inside the folder `relative` to the
+/// searched one, which is how a search is limited to it.
+///
+/// Characters a glob would read as syntax are put in a class of their own,
+/// so a folder called `[draft]` or `a,b` means itself.
+pub(super) fn folder_glob(relative: &Path) -> String {
+    let mut glob = String::new();
+    for part in relative.components() {
+        for ch in part.as_os_str().to_string_lossy().chars() {
+            match ch {
+                '*' | '?' | '[' | ']' | '{' | '}' | ',' => {
+                    glob.push('[');
+                    glob.push(ch);
+                    glob.push(']');
+                }
+                _ => glob.push(ch),
+            }
+        }
+        glob.push('/');
+    }
+    glob.push_str("**");
+    if glob.starts_with(['!', '#']) {
+        glob.insert(0, '\\');
+    }
+    glob
 }
 
 impl Globs {
@@ -149,6 +191,26 @@ mod tests {
             "{message}"
         );
         assert!(!message.contains('\n'), "{message}");
+    }
+
+    #[test]
+    fn a_folder_glob_matches_what_is_inside_it() {
+        assert_eq!(folder_glob(Path::new("src")), "src/**");
+        assert_eq!(folder_glob(Path::new("src/ui")), "src/ui/**");
+        assert_eq!(folder_glob(Path::new("My Docs")), "My Docs/**");
+    }
+
+    #[test]
+    fn a_folder_glob_keeps_odd_names_literal() {
+        assert_eq!(folder_glob(Path::new("[draft]")), "[[]draft[]]/**");
+        assert_eq!(folder_glob(Path::new("a,b")), "a[,]b/**");
+        assert_eq!(folder_glob(Path::new("!new")), "\\!new/**");
+        assert_eq!(folder_glob(Path::new("#1")), "\\#1/**");
+        for name in ["[draft]", "a,b", "star*", "q?", "{x}"] {
+            let glob = folder_glob(Path::new(name));
+            assert_eq!(parse_globs(&glob), std::slice::from_ref(&glob), "{name}");
+            assert_eq!(problem(std::slice::from_ref(&glob)), None, "{name}");
+        }
     }
 
     #[test]

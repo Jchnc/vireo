@@ -226,6 +226,20 @@ impl TerminalPanel {
         cx.notify();
     }
 
+    /// Starts another shell in `dir` and shows it. Shells started later
+    /// still begin in the panel's own folder.
+    pub(crate) fn add_session_in(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let options = TerminalOptions {
+            working_dir: Some(dir),
+            ..self.session_options(cx)
+        };
+        let session = self.spawn_with(&options, cx);
+        self.sessions.push(session);
+        self.active = self.sessions.len() - 1;
+        self.refresh_find(true, cx);
+        cx.notify();
+    }
+
     fn select_session(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.sessions.len() {
             self.active = index;

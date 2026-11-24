@@ -8,5 +8,5 @@ mod watcher;
 
 pub use fs_listing::{IgnoreCache, list_dir_with};
 pub use index::FileIndex;
-pub use listing::{DirEntry, EntryKind, list_dir};
+pub use listing::{DirEntry, EntryKind, list_dir, sort_entries};
 pub use watcher::{ChangeKind, PathChange, ProjectWatcher, WatchError};
