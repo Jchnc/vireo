@@ -271,7 +271,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         section: Section::Editor,
         group: "Display",
         title: "Sticky Scroll",
-        description: "Keep the headers of the blocks around the top line pinned while scrolling.",
+        description: "Pin the headers of the blocks around the top line, such as the function and class you are in, over the text while scrolling.",
         kind: Kind::Bool,
     },
     SettingSpec {

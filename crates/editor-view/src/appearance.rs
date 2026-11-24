@@ -132,7 +132,7 @@ impl Default for Appearance {
             highlight_active_line: true,
             indent_guides: true,
             folding: true,
-            sticky_scroll: true,
+            sticky_scroll: false,
             sticky_max_lines: 5,
             minimap: false,
             minimap_scale: 1,
