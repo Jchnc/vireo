@@ -429,10 +429,10 @@ fn strip_row(
         .h_full()
         .child(row)
         .when(fade > 0.0 && before, |el| {
-            el.child(edge_fade(true, fade, look.track))
+            el.child(edge_fade(Axis::Horizontal, true, fade, look.track))
         })
         .when(fade > 0.0 && after, |el| {
-            el.child(edge_fade(false, fade, look.track))
+            el.child(edge_fade(Axis::Horizontal, false, fade, look.track))
         })
 }
 
@@ -469,24 +469,42 @@ fn accept_tab_drops(
         )
 }
 
+/// The angle of a gradient that runs from the start or the end of a strip
+/// toward the middle. Angles run clockwise from the top: a quarter turn
+/// fades toward the right, three quarters toward the left, and a half turn
+/// toward the bottom.
+fn fade_angle(axis: Axis, start: bool) -> f32 {
+    match (axis, start) {
+        (Axis::Horizontal, true) => 90.0,
+        (Axis::Horizontal, false) => 270.0,
+        (Axis::Vertical, true) => 180.0,
+        (Axis::Vertical, false) => 0.0,
+    }
+}
+
 /// A gradient from the strip's color to nothing over an edge of the strip,
-/// where tabs run out of view.
-fn edge_fade(start: bool, width: f32, track: Hsla) -> impl IntoElement {
-    // Angles run clockwise from the top: a quarter turn fades toward the
-    // right, three quarters toward the left.
-    let angle = if start { 90.0 } else { 270.0 };
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .w(px(width))
-        .when(start, Styled::left_0)
-        .when(!start, Styled::right_0)
-        .bg(linear_gradient(
-            angle,
-            linear_color_stop(track, 0.0),
-            linear_color_stop(track.opacity(0.0), 1.0),
-        ))
+/// where tabs run out of view: its left or right edge along a row, its top
+/// or bottom one down a list.
+fn edge_fade(axis: Axis, start: bool, size: f32, track: Hsla) -> impl IntoElement {
+    let fade = div().absolute().bg(linear_gradient(
+        fade_angle(axis, start),
+        linear_color_stop(track, 0.0),
+        linear_color_stop(track.opacity(0.0), 1.0),
+    ));
+    match axis {
+        Axis::Horizontal => fade
+            .top_0()
+            .bottom_0()
+            .w(px(size))
+            .when(start, Styled::left_0)
+            .when(!start, Styled::right_0),
+        Axis::Vertical => fade
+            .left_0()
+            .right_0()
+            .h(px(size))
+            .when(start, Styled::top_0)
+            .when(!start, Styled::bottom_0),
+    }
 }
 
 /// The bar that shows where a dragged tab or tab group would land, `x`
@@ -776,6 +794,15 @@ fn disambiguation_hints(paths: &[Option<PathBuf>]) -> Vec<Option<SharedString>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fades_run_from_the_edge_they_sit_on() {
+        // Rows and lists, start and end, all point away from their edge.
+        assert!((fade_angle(Axis::Horizontal, true) - 90.0).abs() < f32::EPSILON);
+        assert!((fade_angle(Axis::Horizontal, false) - 270.0).abs() < f32::EPSILON);
+        assert!((fade_angle(Axis::Vertical, true) - 180.0).abs() < f32::EPSILON);
+        assert!(fade_angle(Axis::Vertical, false).abs() < f32::EPSILON);
+    }
 
     #[test]
     fn only_duplicate_names_get_a_hint() {

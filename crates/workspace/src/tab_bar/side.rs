@@ -9,6 +9,7 @@
 //! the name, the dot of unsaved changes and the close button on hover are
 //! the ones the strip's tabs have.
 
+use vireo_ui::gpui::component::scroll::ScrollableElement as _;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -18,8 +19,8 @@ use vireo_ui::gpui::{
 use vireo_ui::{Edge, Press, ResizeHandle};
 
 use super::{
-    Children, Look, Metrics, TabStrip, accept_tab_drops, palette, strip_children, strip_end,
-    toolbar,
+    Children, Look, Metrics, TabStrip, accept_tab_drops, edge_fade, palette, strip_children,
+    strip_end, style, toolbar,
 };
 use crate::group::{Axis, GroupId};
 use crate::settings;
@@ -33,6 +34,9 @@ const GAP: f32 = 2.0;
 const GUIDE: f32 = 2.0;
 const GUIDE_BEFORE: f32 = 7.0;
 const GUIDE_AFTER: f32 = 3.0;
+
+/// How tall the fade is where rows run out of view at the top or bottom.
+const FADE: f32 = 20.0;
 
 /// How tall the bar that shows where a drop lands is, and its glow.
 const DROP_BAR: f32 = 2.0;
@@ -137,14 +141,7 @@ pub(crate) fn render(
             header,
             &theme,
         ))
-        .child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(list)
-                .children(bar),
-        )
+        .child(list_area(list, bar, strip, theme.tab_bar))
         .child(
             canvas(move |bounds, _, _| measure(bounds), |_, (), _, _| {})
                 .absolute()
@@ -158,6 +155,34 @@ pub(crate) fn render(
                 })),
         )
         .into_any_element()
+}
+
+/// The room the list scrolls in, with what is drawn over it: the bar that
+/// shows where a drop lands, a fade over each edge that has rows out of view
+/// behind it, and the scrollbar.
+fn list_area(
+    list: impl IntoElement,
+    bar: Option<impl IntoElement>,
+    strip: Option<&TabStrip>,
+    track: Hsla,
+) -> impl IntoElement {
+    let (above, below) = strip.map_or((false, false), |strip| {
+        let scroll = strip.scroll();
+        style::fades(scroll.offset().y.as_f32(), scroll.max_offset().y.as_f32())
+    });
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .child(list)
+        .children(bar)
+        .when(above, |el| {
+            el.child(edge_fade(Axis::Vertical, true, FADE, track))
+        })
+        .when(below, |el| {
+            el.child(edge_fade(Axis::Vertical, false, FADE, track))
+        })
+        .when_some(strip, |el, strip| el.vertical_scrollbar(strip.scroll()))
 }
 
 /// The row above the list, as tall as the tab bar of a strip so it lines up
