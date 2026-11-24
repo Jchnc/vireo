@@ -139,8 +139,11 @@ fn is_blank(line: RopeSlice<'_>) -> bool {
 
 /// Kinds of nodes that are the body of the construct before them rather than
 /// a construct of their own. Indentation-structured grammars start them on the
-/// first line of the body, which must not get a fold of its own.
+/// first line of the body, which must not get a fold of its own; a document
+/// holds its content the same way.
 const BODIES: &[&str] = &[
+    "stream",
+    "document",
     "block",
     "block_node",
     "block_mapping",
@@ -227,12 +230,14 @@ fn rows(node: ts::Node<'_>) -> (usize, usize) {
 }
 
 /// Whether `node`, which starts on line `start`, is a body that begins on
-/// its own line under the line of its parent.
+/// its own line under the line of its parent, or that is the very text of a
+/// parent that is one itself: in YAML the mapping of a document or of a key
+/// starts where its wrapper does, and holds the entry on that line as well.
 fn is_body(node: ts::Node<'_>, start: usize, rope: &Rope) -> bool {
     BODIES.contains(&node.kind())
-        && node
-            .parent()
-            .is_some_and(|parent| parent.start_position().row < start)
+        && node.parent().is_some_and(|parent| {
+            parent.start_position().row < start || BODIES.contains(&parent.kind())
+        })
         && starts_line(rope, node)
 }
 
@@ -449,6 +454,42 @@ class C:
             tree_ranges("Python", text),
             [(0, 6), (1, 3), (4, 5), (8, 10), (9, 10)]
         );
+    }
+
+    #[test]
+    fn yaml_folds_the_entries_and_not_the_mappings_around_them() {
+        let text = "\
+---
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+snapshots:
+
+  pnpm@12.18.0:
+    optionalDependencies:
+      '@pnpm/exe.linux': 12.18.0
+      '@pnpm/exe.win': 12.18.0
+
+  other@1.0.0:
+    dependencies:
+      a: 1
+";
+        // Neither the document nor the mapping that holds the first entry is
+        // a scope: that mapping starts on the line of `lockfileVersion` and
+        // of `autoInstallPeers`, which are one line each.
+        assert_eq!(
+            tree_ranges("YAML", text),
+            [(3, 5), (7, 16), (9, 12), (10, 12), (14, 16), (15, 16)]
+        );
+    }
+
+    #[test]
+    fn yaml_sequences_fold_from_their_items() {
+        let text = "items:\n  - name: a\n    size: 1\n  - name: b\n    size: 2\n";
+        assert_eq!(tree_ranges("YAML", text), [(0, 4), (1, 2), (3, 4)]);
     }
 
     #[test]
