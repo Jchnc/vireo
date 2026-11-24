@@ -1,0 +1,194 @@
+//! What accepting a completion changes in the text: the item's own text,
+//! lined up with the line it goes into, and the edits the server wants made
+//! along with it, such as the `use` line of an auto-import.
+
+use std::ops::Range;
+
+use vireo_editor_core::Edit;
+
+use super::Completion;
+
+/// The edits that accepting an item makes, and where its text lands.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Insertion {
+    /// Every edit, to be made together as one undo step.
+    pub edits: Vec<Edit>,
+    /// The item's text, as indented for its line.
+    pub text: String,
+    /// Where `text` starts once all the edits are made.
+    pub at: usize,
+    /// The tab stops of the snippet, as ranges of the text once all the
+    /// edits are made.
+    pub stops: Vec<Range<usize>>,
+}
+
+/// The insertion of `item` in place of `replaced`. Lines after the first of
+/// the item's text start with `base`, the indentation of the line it goes
+/// into, and tabs are `unit`. An extra edit that overlaps `replaced` cannot
+/// be made together with it and is left out.
+pub(super) fn plan(item: &Completion, replaced: Range<usize>, base: &str, unit: &str) -> Insertion {
+    let (text, stops) = indent_insertion(&item.insert_text, &item.tab_stops, base, unit);
+    let mut edits = vec![Edit {
+        range: replaced.clone(),
+        text: text.clone(),
+    }];
+    // How far edits before the item's text push it.
+    let mut shift = 0_isize;
+    for extra in &item.additional_edits {
+        let range = &extra.range;
+        let overlaps = range.start < replaced.end && replaced.start < range.end;
+        let inside = replaced.start < range.start && range.start < replaced.end;
+        if overlaps || inside {
+            continue;
+        }
+        if range.end <= replaced.start {
+            shift += extra.text.len().cast_signed() - range.len().cast_signed();
+        }
+        edits.push(extra.clone());
+    }
+    let at = replaced.start.saturating_add_signed(shift);
+    let stops = stops
+        .into_iter()
+        .map(|stop| at + stop.start..at + stop.end)
+        .collect();
+    Insertion {
+        edits,
+        text,
+        at,
+        stops,
+    }
+}
+
+/// `text` with `base` added after each line break and tabs turned into
+/// `unit`, with `stops` (byte ranges of `text`) moved to match.
+fn indent_insertion(
+    text: &str,
+    stops: &[Range<usize>],
+    base: &str,
+    unit: &str,
+) -> (String, Vec<Range<usize>>) {
+    if !text.contains(['\n', '\t']) {
+        return (text.to_owned(), stops.to_vec());
+    }
+    let mut out = String::with_capacity(text.len() + base.len() * 4);
+    // Where each byte of `text`, and its end, lands in `out`.
+    let mut moved = Vec::with_capacity(text.len() + 1);
+    for c in text.chars() {
+        for _ in 0..c.len_utf8() {
+            moved.push(out.len());
+        }
+        match c {
+            '\n' => {
+                out.push('\n');
+                out.push_str(base);
+            }
+            '\t' => out.push_str(unit),
+            c => out.push(c),
+        }
+    }
+    moved.push(out.len());
+    let at = |offset: usize| moved.get(offset).copied().unwrap_or(out.len());
+    let stops = stops
+        .iter()
+        .map(|stop| at(stop.start)..at(stop.end))
+        .collect();
+    (out, stops)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::CompletionKind;
+
+    fn item(text: &str, extra: Vec<Edit>) -> Completion {
+        Completion {
+            label: text.to_owned(),
+            detail: None,
+            documentation: None,
+            kind: CompletionKind::Other,
+            filter_text: text.to_owned(),
+            insert_text: text.to_owned(),
+            replace: 0..0,
+            tab_stops: Vec::new(),
+            additional_edits: extra,
+            resolve: None,
+        }
+    }
+
+    fn edit(range: Range<usize>, text: &str) -> Edit {
+        Edit {
+            range,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn snippets_line_up_with_their_line() {
+        let (text, stops) =
+            indent_insertion("for x in y {\n\tbody\n}", &[4..5, 14..18], "    ", "    ");
+        assert_eq!(text, "for x in y {\n        body\n    }");
+        assert_eq!(&text[stops[0].clone()], "x");
+        assert_eq!(&text[stops[1].clone()], "body");
+        let (text, stops) = indent_insertion("plain", &[0..1, 5..5], "  ", "\t");
+        assert_eq!((text.as_str(), stops), ("plain", vec![0..1, 5..5]));
+    }
+
+    #[test]
+    fn an_item_alone_replaces_the_word() {
+        let insertion = plan(&item("push", Vec::new()), 10..13, "", "");
+        assert_eq!(insertion.edits, [edit(10..13, "push")]);
+        assert_eq!((insertion.text.as_str(), insertion.at), ("push", 10));
+        assert_eq!(insertion.stops, Vec::<Range<usize>>::new());
+    }
+
+    #[test]
+    fn extra_edits_are_made_with_it_and_push_it_along() {
+        // An import at the top of the file, and a line break after it.
+        let item = item(
+            "HashMap",
+            vec![edit(0..0, "use std::collections::HashMap;\n")],
+        );
+        let insertion = plan(&item, 40..42, "", "");
+        assert_eq!(insertion.edits.len(), 2);
+        assert_eq!(insertion.edits[0], edit(40..42, "HashMap"));
+        assert_eq!(
+            insertion.edits[1],
+            edit(0..0, "use std::collections::HashMap;\n")
+        );
+        // The word moved by the length of the import.
+        assert_eq!(insertion.at, 40 + 31);
+    }
+
+    #[test]
+    fn a_shorter_replacement_pulls_the_item_back() {
+        let item = item("x", vec![edit(2..8, "")]);
+        assert_eq!(plan(&item, 20..22, "", "").at, 14);
+    }
+
+    #[test]
+    fn edits_after_the_item_do_not_move_it() {
+        let item = item("x", vec![edit(30..30, ";")]);
+        let insertion = plan(&item, 20..22, "", "");
+        assert_eq!(insertion.at, 20);
+        assert_eq!(insertion.edits.len(), 2);
+    }
+
+    #[test]
+    fn edits_that_overlap_the_word_are_left_out() {
+        let extra = vec![edit(18..21, "a"), edit(21..21, "b"), edit(22..22, "c")];
+        let insertion = plan(&item("x", extra), 20..22, "", "");
+        // The overlapping one and the one inside go; touching ones stay.
+        assert_eq!(insertion.edits.len(), 2);
+        assert_eq!(insertion.edits[1], edit(22..22, "c"));
+        assert_eq!(insertion.at, 20);
+    }
+
+    #[test]
+    fn stops_follow_the_text_to_where_it_lands() {
+        let mut snippet = item("f()", vec![edit(0..0, "use a;\n")]);
+        snippet.tab_stops = vec![2..2, 3..3];
+        let insertion = plan(&snippet, 10..11, "", "");
+        assert_eq!(insertion.at, 17);
+        assert_eq!(insertion.stops, [19..19, 20..20]);
+    }
+}

@@ -225,6 +225,8 @@ mod tests {
             insert_text: label.to_owned(),
             replace: 0..0,
             tab_stops: Vec::new(),
+            additional_edits: Vec::new(),
+            resolve: None,
         }
     }
 

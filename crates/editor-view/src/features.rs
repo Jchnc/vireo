@@ -21,7 +21,7 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 
 mod completion;
 
-pub use self::completion::{Completion, CompletionDocs, CompletionKind};
+pub use self::completion::{Completion, CompletionDocs, CompletionKind, ResolvedCompletion};
 use self::completion::{CompletionMenu, Snippet};
 use crate::hover::HoverState;
 use crate::rows::Visible;
@@ -345,6 +345,7 @@ impl EditorView {
         if is_word_char(c) {
             if self.features.menu.is_some() {
                 self.refilter();
+                self.request_resolve(false, cx);
                 return;
             }
             let head = self.editor().selections().newest().head;

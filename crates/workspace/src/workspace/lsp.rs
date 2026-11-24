@@ -78,6 +78,8 @@ pub(super) struct Lsp {
     pub(super) raw_diagnostics: HashMap<PathBuf, Vec<lsp_types::Diagnostic>>,
     events: Option<Task<()>>,
     sender: Option<mpsc::UnboundedSender<(String, u64, ServerEvent)>>,
+    /// The completion list on show, and the questions about its items.
+    pub(super) completion: super::completion::CompletionState,
     /// Counts restarts, so events from servers already replaced are
     /// dropped.
     generation: u64,

@@ -79,6 +79,16 @@ pub enum EditorEvent {
         /// The character just typed, when that prompted the request.
         trigger: Option<char>,
     },
+    /// The completion item that asked with `key` is selected and the server
+    /// should fill in more of it; answer with [`EditorView::resolve_completion`].
+    /// With `immediate` the item was accepted and is waiting for the answer.
+    CompletionResolveRequested {
+        /// The key the item carries.
+        key: u64,
+        /// Whether an answer is wanted at once instead of when the selection
+        /// has rested.
+        immediate: bool,
+    },
     /// The panel beside the completion list was shown or hidden from the
     /// keyboard; the setting should follow.
     CompletionDocsToggled {
@@ -542,12 +552,13 @@ impl EditorView {
 
     // Edits close the hover popup and narrow, or close, the completion
     // menu; plain cursor moves out of the word close it too.
-    fn features_after_edit(&mut self, changed: bool) {
+    fn features_after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
         self.clear_hover();
         self.follow_signature();
         if self.features.menu_open() {
             if changed {
                 self.refilter();
+                self.request_resolve(false, cx);
             } else {
                 self.close_menu_if_left();
             }
@@ -636,7 +647,7 @@ impl EditorView {
             if changed && self.find.is_some() {
                 self.refresh_find(false, false, window, cx);
             }
-            self.features_after_edit(changed);
+            self.features_after_edit(changed, cx);
             self.blame_moved(cx);
             self.marked = None;
             self.reveal_pending |= reveal;

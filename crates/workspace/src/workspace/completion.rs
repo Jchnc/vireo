@@ -1,5 +1,10 @@
-//! Completion from language servers: asking for the items under the cursor
-//! and turning what the server answers into what the editor's menu shows.
+//! Completion from language servers: asking for the items under the cursor,
+//! turning what the server answers into what the editor's menu shows, and
+//! asking the server for more of an item once it is selected.
+
+mod resolve;
+
+use std::time::Duration;
 
 use ropey::Rope;
 use vireo_editor_view::{Completion, CompletionDocs, CompletionKind, EditorView};
@@ -7,10 +12,25 @@ use vireo_lsp::lsp_types::{
     self, CompletionItem, CompletionItemKind, CompletionTextEdit, Documentation,
 };
 use vireo_lsp::{PositionEncoding, expand_snippet};
-use vireo_ui::gpui::{Context, Entity, Window};
+use vireo_ui::gpui::{Context, Entity, Task, Window};
 
+use self::resolve::{Resolver, Step, additional_edits};
 use super::Workspace;
 use super::lsp::lsp_range_to_offsets;
+
+/// How long an item stays selected before the server is asked about it, so
+/// that moving through the list asks about the item it stops on only.
+const RESOLVE_DELAY: Duration = Duration::from_millis(80);
+
+/// What the workspace keeps of the completion on show.
+#[derive(Default)]
+pub(super) struct CompletionState {
+    resolver: Resolver,
+    /// The wait before the server is asked about the selected item.
+    debounce: Option<Task<()>>,
+    /// The question about the item that is being asked about.
+    request: Option<Task<()>>,
+}
 
 /// What the menu draws for a kind of item the server named.
 fn completion_kind(kind: Option<CompletionItemKind>) -> CompletionKind {
@@ -51,6 +71,16 @@ fn completion_docs(documentation: Documentation) -> CompletionDocs {
     }
 }
 
+/// What is shown beside the label of an item: the detail of its label, such
+/// as the parameters, or else its own.
+fn detail_of(item: &CompletionItem) -> Option<String> {
+    item.label_details
+        .as_ref()
+        .and_then(|details| details.detail.clone().or(details.description.clone()))
+        .or(item.detail.clone())
+        .map(|detail| detail.trim().to_owned())
+}
+
 /// Where a request was made and in what text, which the answer is read in.
 struct Request<'a> {
     rope: &'a Rope,
@@ -63,14 +93,16 @@ struct Request<'a> {
 
 impl Request<'_> {
     /// The item as the menu shows it, with the text the server sorts it by.
-    fn completion(&self, item: CompletionItem) -> (String, Completion) {
-        let (insert_text, replace) = match item.text_edit {
+    /// `resolve` is the key the item is asked about with, when the server
+    /// can say more about it.
+    fn completion(&self, item: CompletionItem, resolve: Option<u64>) -> (String, Completion) {
+        let (insert_text, replace) = match &item.text_edit {
             Some(CompletionTextEdit::Edit(edit)) => (
-                edit.new_text,
+                edit.new_text.clone(),
                 lsp_range_to_offsets(self.rope, edit.range, self.encoding),
             ),
             Some(CompletionTextEdit::InsertAndReplace(edit)) => (
-                edit.new_text,
+                edit.new_text.clone(),
                 lsp_range_to_offsets(self.rope, edit.insert, self.encoding),
             ),
             None => (
@@ -88,21 +120,18 @@ impl Request<'_> {
             } else {
                 (insert_text, Vec::new())
             };
-        let detail = item
-            .label_details
-            .as_ref()
-            .and_then(|details| details.detail.clone().or(details.description.clone()))
-            .or(item.detail.clone());
         let sort = item.sort_text.clone().unwrap_or_else(|| item.label.clone());
         let completion = Completion {
+            detail: detail_of(&item),
+            additional_edits: additional_edits(&item, self.rope, self.encoding),
             filter_text: item.filter_text.unwrap_or_else(|| item.label.clone()),
             label: item.label,
-            detail: detail.map(|detail| detail.trim().to_owned()),
             documentation: item.documentation.map(completion_docs),
             kind: completion_kind(item.kind),
             insert_text,
             replace,
             tab_stops,
+            resolve,
         };
         (sort, completion)
     }
@@ -135,9 +164,10 @@ impl Workspace {
         let rope = buffer.rope().clone();
         let point = buffer.offset_to_point(offset);
         let encoding = server.position_encoding();
+        let resolvable = server.supports_completion_resolve();
         let request = server.completion(&path, &rope, point, trigger);
         let editor = editor.clone();
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(result) = request.await else {
                 return;
             };
@@ -151,6 +181,23 @@ impl Workspace {
                 }
                 start
             };
+            // A new list ends the questions about the last one.
+            let kept = if resolvable {
+                result.items.clone()
+            } else {
+                Vec::new()
+            };
+            let first = this.update(cx, |this, _| {
+                this.lsp.completion.debounce = None;
+                this.lsp.completion.request = None;
+                this.lsp
+                    .completion
+                    .resolver
+                    .start(editor.entity_id(), rope.clone(), encoding, kept)
+            });
+            let Ok(first) = first else {
+                return;
+            };
             let request = Request {
                 rope: &rope,
                 encoding,
@@ -160,12 +207,78 @@ impl Workspace {
             let mut items: Vec<(String, Completion)> = result
                 .items
                 .into_iter()
-                .map(|item| request.completion(item))
+                .zip(first..)
+                .map(|(item, key)| request.completion(item, resolvable.then_some(key)))
                 .collect();
             items.sort_by(|a, b| a.0.cmp(&b.0));
             let items = items.into_iter().map(|(_, item)| item).collect();
             editor.update(cx, |view, cx| view.show_completions(items, cx));
         })
         .detach();
+    }
+
+    /// The selected item of `editor`'s completion list is wanted resolved:
+    /// after a short rest of the selection, or at once when it was accepted.
+    /// Asking about another item stops the wait for the last one.
+    pub(super) fn lsp_resolve_completion(
+        &mut self,
+        editor: &Entity<EditorView>,
+        key: u64,
+        immediate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if immediate {
+            self.lsp.completion.debounce = None;
+            self.resolve_completion_now(editor, key, window, cx);
+            return;
+        }
+        let editor = editor.clone();
+        self.lsp.completion.debounce = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(RESOLVE_DELAY).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.lsp.completion.debounce = None;
+                this.resolve_completion_now(&editor, key, window, cx);
+            });
+        }));
+    }
+
+    fn resolve_completion_now(
+        &mut self,
+        editor: &Entity<EditorView>,
+        key: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = editor.entity_id();
+        match self.lsp.completion.resolver.begin(id, key) {
+            Step::Known(resolved) => editor.update(cx, |view, cx| {
+                view.resolve_completion(key, Some(resolved), window, cx);
+            }),
+            Step::Ask(item) => {
+                let Some((_, server)) = self.document_server(editor) else {
+                    self.lsp.completion.resolver.finish(id, key, None);
+                    editor.update(cx, |view, cx| {
+                        view.resolve_completion(key, None, window, cx);
+                    });
+                    return;
+                };
+                let request = server.resolve_completion(&item);
+                let editor = editor.clone();
+                // Replacing the task drops the question about the last item.
+                self.lsp.completion.request = Some(cx.spawn_in(window, async move |this, cx| {
+                    let answer = request.await.ok();
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        let resolver = &mut this.lsp.completion.resolver;
+                        if let Some(resolved) = resolver.finish(editor.entity_id(), key, answer) {
+                            editor.update(cx, |view, cx| {
+                                view.resolve_completion(key, Some(resolved), window, cx);
+                            });
+                        }
+                    });
+                }));
+            }
+            Step::Waiting | Step::Stale => {}
+        }
     }
 }

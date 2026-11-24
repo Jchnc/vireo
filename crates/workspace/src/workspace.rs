@@ -305,6 +305,9 @@ impl Workspace {
             EditorEvent::CompletionRequested { offset, trigger } => {
                 self.lsp_complete(editor, offset, trigger, window, cx);
             }
+            EditorEvent::CompletionResolveRequested { key, immediate } => {
+                self.lsp_resolve_completion(editor, key, immediate, window, cx);
+            }
             EditorEvent::CompletionDocsToggled { visible } => {
                 self.completion_docs_toggled(visible, window, cx);
             }

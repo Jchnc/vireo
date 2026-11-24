@@ -2,23 +2,27 @@
 //! language server sent, accepting one, and filling in the snippets some
 //! of them are.
 
+mod insert;
 mod layout;
 mod panel;
+mod resolve;
 
 use std::ops::Range;
 
-use vireo_editor_core::TextChange;
+use vireo_editor_core::{Edit, TextChange};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Point, ScrollHandle, ScrollStrategy, StatefulInteractiveElement as _, Styled as _,
+    Point, ScrollHandle, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Task,
     UniformListScrollHandle, Window, anchored, deferred, div, point, px, uniform_list,
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use self::insert::plan;
 use self::layout::{Line, Viewport, place_menu, place_panel};
+pub use self::resolve::ResolvedCompletion;
 use super::word_at;
 use crate::syntax::map_forward;
 use crate::view::{EditorEvent, EditorView};
@@ -89,6 +93,13 @@ pub struct Completion {
     /// them; the first is selected on insertion. Empty leaves the cursor
     /// after the text.
     pub tab_stops: Vec<Range<usize>>,
+    /// Edits to make along with the insertion, such as adding an import.
+    /// Byte ranges of the text the item was made for; they are made, with
+    /// the insertion, as one undo step.
+    pub additional_edits: Vec<Edit>,
+    /// Tells the item to the window that resolves it, when the server can
+    /// fill in more of it once it is selected.
+    pub resolve: Option<u64>,
 }
 
 /// A snippet being filled in: its tab stops, kept in place as the text
@@ -110,6 +121,11 @@ pub(super) struct CompletionMenu {
     pub(super) scroll: UniformListScrollHandle,
     /// How far the panel beside the menu is scrolled.
     pub(super) panel_scroll: ScrollHandle,
+    /// The item last asked to be resolved, for as long as it is selected.
+    pub(super) requested: Option<u64>,
+    /// An item that was accepted before the server resolved it, and the
+    /// wait for the answer.
+    pub(super) pending: Option<(u64, Task<()>)>,
 }
 
 impl CompletionMenu {
@@ -127,6 +143,8 @@ impl CompletionMenu {
     /// top, in the panel.
     fn select(&mut self, row: usize, strategy: ScrollStrategy) {
         self.selected = row;
+        // Accepting something that is no longer selected is not wanted.
+        self.pending = None;
         self.scroll.scroll_to_item(row, strategy);
         self.panel_scroll.set_offset(point(px(0.0), px(0.0)));
     }
@@ -147,42 +165,6 @@ fn map_stop(stop: &Range<usize>, changes: &[TextChange]) -> Range<usize> {
         }
     }
     start..map_forward(stop.end, changes).max(start)
-}
-
-/// `text` with `base` added after each line break and tabs turned into
-/// `unit`, with `stops` (byte ranges of `text`) moved to match.
-fn indent_insertion(
-    text: &str,
-    stops: &[Range<usize>],
-    base: &str,
-    unit: &str,
-) -> (String, Vec<Range<usize>>) {
-    if !text.contains(['\n', '\t']) {
-        return (text.to_owned(), stops.to_vec());
-    }
-    let mut out = String::with_capacity(text.len() + base.len() * 4);
-    // Where each byte of `text`, and its end, lands in `out`.
-    let mut moved = Vec::with_capacity(text.len() + 1);
-    for c in text.chars() {
-        for _ in 0..c.len_utf8() {
-            moved.push(out.len());
-        }
-        match c {
-            '\n' => {
-                out.push('\n');
-                out.push_str(base);
-            }
-            '\t' => out.push_str(unit),
-            c => out.push(c),
-        }
-    }
-    moved.push(out.len());
-    let at = |offset: usize| moved.get(offset).copied().unwrap_or(out.len());
-    let stops = stops
-        .iter()
-        .map(|stop| at(stop.start)..at(stop.end))
-        .collect();
-    (out, stops)
 }
 
 /// Indices of `items` matching `typed`: prefix matches first, then
@@ -256,8 +238,11 @@ impl EditorView {
                 start,
                 scroll: UniformListScrollHandle::new(),
                 panel_scroll: ScrollHandle::new(),
+                requested: None,
+                pending: None,
             });
             self.refilter();
+            self.request_resolve(false, cx);
         }
         cx.notify();
     }
@@ -302,19 +287,21 @@ impl EditorView {
             .rem_euclid(len)
             .cast_unsigned();
         menu.select(row, ScrollStrategy::Nearest);
+        self.request_resolve(false, cx);
         cx.notify();
     }
 
-    /// Inserts the selected completion in place of the word typed so far.
+    /// Inserts the selected completion in place of the word typed so far. An
+    /// item the server has yet to resolve waits for it, for the edits that
+    /// may come with it.
     pub(crate) fn accept_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wait_for_resolve(window, cx) {
+            return;
+        }
         let Some(menu) = self.features.menu.take() else {
             return;
         };
-        let Some(item) = menu
-            .visible
-            .get(menu.selected)
-            .map(|&index| menu.items[index].clone())
-        else {
+        let Some(item) = menu.selected_item() else {
             return;
         };
         let head = self.editor().selections().newest().head;
@@ -322,7 +309,7 @@ impl EditorView {
         // The word may have grown past the requested range while typing.
         let end = word_at(self.editor().buffer(), head).end.max(head);
         // Lines after the first line up with the line the text goes into.
-        let (insert_text, tab_stops) = {
+        let (base, unit) = {
             let editor = self.editor();
             let rope = editor.buffer().rope();
             let line_start = rope.line_to_byte(rope.byte_to_line(start));
@@ -337,26 +324,28 @@ impl EditorView {
             } else {
                 "\t".to_owned()
             };
-            indent_insertion(&item.insert_text, &item.tab_stops, &base, &unit)
+            (base, unit)
         };
-        let stops: Vec<Range<usize>> = tab_stops
-            .iter()
-            .map(|stop| start + stop.start..start + stop.end)
-            .collect();
+        let insertion = plan(item, start..end, &base, &unit);
         self.apply(window, cx, |editor| {
-            editor.set_cursor(start, false);
-            editor.set_cursor(end, true);
-            editor.insert(&insert_text);
-            if let Some(first) = stops.first() {
-                editor.set_cursor(first.start, false);
-                editor.set_cursor(first.end, true);
+            // Edits that do not fit the text any more leave the item's own.
+            if !editor.apply_edits(insertion.edits.clone()) {
+                let main = insertion.edits[..1].to_vec();
+                editor.apply_edits(main);
+            }
+            match insertion.stops.first() {
+                Some(first) => {
+                    editor.set_cursor(first.start, false);
+                    editor.set_cursor(first.end, true);
+                }
+                None => editor.set_cursor(insertion.at + insertion.text.len(), false),
             }
         });
         // A plain completion inside a snippet's stop keeps the snippet; its
         // stops follow the edit.
-        if stops.len() > 1 {
+        if insertion.stops.len() > 1 {
             self.features.snippet = Some(Snippet {
-                stops,
+                stops: insertion.stops,
                 current: 0,
                 version: self.editor().buffer().version(),
             });
@@ -617,6 +606,8 @@ mod tests {
             insert_text: label.to_owned(),
             replace: 0..0,
             tab_stops: Vec::new(),
+            additional_edits: Vec::new(),
+            resolve: None,
         }
     }
 
@@ -650,17 +641,6 @@ mod tests {
         assert_eq!(map_stop(&(4..4), &[typed(4, 3)]), 4..7);
         assert_eq!(map_stop(&(4..6), &[typed(1, 2)]), 6..8);
         assert_eq!(map_stop(&(4..6), &[typed(9, 2)]), 4..6);
-    }
-
-    #[test]
-    fn snippets_line_up_with_their_line() {
-        let (text, stops) =
-            indent_insertion("for x in y {\n\tbody\n}", &[4..5, 14..18], "    ", "    ");
-        assert_eq!(text, "for x in y {\n        body\n    }");
-        assert_eq!(&text[stops[0].clone()], "x");
-        assert_eq!(&text[stops[1].clone()], "body");
-        let (text, stops) = indent_insertion("plain", &[0..1, 5..5], "  ", "\t");
-        assert_eq!((text.as_str(), stops), ("plain", vec![0..1, 5..5]));
     }
 
     #[test]
