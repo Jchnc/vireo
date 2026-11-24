@@ -178,7 +178,7 @@ impl Repository {
 }
 
 /// The error for a failed network command.
-fn network_error(args: &[&str], out: &Output) -> GitError {
+pub(crate) fn network_error(args: &[&str], out: &Output) -> GitError {
     let error = cli::command_error(args, out);
     let text = String::from_utf8_lossy(&out.stderr).to_lowercase();
     if AUTH_FAILURES.iter().any(|phrase| text.contains(phrase)) {
