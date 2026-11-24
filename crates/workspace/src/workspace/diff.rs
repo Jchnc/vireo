@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use vireo_editor_core::Point;
 use vireo_editor_view::EditorView;
 use vireo_git::FileCommit;
-use vireo_ui::gpui::{App, AppContext as _, Context, Entity, Focusable as _, Window};
+use vireo_ui::gpui::component::WindowExt as _;
+use vireo_ui::gpui::{App, AppContext as _, Context, Entity, Focusable as _, SharedString, Window};
+use vireo_ui::toast::Toast;
 
 use super::{TabKey, Workspace};
 use crate::actions::OpenChanges;
@@ -193,6 +195,83 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens the comparison of the file `base` with the file `with`, side by side in place of
+    /// the editor of `with`, which stays the live right side. Open files are compared as they
+    /// are in the editor, saved or not; others are read from disk.
+    pub(super) fn compare_files(
+        &mut self,
+        base: PathBuf,
+        with: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if base == with {
+            window.push_notification(
+                Toast::info("Pick a second file to compare it with.")
+                    .title("That is the same file"),
+                cx,
+            );
+            return;
+        }
+        let open = self
+            .open_editor(&base, cx)
+            .map(|editor| editor.read(cx).editor().buffer().rope().to_string());
+        if let Some(text) = open {
+            self.show_file_comparison(&base, text, with, window, cx);
+            return;
+        }
+        let fs = self.remote_fs(&base).unwrap_or_else(vireo_fs::local);
+        let read = cx.background_spawn({
+            let base = base.clone();
+            async move { fs.read(&base).await }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let text = read
+                .await
+                .map_err(|err| err.to_string())
+                .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "It is not text.".into()));
+            let _ = this.update_in(cx, |this, window, cx| match text {
+                Ok(text) => this.show_file_comparison(&base, text, with, window, cx),
+                Err(message) => window.push_notification(
+                    Toast::error(message).title("The file could not be compared"),
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// Shows `text`, the text of the file `base`, against the file `with`.
+    fn show_file_comparison(
+        &mut self,
+        base: &Path,
+        text: String,
+        with: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.open_for_diff(&with, window, cx) else {
+            // A large or remote file opens once it has been read.
+            window.push_notification(
+                Toast::info("Compare again once the file has opened.")
+                    .title("The file is still opening"),
+                cx,
+            );
+            return;
+        };
+        let root = self.project.as_ref().map(|project| project.root.clone());
+        let (left, right) = compare_labels(base, &with, root.as_deref());
+        let sides = (DiffBase::File, DiffTarget::WorkingTree);
+        let view = self.new_diff(&editor, with, sides, None, window, cx);
+        let copy = LocalCopy {
+            label: left,
+            text: text.into(),
+        };
+        view.update(cx, |view, cx| view.show_file(copy, right, cx));
+        window.focus(&view.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     /// Makes a comparison, which replaces the one open.
     fn new_diff(
         &mut self,
@@ -284,5 +363,67 @@ impl Workspace {
         if let Some((view, _)) = &self.diff {
             view.update(cx, DiffView::reload);
         }
+    }
+}
+
+/// How the two sides of a comparison of files are named: by their file names,
+/// or by their paths when the names are alike. Paths are shown from the
+/// project's `root` when inside it.
+fn compare_labels(base: &Path, with: &Path, root: Option<&Path>) -> (SharedString, SharedString) {
+    let name = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    let label = |path: &Path| -> SharedString {
+        let shown = root
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path);
+        shown.display().to_string().replace('\\', "/").into()
+    };
+    if name(base) == name(with) {
+        (label(base), label(with))
+    } else {
+        let name = |path: &Path| SharedString::from(name(path).unwrap_or_default());
+        (name(base), name(with))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_with_different_names_are_named_by_them() {
+        let root = Path::new("proj");
+        let (left, right) = compare_labels(
+            &root.join("src").join("a.rs"),
+            &root.join("docs").join("b.md"),
+            Some(root),
+        );
+        assert_eq!((left.as_ref(), right.as_ref()), ("a.rs", "b.md"));
+    }
+
+    #[test]
+    fn files_with_one_name_are_told_apart_by_their_paths() {
+        let root = Path::new("proj");
+        let (left, right) = compare_labels(
+            &root.join("src").join("mod.rs"),
+            &root.join("ui").join("mod.rs"),
+            Some(root),
+        );
+        assert_eq!((left.as_ref(), right.as_ref()), ("src/mod.rs", "ui/mod.rs"));
+    }
+
+    #[test]
+    fn files_outside_the_project_keep_their_whole_path() {
+        let (left, right) = compare_labels(
+            Path::new("proj/mod.rs"),
+            Path::new("elsewhere/mod.rs"),
+            Some(Path::new("proj")),
+        );
+        assert_eq!(
+            (left.as_ref(), right.as_ref()),
+            ("mod.rs", "elsewhere/mod.rs")
+        );
     }
 }

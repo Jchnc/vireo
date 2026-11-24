@@ -138,6 +138,9 @@ impl Workspace {
             }
             ProjectPanelEvent::OpenTerminal(dir) => self.open_terminal_in(dir.clone(), window, cx),
             ProjectPanelEvent::FindInFolder(dir) => self.find_in_folder(dir, window, cx),
+            ProjectPanelEvent::Compare { base, with } => {
+                self.compare_files(base.clone(), with.clone(), window, cx);
+            }
             ProjectPanelEvent::OpenPreview(path) => {
                 self.open_path(path.clone(), window, cx);
                 // A file read in the background has no editor yet, and opens without a preview.

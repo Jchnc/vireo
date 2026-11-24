@@ -75,6 +75,15 @@ pub(crate) enum DiffBase {
     Commit,
     /// A copy kept in the local history, see [`DiffView::show_copy`].
     Copy,
+    /// Another file, given to [`DiffView::show_copy`] as a copy named after it.
+    File,
+}
+
+impl DiffBase {
+    /// Whether the text is given to the view, which does not read it from the repository.
+    fn is_given(self) -> bool {
+        matches!(self, Self::Copy | Self::File)
+    }
 }
 
 /// The newer side of the comparison.
@@ -149,6 +158,8 @@ pub(crate) struct DiffView {
     copy: Option<LocalCopy>,
     /// The text compared with it, for [`DiffTarget::Text`].
     target_copy: Option<LocalCopy>,
+    /// What names the editor's file as the newer side, for [`DiffBase::File`].
+    target_label: Option<SharedString>,
     base_text: Option<Arc<str>>,
     /// The staged or committed text, when that is the newer side.
     target_text: Option<Arc<str>>,
@@ -206,6 +217,7 @@ impl DiffView {
             revision,
             copy: None,
             target_copy: None,
+            target_label: None,
             base_text: None,
             target_text: None,
             snapshot: Arc::default(),
@@ -243,7 +255,7 @@ impl DiffView {
     /// What shows this comparison again, when it can: comparisons of texts the view was given,
     /// such as the copies of the local history, cannot be made again.
     pub(crate) fn spot(&self) -> Option<DiffSpot> {
-        (self.base != DiffBase::Copy && self.target != DiffTarget::Text).then(|| DiffSpot {
+        (!self.base.is_given() && self.target != DiffTarget::Text).then(|| DiffSpot {
             path: self.path.clone(),
             sides: self.sides(),
             revision: self.revision.clone(),
@@ -260,6 +272,18 @@ impl DiffView {
         self.base_text = Some(copy.text.clone());
         self.copy = Some(copy);
         self.recompute(Duration::ZERO, cx);
+    }
+
+    /// Compares `file`, another file's text, with the editor's text, which the view follows.
+    /// `label` names the editor's file beside the other's.
+    pub(crate) fn show_file(
+        &mut self,
+        file: LocalCopy,
+        label: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.target_label = Some(label);
+        self.show_copy(file, cx);
     }
 
     /// Compares two texts given whole, such as the two sides of a merge conflict, instead of the
@@ -280,7 +304,7 @@ impl DiffView {
     /// Reads the committed or staged texts again, as after staging.
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
         // A copy does not change when the repository does.
-        if self.base == DiffBase::Copy {
+        if self.base.is_given() {
             return;
         }
         let path = self.path.clone();
@@ -300,7 +324,7 @@ impl DiffView {
                         DiffBase::Commit => revision.map_or(Ok(None), |commit| {
                             repo.revision_text(&commit.id, &commit.previous_path)
                         }),
-                        DiffBase::Copy => Ok(None),
+                        DiffBase::Copy | DiffBase::File => Ok(None),
                     };
                     let after = match target {
                         DiffTarget::WorkingTree | DiffTarget::Text => None,
@@ -776,13 +800,17 @@ impl DiffView {
             DiffBase::Index => "Staged".into(),
             DiffBase::Parent => commit("^").into(),
             DiffBase::Commit => commit("").into(),
-            DiffBase::Copy => self
+            DiffBase::Copy | DiffBase::File => self
                 .copy
                 .as_ref()
                 .map_or_else(|| "Copy".into(), |copy| copy.label.clone()),
         };
         let right = match self.target {
             DiffTarget::WorkingTree if self.base == DiffBase::Copy => "Current".into(),
+            DiffTarget::WorkingTree if self.base == DiffBase::File => self
+                .target_label
+                .clone()
+                .unwrap_or_else(|| "Current".into()),
             DiffTarget::WorkingTree => "Working Tree".into(),
             DiffTarget::Index => "Staged".into(),
             DiffTarget::Commit => commit("").into(),

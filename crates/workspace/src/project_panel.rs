@@ -9,11 +9,18 @@
 //! Folders open and close one at a time or a whole subtree at once, and the
 //! tools in the sidebar's header and the context menus work on the tree as a
 //! whole: collapsing and refreshing it, copying it as text.
+//!
+//! Rows are picked one at a time or several together with Ctrl and Shift.
+//! The picked files and folders are cut or copied to a clipboard of their
+//! own, which is also the system's, and pasted into a folder of the tree;
+//! two files are picked to be compared side by side.
 
 #[cfg(test)]
 mod disk;
 mod expand;
 mod names;
+mod paste;
+mod select;
 mod tree;
 
 use std::collections::{HashMap, HashSet};
@@ -26,19 +33,21 @@ use vireo_fs::{FileKind, Fs};
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list_dir_with};
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::FileIcon;
-use vireo_ui::confirm::{Prompt, alert, confirm};
+use vireo_ui::confirm::{Choice, Kind, Prompt, alert, confirm};
 use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, IconName, Theme, WindowExt as _, h_flex};
+use vireo_ui::gpui::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex,
+};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
-    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, UniformListScrollHandle, WeakEntity, Window, actions, deferred, div,
-    px, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context, Entity,
+    EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+    MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
+    WeakEntity, Window, actions, deferred, div, px, uniform_list,
 };
 use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
@@ -52,6 +61,7 @@ use self::names::{
     NameProblem, Rules, check_name, differs_only_by_case, duplicate_name, rebase, relative_path,
     rename_selection, target_dir, top_level,
 };
+use self::paste::{Clipboard, Landing, Mode, Resolution, Source};
 
 const KEY_CONTEXT: &str = "ProjectPanel";
 // While a name is typed the tree's own keys (space, arrows, F2, Delete) must
@@ -60,6 +70,9 @@ const EDIT_CONTEXT: &str = "ProjectPanelEdit";
 const ROW_HEIGHT: f32 = 24.0;
 /// How much of its color the icon of an ignored file keeps, as its name is muted.
 const IGNORED_ICON: f32 = 0.6;
+/// How much of its look a row keeps while its file waits on the clipboard to
+/// be moved.
+const CUT_OPACITY: f32 = 0.5;
 const INDENT: f32 = 12.0;
 
 actions!(
@@ -67,6 +80,8 @@ actions!(
     [
         SelectPrevious,
         SelectNext,
+        ExtendPrevious,
+        ExtendNext,
         Expand,
         Collapse,
         ExpandSubtree,
@@ -74,13 +89,27 @@ actions!(
         Confirm,
         Rename,
         Delete,
+        CutFiles,
+        CopyFiles,
+        PasteFiles,
         CancelEdit
     ]
 );
 
 pub(crate) fn init(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
+    // The primary modifier: Cmd on macOS, Ctrl elsewhere.
+    let (cut, copy, paste) = if cfg!(target_os = "macos") {
+        ("cmd-x", "cmd-c", "cmd-v")
+    } else {
+        ("ctrl-x", "ctrl-c", "ctrl-v")
+    };
     cx.bind_keys([
+        KeyBinding::new(cut, CutFiles, context),
+        KeyBinding::new(copy, CopyFiles, context),
+        KeyBinding::new(paste, PasteFiles, context),
+        KeyBinding::new("shift-up", ExtendPrevious, context),
+        KeyBinding::new("shift-down", ExtendNext, context),
         KeyBinding::new("up", SelectPrevious, context),
         KeyBinding::new("down", SelectNext, context),
         KeyBinding::new("right", Expand, context),
@@ -117,6 +146,8 @@ pub(crate) enum ProjectPanelEvent {
     OpenTerminal(PathBuf),
     /// Search the text of the files in this folder.
     FindInFolder(PathBuf),
+    /// Show two files side by side, `base` on the left.
+    Compare { base: PathBuf, with: PathBuf },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +206,7 @@ enum Op {
     },
 }
 
+#[derive(Debug)]
 enum OpError {
     Exists,
     Io(io::Error),
@@ -199,7 +231,17 @@ pub(crate) struct ProjectPanel {
     children: HashMap<PathBuf, Arc<[DirEntry]>>,
     expanded: HashSet<PathBuf>,
     rows: Vec<Row>,
+    /// The row the keyboard is on, and the one the tree's commands start from.
     selected: Option<PathBuf>,
+    /// Rows picked together with Ctrl or Shift, `selected` among them; empty
+    /// while one row is picked.
+    marked: HashSet<PathBuf>,
+    /// Where a range picked with Shift starts.
+    anchor: Option<PathBuf>,
+    /// What Cut and Copy last took, to be pasted.
+    clipboard: Option<Clipboard>,
+    /// The file picked to be compared with another.
+    compare_source: Option<PathBuf>,
     active_file: Option<PathBuf>,
     edit: Option<Edit>,
     /// Where the row for a new item goes: the index in `rows` it is shown
@@ -234,6 +276,10 @@ impl ProjectPanel {
             children: HashMap::new(),
             rows: Vec::new(),
             selected: None,
+            marked: HashSet::new(),
+            anchor: None,
+            clipboard: None,
+            compare_source: None,
             active_file: None,
             edit: None,
             new_slot: None,
@@ -381,6 +427,7 @@ impl ProjectPanel {
                 self.expand_to(parent, cx);
             }
             self.selected = Some(path.to_path_buf());
+            self.marked.clear();
             self.rebuild_rows();
             if let Some(index) = self.rows.iter().position(|row| row.path == path) {
                 self.scroll_to_row(index);
@@ -443,11 +490,78 @@ impl ProjectPanel {
         self.rows.iter().position(|row| &row.path == selected)
     }
 
+    /// Picks the row at `index` alone.
     fn select_index(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get(index) {
             self.selected = Some(row.path.clone());
+            self.anchor = self.selected.clone();
+            self.marked.clear();
             self.scroll_to_row(index);
             cx.notify();
+        }
+    }
+
+    /// Picks every row from the anchor to the one at `index`.
+    fn extend_to_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        let target = row.path.clone();
+        let anchor = self
+            .anchor
+            .clone()
+            .or_else(|| self.selected.clone())
+            .unwrap_or_else(|| target.clone());
+        self.marked = select::span(
+            self.rows.iter().map(|row| row.path.as_path()),
+            &anchor,
+            &target,
+        )
+        .into_iter()
+        .collect();
+        self.anchor = Some(anchor);
+        self.selected = Some(target);
+        self.scroll_to_row(index);
+        cx.notify();
+    }
+
+    /// Adds the row to the picked ones, or takes it out when it is among them.
+    fn toggle_marked(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.marked.is_empty() {
+            self.marked.extend(self.selected.clone());
+        }
+        if !self.marked.remove(path) {
+            self.marked.insert(path.to_path_buf());
+        }
+        self.selected = Some(path.to_path_buf());
+        self.anchor = self.selected.clone();
+        cx.notify();
+    }
+
+    /// The paths picked, in the order of the rows: the marked rows, or the
+    /// selected one when none is marked.
+    fn picked(&self) -> Vec<PathBuf> {
+        if self.marked.is_empty() {
+            return self
+                .selected_index()
+                .map(|index| self.rows[index].path.clone())
+                .into_iter()
+                .collect();
+        }
+        self.rows
+            .iter()
+            .filter(|row| self.marked.contains(&row.path))
+            .map(|row| row.path.clone())
+            .collect()
+    }
+
+    /// What a command given on `path` works on: everything picked when
+    /// `path` is among it, otherwise `path` alone.
+    fn picked_with(&self, path: &Path) -> Vec<PathBuf> {
+        if self.marked.contains(path) {
+            self.picked()
+        } else {
+            vec![path.to_path_buf()]
         }
     }
 
@@ -463,6 +577,18 @@ impl ProjectPanel {
             (index + 1).min(self.rows.len().saturating_sub(1))
         });
         self.select_index(index, cx);
+    }
+
+    fn extend_previous(&mut self, _: &ExtendPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.selected_index() {
+            self.extend_to_index(index.saturating_sub(1), cx);
+        }
+    }
+
+    fn extend_next(&mut self, _: &ExtendNext, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.selected_index() {
+            self.extend_to_index((index + 1).min(self.rows.len().saturating_sub(1)), cx);
+        }
     }
 
     fn expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
@@ -761,8 +887,20 @@ impl ProjectPanel {
         let Some(row) = self.rows.get(index).cloned() else {
             return;
         };
+        let modifiers = event.modifiers();
+        // Picking several rows opens and closes nothing.
+        if modifiers.shift {
+            self.extend_to_index(index, cx);
+            return;
+        }
+        if modifiers.secondary(cx) {
+            self.toggle_marked(&row.path, cx);
+            return;
+        }
+        self.marked.clear();
+        self.anchor = Some(row.path.clone());
         self.selected = Some(row.path.clone());
-        if row.is_dir && event.modifiers().alt {
+        if row.is_dir && modifiers.alt {
             // Alt turns opening and closing into the whole subtree's.
             if row.expanded {
                 self.collapse_subtree(&row.path, cx);
@@ -794,11 +932,8 @@ impl ProjectPanel {
         if self.edit.is_some() {
             return;
         }
-        if let Some(index) = self.selected_index() {
-            let row = &self.rows[index];
-            let (path, is_dir) = (row.path.clone(), row.is_dir);
-            Self::confirm_delete(path, is_dir, window, cx);
-        }
+        let picked = self.picked();
+        self.confirm_delete(&picked, window, cx);
     }
 
     fn cancel_edit(&mut self, _: &CancelEdit, window: &mut Window, cx: &mut Context<Self>) {
@@ -1095,11 +1230,16 @@ impl ProjectPanel {
                 self.load(dir, cx);
             }
         }
-        for path in [&mut self.selected, &mut self.active_file] {
+        for path in [
+            &mut self.selected,
+            &mut self.active_file,
+            &mut self.compare_source,
+        ] {
             if let Some(moved) = path.as_deref().and_then(|path| rebase(path, from, to)) {
                 *path = Some(moved);
             }
         }
+        self.marked.clear();
         self.selected = Some(to.to_path_buf());
         self.reveal = Some(to.to_path_buf());
         if let Some(parent) = from.parent() {
@@ -1133,29 +1273,39 @@ impl ProjectPanel {
 
     // ---- Deleting -------------------------------------------------------
 
-    fn confirm_delete(path: PathBuf, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let name = file_name(&path);
-        let kind = if is_dir {
-            "This folder and everything in it will be deleted."
-        } else {
-            "This file will be deleted."
+    /// Asks before deleting `paths`, then deletes what is not inside another
+    /// of them.
+    fn confirm_delete(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let paths = select::outermost(paths);
+        let prompt = match paths.as_slice() {
+            [] => return,
+            [path] => {
+                let is_dir = self.rows.iter().any(|row| row.is_dir && row.path == *path);
+                let kind = if is_dir {
+                    "This folder and everything in it will be deleted."
+                } else {
+                    "This file will be deleted."
+                };
+                // gpui has no way to move files to the recycle bin or trash.
+                Prompt::new(format!("Delete \"{}\"?", file_name(path)))
+                    .message(format!("{kind} You can't undo this action."))
+            }
+            many => Prompt::new(format!("Delete {} items?", many.len()))
+                .message(
+                    "These files, and the folders with everything in them, will be deleted. \
+                     You can't undo this action.",
+                )
+                .items(many.iter().map(|path| file_name(path))),
         };
-        // gpui has no way to move files to the recycle bin or trash.
-        let detail = format!("{kind} You can't undo this action.");
-        let answer = confirm(
-            window,
-            cx,
-            Prompt::new(format!("Delete \"{name}\"?"))
-                .message(detail)
-                .destructive()
-                .primary("Delete"),
-        );
+        let answer = confirm(window, cx, prompt.destructive().primary("Delete"));
         cx.spawn_in(window, async move |this, cx| {
             if !answer.await.accepted() {
                 return;
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                this.delete_now(path, window, cx);
+                for path in paths {
+                    this.delete_now(path, window, cx);
+                }
             });
         })
         .detach();
@@ -1184,6 +1334,14 @@ impl ProjectPanel {
 
     fn apply_delete(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let index = self.rows.iter().position(|row| row.path == path);
+        self.marked.retain(|marked| !marked.starts_with(&path));
+        if self
+            .compare_source
+            .as_ref()
+            .is_some_and(|source| source.starts_with(&path))
+        {
+            self.compare_source = None;
+        }
         self.children.retain(|dir, _| !dir.starts_with(&path));
         self.expanded.retain(|dir| !dir.starts_with(&path));
         let parent = path.parent().map(Path::to_path_buf);
@@ -1209,7 +1367,247 @@ impl ProjectPanel {
         cx.notify();
     }
 
-    // ---- Clipboard and file manager ------------------------------------
+    // ---- Clipboard ------------------------------------------------------
+
+    /// Puts `paths` on the file clipboard to be moved or copied by the next
+    /// paste. Their names also go to the system clipboard, which they thereby
+    /// take from whatever was there, such as files copied in the file manager.
+    fn take(&mut self, paths: &[PathBuf], mode: Mode, cx: &mut Context<Self>) {
+        let paths = select::outermost(paths);
+        if paths.is_empty() {
+            return;
+        }
+        let clipboard = Clipboard::new(paths, mode);
+        cx.write_to_clipboard(ClipboardItem::new_string(clipboard.text().to_owned()));
+        self.clipboard = Some(clipboard);
+        cx.notify();
+    }
+
+    fn cut_picked(&mut self, _: &CutFiles, _: &mut Window, cx: &mut Context<Self>) {
+        let picked = self.picked();
+        self.take(&picked, Mode::Move, cx);
+    }
+
+    fn copy_picked(&mut self, _: &CopyFiles, _: &mut Window, cx: &mut Context<Self>) {
+        let picked = self.picked();
+        self.take(&picked, Mode::Copy, cx);
+    }
+
+    fn paste_picked(&mut self, _: &PasteFiles, window: &mut Window, cx: &mut Context<Self>) {
+        let dest = self.selected_index().map_or_else(
+            || self.root.clone(),
+            |index| {
+                let row = &self.rows[index];
+                target_dir(&self.root, &row.path, row.is_dir)
+            },
+        );
+        self.paste(dest, window, cx);
+    }
+
+    /// What a paste would bring: files copied in the file manager, which are
+    /// copied, or what this tree cut or copied, as long as the system
+    /// clipboard has not been given something else since.
+    fn paste_source(&self, cx: &App) -> Option<(Vec<PathBuf>, Mode)> {
+        let item = cx.read_from_clipboard()?;
+        // The file manager's files are local, which a remote folder cannot take.
+        if self.remote.is_none() {
+            for entry in item.entries() {
+                if let ClipboardEntry::ExternalPaths(files) = entry
+                    && !files.paths().is_empty()
+                {
+                    return Some((files.paths().to_vec(), Mode::Copy));
+                }
+            }
+        }
+        let clipboard = self.clipboard.as_ref()?;
+        (item.text().as_deref() == Some(clipboard.text()))
+            .then(|| (clipboard.paths.clone(), clipboard.mode))
+    }
+
+    /// Whether `path` waits on the clipboard to be moved, itself or by the
+    /// folder it is in.
+    fn is_cut(&self, path: &Path) -> bool {
+        self.clipboard.as_ref().is_some_and(|clipboard| {
+            clipboard.mode == Mode::Move && clipboard.paths.iter().any(|cut| path.starts_with(cut))
+        })
+    }
+
+    /// Pastes what the clipboard holds into the folder `dest`.
+    fn paste(&mut self, dest: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((paths, mode)) = self.paste_source(cx) else {
+            return;
+        };
+        let fs = self.fs();
+        // The disk says what is there, which the listing may not know yet.
+        let survey = cx.background_spawn({
+            let dest = dest.clone();
+            async move { survey(fs.as_ref(), paths, &dest).await }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let survey = survey.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.review_paste(dest, mode, survey, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Plans the paste, asks what to do with the items whose name is taken,
+    /// and goes on with the answer.
+    fn review_paste(
+        &mut self,
+        dest: PathBuf,
+        mode: Mode,
+        survey: Survey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let plan = paste::plan(&survey.sources, &dest, mode, survey.existing, self.rules());
+        let problems: Vec<String> = plan
+            .refused
+            .iter()
+            .map(|(path, refusal)| refusal.message(&file_name(path), mode))
+            .collect();
+        if plan.conflicts.is_empty() {
+            let landings = plan.resolve(Resolution::Skip);
+            self.land(dest, mode, landings, problems, window, cx);
+            return;
+        }
+        let names = plan.conflict_names();
+        let title = match names.as_slice() {
+            [name] => format!("\"{name}\" already exists here."),
+            many => format!("{} items already exist here.", many.len()),
+        };
+        // Keeping both is the main button, so that Enter loses nothing.
+        let answer = confirm(
+            window,
+            cx,
+            Prompt::new(title)
+                .message(format!(
+                    "Replace what is in \"{}\", keep both by renaming what you paste, \
+                     or skip the items that clash.",
+                    file_name(&dest)
+                ))
+                .items(names)
+                .primary("Keep Both")
+                .secondary("Replace")
+                .cancel("Skip"),
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let how = match answer.await.choice {
+                Choice::Primary => Resolution::KeepBoth,
+                Choice::Secondary => Resolution::Replace,
+                Choice::Cancel => Resolution::Skip,
+            };
+            let landings = plan.resolve(how);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.land(dest, mode, landings, problems, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Moves or copies the items to where they land, in the background.
+    fn land(
+        &mut self,
+        dest: PathBuf,
+        mode: Mode,
+        landings: Vec<Landing>,
+        problems: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if landings.is_empty() {
+            report_problems(problems, window, cx);
+            return;
+        }
+        let fs = self.fs();
+        let task = cx.background_spawn(async move {
+            let mut results = Vec::with_capacity(landings.len());
+            for landing in landings {
+                let result = run_landing(fs.as_ref(), mode, &landing).await;
+                results.push((landing, result));
+            }
+            results
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let results = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish_paste(dest, mode, results, problems, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Brings the tree up to date with what the paste did, picks the pasted
+    /// items, and tells about those that failed.
+    fn finish_paste(
+        &mut self,
+        dest: PathBuf,
+        mode: Mode,
+        results: Vec<(Landing, Result<(), OpError>)>,
+        mut problems: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut done = Vec::new();
+        for (landing, result) in results {
+            match result {
+                Ok(()) => done.push(landing),
+                Err(err) => problems.push(format!(
+                    "\"{}\": {}",
+                    file_name(&landing.from),
+                    match err {
+                        OpError::Exists => "the name is taken.".to_owned(),
+                        OpError::Io(err) => err.to_string(),
+                    }
+                )),
+            }
+        }
+        for landing in &done {
+            if landing.replace {
+                // What was there is gone, and so are its open tabs.
+                self.apply_delete(landing.to.clone(), cx);
+            }
+            if mode == Mode::Move {
+                self.apply_rename(&landing.from, &landing.to, cx);
+            }
+        }
+        if mode == Mode::Move && problems.is_empty() {
+            self.clipboard = None;
+        }
+        self.expand_to(&dest, cx);
+        self.expanded.insert(dest.clone());
+        self.load(dest, cx);
+        if let Some(last) = done.last() {
+            self.selected = Some(last.to.clone());
+            self.anchor = self.selected.clone();
+            self.reveal = done.first().map(|landing| landing.to.clone());
+            self.marked = if done.len() > 1 {
+                done.iter().map(|landing| landing.to.clone()).collect()
+            } else {
+                HashSet::new()
+            };
+        }
+        self.rebuild_rows();
+        report_problems(problems, window, cx);
+        cx.notify();
+    }
+
+    // ---- Comparing --------------------------------------------------------
+
+    /// Picks the file to be the left side of the next comparison.
+    fn select_for_compare(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.compare_source = Some(path);
+        cx.notify();
+    }
+
+    /// Compares the file picked before with `path`.
+    fn compare_with_selected(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(base) = self.compare_source.clone().filter(|base| *base != path) {
+            cx.emit(ProjectPanelEvent::Compare { base, with: path });
+        }
+    }
 
     // ---- Rendering ------------------------------------------------------
 
@@ -1274,8 +1672,9 @@ impl ProjectPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let selected = self.selected.as_ref() == Some(&row.path);
+        let selected = self.selected.as_ref() == Some(&row.path) || self.marked.contains(&row.path);
         let active = self.active_file.as_ref() == Some(&row.path);
+        let cut = self.is_cut(&row.path);
         let disclosure = match (row.is_dir, row.expanded) {
             (false, _) => Disclosure::Leaf,
             (true, true) => Disclosure::Expanded,
@@ -1297,6 +1696,12 @@ impl ProjectPanel {
         } else {
             theme.sidebar_foreground.opacity(0.9)
         };
+        // A file waiting to be moved looks faded until it has been.
+        let (text_color, icon_opacity) = match (cut, row.ignored) {
+            (true, _) => (text_color.opacity(CUT_OPACITY), CUT_OPACITY),
+            (false, true) => (text_color, IGNORED_ICON),
+            (false, false) => (text_color, 1.0),
+        };
         let renaming = self.edit.as_ref().filter(
             |edit| matches!(&edit.kind, EditKind::Rename { path, .. } if *path == row.path),
         );
@@ -1306,7 +1711,7 @@ impl ProjectPanel {
             .indent(row_indent(row.depth))
             .disclosure(disclosure)
             .file_icon(icon)
-            .icon_opacity(if row.ignored { IGNORED_ICON } else { 1.0 })
+            .icon_opacity(icon_opacity)
             .selected(selected)
             .focused(focused)
             .text_color(text_color);
@@ -1331,9 +1736,19 @@ impl ProjectPanel {
         let badge = git
             .filter(|_| !row.is_dir)
             .map(|state| git_badge(state, git_color.unwrap_or(theme.muted_foreground)));
+        let comparing = self.compare_source.as_ref() == Some(&path);
+        let trailing = (badge.is_some() || comparing).then(|| {
+            h_flex()
+                .gap_1p5()
+                .items_center()
+                .when(comparing, |el| {
+                    el.child(compare_marker(theme.muted_foreground))
+                })
+                .children(badge)
+        });
         let dragged = (!row.is_dir).then(|| DraggedFile { path: path.clone() });
         base.label(row.name)
-            .when_some(badge, ListRow::trailing)
+            .when_some(trailing, ListRow::trailing)
             .when_some(dragged, |el, file| {
                 el.on_drag(file, |file, _, _, cx| {
                     cx.new(|_| DragChip::new(file.name()))
@@ -1346,12 +1761,18 @@ impl ProjectPanel {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
+                    // A menu on a row among the picked ones is for them all.
+                    if !this.marked.contains(&path) {
+                        this.marked.clear();
+                    }
                     this.selected = Some(path.clone());
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
                 }),
             )
-            .context_menu(move |_, _| build_menu(&panel, &target, remote))
+            .context_menu(move |_, cx| {
+                build_menu(&panel, &target, remote, &MenuState::read(&panel, cx))
+            })
             .into_any_element()
     }
 }
@@ -1365,6 +1786,13 @@ fn git_color(state: vireo_git::FileStatus, theme: &Theme) -> Hsla {
         FileStatus::Deleted | FileStatus::Conflicted => theme.danger,
         FileStatus::Renamed => theme.info,
     }
+}
+
+/// The mark on the file picked to be compared with another.
+fn compare_marker(color: Hsla) -> impl IntoElement {
+    Icon::new(Lucide::GitCompare)
+        .with_size(px(13.0))
+        .text_color(color)
 }
 
 /// The state letter at the right of a file's row.
@@ -1412,6 +1840,11 @@ impl Render for ProjectPanel {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::extend_previous))
+            .on_action(cx.listener(Self::extend_next))
+            .on_action(cx.listener(Self::cut_picked))
+            .on_action(cx.listener(Self::copy_picked))
+            .on_action(cx.listener(Self::paste_picked))
             .on_action(cx.listener(Self::expand))
             .on_action(cx.listener(Self::collapse))
             .on_action(cx.listener(Self::expand_selected_subtree))
@@ -1439,7 +1872,9 @@ impl Render for ProjectPanel {
             )
             // Rows have menus of their own; this one answers for the empty
             // area, which stands for the root folder.
-            .context_menu(move |_, _| build_menu(&panel, &root, remote))
+            .context_menu(move |_, cx| {
+                build_menu(&panel, &root, remote, &MenuState::read(&panel, cx))
+            })
     }
 }
 
@@ -1579,7 +2014,36 @@ fn tool(
         })
 }
 
-fn build_menu(panel: &WeakEntity<ProjectPanel>, target: &Target, remote: bool) -> Menu {
+/// What the tree knows that decides how a menu looks when it opens.
+#[derive(Default)]
+struct MenuState {
+    /// Something is on the clipboard that can be pasted.
+    can_paste: bool,
+    /// The file picked to be compared with another.
+    compare_source: Option<PathBuf>,
+}
+
+impl MenuState {
+    fn read(panel: &WeakEntity<ProjectPanel>, cx: &App) -> Self {
+        panel
+            .upgrade()
+            .map(|panel| {
+                let panel = panel.read(cx);
+                Self {
+                    can_paste: panel.paste_source(cx).is_some(),
+                    compare_source: panel.compare_source.clone(),
+                }
+            })
+            .unwrap_or_default()
+    }
+}
+
+fn build_menu(
+    panel: &WeakEntity<ProjectPanel>,
+    target: &Target,
+    remote: bool,
+    state: &MenuState,
+) -> Menu {
     let (path, is_dir) = (target.path.as_path(), target.is_dir);
     let new_item = |label, icon, kind| {
         let path = path.to_path_buf();
@@ -1591,13 +2055,17 @@ fn build_menu(panel: &WeakEntity<ProjectPanel>, target: &Target, remote: bool) -
     };
     let menu = Menu::new()
         .when(!target.is_root, |menu| {
-            menu.quick_actions(quick_actions(panel, target))
+            menu.quick_actions(quick_actions(panel, target, state))
+        })
+        // The empty area has no file to cut or copy, but takes what was.
+        .when(target.is_root, |menu| {
+            menu.item(paste_item(panel, target, state)).separator()
         })
         .item(new_item("New File…", Lucide::FilePlus, NewKind::File))
         .item(new_item("New Folder…", Lucide::FolderPlus, NewKind::Folder))
         .separator();
     let menu = folders_group(menu, panel, target);
-    let menu = edit_group(menu, panel, target);
+    let menu = edit_group(menu, panel, target, state);
     let menu = copy_group(menu, panel, target, remote);
     places_group(menu, panel, target, remote)
 }
@@ -1631,9 +2099,42 @@ fn folders_group(menu: Menu, panel: &WeakEntity<ProjectPanel>, target: &Target) 
     .separator()
 }
 
-/// Renaming and deleting, the row of buttons at the top of the menu.
-fn quick_actions(panel: &WeakEntity<ProjectPanel>, target: &Target) -> [MenuItem; 2] {
+/// Pasting into the folder the menu was opened on, or the one that holds the file.
+fn paste_item(panel: &WeakEntity<ProjectPanel>, target: &Target, state: &MenuState) -> MenuItem {
     let (path, is_dir) = (target.path.as_path(), target.is_dir);
+    tool(
+        panel,
+        "Paste",
+        Lucide::ClipboardPaste,
+        path,
+        move |this, path, window, cx| {
+            let dest = target_dir(&this.root, &path, is_dir);
+            this.paste(dest, window, cx);
+        },
+    )
+    .hint(PasteFiles)
+    .disabled(!state.can_paste)
+}
+
+/// Cutting, copying, pasting, renaming and deleting, the row of buttons at
+/// the top of the menu. Cut, Copy and Delete take every row picked together
+/// when the menu was opened on one of them.
+fn quick_actions(
+    panel: &WeakEntity<ProjectPanel>,
+    target: &Target,
+    state: &MenuState,
+) -> [MenuItem; 5] {
+    let path = target.path.as_path();
+    let cut = tool(panel, "Cut", Lucide::Scissors, path, |this, path, _, cx| {
+        let paths = this.picked_with(&path);
+        this.take(&paths, Mode::Move, cx);
+    })
+    .hint(CutFiles);
+    let copy = tool(panel, "Copy", Lucide::Copy, path, |this, path, _, cx| {
+        let paths = this.picked_with(&path);
+        this.take(&paths, Mode::Copy, cx);
+    })
+    .hint(CopyFiles);
     let rename = tool(
         panel,
         "Rename",
@@ -1648,16 +2149,25 @@ fn quick_actions(panel: &WeakEntity<ProjectPanel>, target: &Target) -> [MenuItem
         "Delete",
         Lucide::Trash,
         path,
-        move |_, path, window, cx| ProjectPanel::confirm_delete(path, is_dir, window, cx),
+        |this, path, window, cx| {
+            let paths = this.picked_with(&path);
+            this.confirm_delete(&paths, window, cx);
+        },
     )
     .danger()
     .hint(Delete)
     .keys("Delete");
-    [rename, delete]
+    [cut, copy, paste_item(panel, target, state), rename, delete]
 }
 
-/// Making a copy of the file or folder beside it.
-fn edit_group(menu: Menu, panel: &WeakEntity<ProjectPanel>, target: &Target) -> Menu {
+/// Making a copy of the file or folder beside it, and picking files to be
+/// compared.
+fn edit_group(
+    menu: Menu,
+    panel: &WeakEntity<ProjectPanel>,
+    target: &Target,
+    state: &MenuState,
+) -> Menu {
     if target.is_root {
         return menu;
     }
@@ -1669,7 +2179,29 @@ fn edit_group(menu: Menu, panel: &WeakEntity<ProjectPanel>, target: &Target) -> 
         path,
         move |this, path, window, cx| this.duplicate(path, is_dir, window, cx),
     );
-    menu.item(duplicate).separator()
+    let select = tool(
+        panel,
+        "Select for Compare",
+        Lucide::GitCompare,
+        path,
+        |this, path, _, cx| this.select_for_compare(path, cx),
+    );
+    // Another file than the one picked, to put beside it.
+    let compare = tool(
+        panel,
+        "Compare with Selected",
+        Lucide::GitCompareArrows,
+        path,
+        |this, path, _, cx| this.compare_with_selected(path, cx),
+    );
+    let comparable = state
+        .compare_source
+        .as_deref()
+        .is_some_and(|source| source != path);
+    menu.item(duplicate)
+        .when(!is_dir, |menu| menu.item(select))
+        .when(!is_dir && comparable, |menu| menu.item(compare))
+        .separator()
 }
 
 /// Taking the file, its name or its place in the tree elsewhere.
@@ -1776,7 +2308,7 @@ fn open_with_menu(panel: &WeakEntity<ProjectPanel>, path: &Path, remote: bool) -
 /// The submenu that copies a path, or a name, to the clipboard.
 fn copy_menu(panel: &WeakEntity<ProjectPanel>, path: &Path) -> MenuItem {
     let (panel, path) = (panel.clone(), path.to_path_buf());
-    MenuItem::submenu("Copy", move |menu| {
+    MenuItem::submenu("Copy As", move |menu| {
         let item = |label, icon, text: fn(&ProjectPanel, &Path) -> String| {
             let path = path.clone();
             MenuItem::new(label)
@@ -1797,7 +2329,7 @@ fn copy_menu(panel: &WeakEntity<ProjectPanel>, path: &Path) -> MenuItem {
             file_name(path)
         }))
     })
-    .icon(Lucide::Copy)
+    .icon(Lucide::ClipboardCopy)
 }
 
 /// Whether `path` names a Markdown file, which has a preview.
@@ -1866,6 +2398,92 @@ async fn ensure_absent(fs: &dyn Fs, path: &Path) -> Result<(), OpError> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.into()),
     }
+}
+
+/// What the disk says about a paste before it is planned.
+struct Survey {
+    /// The items that are there to be pasted.
+    sources: Vec<Source>,
+    /// The names in the folder pasted into.
+    existing: Vec<String>,
+}
+
+/// Looks up what `paths` are, leaving out those that are gone, and what `dest`
+/// holds.
+async fn survey(fs: &dyn Fs, paths: Vec<PathBuf>, dest: &Path) -> Survey {
+    let mut sources = Vec::with_capacity(paths.len());
+    for path in paths {
+        if let Ok(metadata) = fs.metadata(&path).await {
+            sources.push(Source {
+                is_dir: metadata.kind == FileKind::Dir,
+                path,
+            });
+        }
+    }
+    let existing = fs
+        .read_dir(dest)
+        .await
+        .map(|entries| entries.into_iter().map(|entry| entry.name).collect())
+        .unwrap_or_default();
+    Survey { sources, existing }
+}
+
+/// Puts one item where the plan says: a copy, or the item itself moved.
+/// What is at the target is removed first when the plan says to replace it.
+async fn run_landing(fs: &dyn Fs, mode: Mode, landing: &Landing) -> Result<(), OpError> {
+    let Landing {
+        from, to, replace, ..
+    } = landing;
+    if *replace {
+        fs.remove(to).await?;
+    }
+    match mode {
+        Mode::Copy => {
+            run_op(
+                fs,
+                Op::Copy {
+                    from: from.clone(),
+                    to: to.clone(),
+                },
+            )
+            .await
+        }
+        Mode::Move => {
+            ensure_absent(fs, to).await?;
+            match fs.rename(from, to).await {
+                Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+                    // Another disk cannot be renamed into: copy, then remove the original.
+                    if let Err(err) = copy_all(fs, from, to).await {
+                        // Whatever got copied is not the move that was asked for.
+                        let _ = fs.remove(to).await;
+                        return Err(err.into());
+                    }
+                    Ok(fs.remove(from).await?)
+                }
+                result => Ok(result?),
+            }
+        }
+    }
+}
+
+/// Tells about the items a paste could not handle, one line each.
+fn report_problems(problems: Vec<String>, window: &mut Window, cx: &mut App) {
+    if problems.is_empty() {
+        return;
+    }
+    let title = match problems.len() {
+        1 => "An item could not be pasted.".to_owned(),
+        count => format!("{count} items could not be pasted."),
+    };
+    confirm(
+        window,
+        cx,
+        Prompt::new(title)
+            .kind(Kind::Danger)
+            .items(problems)
+            .without_cancel(),
+    )
+    .detach();
 }
 
 fn file_name(path: &Path) -> String {
@@ -2003,5 +2621,147 @@ mod tests {
             run(rename("missing", "c.txt", true)),
             Err(OpError::Io(_))
         ));
+    }
+
+    /// Plans and runs a paste of `paths` into `dest` the way the panel does, keeping
+    /// both of the items whose names clash.
+    fn paste_files(paths: &[&Path], dest: &Path, mode: Mode, how: Resolution) -> Vec<Landing> {
+        let local = vireo_fs::local();
+        let paths = paths.iter().map(|path| path.to_path_buf()).collect();
+        let survey = block_on(survey(local.as_ref(), paths, dest));
+        let plan = paste::plan(
+            &survey.sources,
+            dest,
+            mode,
+            survey.existing,
+            Rules::new(false),
+        );
+        let landings = plan.resolve(how);
+        for landing in &landings {
+            block_on(run_landing(local.as_ref(), mode, landing)).expect("lands");
+        }
+        landings
+    }
+
+    #[test]
+    fn copying_a_folder_brings_everything_in_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("src/ui")).expect("mkdir");
+        fs::write(root.join("src/ui/a.rs"), "a").expect("write");
+        fs::create_dir(root.join("out")).expect("mkdir");
+
+        paste_files(
+            &[&root.join("src")],
+            &root.join("out"),
+            Mode::Copy,
+            Resolution::Skip,
+        );
+
+        assert_eq!(
+            fs::read_to_string(root.join("out/src/ui/a.rs")).expect("copied"),
+            "a"
+        );
+        assert!(root.join("src/ui/a.rs").is_file(), "the original stays");
+    }
+
+    #[test]
+    fn moving_a_folder_takes_it_from_where_it_was() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("src/ui")).expect("mkdir");
+        fs::write(root.join("src/ui/a.rs"), "a").expect("write");
+        fs::create_dir(root.join("out")).expect("mkdir");
+
+        paste_files(
+            &[&root.join("src")],
+            &root.join("out"),
+            Mode::Move,
+            Resolution::Skip,
+        );
+
+        assert!(root.join("out/src/ui/a.rs").is_file());
+        assert!(!root.join("src").exists());
+    }
+
+    #[test]
+    fn pasting_a_folder_into_itself_changes_nothing() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("src/ui")).expect("mkdir");
+
+        for (mode, dest) in [
+            (Mode::Copy, root.join("src")),
+            (Mode::Move, root.join("src/ui")),
+        ] {
+            let landings = paste_files(&[&root.join("src")], &dest, mode, Resolution::Replace);
+            assert_eq!(landings, []);
+        }
+        assert!(root.join("src/ui").is_dir());
+        assert!(!root.join("src/src").exists() && !root.join("src/ui/src").exists());
+    }
+
+    #[test]
+    fn a_name_clash_is_replaced_or_kept_as_asked() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        fs::create_dir(root.join("out")).expect("mkdir");
+        fs::write(root.join("a.txt"), "new").expect("write");
+        fs::write(root.join("out/a.txt"), "old").expect("write");
+
+        paste_files(
+            &[&root.join("a.txt")],
+            &root.join("out"),
+            Mode::Copy,
+            Resolution::Skip,
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("out/a.txt")).expect("kept"),
+            "old"
+        );
+
+        paste_files(
+            &[&root.join("a.txt")],
+            &root.join("out"),
+            Mode::Copy,
+            Resolution::KeepBoth,
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("out/a.txt")).expect("kept"),
+            "old"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("out/a copy.txt")).expect("copy"),
+            "new"
+        );
+
+        paste_files(
+            &[&root.join("a.txt")],
+            &root.join("out"),
+            Mode::Move,
+            Resolution::Replace,
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("out/a.txt")).expect("replaced"),
+            "new"
+        );
+        assert!(!root.join("a.txt").exists(), "a move takes the original");
+    }
+
+    #[test]
+    fn items_that_are_gone_are_left_out() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        fs::create_dir(root.join("out")).expect("mkdir");
+        fs::write(root.join("b.txt"), "b").expect("write");
+
+        let landings = paste_files(
+            &[&root.join("gone.txt"), &root.join("b.txt")],
+            &root.join("out"),
+            Mode::Copy,
+            Resolution::Skip,
+        );
+        assert_eq!(landings.len(), 1);
+        assert!(root.join("out/b.txt").is_file());
     }
 }

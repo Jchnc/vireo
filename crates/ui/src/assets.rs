@@ -84,6 +84,7 @@ icon_assets!(
         GitBranchPlus,
         GitCommitHorizontal,
         GitCompare,
+        GitCompareArrows,
         GitGraph,
         GitMergeConflict,
         Globe,
