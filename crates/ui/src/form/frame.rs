@@ -171,6 +171,9 @@ impl RenderOnce for FieldFrame {
             })
             .read(cx)
             .clone();
+        // Not `in_focus`: that also holds while a view around the frame has the
+        // focus, which would ring every field of a page at once.
+        let focused = focus.contains_focused(window, cx);
         let theme = cx.theme();
         let edges = Edges::resolve(
             Palette {
@@ -204,7 +207,7 @@ impl RenderOnce for FieldFrame {
                     .when(!disabled, |el| {
                         el.hover(move |style| style.border_color(edges.hover))
                     })
-                    .in_focus(move |style| style.border_color(edges.focus))
+                    .when(focused, |el| el.border_color(edges.focus))
             })
             .when(disabled, |el| el.opacity(edges.opacity))
             .when_some(self.focus_target.filter(|_| !disabled), |el, target| {
