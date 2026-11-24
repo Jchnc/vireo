@@ -6,13 +6,15 @@ use std::rc::Rc;
 
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::{
-    App, ClipboardItem, Context, Entity, Focusable as _, Pixels, Point, WeakEntity, Window,
+    Action, App, ClipboardItem, Context, Entity, Focusable as _, Pixels, Point, WeakEntity, Window,
 };
 use vireo_ui::menu::{Menu, MenuItem};
 
 use crate::actions::{
-    CodeActions, Copy, Cut, FindReferences, Fold, FoldAll, FormatDocument, GoToDefinition, Paste,
-    RenameSymbol, RevertHunk, ShowHunk, StageHunk, Unfold, UnfoldAll,
+    CodeActions, Copy, Cut, FindReferences, Fold, FoldAll, FoldAllBlockComments,
+    FoldAllExceptCursor, FoldLevel1, FoldLevel2, FoldLevel3, FoldLevel4, FoldLevel5, FoldLevel6,
+    FoldLevel7, FormatDocument, GoToDefinition, Paste, RenameSymbol, RevertHunk, ShowHunk,
+    StageHunk, Unfold, UnfoldAll,
 };
 use crate::changes::hunk_at;
 use crate::folding::FoldOptions;
@@ -388,8 +390,38 @@ fn fold_menu(enabled: Enabled) -> MenuItem {
                 .icon(Lucide::ChevronsUpDown)
                 .disabled(!enabled.unfold_all),
         )
+        .separator()
+        .item(fold_level_menu(enabled))
+        .item(
+            MenuItem::action("Fold All Block Comments", FoldAllBlockComments)
+                .icon(Lucide::MessageSquare)
+                .disabled(!enabled.fold_all),
+        )
+        .item(
+            MenuItem::action("Fold All Except Cursor", FoldAllExceptCursor)
+                .icon(Lucide::Focus)
+                .disabled(!enabled.fold_all),
+        )
     })
     .icon(Lucide::FoldVertical)
+}
+
+fn level(label: &'static str, action: impl Action, enabled: Enabled) -> MenuItem {
+    MenuItem::action(label, action).disabled(!enabled.fold_all)
+}
+
+/// Folding every range at one nesting depth.
+fn fold_level_menu(enabled: Enabled) -> MenuItem {
+    MenuItem::submenu("Fold Level", move |menu| {
+        menu.item(level("Level 1", FoldLevel1, enabled))
+            .item(level("Level 2", FoldLevel2, enabled))
+            .item(level("Level 3", FoldLevel3, enabled))
+            .item(level("Level 4", FoldLevel4, enabled))
+            .item(level("Level 5", FoldLevel5, enabled))
+            .item(level("Level 6", FoldLevel6, enabled))
+            .item(level("Level 7", FoldLevel7, enabled))
+    })
+    .icon(Lucide::Layers)
 }
 
 /// Copying where the cursor is, or the selection, in forms made for pasting elsewhere.
