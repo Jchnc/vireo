@@ -133,7 +133,7 @@ impl EditorView {
             return;
         }
         cx.emit(EditorEvent::StageHunks {
-            version: self.editor().buffer().version(),
+            version: self.editor.buffer().version(),
             rows,
         });
     }
@@ -172,7 +172,7 @@ impl EditorView {
         let style = self.style.as_ref()?;
         let (font_size, line_height) = (style.size, layout.line_height);
         let hunk = self.changes.hunks[index].clone();
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         // The hunk may be a little older than the text, which could have lost the last lines.
         let last = (hunk.rows.end as usize).min(buffer.line_count());
         let added: Vec<SharedString> = (hunk.rows.start as usize..last)

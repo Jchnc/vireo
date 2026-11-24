@@ -456,7 +456,7 @@ impl Workspace {
             Self::open_large(path, window, cx);
             return;
         }
-        match load(&path) {
+        match load(&path).map(Editor::new) {
             Ok(editor) => self.add_item(editor, Some(path), true, window, cx),
             Err(message) => report(window, cx, "The file could not be opened.", &message),
         }
@@ -482,7 +482,7 @@ impl Workspace {
                     this.activate_editor(&editor, window, cx);
                     return;
                 }
-                match loaded {
+                match loaded.map(Editor::new) {
                     Ok(editor) => this.add_item(editor, Some(path), true, window, cx),
                     Err(message) => report(window, cx, "The file could not be opened.", &message),
                 }
@@ -701,6 +701,7 @@ impl Workspace {
                 row,
                 column: range.end,
             });
+            drop(buffer);
             view.select_range(start..end, window, cx);
         });
     }
@@ -1461,11 +1462,13 @@ fn is_large(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.len() >= LARGE_FILE_BYTES)
 }
 
-fn load(path: &Path) -> Result<Editor, String> {
+/// Reads a file into a buffer, which can cross threads where an editor, with
+/// its shared text, cannot.
+fn load(path: &Path) -> Result<Buffer, String> {
     if !path.exists() {
-        return Ok(Editor::new(Buffer::default()));
+        return Ok(Buffer::default());
     }
-    Editor::open(path).map_err(|err| err.to_string())
+    Buffer::open(path).map_err(|err| err.to_string())
 }
 
 fn report(window: &mut Window, cx: &mut Context<Workspace>, message: &str, detail: &str) {

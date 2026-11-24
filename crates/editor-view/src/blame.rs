@@ -203,12 +203,12 @@ impl EditorView {
 
     fn blame_rested(&mut self, cx: &mut Context<Self>) {
         self.blame.rested = true;
-        let version = self.editor().buffer().version();
+        let version = self.editor.buffer().version();
         let held = self
             .blame
             .data
             .as_ref()
-            .is_some_and(|data| self.editor().buffer().changes_since(data.version).is_some());
+            .is_some_and(|data| self.editor.buffer().changes_since(data.version).is_some());
         if !held && self.blame.requested != Some(version) && self.path().is_some() {
             self.blame.requested = Some(version);
             cx.emit(EditorEvent::BlameRequested);
@@ -218,7 +218,7 @@ impl EditorView {
 
     /// What the line `row` is blamed on, once the cursor has rested.
     fn shown_at(&mut self, row: usize) -> Option<Shown> {
-        let version = self.editor().buffer().version();
+        let version = self.editor.buffer().version();
         if let Some(resolved) = self.blame.resolved
             && resolved.version == version
             && resolved.row == row
@@ -226,7 +226,7 @@ impl EditorView {
             return resolved.shown;
         }
         let data = self.blame.data.as_ref()?;
-        let changes = self.editor().buffer().changes_since(data.version)?;
+        let changes = self.editor.buffer().changes_since(data.version)?;
         let shown = match map_row(&changes, row) {
             None => Some(Shown::Local),
             Some(old) => data
@@ -258,7 +258,7 @@ impl EditorView {
 
     fn newest_cursor_row(&self) -> usize {
         let head = self.editor().selections().newest().head;
-        self.editor().buffer().offset_to_point(head).row
+        self.editor.buffer().offset_to_point(head).row
     }
 
     /// The commit under the blame text, for the card.

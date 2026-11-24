@@ -333,8 +333,10 @@ impl Workspace {
         if self.remote_fs(&path).is_some() {
             return;
         }
-        let buffer = view.editor().buffer();
-        let (rope, version) = (buffer.rope().clone(), buffer.version());
+        let (rope, version) = {
+            let buffer = view.editor().buffer();
+            (buffer.rope().clone(), buffer.version())
+        };
         let Some(server) = self.server_for(&language, &path, window, cx) else {
             return;
         };
@@ -729,8 +731,10 @@ impl Workspace {
             return;
         }
         editor.update(cx, |view, cx| {
-            let rope = view.editor().buffer().rope();
+            let buffer = view.editor().buffer();
+            let rope = buffer.rope();
             let start = rope.line_to_byte(line.min(rope.len_lines().saturating_sub(1)));
+            drop(buffer);
             view.select_range(start..start, window, cx);
         });
     }

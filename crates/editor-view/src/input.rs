@@ -11,12 +11,14 @@ use crate::view::EditorView;
 
 impl EditorView {
     fn utf16_from_byte(&self, byte: usize) -> usize {
-        let rope = self.editor().buffer().rope();
+        let buffer = self.editor.buffer();
+        let rope = buffer.rope();
         rope.char_to_utf16_cu(rope.byte_to_char(byte.min(rope.len_bytes())))
     }
 
     fn byte_from_utf16(&self, utf16: usize) -> usize {
-        let rope = self.editor().buffer().rope();
+        let buffer = self.editor.buffer();
+        let rope = buffer.rope();
         rope.char_to_byte(rope.utf16_cu_to_char(utf16.min(rope.len_utf16_cu())))
     }
 
@@ -39,7 +41,7 @@ impl EntityInputHandler for EditorView {
     ) -> Option<String> {
         let range = self.bytes_from_utf16(&range_utf16);
         *adjusted_range = Some(self.utf16_from_bytes(&range));
-        Some(self.editor().buffer().slice(range).to_string())
+        Some(self.editor.buffer().slice(range).to_string())
     }
 
     fn selected_text_range(

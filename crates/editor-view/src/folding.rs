@@ -116,7 +116,7 @@ impl EditorView {
             return;
         }
         self.folds
-            .install(ranges, version, self.editor.buffer(), true);
+            .install(ranges, version, &self.editor.buffer(), true);
         cx.notify();
     }
 
@@ -136,7 +136,7 @@ impl EditorView {
     /// can fold are worked out later and take over the stretches that start
     /// on the same line.
     pub fn restore_folds(&mut self, stretches: &[(usize, usize)], cx: &mut Context<Self>) {
-        if self.appearance.folding && self.folds.restore(self.editor.buffer(), stretches) {
+        if self.appearance.folding && self.folds.restore(&self.editor.buffer(), stretches) {
             self.reveal_cursors();
             cx.notify();
         }
@@ -188,7 +188,7 @@ impl EditorView {
 
     /// Moves the folds along the edits made since the last call.
     pub(crate) fn sync_folds(&mut self) {
-        self.folds.sync(self.editor.buffer());
+        self.folds.sync(&self.editor.buffer());
     }
 
     /// Works out the ranges that can fold once edits have settled, unless a
@@ -210,7 +210,7 @@ impl EditorView {
             let _ = this.update(cx, |this, cx| {
                 if this.wants_fold_ranges() && !this.folds.has_server_ranges() {
                     this.folds
-                        .install(ranges, version, this.editor.buffer(), false);
+                        .install(ranges, version, &this.editor.buffer(), false);
                     cx.notify();
                 }
             });
@@ -249,7 +249,7 @@ impl EditorView {
                 let range = selection.range();
                 opened |= self
                     .folds
-                    .reveal(line, |fold| takes_in(buffer, &range, fold));
+                    .reveal(line, |fold| takes_in(&buffer, &range, fold));
             }
         }
         opened
@@ -316,6 +316,7 @@ impl EditorView {
             .selections()
             .iter()
             .any(|selection| hidden.contains(buffer.offset_to_point(selection.head).row));
+        drop(buffer);
         if !hides_one {
             return;
         }

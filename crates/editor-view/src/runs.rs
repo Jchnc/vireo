@@ -183,7 +183,7 @@ impl EditorView {
     /// The edits made to the text since the items were found, or none when
     /// they are not known any more.
     pub(crate) fn changes_since_runnables(&self) -> Option<Vec<TextChange>> {
-        self.editor().buffer().changes_since(self.runs.version())
+        self.editor.buffer().changes_since(self.runs.version())
     }
 
     /// The item whose button is at `position`.

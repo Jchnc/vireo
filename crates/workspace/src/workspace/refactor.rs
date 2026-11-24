@@ -104,6 +104,7 @@ impl Workspace {
         let buffer = editor.read(cx).editor().buffer();
         let rope = buffer.rope().clone();
         let point = buffer.offset_to_point(offset);
+        drop(buffer);
         let word = word_around(&rope, offset);
         if word.is_empty() {
             return;

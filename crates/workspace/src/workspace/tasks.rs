@@ -704,7 +704,7 @@ impl Workspace {
                     let finding = &reported.finding;
                     Some(Diagnostic {
                         range: place::underline(
-                            buffer,
+                            &buffer,
                             finding.line,
                             finding.column,
                             finding.end_column,
@@ -721,6 +721,7 @@ impl Workspace {
                     })
                 })
                 .collect();
+            drop(buffer);
             view.set_diagnostics_from(DIAGNOSTICS_ORIGIN, version, diagnostics, cx);
         });
     }

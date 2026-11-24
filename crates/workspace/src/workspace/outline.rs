@@ -203,7 +203,9 @@ impl Workspace {
             .get(&editor.entity_id())
             .and_then(|cached| {
                 let symbol = cached.symbols.get(index)?;
-                let rope = editor.read(cx).editor().buffer().rope();
+                let view = editor.read(cx);
+                let buffer = view.editor().buffer();
+                let rope = buffer.rope();
                 Some(lsp_range_to_offsets(rope, symbol.range, cached.encoding).start)
             });
         self.show_go_to_on("@".to_owned(), start, window, cx);

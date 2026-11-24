@@ -397,7 +397,7 @@ impl EditorView {
     /// out the lines that are folded.
     pub(crate) fn update_rows(&mut self, columns: Option<usize>, tab_width: usize) {
         self.rows.update(
-            self.editor.buffer(),
+            &self.editor.buffer(),
             columns,
             tab_width,
             &self.inlays,
@@ -458,14 +458,14 @@ impl EditorView {
     /// buffer `version`; later edits move them along, and hints in text an
     /// edit replaced are dropped.
     pub fn set_inlay_hints(&mut self, version: u64, hints: Vec<InlayHint>, cx: &mut Context<Self>) {
-        if self.inlays.set(self.editor.buffer(), version, hints) {
+        if self.inlays.set(&self.editor.buffer(), version, hints) {
             cx.notify();
         }
     }
 
     /// Moves the inlay hints along the edits made since the last frame.
     pub(crate) fn sync_inlays(&mut self) {
-        self.inlays.sync(self.editor.buffer());
+        self.inlays.sync(&self.editor.buffer());
     }
 
     /// The edited document.
@@ -829,15 +829,15 @@ impl EditorView {
     pub(crate) fn shaped_row(&mut self, row: usize, window: &Window) -> Option<Rc<ShapedRow>> {
         let style = self.style.as_ref()?;
         let buffer = self.editor.buffer();
-        self.inlays.sync(buffer);
-        let marked = marked_columns(buffer, self.marked.as_ref(), row);
+        self.inlays.sync(&buffer);
+        let marked = marked_columns(&buffer, self.marked.as_ref(), row);
         let (syntax, inlays) = (&self.syntax, &self.inlays);
         let frame = self.frame_highlights.as_slice();
         let source = || RowSource {
-            highlights: row_highlights(buffer, syntax, frame, row),
+            highlights: row_highlights(&buffer, syntax, frame, row),
             hints: inlays.line(buffer.rope(), row),
         };
-        Some(self.lines.row(buffer, row, style, marked, source, window))
+        Some(self.lines.row(&buffer, row, style, marked, source, window))
     }
 
     pub(crate) fn offset_for_position(

@@ -36,7 +36,7 @@ impl EditorView {
     ) -> Option<Ghost> {
         self.blame.text = None;
         let head = self.editor().selections().newest().head;
-        let row = self.editor().buffer().offset_to_point(head).row;
+        let row = self.editor.buffer().offset_to_point(head).row;
         let index = rows.index_of(row)?;
         // A line with a diagnostic written after it has no room for the
         // blame as well; the problem is the more urgent of the two.

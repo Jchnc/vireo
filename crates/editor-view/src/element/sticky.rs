@@ -313,7 +313,7 @@ impl EditorView {
     /// The headers of the scopes around the row `scroll` rows down, which
     /// can pin: at most `limit`. Markdown pins its headings only.
     fn pinned_stack(&self, scroll: f32, limit: usize) -> Stack {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let markdown = self
             .syntax
             .language()
@@ -383,7 +383,7 @@ impl EditorView {
 
     /// Whether a cursor is on `line`.
     fn has_cursor_on(&self, line: usize) -> bool {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let first = buffer.rope().line_to_byte(line);
         let last = buffer.point_to_offset(BufferPoint {
             row: line,
@@ -411,7 +411,7 @@ impl EditorView {
         };
         window.focus(&self.focus_handle(cx), cx);
         self.dismiss_popups(cx);
-        let offset = self.editor().buffer().rope().line_to_byte(line);
+        let offset = self.editor.buffer().rope().line_to_byte(line);
         self.apply(window, cx, |editor| editor.set_cursor(offset, false));
         // The scroll below places the line; the margin around cursors would
         // move it again.

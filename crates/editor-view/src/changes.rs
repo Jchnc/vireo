@@ -73,14 +73,14 @@ impl EditorView {
 
     /// The hunks, when they describe the text as it is now.
     pub(crate) fn current_hunks(&self) -> Option<&[Hunk]> {
-        (self.changes.version == self.editor().buffer().version())
+        (self.changes.version == self.editor.buffer().version())
             .then_some(self.changes.hunks.as_slice())
     }
 
     /// The row of the newest cursor.
     pub(crate) fn cursor_row(&self) -> u32 {
         let head = self.editor().selections().newest().head;
-        u32::try_from(self.editor().buffer().offset_to_point(head).row).unwrap_or(u32::MAX)
+        u32::try_from(self.editor.buffer().offset_to_point(head).row).unwrap_or(u32::MAX)
     }
 
     /// Moves the cursor to the start of the next or previous hunk, wrapping around the file, and
@@ -115,8 +115,10 @@ impl EditorView {
             return;
         };
         let row = hunk.rows.start as usize;
-        let buffer = self.editor().buffer();
-        let offset = buffer.point_to_offset(Point { row, column: 0 });
+        let offset = self
+            .editor()
+            .buffer()
+            .point_to_offset(Point { row, column: 0 });
         self.select_range(offset..offset, window, cx);
     }
 
@@ -141,7 +143,7 @@ impl EditorView {
 
     /// Puts the lines of `hunk` back to what was committed.
     pub(crate) fn revert(&mut self, hunk: &Hunk, window: &mut Window, cx: &mut Context<Self>) {
-        let edit = revert_edit(self.editor().buffer(), &self.changes.base, hunk);
+        let edit = revert_edit(&self.editor.buffer(), &self.changes.base, hunk);
         self.dismiss_popups(cx);
         self.changes.peek = None;
         self.apply(window, cx, |editor| editor.apply_edits(vec![edit]));
@@ -155,13 +157,14 @@ impl EditorView {
 
     /// Stages the hunks the selections touch, or the one at the cursor when nothing is selected.
     fn stage_selected(&mut self, _: &StageSelectedRanges, _: &mut Window, cx: &mut Context<Self>) {
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let selected: Vec<RangeInclusive<u32>> = self
             .editor()
             .selections()
             .iter()
-            .map(|selection| selected_rows(buffer, &selection.range()))
+            .map(|selection| selected_rows(&buffer, &selection.range()))
             .collect();
+        drop(buffer);
         let Some(hunks) = self.current_hunks() else {
             return;
         };

@@ -141,7 +141,7 @@ impl EditorView {
     /// scripts without an extension, and parses the document with it.
     pub(crate) fn detect_language(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
         let language = path.and_then(|path| {
-            let buffer = self.editor().buffer();
+            let buffer = self.editor.buffer();
             let first_line = (buffer.line_count() > 0)
                 .then(|| buffer.line(0).to_string())
                 .filter(|line| line.starts_with("#!"));
@@ -179,7 +179,7 @@ impl EditorView {
         if self.syntax.task.is_some() {
             return;
         }
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let Some(parsed) = &self.syntax.parsed else {
             return;
         };
@@ -194,6 +194,7 @@ impl EditorView {
         {
             let rope = buffer.rope().clone();
             let version = buffer.version();
+            drop(buffer);
             if let Some(syntax) = Syntax::parse(
                 language,
                 &rope,
@@ -205,6 +206,7 @@ impl EditorView {
             }
             return;
         }
+        drop(buffer);
         self.parse_in_background(previous, cx);
     }
 
@@ -253,9 +255,10 @@ impl EditorView {
         let Some(language) = self.syntax.language.clone() else {
             return;
         };
-        let buffer = self.editor().buffer();
+        let buffer = self.editor.buffer();
         let rope = buffer.rope().clone();
         let version = buffer.version();
+        drop(buffer);
         let cancel = Arc::clone(&self.syntax.cancel);
         let with_runnables = self.appearance.run_buttons;
         let parse = cx.background_spawn(async move {

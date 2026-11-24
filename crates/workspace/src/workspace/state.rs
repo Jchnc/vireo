@@ -113,7 +113,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|preview| preview.read(cx).source() == editor);
         let state = editor.update(cx, |view, _| {
-            let mut state = FileState::of(view.editor().buffer(), view.editor().selections());
+            let mut state = FileState::of(&view.editor().buffer(), view.editor().selections());
             state.top_line = view.top_line();
             state.folds = view.folded_lines();
             state.preview = preview;
@@ -270,7 +270,7 @@ impl Workspace {
         let Some(saved) = self.remembered_state().files.get(&path) else {
             return;
         };
-        let restored = saved.fit(editor.read(cx).editor().buffer());
+        let restored = saved.fit(&editor.read(cx).editor().buffer());
         editor.update(cx, |view, cx| {
             view.restore_folds(&restored.folds, cx);
             if !restored.selections.is_empty() {

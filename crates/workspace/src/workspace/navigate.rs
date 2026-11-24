@@ -172,7 +172,9 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Option<Vec<SymbolEntry>> {
         let (symbols, encoding) = self.outlines.symbols_of(editor.entity_id())?;
-        let rope = editor.read(cx).editor().buffer().rope();
+        let view = editor.read(cx);
+        let buffer = view.editor().buffer();
+        let rope = buffer.rope();
         Some(symbol_entries(&symbols, encoding, rope))
     }
 
@@ -269,6 +271,7 @@ impl Workspace {
                 .nth(jump.column)
                 .map_or(line.trim_end_matches('\n').len(), |(byte, _)| byte);
             let offset = buffer.point_to_offset(Point { row, column });
+            drop(buffer);
             view.select_range(offset..offset, window, cx);
         });
     }

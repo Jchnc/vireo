@@ -42,6 +42,7 @@ impl Workspace {
                 |offset| buffer.offset_to_point(offset).row,
                 buffer.line_count(),
             );
+            drop(buffer);
             view.peek_line(line, cx);
         });
     }
