@@ -76,8 +76,7 @@ use crate::actions::{
     CloseTab, CommandPalette, ConnectToHost, GoToFile, KEY_CONTEXT, NewFile, NextTab, Open,
     OpenFolder, PreviousTab, Save, SaveAs, ShowSearch, TogglePreview,
 };
-use crate::file_finder::{FileFinder, FileFinderEvent};
-use crate::go_to::standing;
+use crate::go_to::GoTo;
 use crate::keybindings::shortcut;
 use crate::markdown_preview::MarkdownPreview;
 use crate::quick_input::QuickInput;
@@ -115,7 +114,7 @@ pub struct Workspace {
     git: Git,
     sidebar: Sidebar,
     search_panel: Entity<SearchPanel>,
-    finder: Option<(Entity<FileFinder>, Subscription)>,
+    go_to: Option<(Entity<GoTo>, Subscription)>,
     quick_input: Option<(Entity<QuickInput>, Subscription)>,
     recent_commands: Vec<&'static str>,
     /// Pending saves of `auto_save = after_delay`, by editor.
@@ -206,7 +205,7 @@ impl Workspace {
             git: Git::default(),
             sidebar: Sidebar::new(cx),
             search_panel,
-            finder: None,
+            go_to: None,
             quick_input: None,
             recent_commands: Vec::new(),
             auto_saves: std::collections::HashMap::new(),
@@ -816,37 +815,6 @@ impl Workspace {
         }
     }
 
-    fn go_to_file(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = &self.project else {
-            self.open(&Open, window, cx);
-            return;
-        };
-        let paths: Arc<[Arc<str>]> = project
-            .index
-            .as_ref()
-            .map_or_else(|| Arc::from([]), |index| index.paths().into());
-        let root = project.root.clone();
-        let visits = self.ranked_visits();
-        let open = self.open_files(cx);
-        let boosts = standing::boosts(&paths, &visits, &open).into();
-        let recent = standing::recent_files(&paths, &visits);
-        let finder = cx.new(|cx| FileFinder::new(root, paths, boosts, recent, window, cx));
-        let events = cx.subscribe_in(&finder, window, |this, _, event, window, cx| {
-            this.finder = None;
-            match event {
-                FileFinderEvent::Confirmed(path, jump) => {
-                    this.open_jump(path, *jump, window, cx);
-                }
-                FileFinderEvent::Dismissed => this.focus_active(window, cx),
-            }
-            cx.notify();
-        });
-        let handle = finder.focus_handle(cx);
-        window.focus(&handle, cx);
-        self.finder = Some((finder, events));
-        cx.notify();
-    }
-
     // --- Actions ---------------------------------------------------------
 
     fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -1443,8 +1411,8 @@ impl Render for Workspace {
             .when_some(self.quick_input.as_ref(), |el, (input, _)| {
                 el.child(picker_overlay(input.clone()))
             })
-            .when_some(self.finder.as_ref(), |el, (finder, _)| {
-                el.child(picker_overlay(finder.clone()))
+            .when_some(self.go_to.as_ref(), |el, (picker, _)| {
+                el.child(picker_overlay(picker.clone()))
             })
     }
 }

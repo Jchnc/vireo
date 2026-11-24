@@ -7,6 +7,41 @@ pub(crate) struct Jump {
     pub column: usize,
 }
 
+/// What the box asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// Files, and whatever else matches.
+    All,
+    /// A line of the file being edited: `:42`.
+    Line,
+}
+
+/// What is typed, read for what it asks of the picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Query<'a> {
+    pub mode: Mode,
+    /// What is typed after the prefix that picked the mode.
+    pub text: &'a str,
+}
+
+impl<'a> Query<'a> {
+    /// Reads `input`: a first character that is a prefix picks the kind of
+    /// hit asked for, the rest is what to look for.
+    pub(crate) fn parse(input: &'a str) -> Self {
+        let input = input.trim_start();
+        match input.strip_prefix(':') {
+            Some(rest) => Self {
+                mode: Mode::Line,
+                text: rest.trim_start(),
+            },
+            None => Self {
+                mode: Mode::All,
+                text: input,
+            },
+        }
+    }
+}
+
 /// `12` or `12:5` (1-based, `,` works too) as a jump. Line and column zero
 /// are read as the first, so that typing `0` on the way to `05` is no error.
 pub(crate) fn parse_jump(text: &str) -> Option<Jump> {
@@ -57,6 +92,28 @@ mod tests {
     #[expect(clippy::unnecessary_wraps, reason = "reads as the expected result")]
     fn at(line: usize, column: usize) -> Option<Jump> {
         Some(Jump { line, column })
+    }
+
+    #[test]
+    fn a_prefix_picks_the_kind_of_hit() {
+        assert_eq!(
+            Query::parse("main"),
+            Query {
+                mode: Mode::All,
+                text: "main"
+            }
+        );
+        assert_eq!(
+            Query::parse("  :42"),
+            Query {
+                mode: Mode::Line,
+                text: "42"
+            }
+        );
+        assert_eq!(Query::parse(": 7:3").text, "7:3");
+        // A colon later on belongs to the file, as in `main.rs:42`.
+        assert_eq!(Query::parse("main.rs:42").mode, Mode::All);
+        assert_eq!(Query::parse("").mode, Mode::All);
     }
 
     #[test]

@@ -66,19 +66,6 @@ pub(crate) fn boosts(paths: &[Arc<str>], visits: &[Ranked], open: &[OpenFile]) -
     boosts
 }
 
-/// The indices of the visited files that still exist, best first.
-pub(crate) fn recent_files(paths: &[Arc<str>], visits: &[Ranked]) -> Vec<usize> {
-    let mut scores: HashMap<usize, f64> = HashMap::new();
-    for visit in visits {
-        if let Some(at) = index_of(paths, &visit.path) {
-            *scores.entry(at as usize).or_default() += visit.score;
-        }
-    }
-    let mut files: Vec<(usize, f64)> = scores.into_iter().collect();
-    files.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    files.into_iter().map(|(at, _)| at).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,7 +116,6 @@ mod tests {
             boosts(&paths(), &visits, &[open("moved.rs", true)]).len(),
             0
         );
-        assert_eq!(recent_files(&paths(), &visits).len(), 0);
     }
 
     #[test]
@@ -138,17 +124,5 @@ mod tests {
         place.line = Some(12);
         let visits = [visit("b.rs", 1.0), place];
         assert_eq!(boosts(&paths(), &visits, &[]), [(1, 80)]);
-        assert_eq!(recent_files(&paths(), &visits), [1]);
-    }
-
-    #[test]
-    fn recent_files_come_best_first_without_repeats() {
-        let visits = [
-            visit("src/d.rs", 3.0),
-            visit("a.rs", 2.0),
-            visit("src/d.rs", 0.5),
-            visit("b.rs", 2.0),
-        ];
-        assert_eq!(recent_files(&paths(), &visits), [3, 0, 1]);
     }
 }
