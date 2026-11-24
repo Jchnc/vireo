@@ -13,8 +13,8 @@ use vireo_editor_view::EditorView;
 use vireo_lsp::{PositionEncoding, Symbol};
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, list_dir, list_dir_with};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{App, AppContext as _, Context, Entity, EntityId, Task, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use super::lsp::lsp_range_to_offsets;
@@ -241,7 +241,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match listed {
                 Ok(entries) => this.choose_entry(&dir, entries, marked.as_deref(), window, cx),
                 Err(err) => window.push_notification(
-                    Notification::warning(err.to_string()).title("The folder could not be listed"),
+                    Toast::warning(err.to_string()).title("The folder could not be listed"),
                     cx,
                 ),
             });

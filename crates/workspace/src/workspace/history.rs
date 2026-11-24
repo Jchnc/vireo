@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use vireo_git::{FileCommit, GitError, Repository};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{AppContext as _, Context, Window};
+use vireo_ui::toast::Toast;
 
 use super::{Workspace, file_name};
 use crate::actions::ViewFileHistory;
@@ -28,7 +28,7 @@ impl Workspace {
         match path {
             Some(path) => self.show_file_history(path, window, cx),
             None => window.push_notification(
-                Notification::info("Save the file, and commit it, to see its history."),
+                Toast::info("Save the file, and commit it, to see its history."),
                 cx,
             ),
         }
@@ -44,7 +44,7 @@ impl Workspace {
     ) {
         if self.remote_fs(&path).is_some() || Self::is_remote_file(&path) {
             window.push_notification(
-                Notification::info("File history is not available for remote folders."),
+                Toast::info("File history is not available for remote folders."),
                 cx,
             );
             return;
@@ -56,12 +56,12 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match read {
                 Ok(commits) if commits.is_empty() => window.push_notification(
-                    Notification::info(format!("{} has no commits yet.", file_name(Some(&path)))),
+                    Toast::info(format!("{} has no commits yet.", file_name(Some(&path)))),
                     cx,
                 ),
                 Ok(commits) => this.show_history_picker(path, commits, window, cx),
                 Err(err) => window.push_notification(
-                    Notification::error(err.detail()).title("The history could not be read"),
+                    Toast::error(err.detail()).title("The history could not be read"),
                     cx,
                 ),
             });

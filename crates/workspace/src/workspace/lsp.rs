@@ -23,8 +23,8 @@ use vireo_lsp::{
     path_from_uri,
 };
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{App, Context, Entity, EntityId, Task, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::actions::RestartLanguageServers;
@@ -629,7 +629,7 @@ impl Workspace {
             && let Some(server) = self.lsp.servers.get(language)
         {
             let title = format!("{} stopped", server.handle.name());
-            window.push_notification(Notification::warning(failure.clone()).title(title), cx);
+            window.push_notification(Toast::warning(failure.clone()).title(title), cx);
         }
         if let Some(server) = self.lsp.servers.get_mut(language) {
             server.status = ServerStatus::Exited;
@@ -667,7 +667,7 @@ impl Workspace {
                 || "The language server's edit failed".to_owned(),
                 |label| format!("{label} failed"),
             );
-            window.push_notification(Notification::error(err).title(title), cx);
+            window.push_notification(Toast::error(err).title(title), cx);
         }
     }
 

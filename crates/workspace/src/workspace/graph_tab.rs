@@ -5,8 +5,8 @@ use std::path::Path;
 
 use vireo_git::{Change, FileChange, FileCommit, GraphCommit};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{AppContext as _, Context, Entity, Subscription, Window};
+use vireo_ui::toast::Toast;
 
 use super::stash::slash_path;
 use super::{TabKey, Workspace};
@@ -34,7 +34,7 @@ impl Workspace {
     pub(crate) fn open_commit_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.git_root() else {
             window.push_notification(
-                Notification::info("Open a folder in a git repository to see its commits."),
+                Toast::info("Open a folder in a git repository to see its commits."),
                 cx,
             );
             return;

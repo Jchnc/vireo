@@ -2,8 +2,8 @@
 //! the tab in step with `settings.json`.
 
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
+use vireo_ui::toast::Toast;
 
 use super::{TabKey, Workspace, is_dirty};
 use crate::actions::OpenSettings;
@@ -162,7 +162,7 @@ impl Workspace {
             }
             Err(err) => {
                 window.push_notification(
-                    Notification::error(err).title("The settings file has a mistake"),
+                    Toast::error(err).title("The settings file has a mistake"),
                     cx,
                 );
             }

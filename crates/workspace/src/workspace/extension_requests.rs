@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use vireo_editor_view::EditorView;
 use vireo_extensions::{CommandContext, Event, Level, MAX_TEXT_BYTES, Request};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::actions::{OpenExtensionsFolder, ReloadExtensions};
@@ -27,9 +27,9 @@ impl Workspace {
                 text,
             } => {
                 let note = match level {
-                    Level::Info => Notification::info(text),
-                    Level::Warning => Notification::warning(text),
-                    Level::Error => Notification::error(text),
+                    Level::Info => Toast::info(text),
+                    Level::Warning => Toast::warning(text),
+                    Level::Error => Toast::error(text),
                 };
                 window.push_notification(note.title(extension_name(&extension, cx)), cx);
             }
@@ -64,10 +64,7 @@ impl Workspace {
             Request::ScriptError { extension, message } => {
                 tracing::warn!(extension, "{message}");
                 let name = extension_name(&extension, cx);
-                window.push_notification(
-                    Notification::error(message).title(format!("{name} failed")),
-                    cx,
-                );
+                window.push_notification(Toast::error(message).title(format!("{name} failed")), cx);
             }
         }
     }
@@ -85,7 +82,7 @@ impl Workspace {
                 command_context(editor, cx)
             });
         if let Err(message) = extensions::run_command(id, context, cx) {
-            window.push_notification(Notification::error(message), cx);
+            window.push_notification(Toast::error(message), cx);
         }
     }
 
@@ -119,7 +116,7 @@ impl Workspace {
             return;
         };
         if let Err(err) = std::fs::create_dir_all(&dir) {
-            window.push_notification(Notification::error(err.to_string()), cx);
+            window.push_notification(Toast::error(err.to_string()), cx);
             return;
         }
         cx.open_with_system(&dir);
@@ -137,7 +134,7 @@ impl Workspace {
             .try_global::<extensions::Extensions>()
             .map_or(0, |extensions| extensions.list.len());
         window.push_notification(
-            Notification::info(match count {
+            Toast::info(match count {
                 1 => "1 extension loaded.".to_owned(),
                 count => format!("{count} extensions loaded."),
             }),

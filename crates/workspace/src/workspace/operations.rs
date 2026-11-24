@@ -5,8 +5,8 @@
 
 use vireo_git::{GitError, Repository};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{AppContext as _, Context, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::scm_panel;
@@ -103,15 +103,12 @@ impl Workspace {
         work: impl FnOnce(&Repository) -> Outcome + Send + 'static,
     ) {
         let Some(root) = self.git_root() else {
-            window.push_notification(
-                Notification::info("Open a folder in a git repository first."),
-                cx,
-            );
+            window.push_notification(Toast::info("Open a folder in a git repository first."), cx);
             return;
         };
         if let Some(running) = self.git.running {
             window.push_notification(
-                Notification::info(format!("{} Try again when it is done.", running.progress())),
+                Toast::info(format!("{} Try again when it is done.", running.progress())),
                 cx,
             );
             return;
@@ -128,7 +125,7 @@ impl Workspace {
                 this.git.running = None;
                 match result {
                     Ok(Some(message)) => {
-                        window.push_notification(Notification::success(message), cx);
+                        window.push_notification(Toast::success(message), cx);
                     }
                     Ok(None) => {}
                     Err(err) => report_failure(operation, &err, window, cx),
@@ -148,16 +145,16 @@ fn report_failure(
     cx: &mut Context<Workspace>,
 ) {
     let note = match err {
-        GitError::AuthenticationFailed(detail) => Notification::error(format!(
+        GitError::AuthenticationFailed(detail) => Toast::error(format!(
             "Git could not sign in to the remote. Check your credential helper or SSH key, \
              then try again.\n{detail}"
         ))
         .title("Authentication failed"),
         GitError::MergeConflict(message) => {
-            Notification::warning(message.clone()).title("Merge conflicts")
+            Toast::warning(message.clone()).title("Merge conflicts")
         }
-        GitError::NothingToStash => Notification::info(err.detail()).title("Nothing to stash"),
-        other => Notification::error(other.detail()).title(operation.failure()),
+        GitError::NothingToStash => Toast::info(err.detail()).title("Nothing to stash"),
+        other => Toast::error(other.detail()).title(operation.failure()),
     };
     window.push_notification(note, cx);
 }

@@ -9,8 +9,8 @@ use vireo_editor_view::EditorView;
 use vireo_lsp::lsp_types::{self, ParameterLabel, SignatureHelp, TextEdit};
 use vireo_lsp::{FileEdits, PositionEncoding, offset_from_lsp, path_from_uri};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use super::snippets::word_around;
@@ -82,7 +82,7 @@ impl Workspace {
         self.lsp_changed(editor, cx);
         let Some((path, server)) = self.document_server(editor) else {
             window.push_notification(
-                Notification::warning("No language server can rename in this file."),
+                Toast::warning("No language server can rename in this file."),
                 cx,
             );
             return;
@@ -115,14 +115,12 @@ impl Workspace {
                         .map_err(|err| err.to_string())
                         .and_then(|files| this.apply_workspace_edit(files, encoding, window, cx));
                     let note = match outcome {
-                        Ok((0, _)) => Notification::warning("Nothing to rename here."),
-                        Ok((edits, 1)) => {
-                            Notification::success(format!("Renamed {edits} occurrences."))
+                        Ok((0, _)) => Toast::warning("Nothing to rename here."),
+                        Ok((edits, 1)) => Toast::success(format!("Renamed {edits} occurrences.")),
+                        Ok((edits, files)) => {
+                            Toast::success(format!("Renamed {edits} occurrences in {files} files."))
                         }
-                        Ok((edits, files)) => Notification::success(format!(
-                            "Renamed {edits} occurrences in {files} files."
-                        )),
-                        Err(err) => Notification::error(err).title("Rename failed"),
+                        Err(err) => Toast::error(err).title("Rename failed"),
                     };
                     window.push_notification(note, cx);
                 });
@@ -169,7 +167,7 @@ impl Workspace {
             .filter_map(|location| Some((path_from_uri(&location.uri)?, location.range)))
             .collect();
         if found.is_empty() {
-            window.push_notification(Notification::info("No references found."), cx);
+            window.push_notification(Toast::info("No references found."), cx);
             return;
         }
         let items = found
@@ -233,7 +231,7 @@ impl Workspace {
             match then {
                 Some(then) => then(self, window, cx),
                 None => window.push_notification(
-                    Notification::warning("No language server can format this file."),
+                    Toast::warning("No language server can format this file."),
                     cx,
                 ),
             }
@@ -333,7 +331,7 @@ impl Workspace {
         self.lsp_changed(editor, cx);
         let Some((path, server)) = self.document_server(editor) else {
             window.push_notification(
-                Notification::warning("No language server offers actions for this file."),
+                Toast::warning("No language server offers actions for this file."),
                 cx,
             );
             return;
@@ -378,7 +376,7 @@ impl Workspace {
     ) {
         actions.retain(|action| action.disabled.is_none());
         if actions.is_empty() {
-            window.push_notification(Notification::info("No code actions available here."), cx);
+            window.push_notification(Toast::info("No code actions available here."), cx);
             return;
         }
         // Preferred fixes first, then quick fixes, then the rest.
@@ -430,7 +428,7 @@ impl Workspace {
                             cx,
                         )
                     {
-                        window.push_notification(Notification::error(err), cx);
+                        window.push_notification(Toast::error(err), cx);
                     }
                 });
                 if let Some(command) = command {

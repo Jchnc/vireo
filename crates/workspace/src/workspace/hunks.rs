@@ -6,8 +6,8 @@ use std::path::Path;
 use vireo_editor_view::EditorView;
 use vireo_git::{GitError, Repository};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{AppContext as _, Context, Entity, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 
@@ -50,12 +50,11 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 match outcome {
                     Outcome::Staged => {}
-                    Outcome::Unchanged => window.push_notification(
-                        Notification::info("That change is already staged."),
-                        cx,
-                    ),
+                    Outcome::Unchanged => {
+                        window.push_notification(Toast::info("That change is already staged."), cx);
+                    }
                     Outcome::Failed(err) => window.push_notification(
-                        Notification::error(err.detail()).title("The change could not be staged"),
+                        Toast::error(err.detail()).title("The change could not be staged"),
                         cx,
                     ),
                 }

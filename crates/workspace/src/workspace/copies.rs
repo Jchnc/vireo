@@ -8,8 +8,8 @@ use vireo_editor_core::Edit;
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{AppContext as _, Context, Entity, SharedString, Window};
+use vireo_ui::toast::Toast;
 
 use super::remote::QuickInputHooks;
 use super::{Workspace, file_name};
@@ -75,10 +75,9 @@ impl Workspace {
     ) {
         match self.active_editor().cloned() {
             Some(editor) => self.show_local_history_of(&editor, window, cx),
-            None => window.push_notification(
-                Notification::info("Open a file to see its local history."),
-                cx,
-            ),
+            None => {
+                window.push_notification(Toast::info("Open a file to see its local history."), cx);
+            }
         }
     }
 
@@ -91,10 +90,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
-            window.push_notification(
-                Notification::info("Save the file to start its local history."),
-                cx,
-            );
+            window.push_notification(Toast::info("Save the file to start its local history."), cx);
             return;
         };
         if self.history_limits(&path, cx).is_none() {
@@ -103,7 +99,7 @@ impl Workspace {
             } else {
                 "Local history is turned off. Turn it on with local_history.enabled in the settings."
             };
-            window.push_notification(Notification::info(reason), cx);
+            window.push_notification(Toast::info(reason), cx);
             return;
         }
         let current = editor.read(cx).editor().buffer().rope().clone();
@@ -114,7 +110,7 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match read {
                 Ok(copies) if copies.is_empty() => window.push_notification(
-                    Notification::info(format!(
+                    Toast::info(format!(
                         "No copies of {} yet. One is kept each time the file is saved.",
                         file_name(Some(&path))
                     )),
@@ -129,8 +125,7 @@ impl Workspace {
                     this.show_copies(&picker, 0, window, cx);
                 }
                 Err(err) => window.push_notification(
-                    Notification::error(err.to_string())
-                        .title("The local history could not be read"),
+                    Toast::error(err.to_string()).title("The local history could not be read"),
                     cx,
                 ),
             });
@@ -245,7 +240,7 @@ impl Workspace {
                 }
                 Some(_) => {}
                 None => window.push_notification(
-                    Notification::error("The copy is gone or is not text.")
+                    Toast::error("The copy is gone or is not text.")
                         .title("The copy could not be read"),
                     cx,
                 ),
@@ -271,7 +266,7 @@ impl Workspace {
         let unchanged = *editor.read(cx).editor().buffer().rope() == *copy.text;
         if unchanged {
             window.push_notification(
-                Notification::info(format!("{name} already matches that copy.")),
+                Toast::info(format!("{name} already matches that copy.")),
                 cx,
             );
             return;
@@ -285,7 +280,7 @@ impl Workspace {
             view.apply_edits(vec![Edit { range, text }], window, cx);
         });
         window.push_notification(
-            Notification::info(format!(
+            Toast::info(format!(
                 "Restored {name} to the version {}. Undo brings the text back.",
                 copy.label.to_lowercase()
             )),

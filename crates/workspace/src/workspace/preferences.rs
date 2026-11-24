@@ -6,8 +6,8 @@ use std::time::Duration;
 use vireo_editor_core::Edit;
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::component::notification::Notification;
 use vireo_ui::gpui::{Context, Entity, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::actions::{
@@ -28,13 +28,13 @@ const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
 const PROBLEMS_SHOWN: usize = 6;
 
 /// An error naming the entries of the key bindings file that were left out.
-fn problems_notification(problems: &[String]) -> Notification {
+fn problems_notification(problems: &[String]) -> Toast {
     let mut lines: Vec<String> = problems.iter().take(PROBLEMS_SHOWN).cloned().collect();
     if problems.len() > PROBLEMS_SHOWN {
         lines.push(format!("…and {} more.", problems.len() - PROBLEMS_SHOWN));
     }
     lines.push("The other entries were applied.".to_owned());
-    Notification::error(lines.join(
+    Toast::error(lines.join(
         "
 ",
     ))
@@ -125,7 +125,7 @@ impl Workspace {
         });
         if let Err(err) = saved {
             window.push_notification(
-                Notification::warning(err).title("The change lasts until Vireo closes"),
+                Toast::warning(err).title("The change lasts until Vireo closes"),
                 cx,
             );
         }
@@ -216,7 +216,7 @@ impl Workspace {
                 std::fs::write(&path, contents)
             };
             if let Err(err) = write() {
-                window.push_notification(Notification::error(err.to_string()), cx);
+                window.push_notification(Toast::error(err.to_string()), cx);
                 return false;
             }
         }
@@ -237,11 +237,11 @@ impl Workspace {
         match Settings::parse(&text) {
             Ok(settings) => {
                 settings.apply(cx);
-                window.push_notification(Notification::success("Settings applied."), cx);
+                window.push_notification(Toast::success("Settings applied."), cx);
             }
             Err(err) => {
                 window.push_notification(
-                    Notification::error(err).title("The settings file has a mistake"),
+                    Toast::error(err).title("The settings file has a mistake"),
                     cx,
                 );
             }
@@ -271,7 +271,7 @@ impl Workspace {
             let message =
                 "The file has no list of entries to add to. Put the entries between [ and ].";
             window.push_notification(
-                Notification::error(message).title("The key bindings file cannot be extended"),
+                Toast::error(message).title("The key bindings file cannot be extended"),
                 cx,
             );
             return;
@@ -297,7 +297,7 @@ impl Workspace {
         };
         let problems = keybindings::reload(&text, cx);
         if problems.is_empty() {
-            window.push_notification(Notification::success("Key bindings applied."), cx);
+            window.push_notification(Toast::success("Key bindings applied."), cx);
         } else {
             window.push_notification(problems_notification(&problems), cx);
         }
