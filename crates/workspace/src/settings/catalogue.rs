@@ -20,6 +20,8 @@ pub enum Section {
     Window,
     /// How the workbench around the editors looks.
     Workbench,
+    /// The copies of files kept for restoring.
+    LocalHistory,
 }
 
 impl Section {
@@ -34,6 +36,7 @@ impl Section {
             Self::Git => "git",
             Self::Window => "window",
             Self::Workbench => "workbench",
+            Self::LocalHistory => "local_history",
         }
     }
 
@@ -47,6 +50,7 @@ impl Section {
             Self::Git => "Git",
             Self::Window => "Window",
             Self::Workbench => "Workbench",
+            Self::LocalHistory => "Local History",
         }
     }
 
@@ -60,6 +64,7 @@ impl Section {
             Self::Git => "How git talks to remotes.",
             Self::Window => "How the window starts.",
             Self::Workbench => "How the tabs and panels around the editors look.",
+            Self::LocalHistory => "The copies of files kept for restoring, without git.",
         }
     }
 }
@@ -472,6 +477,50 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Enum(&[("pills", "Pills"), ("classic", "Classic")]),
     },
     SettingSpec {
+        key: "local_history.enabled",
+        section: Section::LocalHistory,
+        group: "Recording",
+        title: "Keep Local History",
+        description: "Keep a copy of a file before a save, a reload or a restore replaces it.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "local_history.max_entries",
+        section: Section::LocalHistory,
+        group: "Limits",
+        title: "Copies per File",
+        description: "Most copies kept of one file; the oldest go first.",
+        kind: Kind::Number {
+            min: 1.0,
+            max: 1000.0,
+            step: 10.0,
+        },
+    },
+    SettingSpec {
+        key: "local_history.max_file_size_kb",
+        section: Section::LocalHistory,
+        group: "Limits",
+        title: "Largest File (KB)",
+        description: "Files bigger than this are not copied.",
+        kind: Kind::Number {
+            min: 1.0,
+            max: 102_400.0,
+            step: 256.0,
+        },
+    },
+    SettingSpec {
+        key: "local_history.max_age_days",
+        section: Section::LocalHistory,
+        group: "Limits",
+        title: "Days to Keep",
+        description: "Copies older than this are removed.",
+        kind: Kind::Number {
+            min: 1.0,
+            max: 3650.0,
+            step: 1.0,
+        },
+    },
+    SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
         group: "Startup",
@@ -577,6 +626,7 @@ mod tests {
             Section::Git,
             Section::Window,
             Section::Workbench,
+            Section::LocalHistory,
         ] {
             let listed = groups(section);
             let titles: Vec<_> = listed.iter().map(|group| group.title).collect();

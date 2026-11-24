@@ -32,6 +32,8 @@ pub struct Settings {
     pub git: GitSettings,
     /// How the workbench around the editors looks.
     pub workbench: WorkbenchSettings,
+    /// The copies of files kept as they are saved, reloaded or restored.
+    pub local_history: LocalHistorySettings,
 }
 
 /// How text is edited and drawn.
@@ -278,6 +280,32 @@ impl Default for GitSettings {
         Self {
             autofetch: true,
             inline_blame: true,
+        }
+    }
+}
+
+/// The copies of files kept as they are saved, reloaded or restored, which
+/// the history of a file lists whether or not git knows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LocalHistorySettings {
+    /// Keep a copy of a file before a save, a reload or a restore replaces it.
+    pub enabled: bool,
+    /// Copies kept of each file; the oldest go first.
+    pub max_entries: usize,
+    /// Largest file, in kilobytes, that is copied; bigger ones are skipped.
+    pub max_file_size_kb: usize,
+    /// Days a copy is kept.
+    pub max_age_days: usize,
+}
+
+impl Default for LocalHistorySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_entries: 50,
+            max_file_size_kb: 1024,
+            max_age_days: 30,
         }
     }
 }
@@ -688,6 +716,29 @@ mod tests {
         assert!(!off.git.inline_blame);
         assert!(off.git.autofetch);
         assert!(Settings::parse(r#"{ "git": { "inline_blame": "yes" } }"#).is_err());
+    }
+
+    #[test]
+    fn local_history_is_kept_with_limits_unless_turned_off() {
+        let defaults = Settings::default().local_history;
+        assert!(defaults.enabled);
+        assert_eq!(
+            (
+                defaults.max_entries,
+                defaults.max_file_size_kb,
+                defaults.max_age_days
+            ),
+            (50, 1024, 30)
+        );
+        let tuned = Settings::parse(
+            r#"{ "local_history": { "enabled": false, "max_entries": 5, "max_age_days": 2 } }"#,
+        )
+        .expect("valid");
+        assert!(!tuned.local_history.enabled);
+        assert_eq!(tuned.local_history.max_entries, 5);
+        assert_eq!(tuned.local_history.max_file_size_kb, 1024);
+        assert!(Settings::parse(r#"{ "local_history": { "max_entries": -1 } }"#).is_err());
+        assert!(Settings::parse(r#"{ "local_history": { "max_age": 3 } }"#).is_err());
     }
 
     #[test]

@@ -47,6 +47,7 @@ icon_assets!(
         Eraser,
         Eye,
         File,
+        FileClock,
         FilePlus,
         FileText,
         FlaskConical,
