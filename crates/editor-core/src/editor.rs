@@ -1917,6 +1917,17 @@ mod tests {
     }
 
     #[test]
+    fn edits_at_one_place_are_made_in_the_order_given() {
+        let mut e = editor("a b");
+        let insert = |text: &str| Edit {
+            range: 1..1,
+            text: text.to_owned(),
+        };
+        assert!(e.apply_edits(vec![insert("x"), insert("y")]));
+        assert_eq!(e.buffer().rope().to_string(), "axy b");
+    }
+
+    #[test]
     fn edits_with_typing_undo_together_with_it() {
         let mut e = editor("a| b");
         e.type_text("x");
