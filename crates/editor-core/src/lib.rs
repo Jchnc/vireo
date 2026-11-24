@@ -14,6 +14,7 @@ mod io;
 mod line_ending;
 mod movement;
 mod pairs;
+mod reindent;
 mod search;
 mod selection;
 

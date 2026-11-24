@@ -1252,6 +1252,7 @@ impl EditorView {
                 .metadata()
                 .is_some_and(|metadata| metadata == LINE_MODE),
             text,
+            first_line_indent: None,
         };
         self.apply(window, cx, |editor| editor.paste(&clipboard));
     }
