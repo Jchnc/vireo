@@ -290,10 +290,29 @@ impl Buffer {
         self.edit_at(edits, Instant::now())
     }
 
+    /// Like [`Buffer::edit`], but the change joins the last undo step rather than starting one,
+    /// so undoing reverts it along with that step. For work that follows an edit closely, such as
+    /// formatting what was pasted.
+    pub fn edit_joined(
+        &mut self,
+        edits: impl IntoIterator<Item = Edit>,
+    ) -> Result<Vec<Range<usize>>, EditError> {
+        self.edit_grouped(edits, Instant::now(), true)
+    }
+
     pub(crate) fn edit_at(
         &mut self,
         edits: impl IntoIterator<Item = Edit>,
         now: Instant,
+    ) -> Result<Vec<Range<usize>>, EditError> {
+        self.edit_grouped(edits, now, false)
+    }
+
+    fn edit_grouped(
+        &mut self,
+        edits: impl IntoIterator<Item = Edit>,
+        now: Instant,
+        joined: bool,
     ) -> Result<Vec<Range<usize>>, EditError> {
         let mut edits: Vec<Edit> = edits.into_iter().collect();
         for edit in &mut edits {
@@ -307,7 +326,11 @@ impl Buffer {
         let mut changes = Vec::new();
         let (ranges, inverse) = apply(&mut self.rope, &edits, &mut changes);
         if !changes.is_empty() {
-            self.history.record(inverse, now);
+            if joined {
+                self.history.record_joined(inverse, now);
+            } else {
+                self.history.record(inverse, now);
+            }
             self.version += 1;
             self.log_changes(changes);
         }

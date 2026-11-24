@@ -118,6 +118,15 @@ pub enum EditorEvent {
     },
     /// The user asked to format the document.
     FormatRequested,
+    /// Text was pasted, other than as copied, at the one cursor there was: `range` is where it
+    /// ended up in the text at buffer `version`. The surrounding UI may format it, with
+    /// [`EditorView::apply_edits_joined`].
+    Pasted {
+        /// Where the pasted text is.
+        range: Range<usize>,
+        /// Buffer version the range belongs to.
+        version: u64,
+    },
     /// The view scrolled vertically, by the user or to follow the cursor.
     Scrolled,
     /// A range was selected to take the user there, as by Go to Line; the
@@ -604,6 +613,20 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.apply(window, cx, |editor| editor.apply_edits(edits))
+    }
+
+    /// Applies edits that belong with the last change, such as formatting what was just pasted,
+    /// as part of its undo step. Returns false, changing nothing, when the text has moved on
+    /// from buffer `version` or the edits do not fit it.
+    pub fn apply_edits_joined(
+        &mut self,
+        edits: Vec<vireo_editor_core::Edit>,
+        version: u64,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.editor.buffer().version() == version
+            && self.apply(window, cx, |editor| editor.apply_edits_joined(edits))
     }
 
     /// Types `text` at every cursor, replacing selections, as one edit.
@@ -1260,6 +1283,9 @@ impl EditorView {
         };
         let Some(text) = item.text() else { return };
         let clipboard = clipboard_from(text, item.metadata().map(String::as_str));
+        let at = self.editor.selections().newest().range().start;
+        let single = self.editor.selections().len() == 1;
+        let version = self.editor.buffer().version();
         self.apply(window, cx, |editor| {
             if smart {
                 editor.paste_indented(&clipboard);
@@ -1267,6 +1293,14 @@ impl EditorView {
                 editor.paste(&clipboard);
             }
         });
+        let after = self.editor.buffer().version();
+        if smart && single && after != version {
+            let range = at..self.editor.selections().newest().head;
+            cx.emit(EditorEvent::Pasted {
+                range,
+                version: after,
+            });
+        }
     }
 
     // ---- text input (see input.rs) ----

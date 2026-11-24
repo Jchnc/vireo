@@ -323,6 +323,11 @@ impl Workspace {
                 self.lsp_references(editor, offset, window, cx);
             }
             EditorEvent::FormatRequested => self.lsp_format(editor, window, cx, None),
+            EditorEvent::Pasted { range, version } => {
+                if crate::settings::settings(cx).editor.format_on_paste {
+                    self.lsp_format_pasted(editor, range, version, window, cx);
+                }
+            }
             EditorEvent::CodeActionsRequested { start, end } => {
                 self.lsp_code_actions(editor, start..end, window, cx);
             }

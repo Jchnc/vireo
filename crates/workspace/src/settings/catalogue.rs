@@ -338,6 +338,14 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "editor.format_on_paste",
+        section: Section::Editor,
+        group: "Language Features",
+        title: "Format on Paste",
+        description: "Format pasted text with the language server, as part of the paste's undo step.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "editor.inlay_hints",
         section: Section::Editor,
         group: "Language Features",

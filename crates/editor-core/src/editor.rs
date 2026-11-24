@@ -1088,6 +1088,17 @@ impl Editor {
     /// around them. Ranges refer to the current text and must not overlap.
     /// Returns false, changing nothing, when they are invalid.
     pub fn apply_edits(&mut self, edits: Vec<Edit>) -> bool {
+        self.apply_checked(edits, false)
+    }
+
+    /// Like [`Editor::apply_edits`], but the edits join the last undo step instead of making one
+    /// of their own, so that one undo reverts them together with what came before, as when
+    /// formatting what was just pasted.
+    pub fn apply_edits_joined(&mut self, edits: Vec<Edit>) -> bool {
+        self.apply_checked(edits, true)
+    }
+
+    fn apply_checked(&mut self, edits: Vec<Edit>, joined: bool) -> bool {
         if edits.is_empty() {
             return true;
         }
@@ -1107,7 +1118,13 @@ impl Editor {
         if !valid {
             return false;
         }
-        self.edit_transform(sorted, true);
+        let changes: Vec<(Range<usize>, usize)> = sorted
+            .iter()
+            .map(|edit| (edit.range.clone(), edit.text.len()))
+            .collect();
+        if self.apply_grouped(sorted, !joined, joined).is_some() {
+            self.selections.transform_ranges(&changes);
+        }
         true
     }
 
@@ -1225,13 +1242,28 @@ impl Editor {
     }
 
     fn apply(&mut self, edits: Vec<Edit>, isolated: bool) -> Option<Vec<Range<usize>>> {
+        self.apply_grouped(edits, isolated, false)
+    }
+
+    /// Applies `edits`, as part of the last undo step when `joined`.
+    fn apply_grouped(
+        &mut self,
+        edits: Vec<Edit>,
+        isolated: bool,
+        joined: bool,
+    ) -> Option<Vec<Range<usize>>> {
         if isolated {
             self.buffer.break_undo_group();
         }
         let depth = self.buffer.undo_depth();
         let before = self.selections.clone();
         // Commands only build valid edits; a rejected one leaves the text untouched.
-        let ranges = self.buffer.edit(edits).ok()?;
+        let ranges = if joined {
+            self.buffer.edit_joined(edits)
+        } else {
+            self.buffer.edit(edits)
+        }
+        .ok()?;
         if self.buffer.undo_depth() > depth {
             self.undo_selections.truncate(depth);
             self.undo_selections.push(before);
@@ -2430,6 +2462,66 @@ ef"
             "a\n    deep();\n    deeper();\n    b|\nc"
         );
         assert_eq!(smart("a\n    b|\nc", &plain("x")), "a\n    bx|\nc");
+    }
+
+    fn format(e: &mut Editor, from: &str, to: &str) {
+        let at = e
+            .buffer
+            .rope()
+            .to_string()
+            .find(from)
+            .expect("text to format");
+        let edit = Edit {
+            range: at..at + from.len(),
+            text: to.to_owned(),
+        };
+        assert!(e.apply_edits_joined(vec![edit]));
+    }
+
+    #[test]
+    fn formatting_what_was_pasted_joins_the_step_of_the_paste() {
+        // The moving of the paste and its formatting are one step; the paste is the one before.
+        let mut e = editor("    |");
+        e.paste_indented(&plain("a ;\n  b ;"));
+        format(&mut e, "a ;", "a;");
+        format(&mut e, "b ;", "b;");
+        assert_eq!(e.buffer.rope().to_string(), "    a;\n      b;");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "    a ;\n  b ;");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "    ");
+        // A paste with nothing to move is one step, with its formatting.
+        let mut e = editor("|");
+        e.insert("x");
+        e.paste_indented(&plain("a ;"));
+        format(&mut e, "a ;", "a;");
+        assert_eq!(e.buffer.rope().to_string(), "xa;");
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "x");
+    }
+
+    #[test]
+    fn joined_edits_keep_the_cursor_and_redo_with_the_step() {
+        let mut e = editor("|");
+        e.paste(&plain("a ;"));
+        format(&mut e, "a ;", "a;");
+        assert_eq!(render(&e), "a;|");
+        e.undo();
+        e.redo();
+        assert_eq!(e.buffer.rope().to_string(), "a;");
+    }
+
+    #[test]
+    fn joined_edits_do_not_hide_themselves_in_a_saved_state() {
+        let mut e = editor("|");
+        e.paste(&plain("a ;"));
+        e.buffer.mark_saved();
+        format(&mut e, "a ;", "a;");
+        // The text differs from what was saved, and one undo goes back to it.
+        assert!(e.buffer.is_dirty());
+        e.undo();
+        assert_eq!(e.buffer.rope().to_string(), "a ;");
+        assert!(!e.buffer.is_dirty());
     }
 
     #[test]
