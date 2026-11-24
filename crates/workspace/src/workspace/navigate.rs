@@ -326,9 +326,17 @@ impl Workspace {
         }
     }
 
-    /// The group after the focused one, made when there is none.
+    /// The group after the focused one, made when there is none. An empty
+    /// focused group is the place itself: a split would leave it standing
+    /// empty beside the file.
     pub(super) fn group_beside(&mut self) -> GroupId {
         let focused = self.focused_group();
+        if self
+            .group(focused)
+            .is_some_and(|group| group.tabs.is_empty())
+        {
+            return focused;
+        }
         let ids = self.area.groups.ids();
         ids.iter()
             .position(|&id| id == focused)
