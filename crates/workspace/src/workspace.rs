@@ -25,6 +25,7 @@ mod navigate;
 mod operations;
 mod outline;
 mod panel;
+mod perf;
 mod preferences;
 mod preview;
 mod project;
@@ -92,6 +93,7 @@ use crate::diff_view::LocalCopy;
 use crate::go_to::GoTo;
 use crate::keybindings::shortcut;
 use crate::markdown_preview::MarkdownPreview;
+use crate::perf_overlay::PerfOverlay;
 use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::status_bar;
@@ -172,6 +174,8 @@ pub struct Workspace {
     /// The settings tab, after the files' tabs, while it is open.
     settings: Option<SettingsTab>,
     remote_status: Option<String>,
+    /// The developer panel of frame times and the like, while it is shown.
+    perf_overlay: Option<Entity<PerfOverlay>>,
     focus_handle: FocusHandle,
     _search_events: Subscription,
     close_confirmed: bool,
@@ -251,6 +255,7 @@ impl Workspace {
             diff: None,
             settings: None,
             remote_status: None,
+            perf_overlay: None,
             _search_events: search_events,
             focus_handle: cx.focus_handle(),
             close_confirmed: false,
@@ -1425,6 +1430,7 @@ impl Workspace {
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::connect_to_host))
             .on_action(cx.listener(Self::toggle_preview))
+            .on_action(cx.listener(Self::toggle_performance_overlay))
             .on_action(cx.listener(Self::open_changes))
             .on_action(cx.listener(Self::show_local_history))
             .on_action(cx.listener(Self::command_palette))
@@ -1463,6 +1469,9 @@ fn picker_overlay(picker: impl IntoElement) -> Div {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(overlay) = &self.perf_overlay {
+            overlay.read(cx).frame_started();
+        }
         self.sync_panel(cx);
         self.crumbs.measure_with(window);
         self.watch_layout(cx);
@@ -1525,6 +1534,7 @@ impl Render for Workspace {
             .when_some(self.go_to.as_ref(), |el, (picker, _)| {
                 el.child(picker_overlay(picker.clone()))
             })
+            .children(self.perf_overlay.clone())
     }
 }
 

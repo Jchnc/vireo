@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use vireo_project::PathChange;
-use vireo_search::{IndexHandle, IndexLimits};
+use vireo_search::{IndexHandle, IndexLimits, IndexStatus};
 use vireo_ui::gpui::{App, AppContext as _, Context};
 
 use super::Workspace;
@@ -27,6 +27,11 @@ impl SearchIndex {
     /// The index the search panel and the status displays look at.
     pub(super) fn handle(&self) -> IndexHandle {
         self.handle.clone()
+    }
+
+    /// How the index stands.
+    pub(super) fn status(&self) -> IndexStatus {
+        self.handle.status()
     }
 
     /// Takes in what changed on disk, off the UI thread.

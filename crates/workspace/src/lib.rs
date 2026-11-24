@@ -18,6 +18,7 @@ mod keybindings;
 mod keymap;
 mod local_history;
 mod markdown_preview;
+mod perf_overlay;
 mod persist;
 mod problems_panel;
 mod project_panel;
