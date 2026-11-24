@@ -287,12 +287,6 @@ impl Label {
                     return;
                 }
                 this.toggle_tab_group(group, id, window, cx);
-                // A double click names the group; the first of its clicks
-                // toggled it, so the second puts it back.
-                if event.click_count() >= 2 {
-                    this.toggle_tab_group(group, id, window, cx);
-                    this.begin_rename_tab_group(group, id, window, cx);
-                }
             }))
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| GroupChip::new(dragged))
