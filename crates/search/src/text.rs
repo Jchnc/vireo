@@ -11,6 +11,9 @@ use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkFinish
 use ignore::overrides::OverrideBuilder;
 use ignore::{WalkBuilder, WalkState};
 
+use crate::index::{IndexHandle, Plan};
+use crate::required::Requirement;
+
 /// Longest line text delivered as is, in bytes. Longer lines (minified code,
 /// data dumps) are cut to a window so one hit cannot flood the UI.
 pub(crate) const MAX_LINE_BYTES: usize = 400;
@@ -92,6 +95,8 @@ pub struct LineMatch {
 pub struct SearchSummary {
     /// Files that were opened and scanned.
     pub files_searched: usize,
+    /// Files the index showed could not match, which were not opened.
+    pub files_skipped: usize,
     /// Matching lines delivered.
     pub matches: usize,
     /// More matches existed than `max_results` allowed.
@@ -126,12 +131,43 @@ pub fn search(
     cancel: &AtomicBool,
     on_file: impl Fn(FileMatches) + Sync,
 ) -> Result<SearchSummary, SearchError> {
+    search_with(root, query, options, None, cancel, on_file)
+}
+
+/// Like [`search`], using `index` to skip files that cannot match.
+///
+/// What is found, and the order of the lines within a file, is what
+/// [`search`] finds. Only the number of files opened differs. A search that
+/// starts while the index is being built or refreshed does not wait for it.
+pub fn search_indexed(
+    root: &Path,
+    query: &SearchQuery,
+    options: &SearchOptions,
+    index: &IndexHandle,
+    cancel: &AtomicBool,
+    on_file: impl Fn(FileMatches) + Sync,
+) -> Result<SearchSummary, SearchError> {
+    index.with_index(|index| {
+        let plan = index.map(|index| index.plan(Requirement::of(query).as_ref()));
+        search_with(root, query, options, plan.as_ref(), cancel, on_file)
+    })
+}
+
+fn search_with(
+    root: &Path,
+    query: &SearchQuery,
+    options: &SearchOptions,
+    plan: Option<&Plan<'_>>,
+    cancel: &AtomicBool,
+    on_file: impl Fn(FileMatches) + Sync,
+) -> Result<SearchSummary, SearchError> {
     let matcher = build_matcher(query)?;
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
 
     let builder = walk_builder(&root, options)?;
 
     let files_searched = AtomicUsize::new(0);
+    let files_skipped = AtomicUsize::new(0);
     let delivered = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
 
@@ -142,8 +178,14 @@ pub fn search(
             .binary_detection(BinaryDetection::quit(0))
             .build();
         let matcher = matcher.clone();
-        let (root, files_searched, delivered, truncated, on_file) =
-            (&root, &files_searched, &delivered, &truncated, &on_file);
+        let (root, files_searched, files_skipped, delivered, truncated, on_file) = (
+            &root,
+            &files_searched,
+            &files_skipped,
+            &delivered,
+            &truncated,
+            &on_file,
+        );
 
         Box::new(move |entry| {
             if cancel.load(Ordering::Relaxed) {
@@ -157,6 +199,14 @@ pub fn search(
                 }
             };
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                return WalkState::Continue;
+            }
+
+            if let Some(plan) = plan
+                && let Ok(metadata) = entry.metadata()
+                && plan.rules_out(&relative_path(root, entry.path()), &metadata)
+            {
+                files_skipped.fetch_add(1, Ordering::Relaxed);
                 return WalkState::Continue;
             }
 
@@ -199,13 +249,17 @@ pub fn search(
 
     Ok(SearchSummary {
         files_searched: files_searched.into_inner(),
+        files_skipped: files_skipped.into_inner(),
         matches: delivered.into_inner(),
         truncated: truncated.into_inner(),
     })
 }
 
 /// The walk over the files a search looks at.
-fn walk_builder(root: &Path, options: &SearchOptions) -> Result<WalkBuilder, SearchError> {
+pub(crate) fn walk_builder(
+    root: &Path,
+    options: &SearchOptions,
+) -> Result<WalkBuilder, SearchError> {
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(!options.include_hidden)
@@ -257,7 +311,7 @@ fn reserve(total: &AtomicUsize, wanted: usize, max: usize) -> usize {
     granted
 }
 
-fn relative_path(root: &Path, path: &Path) -> String {
+pub(crate) fn relative_path(root: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(root).unwrap_or(path);
     relative
         .components()
