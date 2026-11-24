@@ -19,10 +19,16 @@ use crate::zoom::zoomed;
 const GROUP: &str = "vireo-tab-item";
 
 /// Side of the slot the close button and the dirty dot share.
-const SLOT: f32 = 20.0;
+const SLOT: f32 = 16.0;
 
 /// Size of the dirty dot.
-const DOT: f32 = 8.0;
+const DOT: f32 = 7.0;
+
+/// Size of the icon before a label.
+const ICON: f32 = 13.0;
+
+/// Size of the label of a tab.
+const TEXT: f32 = 12.5;
 
 /// Thickness of the line that marks a tab as part of a group.
 const UNDERLINE: f32 = 2.0;
@@ -35,16 +41,27 @@ const CHIP_MAX_WIDTH: f32 = 180.0;
 const QUIET_ICON: f32 = 0.7;
 
 /// Height of a pill.
-pub const PILL_HEIGHT: f32 = 28.0;
+pub const PILL_HEIGHT: f32 = 24.0;
 /// Corner radius of a pill tab: a rounded rectangle rather than a capsule,
 /// which keeps labels square to the strip.
-pub const PILL_RADIUS: f32 = 6.0;
+pub const PILL_RADIUS: f32 = 5.0;
 
-/// Maximum width of a pill, past which its label is cut off.
+/// Maximum width of a pill or compact tab, past which its label is cut off.
 const PILL_MAX_WIDTH: f32 = 240.0;
 
+/// Corner radius of the top of a compact tab.
+pub const COMPACT_RADIUS: f32 = 6.0;
+
+/// How long the accent cap on the selected compact tab of the focused group
+/// is, and how thick; it is inset by the corner radius so it runs along the
+/// straight part of the edge.
+const CAP_THICKNESS: f32 = 2.0;
+
+/// How much of the accent that cap is drawn in.
+const CAP_STRENGTH: f32 = 0.9;
+
 /// Height of a row of a tab list.
-pub const ROW_HEIGHT: f32 = 30.0;
+pub const ROW_HEIGHT: f32 = 26.0;
 
 /// The accent mark at the left of the selected row: how long and wide it
 /// is, and how far from the edge.
@@ -85,6 +102,11 @@ pub enum TabShape {
     /// A label with a line under the selected one, for the headers of a
     /// panel. It has no close button.
     Underline,
+    /// A flat tab with rounded top corners, as tall as the strip: the
+    /// selected one takes the color of the editor below so the two read as
+    /// one surface, and the focused group marks it with a short accent cap
+    /// along its top; the rest are bare muted text.
+    Compact,
     /// A fully rounded tab on a calm strip: the selected one is raised, and
     /// rings in the accent color when its group has the focus.
     Pill,
@@ -136,10 +158,21 @@ pub(crate) struct Look {
     pub dot: Hsla,
     /// The ring of a pill.
     pub border: Hsla,
+    /// The accent cap along the top of a compact tab.
+    pub cap: Hsla,
 }
 
 impl Look {
-    pub(crate) fn resolve(tones: Tones, shape: TabShape, selected: bool) -> Self {
+    /// The look of a tab of `shape`. `focused` says whether its group has
+    /// the focus and `marked` whether it is picked with others, which only
+    /// the shapes that show them care about.
+    pub(crate) fn resolve(
+        tones: Tones,
+        shape: TabShape,
+        selected: bool,
+        focused: bool,
+        marked: bool,
+    ) -> Self {
         let clear = Hsla::transparent_black();
         let dot = if selected {
             tones.foreground
@@ -147,8 +180,9 @@ impl Look {
             tones.muted
         };
         match (shape, selected) {
-            (TabShape::Pill, _) => Self::pill(tones, selected, false, false),
-            (TabShape::Row, _) => Self::row(tones, selected, false, false),
+            (TabShape::Pill, _) => Self::pill(tones, selected, focused, marked),
+            (TabShape::Row, _) => Self::row(tones, selected, focused, marked),
+            (TabShape::Compact, _) => Self::compact(tones, selected, focused),
             (TabShape::Bar, true) => Self {
                 text: tones.tab_selected_foreground,
                 hover_text: tones.tab_selected_foreground,
@@ -157,6 +191,7 @@ impl Look {
                 underline: clear,
                 dot,
                 border: clear,
+                cap: clear,
             },
             (TabShape::Bar, false) => Self {
                 text: tones.tab,
@@ -166,6 +201,7 @@ impl Look {
                 underline: clear,
                 dot,
                 border: clear,
+                cap: clear,
             },
             (TabShape::Chip, true) => Self {
                 text: tones.foreground,
@@ -175,6 +211,7 @@ impl Look {
                 underline: clear,
                 dot,
                 border: clear,
+                cap: clear,
             },
             (TabShape::Chip, false) => Self {
                 text: tones.muted,
@@ -184,6 +221,7 @@ impl Look {
                 underline: clear,
                 dot,
                 border: clear,
+                cap: clear,
             },
             (TabShape::Underline, selected) => Self {
                 text: if selected {
@@ -197,6 +235,7 @@ impl Look {
                 underline: if selected { tones.accent } else { clear },
                 dot,
                 border: clear,
+                cap: clear,
             },
         }
     }
@@ -230,6 +269,7 @@ impl Look {
             } else {
                 clear
             },
+            cap: clear,
         }
     }
 
@@ -265,6 +305,40 @@ impl Look {
             underline: clear,
             dot: if lit { tones.foreground } else { tones.muted },
             border,
+            cap: clear,
+        }
+    }
+
+    /// The look of a compact tab. The selected one takes the color of the
+    /// editor and gains the accent cap while its group is `focused`; the
+    /// rest are muted text that lights up under the pointer.
+    pub(crate) fn compact(tones: Tones, selected: bool, focused: bool) -> Self {
+        let clear = Hsla::transparent_black();
+        Self {
+            text: if selected {
+                tones.tab_selected_foreground
+            } else {
+                tones.muted
+            },
+            hover_text: tones.tab_selected_foreground,
+            background: if selected { tones.tab_selected } else { clear },
+            hover_background: if selected {
+                tones.tab_selected
+            } else {
+                tones.hover
+            },
+            underline: clear,
+            dot: if selected {
+                tones.foreground
+            } else {
+                tones.muted
+            },
+            border: clear,
+            cap: if selected && focused {
+                tones.accent.opacity(CAP_STRENGTH)
+            } else {
+                clear
+            },
         }
     }
 }
@@ -383,8 +457,9 @@ impl TabItem {
         self
     }
 
-    /// Tells a pill that its group of tabs has the focus, so the selected
-    /// one rings in the accent color.
+    /// Tells a tab that its group of tabs has the focus, so the selected
+    /// one shows it: a pill rings in the accent color, a compact tab wears
+    /// an accent cap.
     #[must_use]
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
@@ -439,17 +514,14 @@ impl RenderOnce for TabItem {
             edge: theme.border.opacity(PILL_EDGE),
         };
         let (shape, selected) = (self.shape, self.selected);
-        let look = if shape == TabShape::Pill {
-            Look::pill(tones, selected, self.focused, self.marked)
-        } else if shape == TabShape::Row {
-            Look::row(tones, selected, self.focused, self.marked)
-        } else {
-            Look::resolve(tones, shape, selected)
-        };
+        let look = Look::resolve(tones, shape, selected, self.focused, self.marked);
         let (hover, hover_text) = (look.hover_background, look.hover_text);
         let marked = self.marked && !selected && !matches!(shape, TabShape::Pill | TabShape::Row);
         let marked_background = theme.list_active;
-        let underline = self.underline.map(|color| {
+        // A compact tab opens onto the editor, so its group's line stops
+        // under it.
+        let opens = shape == TabShape::Compact && selected;
+        let underline = self.underline.filter(|_| !opens).map(|color| {
             div()
                 .absolute()
                 .left_0()
@@ -506,15 +578,18 @@ impl RenderOnce for TabItem {
         let icon_color =
             hue.or(matches!(shape, TabShape::Pill | TabShape::Row).then_some(look.dot));
         let mark = (shape == TabShape::Row && selected).then(|| row_mark(look.border));
+        let cap = (shape == TabShape::Compact && look.cap.a > 0.0).then(|| cap(look.cap));
         base.when_some(self.icon, |el, icon| {
-            let icon = icon.with_size(px(FieldSize::Small.icon())).flex_none();
+            let icon = icon.with_size(zoomed(ICON)).flex_none();
             el.child(match icon_color {
                 Some(color) => icon.text_color(color),
                 None => icon,
             })
         })
         .child(match shape {
-            TabShape::Chip | TabShape::Pill => label.overflow_hidden().text_ellipsis(),
+            TabShape::Chip | TabShape::Pill | TabShape::Compact => {
+                label.overflow_hidden().text_ellipsis()
+            }
             // The label takes what the row has, which keeps the close slot at its end.
             TabShape::Row => label.flex_1().overflow_hidden().text_ellipsis(),
             _ => label,
@@ -523,6 +598,7 @@ impl RenderOnce for TabItem {
         .children(close)
         .children(underline)
         .children(mark)
+        .children(cap)
         .when_some(closable, |el, handler| {
             el.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                 handler(&(), window, cx);
@@ -543,6 +619,19 @@ fn row_mark(color: Hsla) -> Div {
         .bg(color)
 }
 
+/// The short accent line along the top of a selected compact tab, inset by
+/// the corner radius so it runs only along the straight part of the edge.
+fn cap(color: Hsla) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left(px(COMPACT_RADIUS))
+        .right(px(COMPACT_RADIUS))
+        .h(zoomed(CAP_THICKNESS))
+        .rounded_b_full()
+        .bg(color)
+}
+
 /// The size, spacing and borders a tab of `shape` has.
 fn shaped(
     base: Stateful<Div>,
@@ -555,13 +644,27 @@ fn shaped(
     match shape {
         TabShape::Bar => base
             .h_full()
-            .pl_3()
-            .pr_1p5()
-            .gap_1p5()
+            .pl(px(10.0))
+            .pr(px(4.0))
+            .gap(px(6.0))
+            .text_size(zoomed(TEXT))
             .border_r_1()
             .border_color(theme.border)
             // The selected tab has no bottom border so it opens onto the
             // content; the padding stands in for it to keep labels level.
+            .when(selected, |el| el.pb(px(1.0)))
+            .when(!selected, Styled::border_b_1),
+        TabShape::Compact => base
+            .h_full()
+            .max_w(zoomed(PILL_MAX_WIDTH))
+            .pl(px(10.0))
+            .pr(px(4.0))
+            .gap(px(6.0))
+            .rounded_t(px(COMPACT_RADIUS))
+            .text_size(zoomed(TEXT))
+            // As the classic tab, the selected one has no bottom border so
+            // it opens onto the content; the padding stands in for it.
+            .border_color(theme.border)
             .when(selected, |el| el.pb(px(1.0)))
             .when(!selected, Styled::border_b_1),
         TabShape::Chip => base
@@ -582,22 +685,22 @@ fn shaped(
         TabShape::Pill => base
             .h(zoomed(PILL_HEIGHT))
             .max_w(zoomed(PILL_MAX_WIDTH))
-            .pl(px(11.0))
-            .pr(px(5.0))
-            .gap(px(6.0))
+            .pl(px(9.0))
+            .pr(px(3.0))
+            .gap(px(5.0))
             .rounded(px(PILL_RADIUS))
             .border_1()
             .border_color(border)
-            .text_size(zoomed(12.5))
+            .text_size(zoomed(TEXT))
             .when(selected, Styled::shadow_sm),
         TabShape::Row => base
             .w_full()
             .h(zoomed(ROW_HEIGHT))
-            .pl(px(16.0))
+            .pl(px(14.0))
             .pr(px(4.0))
-            .gap(px(7.0))
+            .gap(px(6.0))
             .rounded(px(PILL_RADIUS))
-            .text_size(zoomed(12.5)),
+            .text_size(zoomed(TEXT)),
     }
 }
 
@@ -606,7 +709,7 @@ fn shaped(
 /// `dot` color, which gives way to the button under the pointer.
 fn close_slot(id: &ElementId, at_rest: bool, dot: Option<Hsla>, close: CloseHandler) -> Div {
     let button = IconButton::new((id.clone(), "close"), IconName::X)
-        .row()
+        .tab()
         .tooltip("Close")
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
@@ -661,7 +764,7 @@ mod tests {
 
     #[test]
     fn a_selected_bar_tab_takes_the_editor_colors() {
-        let look = Look::resolve(tones(), TabShape::Bar, true);
+        let look = Look::resolve(tones(), TabShape::Bar, true, false, false);
         assert_eq!(look.background, tones().tab_selected);
         assert_eq!(look.text, tones().tab_selected_foreground);
         assert_eq!(look.hover_background, look.background);
@@ -669,7 +772,7 @@ mod tests {
 
     #[test]
     fn an_idle_bar_tab_tints_under_the_pointer() {
-        let look = Look::resolve(tones(), TabShape::Bar, false);
+        let look = Look::resolve(tones(), TabShape::Bar, false, false, false);
         assert_eq!(look.background, Hsla::transparent_black());
         assert_eq!(look.hover_background, tones().hover);
         assert_eq!(look.text, tones().tab);
@@ -677,9 +780,9 @@ mod tests {
 
     #[test]
     fn chips_are_tinted_when_selected_and_lit_when_pointed_at() {
-        let selected = Look::resolve(tones(), TabShape::Chip, true);
+        let selected = Look::resolve(tones(), TabShape::Chip, true, false, false);
         assert_eq!(selected.background, tones().active);
-        let idle = Look::resolve(tones(), TabShape::Chip, false);
+        let idle = Look::resolve(tones(), TabShape::Chip, false, false, false);
         assert_eq!(idle.text, tones().muted);
         assert_eq!(idle.hover_text, tones().foreground);
         assert_eq!(idle.hover_background, tones().hover);
@@ -687,10 +790,10 @@ mod tests {
 
     #[test]
     fn only_a_selected_underlined_tab_is_underlined() {
-        let selected = Look::resolve(tones(), TabShape::Underline, true);
+        let selected = Look::resolve(tones(), TabShape::Underline, true, false, false);
         assert_eq!(selected.underline, tones().accent);
         assert_eq!(selected.text, tones().foreground);
-        let idle = Look::resolve(tones(), TabShape::Underline, false);
+        let idle = Look::resolve(tones(), TabShape::Underline, false, false, false);
         assert_eq!(idle.underline, Hsla::transparent_black());
         assert_eq!(idle.text, tones().muted);
         assert_eq!(idle.hover_text, tones().foreground);
@@ -706,7 +809,10 @@ mod tests {
         assert_ne!(focused.background, neutral.background);
         assert!((focused.border.h - tones().accent.h).abs() < f32::EPSILON);
         assert_eq!(focused.hover_background, focused.background);
-        assert_eq!(Look::resolve(tones(), TabShape::Pill, true), neutral);
+        assert_eq!(
+            Look::resolve(tones(), TabShape::Pill, true, false, false),
+            neutral
+        );
     }
 
     #[test]
@@ -729,6 +835,32 @@ mod tests {
     }
 
     #[test]
+    fn a_selected_compact_tab_takes_the_editor_colors_and_caps_only_when_focused() {
+        let neutral = Look::compact(tones(), true, false);
+        assert_eq!(neutral.background, tones().tab_selected);
+        assert_eq!(neutral.text, tones().tab_selected_foreground);
+        assert_eq!(neutral.cap, Hsla::transparent_black());
+        assert_eq!(neutral.hover_background, neutral.background);
+        let focused = Look::compact(tones(), true, true);
+        assert!((focused.cap.h - tones().accent.h).abs() < f32::EPSILON);
+        assert!(focused.cap.a > 0.0);
+        assert_eq!(
+            Look::resolve(tones(), TabShape::Compact, true, true, false),
+            focused
+        );
+    }
+
+    #[test]
+    fn a_bare_compact_tab_is_muted_and_lifts_under_the_pointer() {
+        let idle = Look::compact(tones(), false, true);
+        assert_eq!(idle.background, Hsla::transparent_black());
+        assert_eq!(idle.cap, Hsla::transparent_black());
+        assert_eq!(idle.text, tones().muted);
+        assert_eq!(idle.hover_text, tones().tab_selected_foreground);
+        assert_eq!(idle.hover_background, tones().hover);
+    }
+
+    #[test]
     fn a_selected_row_is_raised_and_marked_in_the_accent_only_when_focused() {
         let neutral = Look::row(tones(), true, false, false);
         assert_eq!(neutral.background, tones().raised);
@@ -738,7 +870,10 @@ mod tests {
         assert_ne!(focused.background, neutral.background);
         assert_eq!(focused.border, tones().accent);
         assert_eq!(focused.hover_background, focused.background);
-        assert_eq!(Look::resolve(tones(), TabShape::Row, true), neutral);
+        assert_eq!(
+            Look::resolve(tones(), TabShape::Row, true, false, false),
+            neutral
+        );
     }
 
     #[test]
@@ -777,11 +912,11 @@ mod tests {
     #[test]
     fn the_dot_is_dim_on_tabs_that_are_not_showing() {
         assert_eq!(
-            Look::resolve(tones(), TabShape::Bar, true).dot,
+            Look::resolve(tones(), TabShape::Bar, true, false, false).dot,
             tones().foreground
         );
         assert_eq!(
-            Look::resolve(tones(), TabShape::Bar, false).dot,
+            Look::resolve(tones(), TabShape::Bar, false, false, false).dot,
             tones().muted
         );
     }

@@ -19,6 +19,11 @@ const DISABLED_OPACITY: f32 = 0.4;
 /// Side of the buttons in list rows.
 const ROW_SIDE: f32 = 20.0;
 
+/// Side and icon of the close buttons of tabs, which stand in a strip lower
+/// than any row.
+const TAB_SIDE: f32 = 16.0;
+const TAB_ICON: f32 = 12.0;
+
 /// Where the button sits, which decides its side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fit {
@@ -26,6 +31,8 @@ enum Fit {
     Alone(FieldSize),
     /// In a list row, which is shorter than any field.
     Row,
+    /// In a tab, which is shorter still.
+    Tab,
     /// Inside a field of that size, clear of its border.
     Inside(FieldSize),
 }
@@ -35,6 +42,7 @@ impl Fit {
         match self {
             Self::Alone(size) => size.height(),
             Self::Row => ROW_SIDE,
+            Self::Tab => TAB_SIDE,
             Self::Inside(size) => size.inner_button(),
         }
     }
@@ -43,6 +51,7 @@ impl Fit {
         match self {
             Self::Alone(size) => size.icon(),
             Self::Row => 13.0,
+            Self::Tab => TAB_ICON,
             Self::Inside(size) => size.icon() - 1.0,
         }
     }
@@ -161,6 +170,13 @@ impl IconButton {
         self
     }
 
+    /// The smallest button, 16 px, for the close button of a tab.
+    #[must_use]
+    pub fn tab(mut self) -> Self {
+        self.fit = Fit::Tab;
+        self
+    }
+
     /// Fits inside a field of `size`, clear of its border.
     #[must_use]
     pub fn inside(mut self, size: FieldSize) -> Self {
@@ -239,9 +255,9 @@ impl RenderOnce for IconButton {
             Tones {
                 muted: theme.muted_foreground,
                 foreground: theme.foreground,
-                // Rows already tint under the pointer, so their buttons
-                // step one shade further to stay visible on them.
-                hover: if self.fit == Fit::Row {
+                // Rows and tabs already tint under the pointer, so their
+                // buttons step one shade further to stay visible on them.
+                hover: if matches!(self.fit, Fit::Row | Fit::Tab) {
                     theme.list_active
                 } else {
                     theme.list_hover
@@ -257,7 +273,7 @@ impl RenderOnce for IconButton {
         // what holds them.
         let radius = match self.fit {
             Fit::Alone(_) => theme.radius,
-            Fit::Row | Fit::Inside(_) => (theme.radius - px(2.0)).max(px(2.0)),
+            Fit::Row | Fit::Tab | Fit::Inside(_) => (theme.radius - px(2.0)).max(px(2.0)),
         };
         let ring = theme.ring;
         let disabled = self.disabled;
@@ -317,6 +333,7 @@ mod tests {
         assert!((Fit::Alone(FieldSize::Small).side() - 24.0).abs() < f32::EPSILON);
         assert!((Fit::Alone(FieldSize::Medium).side() - 28.0).abs() < f32::EPSILON);
         assert!((Fit::Row.side() - ROW_SIDE).abs() < f32::EPSILON);
+        assert!(Fit::Tab.side() < Fit::Row.side() && Fit::Tab.icon() < Fit::Row.icon());
         assert!(Fit::Inside(FieldSize::Medium).side() < FieldSize::Medium.height());
         assert!(Fit::Inside(FieldSize::Medium).icon() < Fit::Alone(FieldSize::Medium).icon());
     }

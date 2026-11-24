@@ -43,7 +43,7 @@ const CARD_PAD: f32 = 3.0;
 const CARD_RADIUS: f32 = 8.0;
 const CARD_ABOVE: f32 = 3.0;
 const CARD_BELOW: f32 = 6.0;
-const HEADING: f32 = 28.0;
+const HEADING: f32 = 24.0;
 
 /// How much more of its color the heading of a card takes under the pointer.
 const HEADING_HOVER: f32 = 0.08;
@@ -109,8 +109,8 @@ pub(super) fn heading(
         .h(zoomed(HEADING))
         .mt(px(CARD_ABOVE))
         .pl(px(10.0))
-        .pr(px(8.0))
-        .gap(px(7.0))
+        .pr(px(6.0))
+        .gap(px(6.0))
         .bg(capsule.fill)
         .border_1()
         .border_color(capsule.edge)
@@ -238,10 +238,10 @@ fn list_area(
         .child(list)
         .children(bar)
         .when(above, |el| {
-            el.child(edge_fade(Axis::Vertical, true, FADE, track))
+            el.child(edge_fade(Axis::Vertical, true, FADE, 0.0, track))
         })
         .when(below, |el| {
-            el.child(edge_fade(Axis::Vertical, false, FADE, track))
+            el.child(edge_fade(Axis::Vertical, false, FADE, 0.0, track))
         })
         .when_some(strip, |el, strip| el.vertical_scrollbar(strip.scroll()))
 }
