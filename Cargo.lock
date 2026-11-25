@@ -10773,6 +10773,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-chirp"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "vireo-dap"
 version = "0.0.0"
 dependencies = [

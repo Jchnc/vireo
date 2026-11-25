@@ -1,0 +1,376 @@
+//! Making a request ready to send: its variables are filled in, the files its body names are
+//! read, and the shorthands of `.http` files are written out.
+
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+use crate::dynamic::Dynamic;
+use crate::model::{Header, Request, Settings, media_type};
+use crate::vars::{Variables, expand};
+
+/// A request with everything filled in: what goes on the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// The method.
+    pub method: String,
+    /// The address, with a scheme.
+    pub url: String,
+    /// The headers.
+    pub headers: Vec<Header>,
+    /// The body.
+    pub body: Vec<u8>,
+    /// What the request asks of the engine.
+    pub settings: Settings,
+    /// The variables that were not known, which stayed as typed.
+    pub unresolved: Vec<String>,
+}
+
+impl Prepared {
+    /// The value of the header `name`, whatever its case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|header| header.name.eq_ignore_ascii_case(name))
+            .map(|header| header.value.as_str())
+    }
+}
+
+/// Why a request could not be made ready.
+#[derive(Debug, Error)]
+pub enum PrepareError {
+    /// The address is empty or is not one.
+    #[error("{0} is not a web address")]
+    Url(String),
+    /// A file the body names could not be read.
+    #[error("cannot read {}: {message}", path.display())]
+    File {
+        /// The file.
+        path: PathBuf,
+        /// What went wrong.
+        message: String,
+    },
+}
+
+/// What a request is made ready with.
+pub struct Context<'a> {
+    /// The variables.
+    pub variables: &'a Variables,
+    /// The dynamic values.
+    pub dynamic: &'a mut Dynamic,
+    /// The folder `< ./file` is relative to: the one of the `.http` file.
+    pub directory: Option<&'a Path>,
+}
+
+/// Fills in `request`.
+///
+/// # Errors
+/// When the address is not one, or a file the body names cannot be read.
+pub fn prepare(request: &Request, context: &mut Context<'_>) -> Result<Prepared, PrepareError> {
+    let mut unresolved = Vec::new();
+    let mut fill = |text: &str, context: &mut Context<'_>| {
+        let expanded = expand(text, context.variables, context.dynamic);
+        for name in expanded.unresolved {
+            if !unresolved.contains(&name) {
+                unresolved.push(name);
+            }
+        }
+        expanded.text
+    };
+    let url = web_address(&fill(request.url.trim(), context))?;
+    let mut headers: Vec<Header> = request
+        .headers
+        .iter()
+        .map(|header| Header {
+            name: fill(&header.name, context),
+            value: write_out_basic(&fill(&header.value, context), &header.name),
+        })
+        .collect();
+    headers.retain(|header| !header.name.is_empty());
+    let text = fill(&request.body, context);
+    let content_type = headers
+        .iter()
+        .find(|header| header.name.eq_ignore_ascii_case("content-type"))
+        .map(|header| media_type(&header.value).to_ascii_lowercase());
+    let body = body_bytes(&text, content_type.as_deref(), context)?;
+    Ok(Prepared {
+        method: request.method.to_ascii_uppercase(),
+        url,
+        headers,
+        body,
+        settings: request.settings.clone(),
+        unresolved,
+    })
+}
+
+/// `localhost:3000/x` is `http://localhost:3000/x`; what is no address is an error.
+fn web_address(text: &str) -> Result<String, PrepareError> {
+    let text = text.trim();
+    let with_scheme = if text.contains("://") {
+        text.to_owned()
+    } else {
+        format!("http://{text}")
+    };
+    match url::Url::parse(&with_scheme) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && parsed.has_host() => {
+            Ok(with_scheme)
+        }
+        _ => Err(PrepareError::Url(text.to_owned())),
+    }
+}
+
+/// `Authorization: Basic user:password` and `Basic user password` hold the credentials as
+/// typed, which `JetBrains` HTTP Client encodes; the base64 form is left alone.
+fn write_out_basic(value: &str, name: &str) -> String {
+    if !name.eq_ignore_ascii_case("authorization") {
+        return value.to_owned();
+    }
+    let Some(rest) = value.strip_prefix("Basic ") else {
+        return value.to_owned();
+    };
+    let rest = rest.trim();
+    let credentials = match rest.split_once(':') {
+        Some(_) => rest.to_owned(),
+        None => match rest.split_once(char::is_whitespace) {
+            Some((user, password)) => format!("{user}:{}", password.trim()),
+            None => return value.to_owned(),
+        },
+    };
+    format!("Basic {}", base64(credentials.as_bytes()))
+}
+
+/// The standard base64 of `bytes`, padded.
+pub fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let word = (u32::from(chunk[0]) << 16)
+            | (u32::from(chunk.get(1).copied().unwrap_or(0)) << 8)
+            | u32::from(chunk.get(2).copied().unwrap_or(0));
+        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if index <= chunk.len() {
+                out.push(char::from(TABLE[((word >> shift) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The bytes of the body `text`, with its file references read.
+fn body_bytes(
+    text: &str,
+    content_type: Option<&str>,
+    context: &mut Context<'_>,
+) -> Result<Vec<u8>, PrepareError> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(reference) = file_reference(text.trim()) {
+        return read_file(&reference, context);
+    }
+    match content_type {
+        Some(kind) if kind.starts_with("multipart/") => multipart(text, context),
+        Some("application/x-www-form-urlencoded") => {
+            Ok(text.lines().map(str::trim).collect::<String>().into_bytes())
+        }
+        _ => Ok(text.as_bytes().to_vec()),
+    }
+}
+
+/// A whole line `< ./file` or `<@ ./file`: the file, and whether its variables are filled in.
+struct Reference {
+    path: String,
+    expand: bool,
+}
+
+fn file_reference(line: &str) -> Option<Reference> {
+    if line.contains('\n') {
+        return None;
+    }
+    let rest = line.strip_prefix('<')?;
+    let (expand, rest) = match rest.strip_prefix('@') {
+        Some(rest) => (true, rest),
+        None => (false, rest),
+    };
+    // `<@latin1 ./file` names an encoding first; the encoding is not used.
+    let path = rest.trim();
+    let path = if expand && !path.starts_with(['.', '/', '\\']) && !path.contains(':') {
+        path.split_once(char::is_whitespace)
+            .map_or(path, |(_, path)| path.trim())
+    } else {
+        path
+    };
+    (!path.is_empty() && !rest.starts_with(['<', '=', '!'])).then(|| Reference {
+        path: path.to_owned(),
+        expand,
+    })
+}
+
+fn read_file(reference: &Reference, context: &mut Context<'_>) -> Result<Vec<u8>, PrepareError> {
+    let given = Path::new(&reference.path);
+    let path = match context.directory {
+        Some(directory) if given.is_relative() => directory.join(given),
+        _ => given.to_path_buf(),
+    };
+    let bytes = std::fs::read(&path).map_err(|error| PrepareError::File {
+        path: path.clone(),
+        message: error.to_string(),
+    })?;
+    if reference.expand
+        && let Ok(text) = std::str::from_utf8(&bytes)
+    {
+        return Ok(expand(text, context.variables, context.dynamic)
+            .text
+            .into_bytes());
+    }
+    Ok(bytes)
+}
+
+/// A multipart body: every line ends in CRLF, and a line `< ./file` is the file.
+fn multipart(text: &str, context: &mut Context<'_>) -> Result<Vec<u8>, PrepareError> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        match file_reference(line.trim()) {
+            Some(reference) => out.extend(read_file(&reference, context)?),
+            None => out.extend_from_slice(line.as_bytes()),
+        }
+        out.extend_from_slice(b"\r\n");
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prepared(
+        request: &Request,
+        variables: &Variables,
+        directory: Option<&Path>,
+    ) -> Result<Prepared, PrepareError> {
+        let mut dynamic = Dynamic::at(0, 1);
+        prepare(
+            request,
+            &mut Context {
+                variables,
+                dynamic: &mut dynamic,
+                directory,
+            },
+        )
+    }
+
+    fn request(method: &str, url: &str) -> Request {
+        Request {
+            method: method.to_owned(),
+            url: url.to_owned(),
+            ..Request::default()
+        }
+    }
+
+    #[test]
+    fn variables_fill_the_url_headers_and_body() {
+        let mut variables = Variables::default();
+        variables.set("host", "http://h.test");
+        variables.set("t", "tok");
+        let mut one = request("post", "{{host}}/a");
+        one.headers
+            .push(Header::new("Authorization", "Bearer {{t}}"));
+        one.body = "{\"t\":\"{{t}}\",\"u\":\"{{missing}}\"}".to_owned();
+        let out = prepared(&one, &variables, None).unwrap();
+        assert_eq!(out.method, "POST");
+        assert_eq!(out.url, "http://h.test/a");
+        assert_eq!(out.header("authorization"), Some("Bearer tok"));
+        assert_eq!(out.body, b"{\"t\":\"tok\",\"u\":\"{{missing}}\"}");
+        assert_eq!(out.unresolved, ["missing"]);
+    }
+
+    #[test]
+    fn addresses_without_a_scheme_are_http_and_others_are_refused() {
+        let variables = Variables::default();
+        let out = prepared(&request("GET", "localhost:3000/x"), &variables, None).unwrap();
+        assert_eq!(out.url, "http://localhost:3000/x");
+        for bad in ["", "ftp://x/y", "http://", "not a url"] {
+            assert!(
+                prepared(&request("GET", bad), &variables, None).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn basic_credentials_are_encoded_once() {
+        assert_eq!(
+            write_out_basic("Basic ada:secret", "Authorization"),
+            "Basic YWRhOnNlY3JldA=="
+        );
+        assert_eq!(
+            write_out_basic("Basic ada secret", "authorization"),
+            "Basic YWRhOnNlY3JldA=="
+        );
+        assert_eq!(
+            write_out_basic("Basic YWRhOnNlY3JldA==", "Authorization"),
+            "Basic YWRhOnNlY3JldA=="
+        );
+        assert_eq!(write_out_basic("Basic ada:x", "X-Other"), "Basic ada:x");
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
+    }
+
+    #[test]
+    fn a_body_may_be_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("data.json"), "{\"a\":1}").unwrap();
+        std::fs::write(dir.path().join("t.txt"), "hello {{who}}").unwrap();
+        let mut variables = Variables::default();
+        variables.set("who", "ada");
+        let mut one = request("POST", "http://x");
+        one.body = "< ./data.json".to_owned();
+        let out = prepared(&one, &variables, Some(dir.path())).unwrap();
+        assert_eq!(out.body, b"{\"a\":1}");
+        // `<@` fills the file's variables in; `<` sends it as it is.
+        one.body = "<@ ./t.txt".to_owned();
+        assert_eq!(
+            prepared(&one, &variables, Some(dir.path())).unwrap().body,
+            b"hello ada"
+        );
+        one.body = "< ./t.txt".to_owned();
+        assert_eq!(
+            prepared(&one, &variables, Some(dir.path())).unwrap().body,
+            b"hello {{who}}"
+        );
+        one.body = "< ./nope.bin".to_owned();
+        assert!(matches!(
+            prepared(&one, &variables, Some(dir.path())),
+            Err(PrepareError::File { .. })
+        ));
+    }
+
+    #[test]
+    fn multipart_parts_take_files_and_end_in_crlf() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "FILE").unwrap();
+        let mut one = request("POST", "http://x");
+        one.set_header("Content-Type", "multipart/form-data; boundary=B");
+        one.body = "--B\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\n\n< ./a.txt\n--B--".to_owned();
+        let out = prepared(&one, &Variables::default(), Some(dir.path())).unwrap();
+        let text = String::from_utf8(out.body).unwrap();
+        assert_eq!(
+            text,
+            "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\nFILE\r\n--B--\r\n"
+        );
+    }
+
+    #[test]
+    fn urlencoded_bodies_join_their_lines() {
+        let mut one = request("POST", "http://x");
+        one.set_header("Content-Type", "application/x-www-form-urlencoded");
+        one.body = "a=1\n  &b=2\n  &c=3".to_owned();
+        let out = prepared(&one, &Variables::default(), None).unwrap();
+        assert_eq!(out.body, b"a=1&b=2&c=3");
+    }
+}
