@@ -274,6 +274,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let path = root.join(crate::tasks::config::DIR).join(config::FILE);
+        let root = root.to_path_buf();
         cx.spawn_in(window, async move |this, cx| {
             let target = path.clone();
             let written = cx
@@ -282,7 +283,9 @@ impl Workspace {
                         .map_err(|error| error.to_string())?;
                     let old =
                         std::fs::read_to_string(&target).map_err(|error| error.to_string())?;
-                    let new = config::add_configuration(&old, text)?;
+                    let text =
+                        config::fit_template(text, crate::tasks::detect::script_runner(&root));
+                    let new = config::add_configuration(&old, &text)?;
                     std::fs::write(&target, new).map_err(|error| error.to_string())
                 })
                 .await;
@@ -555,6 +558,7 @@ impl Workspace {
                 value,
             } => self.debug_set_variable(*parent, name.clone(), value.clone(), window, cx),
             DebugEvent::AddWatch(expression) => self.debug_add_watch(expression.clone(), cx),
+            DebugEvent::ReadWatches => self.debug_evaluate_watches(cx),
             DebugEvent::RemoveWatch(at) => {
                 self.debug
                     .panel

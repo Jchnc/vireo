@@ -79,7 +79,7 @@ pub(crate) struct Template {
 }
 
 /// The starting points, for the languages that can be debugged.
-pub(crate) const TEMPLATES: [Template; 7] = [
+pub(crate) const TEMPLATES: [Template; 8] = [
     Template {
         label: "Node: launch a program",
         detail: "Runs a script with Node, and debugs it",
@@ -99,6 +99,16 @@ pub(crate) const TEMPLATES: [Template; 7] = [
     "adapter": "js-debug",
     "request": "attach",
     "port": 9229
+}"#,
+    },
+    Template {
+        label: "TypeScript: run with Node",
+        detail: "Runs the .ts file as it is; Node 22.18 or newer removes the types itself",
+        text: r#"{
+    "name": "Debug TypeScript with Node",
+    "adapter": "js-debug",
+    "program": "${workspaceFolder}/src/index.ts",
+    "cwd": "${workspaceFolder}"
 }"#,
     },
     Template {
@@ -154,6 +164,16 @@ pub(crate) const TEMPLATES: [Template; 7] = [
 }"#,
     },
 ];
+
+/// The starting point `text` for a project whose scripts are run with `runner`, which names
+/// their tasks (`npm:build`, `pnpm:build`, `yarn:build`): the ones that build first ask for
+/// the task of that manager. A folder with no `package.json` has none, and they stay as written.
+pub(crate) fn fit_template(text: &str, runner: Option<&str>) -> String {
+    match runner {
+        Some(runner) => text.replace("\"npm:build\"", &format!("\"{runner}:build\"")),
+        None => text.to_owned(),
+    }
+}
 
 /// `text`, the launch file, with `entry` added to its list of configurations: after the last
 /// of them, or first when there are none, with the comments of the file where they were.
@@ -443,6 +463,30 @@ mod tests {
     }
 
     #[test]
+    fn the_build_of_a_starting_point_is_the_task_of_the_manager_the_project_uses() {
+        let compiled = TEMPLATES
+            .iter()
+            .find(|template| template.label.contains("compiled"))
+            .expect("the compiled TypeScript starting point");
+        let wanted = |runner| {
+            let text = fit_template(compiled.text, runner);
+            let parsed = parse(&format!("{{ \"configurations\": [{text}] }}"));
+            assert_eq!(parsed.problems, Vec::<Problem>::new());
+            parsed.configs[0].pre_launch_task.clone()
+        };
+
+        assert_eq!(wanted(None).as_deref(), Some("npm:build"));
+        assert_eq!(wanted(Some("npm")).as_deref(), Some("npm:build"));
+        assert_eq!(wanted(Some("pnpm")).as_deref(), Some("pnpm:build"));
+        assert_eq!(wanted(Some("yarn")).as_deref(), Some("yarn:build"));
+        // What does not build is as it was.
+        assert_eq!(
+            fit_template(TEMPLATES[0].text, Some("pnpm")),
+            TEMPLATES[0].text
+        );
+    }
+
+    #[test]
     fn a_starting_point_goes_first_in_the_starter_file_and_keeps_its_comments() {
         let node = &TEMPLATES[0];
 
@@ -461,7 +505,7 @@ mod tests {
     #[test]
     fn a_starting_point_follows_the_last_configuration_with_or_without_a_trailing_comma() {
         let node = TEMPLATES[0].text;
-        let python = TEMPLATES[4].text;
+        let python = TEMPLATES[5].text;
         let plain =
             "{ \"configurations\": [\n        { \"name\": \"a\", \"program\": \"a.js\" }\n    ] }";
         let trailing = "{ \"configurations\": [\n        { \"name\": \"a\", \"program\": \"a.js\" }, // one\n    ] }";

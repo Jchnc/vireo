@@ -18,6 +18,7 @@ use crate::actions::{RestartDebugging, StartDebugging, StopDebugging};
 use crate::debug::cargo_build::Build;
 use crate::debug::model::Phase;
 use crate::debug_console::Tone;
+use crate::tasks::Task;
 use crate::tasks::detect::{TargetKind, read_targets};
 use crate::tasks::runnable::{Select, Setup, rust_name};
 use crate::tasks::status::Outcome;
@@ -149,6 +150,16 @@ pub(in crate::workspace) fn launch_for(
     }
 }
 
+/// Whether `wanted`, as a launch file names the task of its folder to run first, is `task`:
+/// by its key, with or without the folder a window of several adds, by its name or by the
+/// words lists show it as.
+fn names_task(task: &Task, wanted: &str) -> bool {
+    task.key() == wanted
+        || task.local_key() == wanted
+        || task.name == wanted
+        || task.label() == wanted
+}
+
 impl Workspace {
     /// F5: starts what is chosen, or lets a stopped program go on.
     pub(super) fn start_debugging(
@@ -239,6 +250,7 @@ impl Workspace {
         self.debug.last = Some((root.to_path_buf(), launch.clone()));
         self.debug.running_in = Some(root.to_path_buf());
         self.debug.console.update(cx, |console, cx| {
+            console.start_afresh(cx);
             console.print(&format!("Debugging {}", launch.name()), Tone::Note, cx);
         });
         self.debug_phase(Phase::Starting, None, cx);
@@ -283,7 +295,7 @@ impl Workspace {
                 .found_tasks()
                 .into_iter()
                 .filter(|task| task.scope.as_ref().is_none_or(|scope| scope.root == root))
-                .find(|task| task.key() == wanted || task.name == wanted || task.label() == wanted);
+                .find(|task| names_task(task, &wanted));
             let Some(task) = found else {
                 this.debug_failed(
                     id,
@@ -674,6 +686,38 @@ mod tests {
         assert_eq!(config.args, ["--flag"]);
         assert_eq!(config.cwd.as_deref(), Some("/p"));
         assert_eq!(config.extra["sourceLanguages"], serde_json::json!(["rust"]));
+    }
+
+    #[test]
+    fn a_launch_file_names_the_task_to_run_first_the_way_lists_do() {
+        use crate::tasks::{MatcherKind, Scope, Source};
+
+        let mut build = Task {
+            source: Source::Pnpm,
+            name: "build".to_owned(),
+            command: "pnpm".to_owned(),
+            args: vec!["run".to_owned(), "build".to_owned()],
+            cwd: None,
+            env: Vec::new(),
+            group: None,
+            default: false,
+            matcher: MatcherKind::Auto,
+            scope: None,
+        };
+
+        for wanted in ["pnpm:build", "pnpm: build", "build"] {
+            assert!(names_task(&build, wanted), "{wanted}");
+        }
+        assert!(!names_task(&build, "npm:build"));
+        // In a window of several folders the task's own key names its folder as well, which
+        // the launch file of that folder leaves out.
+        build.scope = Some(Scope {
+            name: "app".to_owned(),
+            root: PathBuf::from("/app"),
+        });
+        for wanted in ["pnpm:build@app", "pnpm:build", "build"] {
+            assert!(names_task(&build, wanted), "{wanted}");
+        }
     }
 
     #[test]

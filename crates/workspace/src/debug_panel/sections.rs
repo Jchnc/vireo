@@ -356,7 +356,7 @@ impl DebugPanel {
         let open = self.is_open(Section::Watch);
         let mut body: Vec<AnyElement> = Vec::new();
         if open {
-            if self.adding_watch {
+            if self.adding_watch && self.editing_watch.is_none() {
                 body.push(
                     div()
                         .px_2()
@@ -369,7 +369,7 @@ impl DebugPanel {
                 self.watches
                     .iter()
                     .enumerate()
-                    .map(|(at, watch)| Self::watch_row(at, watch, &theme, cx)),
+                    .map(|(at, watch)| self.watch_row(at, watch, &theme, cx)),
             );
             if self.watches.is_empty() && !self.adding_watch {
                 body.push(
@@ -391,6 +391,7 @@ impl DebugPanel {
     }
 
     fn watch_row(
+        &self,
         at: usize,
         watch: &crate::debug::model::Watch,
         theme: &Theme,
@@ -407,9 +408,19 @@ impl DebugPanel {
         } else {
             value_color(&value, theme, cx)
         };
-        let listed = ListRow::new(("debug-watch", at))
+        let base = ListRow::new(("debug-watch", at))
             .w_full()
             .disclosure(Disclosure::Leaf)
+            .selected(self.selected_watch == Some(at))
+            .focused(true);
+        if self.editing_watch == Some(at) {
+            // A click inside the box is not a click on the row.
+            return base
+                .passive()
+                .field(watch_field(&self.watch_input))
+                .into_any_element();
+        }
+        let listed = base
             .label(name_and_value(
                 &watch.expression,
                 &value,
@@ -417,7 +428,10 @@ impl DebugPanel {
                 value_ink,
             ))
             .actions([row_button("debug-remove-watch", IconName::X, "Remove")
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(DebugEvent::RemoveWatch(at))))]);
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(DebugEvent::RemoveWatch(at))))])
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.click_watch(at, event.click_count(), window, cx);
+            }));
         match &watch.value {
             Watched::Value {
                 type_name: Some(type_name),

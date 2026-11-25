@@ -64,6 +64,14 @@ impl Folder for Local<'_> {
     }
 }
 
+/// What runs the scripts of the project at `root`, which names their tasks: `npm`, `pnpm` or
+/// `yarn`. `None` for a folder with no `package.json`.
+pub(crate) fn script_runner(root: &Path) -> Option<&'static str> {
+    let folder = Local(root);
+    let text = folder.read("package.json")?;
+    Some(package::manager(&text, |name| folder.is_file(name)).label())
+}
+
 /// Reads the tasks of the project at `root`. The manifests are only read
 /// when `auto` is set; `.vireo/tasks.json` always is.
 pub(crate) fn detect(root: &Path, auto: bool) -> Detected {

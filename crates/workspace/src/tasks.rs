@@ -106,9 +106,15 @@ impl Task {
     /// What identifies the task across runs.
     pub fn key(&self) -> String {
         match &self.scope {
-            Some(scope) => format!("{}:{}@{}", self.source.label(), self.name, scope.name),
-            None => format!("{}:{}", self.source.label(), self.name),
+            Some(scope) => format!("{}@{}", self.local_key(), scope.name),
+            None => self.local_key(),
         }
+    }
+
+    /// What identifies the task within its folder, which is how a file of that folder names
+    /// it, whatever the window holds besides.
+    pub fn local_key(&self) -> String {
+        format!("{}:{}", self.source.label(), self.name)
     }
 
     /// The name in lists: `cargo: build`.
