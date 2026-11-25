@@ -19,7 +19,7 @@ use crate::edit_map::moves_lines;
 use crate::geometry::MAX_SHAPED_BYTES;
 use crate::inlays::{Inlays, LineHint};
 use crate::rows::Visible;
-use crate::syntax::SyntaxState;
+use crate::syntax::{SyntaxState, highlight_batches};
 use crate::wrap::breaks;
 
 /// Lines in a tile.
@@ -145,11 +145,15 @@ impl Tiles {
             .filter(|line| *line < line_count && self.get(*line).is_none())
             .collect();
         let rope = source.buffer.rope();
-        for stretch in Visible::new(missing).stretches() {
-            let start = rope.line_to_byte(stretch.start);
-            let end = rope.line_to_byte(stretch.end.min(rope.len_lines()));
-            let spans = source.syntax.highlights(source.buffer, start..end);
-            for line in stretch {
+        let batches = Visible::new(missing)
+            .stretches()
+            .into_iter()
+            .flat_map(|stretch| {
+                highlight_batches(rope, stretch.start..stretch.end.min(rope.len_lines()))
+            });
+        for (lines, bytes) in batches {
+            let spans = source.syntax.highlights(source.buffer, bytes);
+            for line in lines {
                 let first = spans.partition_point(|span| span.range.end <= rope.line_to_byte(line));
                 let hints = if self.shape.wrap_columns.is_some() {
                     source.inlays.line(rope, line)

@@ -30,6 +30,7 @@ use crate::lines::{ShapedRow, TextStyle};
 use crate::occurrences;
 use crate::probe;
 use crate::rows::Visible;
+use crate::syntax::highlight_batches;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
 mod conflicts;
@@ -865,10 +866,10 @@ impl EditorView {
         self.frame_highlights = unshaped
             .stretches()
             .into_iter()
-            .map(|lines| {
-                let start = rope.line_to_byte(lines.start);
-                let end = rope.line_to_byte(lines.end.min(rope.len_lines()));
-                (start..end, self.syntax.highlights(&buffer, start..end))
+            .flat_map(|lines| highlight_batches(rope, lines.start..lines.end.min(rope.len_lines())))
+            .map(|(_, range)| {
+                let spans = self.syntax.highlights(&buffer, range.clone());
+                (range, spans)
             })
             .collect();
     }

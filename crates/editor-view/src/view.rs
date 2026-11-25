@@ -53,7 +53,7 @@ use crate::minimap::MinimapState;
 use crate::peers::Peers;
 use crate::rows::RowMap;
 use crate::runs::{RunAction, Runs};
-use crate::syntax::SyntaxState;
+use crate::syntax::{SyntaxState, colored_end};
 use crate::wrap::{Rows, move_visually};
 
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
@@ -1675,7 +1675,7 @@ fn row_highlights(
     row: usize,
 ) -> Vec<HighlightSpan> {
     let start = buffer.rope().line_to_byte(row);
-    let end = start + buffer.line_len(row);
+    let end = colored_end(buffer.rope(), start, start + buffer.line_len(row));
     let batch = frame
         .iter()
         .find(|(range, _)| range.start <= start && end <= range.end);

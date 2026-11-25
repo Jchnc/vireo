@@ -14,7 +14,7 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::display::{DisplayMap, Side};
-use crate::geometry::{MAX_SHAPED_BYTES, expand_tabs};
+use crate::geometry::{MAX_COLORED_BYTES, MAX_SHAPED_BYTES, expand_tabs};
 use crate::inlays::LineHint;
 use crate::wrap::breaks;
 
@@ -363,12 +363,16 @@ fn shape(
     let (text, tabs) = expand_tabs(&text, style.tab_width);
 
     let to_display = |column: usize| tabs.to_display(column).min(text.len());
-    let segments = input.highlights.iter().map(|span| {
-        (
-            to_display(span.range.start)..to_display(span.range.end),
-            span.highlight,
-        )
-    });
+    let segments = input
+        .highlights
+        .iter()
+        .map(|span| {
+            (
+                to_display(span.range.start)..to_display(span.range.end),
+                span.highlight,
+            )
+        })
+        .take_while(|(range, _)| range.start < MAX_COLORED_BYTES);
     let marked = marked.map(|columns| {
         let start = to_display(columns.start);
         start..to_display(columns.end).max(start)
