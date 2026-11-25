@@ -72,7 +72,7 @@ impl Workspace {
                 self.area.groups.focused_group().active_tab().is_some(),
                 When::Tab,
             ),
-            (self.project.is_some(), When::Folder),
+            (!self.projects.is_empty(), When::Folder),
             (
                 self.hosts().any(|editor| super::is_dirty(editor, cx)),
                 When::Unsaved,

@@ -54,6 +54,8 @@ impl Launch {
 
 /// What a session waits for before it starts.
 pub(in crate::workspace) struct Pending {
+    /// The folder the program is debugged in.
+    pub root: PathBuf,
     /// The key of the task that has to end well first, until it does.
     pub task: Option<String>,
     pub launch: Launch,
@@ -176,34 +178,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(launch) = self.debug.last.clone() else {
+        let Some((root, launch)) = self.debug.last.clone() else {
             self.start_selected(window, cx);
             return;
         };
         self.end_debug_session(true, cx);
-        self.begin_debug(&launch, window, cx);
+        self.begin_debug(&launch, &root, window, cx);
     }
 
     /// Starts the configuration that is chosen.
     fn start_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.task_root(window, cx).is_none() {
-            return;
-        }
-        let chosen = self.debug.selected.clone();
-        let launch = self
-            .debug
-            .configs
-            .iter()
-            .find(|config| Some(&config.name) == chosen.as_ref())
-            .map(|config| Launch::Config(Box::new(config.clone())))
-            .or_else(|| {
-                self.debug
-                    .programs
-                    .iter()
-                    .find(|program| Some(program.name()) == chosen)
-                    .cloned()
-            });
-        let Some(launch) = launch else {
+        let launch = self.chosen_launch().and_then(|chosen| {
+            let launches = self
+                .debug
+                .launches
+                .iter()
+                .find(|launches| launches.root == chosen.root)?;
+            Some((chosen.root, launches.find(&chosen.name)?))
+        });
+        let Some((root, launch)) = launch else {
             self.show_debug_view(window, cx);
             notify(
                 window,
@@ -213,35 +206,38 @@ impl Workspace {
             );
             return;
         };
-        self.begin_debug(&launch, window, cx);
+        self.begin_debug(&launch, &root, window, cx);
     }
 
-    /// Starts debugging `launch`: first what it needs built or run, then the adapter.
+    /// Starts debugging `launch` in the folder `root`: first what it needs built or run, then
+    /// the adapter.
     pub(in crate::workspace) fn begin_debug(
         &mut self,
         launch: &Launch,
+        root: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.task_root(window, cx) else {
-            return;
-        };
         self.end_debug_session(true, cx);
         self.debug.next_session += 1;
         let id = self.debug.next_session;
-        self.debug.last = Some(launch.clone());
+        self.debug.last = Some((root.to_path_buf(), launch.clone()));
+        self.debug.running_in = Some(root.to_path_buf());
         self.debug.console.update(cx, |console, cx| {
             console.print(&format!("Debugging {}", launch.name()), Tone::Note, cx);
         });
         self.debug_phase(Phase::Starting, None, cx);
         let mut pending = Pending {
+            root: root.to_path_buf(),
             task: None,
             launch: launch.clone(),
             id,
         };
         match launch {
             Launch::Cargo(cargo) => {
-                let task = cargo.build.task(&cargo.name);
+                let mut task = cargo.build.task(&cargo.name);
+                // The build runs in the folder the program is of.
+                task.cwd.get_or_insert_with(|| root.to_path_buf());
                 pending.task = Some(task.key());
                 self.debug.pending = Some(pending);
                 self.start_task(task, window, cx);
@@ -249,27 +245,29 @@ impl Workspace {
             Launch::Config(config) => {
                 self.debug.pending = Some(pending);
                 if let Some(wanted) = &config.pre_launch_task {
-                    self.run_pre_launch_task(wanted, id, window, cx);
+                    self.run_pre_launch_task(wanted, root, id, window, cx);
                 } else {
-                    self.connect_adapter(config.as_ref().clone().resolved(&root), id, window, cx);
+                    self.connect_adapter(config.as_ref().clone().resolved(root), id, window, cx);
                 }
             }
         }
     }
 
-    /// Runs the task of the folder that `wanted` names, by its key or its name.
+    /// Runs the task of the folder `root` that `wanted` names, by its key or its name.
     fn run_pre_launch_task(
         &mut self,
         wanted: &str,
+        root: &Path,
         id: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let wanted = wanted.to_owned();
+        let (wanted, root) = (wanted.to_owned(), root.to_path_buf());
         self.read_tasks(window, cx, move |this, window, cx| {
             let found = this
                 .found_tasks()
                 .into_iter()
+                .filter(|task| task.scope.as_ref().is_none_or(|scope| scope.root == root))
                 .find(|task| task.key() == wanted || task.name == wanted || task.label() == wanted);
             let Some(task) = found else {
                 this.debug_failed(
@@ -321,11 +319,8 @@ impl Workspace {
             return;
         }
         pending.task = None;
-        let (id, launch) = (pending.id, pending.launch.clone());
+        let (id, launch, root) = (pending.id, pending.launch.clone(), pending.root.clone());
         self.debug.pending = Some(pending);
-        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
-            return;
-        };
         match launch {
             Launch::Config(config) => self.connect_adapter(config.resolved(&root), id, window, cx),
             Launch::Cargo(cargo) => {

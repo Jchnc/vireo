@@ -1,6 +1,7 @@
 //! Fetching, pulling and pushing: the commands behind the status bar's sync button, the Source
 //! Control panel and the palette.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use vireo_ui::confirm::{Kind, Prompt, confirm};
@@ -66,7 +67,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let status = &self.git.sync;
+        let status = self
+            .git_state(cx)
+            .map(|state| state.sync.clone())
+            .unwrap_or_default();
         if let (true, None, Some(branch)) = (status.has_remote, &status.upstream, &status.branch) {
             self.confirm_publish(&branch.clone(), window, cx);
             return;
@@ -136,27 +140,39 @@ impl Workspace {
         }));
     }
 
-    /// One background fetch. Quiet: a remote that cannot be reached right now is not news.
+    /// One background fetch of every repository that has a remote. Quiet: a remote that cannot
+    /// be reached right now is not news.
     fn autofetch(&mut self, cx: &mut Context<Self>) {
         let idle = self.git.running.is_none() && self.git.autofetch.is_none();
-        if !idle || !self.git.sync.has_remote || !self.window_settings.git.autofetch {
+        if !idle || !self.window_settings.git.autofetch {
             return;
         }
-        let Some(root) = self.git_root() else {
+        let roots: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .filter(|project| project.git.sync.has_remote)
+            .map(|project| project.root.clone())
+            .collect();
+        if roots.is_empty() {
             return;
-        };
+        }
         self.git.autofetch = Some(cx.spawn(async move |this, cx| {
             let fetched = cx
-                .background_spawn(
-                    async move { scm_panel::open(&root).and_then(|repo| repo.fetch()) },
-                )
+                .background_spawn(async move {
+                    roots
+                        .into_iter()
+                        .map(|root| scm_panel::open(&root).and_then(|repo| repo.fetch()))
+                        .collect::<Vec<_>>()
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.git.autofetch = None;
-                match fetched {
-                    Ok(()) => this.refresh_git(cx),
-                    Err(err) => tracing::debug!("background fetch failed: {err}"),
+                for result in fetched {
+                    if let Err(err) = result {
+                        tracing::debug!("background fetch failed: {err}");
+                    }
                 }
+                this.refresh_git(cx);
             });
         }));
     }

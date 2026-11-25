@@ -10,12 +10,14 @@ mod just;
 mod make;
 mod package;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) use cargo::{CrateTarget, TargetKind, read_targets};
 pub(crate) use host::detect_on_host;
 
-use super::{Group, MatcherKind, Source, Task, config};
+use vireo_remote::RemoteFs;
+
+use super::{Group, MatcherKind, Scope, Source, Task, config};
 
 /// The tasks of a project and what was wrong with the ones it wrote.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -90,6 +92,78 @@ pub(crate) fn detect_in(folder: &dyn Folder, auto: bool) -> Detected {
     detected
 }
 
+/// A folder whose tasks are read: the name it is called by, where it is, and the host it is on,
+/// when it is on one.
+pub(crate) struct TaskFolder {
+    pub name: String,
+    pub root: PathBuf,
+    pub host: Option<RemoteFs>,
+}
+
+/// Reads the tasks of the `folders`, those on a host there.
+///
+/// With one folder the tasks are those of [`detect`]. With several, every task
+/// is marked with its folder, so that the same task of two folders can be told
+/// apart, and runs there unless it says where else; what was wrong with a
+/// folder's own tasks is told with the folder's name.
+pub(crate) async fn detect_all(folders: &[TaskFolder], auto: bool) -> Detected {
+    let mut read: Vec<Option<Detected>> = folders.iter().map(|_| None).collect();
+    let remote = folders
+        .iter()
+        .enumerate()
+        .filter_map(|(at, folder)| Some((at, folder.host.as_ref()?, &folder.root)));
+    let remote = futures::future::join_all(
+        remote.map(|(at, host, root)| async move { (at, detect_on_host(host, root, auto).await) }),
+    )
+    .await;
+    for (at, detected) in remote {
+        read[at] = Some(detected);
+    }
+    // Reading a folder can wait on cargo, so the folders on this machine are read together.
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = folders
+            .iter()
+            .zip(&read)
+            .enumerate()
+            .filter(|(_, (_, done))| done.is_none())
+            .map(|(at, (folder, _))| (at, scope.spawn(move || detect(&folder.root, auto))))
+            .collect();
+        for (at, reader) in readers {
+            read[at] = Some(reader.join().unwrap_or_default());
+        }
+    });
+    let read = read.into_iter().map(Option::unwrap_or_default).collect();
+    let named: Vec<(&str, &Path)> = folders
+        .iter()
+        .map(|folder| (folder.name.as_str(), folder.root.as_path()))
+        .collect();
+    scoped(&named, read)
+}
+
+/// The tasks `read` of each of the folders `named`, as one list: unmarked for one folder, and
+/// marked with the folder for several.
+fn scoped(named: &[(&str, &Path)], read: Vec<Detected>) -> Detected {
+    if read.len() == 1 {
+        return read.into_iter().next().unwrap_or_default();
+    }
+    let mut all = Detected::default();
+    for ((name, root), Detected { tasks, problems }) in named.iter().zip(read) {
+        all.tasks.extend(tasks.into_iter().map(|mut task| {
+            task.scope = Some(Scope {
+                name: (*name).to_owned(),
+                root: root.to_path_buf(),
+            });
+            task
+        }));
+        all.problems.extend(
+            problems
+                .into_iter()
+                .map(|problem| format!("{name}: {problem}")),
+        );
+    }
+    all
+}
+
 /// Whether a file is one tasks are read from, so that saving it makes the
 /// tasks stale.
 pub(crate) fn is_manifest(path: &Path) -> bool {
@@ -153,6 +227,7 @@ fn task(source: Source, name: &str, command: &str, args: &[&str], matcher: Match
         group,
         default,
         matcher,
+        scope: None,
     }
 }
 
@@ -279,6 +354,102 @@ mod tests {
                 "cargo: clippy",
                 "cargo: test"
             ]
+        );
+    }
+
+    #[test]
+    fn one_folder_has_its_tasks_unmarked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(
+            dir.path(),
+            "Makefile",
+            "all:
+	echo
+",
+        );
+        let named = [("only", dir.path())];
+
+        let detected = scoped(&named, vec![detect(dir.path(), true)]);
+
+        assert_eq!(names(&detected), ["make: all"]);
+        assert!(detected.tasks.iter().all(|task| task.scope.is_none()));
+    }
+
+    #[test]
+    fn each_folder_of_several_has_its_own_tasks_marked_with_it() {
+        let (api, web) = (
+            tempfile::tempdir().expect("tempdir"),
+            tempfile::tempdir().expect("tempdir"),
+        );
+        write(
+            api.path(),
+            "Makefile",
+            "build:
+	echo
+",
+        );
+        write(
+            web.path(),
+            "Makefile",
+            "build:
+	echo
+",
+        );
+        write(
+            web.path(),
+            "package.json",
+            r#"{ "scripts": { "lint": "eslint ." } }"#,
+        );
+        let named = [("api", api.path()), ("web", web.path())];
+
+        let detected = scoped(
+            &named,
+            vec![detect(api.path(), true), detect(web.path(), true)],
+        );
+
+        assert_eq!(
+            names(&detected),
+            ["make: build", "npm: lint", "make: build"]
+        );
+        let scopes: Vec<_> = detected
+            .tasks
+            .iter()
+            .map(|task| {
+                let scope = task.scope.as_ref().expect("a folder");
+                (scope.name.as_str(), scope.root.clone())
+            })
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                ("api", api.path().to_path_buf()),
+                ("web", web.path().to_path_buf()),
+                ("web", web.path().to_path_buf()),
+            ]
+        );
+        // The same task of two folders is two tasks, with keys of their own.
+        assert_ne!(detected.tasks[0].key(), detected.tasks[2].key());
+    }
+
+    #[test]
+    fn what_is_wrong_with_the_tasks_of_a_folder_names_the_folder() {
+        let (api, web) = (
+            tempfile::tempdir().expect("tempdir"),
+            tempfile::tempdir().expect("tempdir"),
+        );
+        write(api.path(), ".vireo/tasks.json", "{ not json");
+        let named = [("api", api.path()), ("web", web.path())];
+
+        let detected = scoped(
+            &named,
+            vec![detect(api.path(), false), detect(web.path(), false)],
+        );
+
+        assert_eq!(detected.problems.len(), 1);
+        assert!(
+            detected.problems[0].starts_with("api: "),
+            "{:?}",
+            detected.problems
         );
     }
 

@@ -583,8 +583,9 @@ struct FolderLayer {
     base: Value,
 }
 
-/// The settings files, by layer: the user's, and one for every folder that
-/// a window has open, so that each window sees its own folder's.
+/// The settings files, by layer: the user's, one for every folder that
+/// a window has open, so that each window sees its own folder's, and one for
+/// every workspace file a window has open, which lies between the two.
 #[derive(Debug, Clone, Default)]
 pub struct Layers {
     user: Layer,
@@ -592,6 +593,8 @@ pub struct Layers {
     user_text: Option<String>,
     /// The folders' files, by the root of the folder.
     folders: BTreeMap<PathBuf, FolderLayer>,
+    /// The settings the workspace files hold, by the path of the file.
+    workspaces: BTreeMap<PathBuf, FolderLayer>,
     editorconfig: Arc<editorconfig::Cache>,
     /// What the user's layer makes of the settings of a window without a
     /// folder, or whose folder sets nothing.
@@ -623,12 +626,12 @@ impl Layers {
     /// Works out again what the user's layer and each folder's make of a
     /// window's settings.
     fn refreshed(mut self) -> Self {
-        self.user_base = self.stacked(None, None, &Value::Object(Map::new()));
+        self.user_base = self.stacked(None, None, None, &Value::Object(Map::new()));
         let bases: Vec<(PathBuf, Value)> = self
             .folders
             .iter()
             .map(|(root, folder)| {
-                let base = self.stacked(Some(folder), None, &Value::Object(Map::new()));
+                let base = self.stacked(None, Some(folder), None, &Value::Object(Map::new()));
                 (root.clone(), base)
             })
             .collect();
@@ -645,6 +648,7 @@ impl Layers {
     /// `folder` and its block.
     fn stacked(
         &self,
+        workspace: Option<&FolderLayer>,
         folder: Option<&FolderLayer>,
         language: Option<&str>,
         editorconfig: &Value,
@@ -653,6 +657,12 @@ impl Layers {
         merge(&mut value, &Value::Object(self.user.base.clone()));
         if let Some(block) = self.user.language(language) {
             merge(&mut value, &Value::Object(block.clone()));
+        }
+        if let Some(workspace) = workspace {
+            merge(&mut value, &Value::Object(workspace.layer.base.clone()));
+            if let Some(block) = workspace.layer.language(language) {
+                merge(&mut value, &Value::Object(block.clone()));
+            }
         }
         merge(&mut value, editorconfig);
         if let Some(folder) = folder {
@@ -688,18 +698,46 @@ impl Layers {
         serde_json::from_value(self.user_base.clone()).unwrap_or_default()
     }
 
+    /// The layer of the workspace file `file`, when a window has it open.
+    fn workspace(&self, file: Option<&Path>) -> Option<&FolderLayer> {
+        self.workspaces.get(file?)
+    }
+
+    /// What the layers make of the settings of a window whose folder is `root` and whose
+    /// workspace file is `workspace`, before anything a menu or a button changed.
+    fn window_base(&self, root: Option<&Path>, workspace: Option<&Path>) -> Value {
+        match self.workspace(workspace) {
+            Some(held) => self.stacked(
+                Some(held),
+                self.folder(root),
+                None,
+                &Value::Object(Map::new()),
+            ),
+            None => self
+                .folder(root)
+                .map_or(&self.user_base, |folder| &folder.base)
+                .clone(),
+        }
+    }
+
     /// The settings of a window whose folder is `root`: the user's file
     /// with the folder's over it.
+    #[cfg(test)]
     pub fn window_settings(&self, root: Option<&Path>) -> Settings {
-        let base = self
-            .folder(root)
-            .map_or(&self.user_base, |folder| &folder.base);
-        serde_json::from_value(base.clone()).unwrap_or_default()
+        self.window_settings_in(root, None)
+    }
+
+    /// The settings of a window whose folder is `root` and which has the workspace file
+    /// `workspace` open: the user's file with the workspace's over it and the folder's over
+    /// that.
+    pub fn window_settings_in(&self, root: Option<&Path>, workspace: Option<&Path>) -> Settings {
+        serde_json::from_value(self.window_base(root, workspace)).unwrap_or_default()
     }
 
     /// The settings of the file at `path` of `language`, in a window whose
     /// folder is `root` and whose settings are `current`: whatever a menu or
     /// a button changed since the files were read stays changed.
+    #[cfg(test)]
     pub fn resolve(
         &self,
         root: Option<&Path>,
@@ -707,19 +745,35 @@ impl Layers {
         language: Option<&str>,
         path: Option<&Path>,
     ) -> Resolved {
+        self.resolve_in(root, None, current, language, path)
+    }
+
+    /// [`Self::resolve`] in a window that has the workspace file `workspace` open, whose
+    /// settings lie under those of the folders.
+    pub fn resolve_in(
+        &self,
+        root: Option<&Path>,
+        workspace: Option<&Path>,
+        current: &Settings,
+        language: Option<&str>,
+        path: Option<&Path>,
+    ) -> Resolved {
         let properties = path.map(|path| self.editorconfig.properties(path));
         let properties = properties.unwrap_or_default();
         let folder = self.folder_of(root, path);
-        let mut value = self.stacked(folder, language, &editorconfig_layer(&properties));
+        let held = self.workspace(workspace);
+        let mut value = self.stacked(held, folder, language, &editorconfig_layer(&properties));
         if let Ok(now) = serde_json::to_value(current) {
-            let base = self.folder(root).map_or(&self.user_base, |own| &own.base);
-            merge(&mut value, &difference(base, &now));
+            let base = self.window_base(root, workspace);
+            merge(&mut value, &difference(&base, &now));
         }
-        let folder_indents = folder.is_some_and(|folder| {
+        let sets_indentation = |layer: &FolderLayer| {
             ["editor.tab_size", "editor.insert_spaces"]
                 .into_iter()
-                .any(|key| folder.layer.sets(key, language))
-        });
+                .any(|key| layer.layer.sets(key, language))
+        };
+        let folder_indents =
+            folder.is_some_and(sets_indentation) || held.is_some_and(sets_indentation);
         Resolved {
             settings: serde_json::from_value(value).unwrap_or_else(|_| current.clone()),
             indentation_set: folder_indents || properties.sets_indentation(),
@@ -764,6 +818,40 @@ impl Layers {
         error.map_or(Ok(analysis), Err)
     }
 
+    /// Takes in the settings of the workspace file `file`, which only the windows that have it
+    /// open see. They are read as a folder's are: the keys they may not set are left out.
+    fn set_workspace_settings(
+        &mut self,
+        file: &Path,
+        settings: &Map<String, Value>,
+    ) -> Result<Analysis, String> {
+        let text = serde_json::to_string(settings).unwrap_or_else(|_| "{}".to_owned());
+        let analysis = analyze(&text, Origin::Folder);
+        let error = analysis.error(&text);
+        if let Some(held) = self.workspaces.get_mut(file) {
+            held.text = Some(text);
+            if error.is_none() {
+                held.layer = analysis.layer.clone();
+            }
+        }
+        error.map_or(Ok(analysis), Err)
+    }
+
+    /// Notes that a window has the workspace file `file` open.
+    fn hold_workspace(&mut self, file: &Path) {
+        self.workspaces.entry(file.to_owned()).or_default().holders += 1;
+    }
+
+    /// Notes that a window let go of the workspace file `file`; its settings go with the last.
+    fn release_workspace(&mut self, file: &Path) {
+        if let Some(held) = self.workspaces.get_mut(file) {
+            held.holders = held.holders.saturating_sub(1);
+            if held.holders == 0 {
+                self.workspaces.remove(file);
+            }
+        }
+    }
+
     /// Notes that a window has the folder `root` open.
     fn hold(&mut self, root: &Path) {
         self.folders.entry(root.to_owned()).or_default().holders += 1;
@@ -786,13 +874,13 @@ impl Layers {
 /// [`Layers::resolve`].
 pub fn resolve(
     cx: &App,
-    root: Option<&Path>,
+    whose: Whose<'_>,
     current: &Settings,
     language: Option<&str>,
     path: Option<&Path>,
 ) -> Resolved {
     match cx.try_global::<Layers>() {
-        Some(layers) => layers.resolve(root, current, language, path),
+        Some(layers) => layers.resolve_in(whose.root, whose.workspace, current, language, path),
         None => Resolved {
             settings: current.clone(),
             indentation_set: false,
@@ -802,10 +890,45 @@ pub fn resolve(
     }
 }
 
-/// The settings of a window whose folder is `root`, as the files make them.
-pub fn window_settings(cx: &App, root: Option<&Path>) -> Settings {
+/// The settings of a window whose folder and workspace file are those of `scope`, as the
+/// files make them.
+pub fn window_settings(cx: &App, whose: Whose<'_>) -> Settings {
     cx.try_global::<Layers>()
-        .map_or_else(Settings::default, |layers| layers.window_settings(root))
+        .map_or_else(Settings::default, |layers| {
+            layers.window_settings_in(whose.root, whose.workspace)
+        })
+}
+
+/// What a window's settings are read for: its first folder, when that is on this computer,
+/// and the workspace file it has open, if any.
+#[derive(Clone, Copy, Default)]
+pub struct Whose<'a> {
+    pub root: Option<&'a Path>,
+    pub workspace: Option<&'a Path>,
+}
+
+/// Applies the settings a workspace file holds, as [`apply_folder_file`] does a folder's.
+pub fn apply_workspace_settings(
+    file: &Path,
+    settings: &Map<String, Value>,
+    cx: &mut App,
+) -> Result<Analysis, String> {
+    let mut result = None;
+    update(cx, false, |layers| {
+        result = Some(layers.set_workspace_settings(file, settings));
+    });
+    result.unwrap_or_else(|| Ok(Analysis::default()))
+}
+
+/// Notes that a window has the workspace file `file` open, which gives it a layer of its own
+/// for the settings to be applied to.
+pub fn hold_workspace(file: &Path, cx: &mut App) {
+    update(cx, false, |layers| layers.hold_workspace(file));
+}
+
+/// Notes that a window let go of the workspace file `file`.
+pub fn release_workspace(file: &Path, cx: &mut App) {
+    update(cx, false, |layers| layers.release_workspace(file));
 }
 
 /// Applies the text of the user's settings file, which is `None` when
@@ -1344,6 +1467,95 @@ mod tests {
         };
         assert!(wrapped(&a, &current));
         assert!(!wrapped(&b, &layers.window_settings(Some(&b))));
+    }
+
+    /// Has a window open the workspace file `file`, whose settings are `layer`.
+    fn open_workspace(layers: &mut Layers, file: &Path, layer: Layer) {
+        layers.hold_workspace(file);
+        layers.workspaces.get_mut(file).expect("held").layer = layer;
+    }
+
+    #[test]
+    fn the_settings_of_a_workspace_lie_between_the_users_and_the_folders() {
+        let file = PathBuf::from("space.vireo-workspace");
+        let mut layers = layers(
+            user(r#"{ "editor": { "tab_size": 8, "insert_spaces": false } }"#),
+            folder(r#"{ "editor": { "tab_size": 3 } }"#),
+        );
+        open_workspace(
+            &mut layers,
+            &file,
+            folder(r#"{ "editor": { "tab_size": 2, "insert_spaces": true } }"#),
+        );
+
+        let window = layers.window_settings_in(Some(&root()), Some(&file));
+        let own = layers.window_settings_in(None, Some(&file));
+        let without = layers.window_settings_in(Some(&root()), None);
+        let resolved = layers.resolve_in(
+            Some(&root()),
+            Some(&file),
+            &window,
+            None,
+            Some(&root().join("x.rs")),
+        );
+
+        // The folder wins over the workspace, which wins over the user.
+        assert_eq!(window.editor.tab_size, 3);
+        assert!(window.editor.insert_spaces);
+        assert_eq!(own.editor.tab_size, 2);
+        // A window without the workspace does not see it.
+        assert_eq!(without.editor.tab_size, 3);
+        assert!(!without.editor.insert_spaces);
+        assert_eq!(resolved.settings.editor.tab_size, 3);
+        assert!(resolved.indentation_set);
+    }
+
+    #[test]
+    fn what_a_menu_changed_stays_over_the_workspaces_settings() {
+        let file = PathBuf::from("space.vireo-workspace");
+        let mut layers = layers(Layer::default(), Layer::default());
+        open_workspace(
+            &mut layers,
+            &file,
+            folder(r#"{ "editor": { "tab_size": 2 } }"#),
+        );
+        let mut current = layers.window_settings_in(Some(&root()), Some(&file));
+        current.editor.tab_size = 5;
+
+        let resolved = layers.resolve_in(Some(&root()), Some(&file), &current, None, None);
+
+        assert_eq!(resolved.settings.editor.tab_size, 5);
+    }
+
+    #[test]
+    fn the_settings_of_a_workspace_go_with_the_last_window_that_has_it() {
+        let file = PathBuf::from("space.vireo-workspace");
+        let mut layers = layers(Layer::default(), Layer::default());
+        layers.hold_workspace(&file);
+        layers.hold_workspace(&file);
+        layers
+            .set_workspace_settings(
+                &file,
+                &serde_json::from_str(r#"{ "editor": { "tab_size": 2 } }"#).expect("json"),
+            )
+            .expect("applied");
+        assert_eq!(
+            layers.window_settings_in(None, Some(&file)).editor.tab_size,
+            2
+        );
+
+        layers.release_workspace(&file);
+        assert_eq!(
+            layers.window_settings_in(None, Some(&file)).editor.tab_size,
+            2
+        );
+        layers.release_workspace(&file);
+        assert_eq!(
+            layers.window_settings_in(None, Some(&file)).editor.tab_size,
+            4
+        );
+        // Letting go once more changes nothing.
+        layers.release_workspace(&file);
     }
 
     #[test]

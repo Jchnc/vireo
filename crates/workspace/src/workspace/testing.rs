@@ -1,6 +1,9 @@
 //! The Test Explorer in the window: listing the tests in the background,
 //! running them as tasks, reading what the runs print, and showing how they
 //! went in the editors.
+//!
+//! Each folder of the window has its own tests, listed and shown in a section
+//! of its own; one run goes on at a time, in one folder.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -17,11 +20,13 @@ use vireo_ui::gpui::{
 };
 
 use super::Workspace;
+use super::project::ProjectSource;
 use super::tasks::notify;
 use crate::actions::{
     RefreshTests, RunAllTests, RunFailedTests, ShowTesting, StopTests, ToggleTestWatch,
 };
 use crate::scm_panel::state_card;
+use crate::tasks::Task;
 use crate::tasks::status::Outcome;
 use crate::testing::model::{Event, TestCase};
 use crate::testing::runner::{self, Batch, Detected, Error, Selection};
@@ -31,32 +36,50 @@ use crate::testing_panel::{Listing, Problem, RunRequest, TestEvent, TestPanel};
 /// what tasks and language servers report.
 const DIAGNOSTICS_ORIGIN: &str = "tests";
 
-/// What the window knows of the Test Explorer.
+/// What the window knows of the runs of the Test Explorer.
+#[derive(Default)]
 pub(super) struct Testing {
-    pub(super) panel: Entity<TestPanel>,
-    _events: Subscription,
-    /// Ends the listing that is going on, by being set.
-    listing: Option<Arc<AtomicBool>>,
     /// The commands of the run that still wait their turn.
     queue: VecDeque<Batch>,
     /// The key of the task of the last run, which shows its output.
     last_key: Option<String>,
+    /// The folder whose tests the run that is going on, or the last one, is
+    /// for.
+    running_in: Option<PathBuf>,
+}
+
+/// The tests of one folder, and the panel that shows them.
+pub(super) struct TestSection {
+    pub(super) panel: Entity<TestPanel>,
+    _events: Subscription,
+    /// Ends the listing that is going on, by being set.
+    listing: Option<Arc<AtomicBool>>,
     /// Whether the tests were asked for once the view was shown.
     listed: bool,
 }
 
 impl Workspace {
-    pub(super) fn new_testing(window: &mut Window, cx: &mut Context<Self>) -> Testing {
+    /// The section of the Test Explorer of the folder `root`.
+    pub(super) fn new_test_section(
+        root: &Path,
+        source: &ProjectSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TestSection {
         let panel = cx.new(|cx| TestPanel::new(window, cx));
-        let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
-            this.handle_test_event(event, window, cx);
+        let local = matches!(source, ProjectSource::Local);
+        panel.update(cx, |panel, cx| {
+            panel.set_root(local.then(|| root.to_path_buf()), cx);
         });
-        Testing {
+        let root = root.to_path_buf();
+        let events = cx.subscribe_in(&panel, window, move |this, _, event, window, cx| {
+            this.focused_root = Some(root.clone());
+            this.handle_test_event(&root, event, window, cx);
+        });
+        TestSection {
             panel,
             _events: events,
             listing: None,
-            queue: VecDeque::new(),
-            last_key: None,
             listed: false,
         }
     }
@@ -75,32 +98,52 @@ impl Workspace {
             .on_action(cx.listener(Self::refresh_tests))
     }
 
-    /// The folder the tests are in, when it is on this machine.
-    fn test_root(&self) -> Option<PathBuf> {
-        self.project
-            .as_ref()
-            .filter(|project| !vireo_remote::is_remote_path(&project.root))
+    /// The folder the test commands are for, when it is on this machine.
+    fn test_root(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        self.active_project(cx)
+            .filter(|project| matches!(project.source, ProjectSource::Local))
             .map(|project| project.root.clone())
     }
 
-    /// The folder was changed: the tests listed are not its own.
+    /// The panel of the tests of `root`.
+    pub(super) fn test_panel_of(&self, root: &Path) -> Option<Entity<TestPanel>> {
+        self.project_at(root)
+            .map(|project| project.tests.panel.clone())
+    }
+
+    /// The panel of the tests that are running, or ran last.
+    fn running_test_panel(&self) -> Option<Entity<TestPanel>> {
+        self.test_panel_of(self.testing.running_in.as_deref()?)
+    }
+
+    /// The folders were changed: the tests listed are not necessarily
+    /// theirs. The folders that were there before keep theirs.
     pub(super) fn reset_testing(&mut self, cx: &mut Context<Self>) {
-        if let Some(stop) = self.testing.listing.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
         self.testing.queue.clear();
-        self.testing.listed = false;
-        let root = self.test_root();
-        self.testing
-            .panel
-            .update(cx, |panel, cx| panel.set_root(root, cx));
+        for project in &mut self.projects {
+            let local = matches!(project.source, ProjectSource::Local);
+            let wanted = local.then(|| project.root.clone());
+            if project.tests.panel.read(cx).root() == wanted.as_deref() {
+                continue;
+            }
+            if let Some(stop) = project.tests.listing.take() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            project.tests.listed = false;
+            project
+                .tests
+                .panel
+                .update(cx, |panel, cx| panel.set_root(wanted, cx));
+        }
         self.sync_run_states(cx);
     }
 
-    /// The view in the sidebar. The tests are listed the first time it is
-    /// drawn, so that a window that never shows it never builds them.
-    pub(super) fn render_testing(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(_) = self.test_root() else {
+    /// The section of the Test Explorer for the folder at `index`. The tests
+    /// are listed the first time it is drawn, so that a window that never
+    /// shows it never builds them.
+    pub(super) fn render_testing_of(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let project = &self.projects[index];
+        if !matches!(project.source, ProjectSource::Local) {
             let theme = cx.theme().clone();
             return state_card(
                 IconName::FlaskConical,
@@ -110,15 +153,18 @@ impl Workspace {
                 &theme,
             )
             .into_any_element();
-        };
-        if !self.testing.listed && self.testing.panel.read(cx).is_idle() {
-            self.testing.listed = true;
+        }
+        let (root, panel) = (project.root.clone(), project.tests.panel.clone());
+        if !project.tests.listed && panel.read(cx).is_idle() {
+            if let Some(project) = self.project_at_mut(&root) {
+                project.tests.listed = true;
+            }
             cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, Workspace::discover_tests);
+                let _ = this.update(cx, |this, cx| this.discover_tests(&root, cx));
             })
             .detach();
         }
-        self.testing.panel.clone().into_any_element()
+        panel.into_any_element()
     }
 
     // --- Commands --------------------------------------------------------
@@ -129,7 +175,9 @@ impl Workspace {
 
     fn run_all_tests(&mut self, _: &RunAllTests, window: &mut Window, cx: &mut Context<Self>) {
         self.show_testing_view(window, cx);
-        self.run_tests(&RunRequest::All, window, cx);
+        if let Some(root) = self.test_root(cx) {
+            self.run_tests(&root, &RunRequest::All, window, cx);
+        }
     }
 
     fn run_failed_tests(
@@ -139,7 +187,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.show_testing_view(window, cx);
-        self.run_tests(&RunRequest::Failed, window, cx);
+        if let Some(root) = self.test_root(cx) {
+            self.run_tests(&root, &RunRequest::Failed, window, cx);
+        }
     }
 
     fn stop_tests_action(&mut self, _: &StopTests, _: &mut Window, cx: &mut Context<Self>) {
@@ -147,23 +197,31 @@ impl Workspace {
     }
 
     fn toggle_test_watch(&mut self, _: &ToggleTestWatch, _: &mut Window, cx: &mut Context<Self>) {
-        self.testing.panel.update(cx, TestPanel::toggle_watching);
+        if let Some(panel) = self
+            .test_root(cx)
+            .and_then(|root| self.test_panel_of(&root))
+        {
+            panel.update(cx, TestPanel::toggle_watching);
+        }
     }
 
     fn refresh_tests(&mut self, _: &RefreshTests, window: &mut Window, cx: &mut Context<Self>) {
         self.show_testing_view(window, cx);
-        self.discover_tests(cx);
+        if let Some(root) = self.test_root(cx) {
+            self.discover_tests(&root, cx);
+        }
     }
 
     fn handle_test_event(
         &mut self,
+        root: &Path,
         event: &TestEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
-            TestEvent::Discover => self.discover_tests(cx),
-            TestEvent::Run(request) => self.run_tests(request, window, cx),
+            TestEvent::Discover => self.discover_tests(root, cx),
+            TestEvent::Run(request) => self.run_tests(root, request, window, cx),
             TestEvent::Stop => self.stop_tests(cx),
             TestEvent::Open { path, line, column } => {
                 let line = u32::try_from(*line).ok();
@@ -182,32 +240,40 @@ impl Workspace {
 
     // --- Listing ---------------------------------------------------------
 
-    /// Lists the tests of the folder in the background, replacing the
+    /// Lists the tests of the folder `root` in the background, replacing the
     /// listing that is going on.
-    pub(super) fn discover_tests(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.test_root() else {
+    pub(super) fn discover_tests(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let Some(project) = self.project_at_mut(root) else {
             return;
         };
-        if let Some(stop) = self.testing.listing.take() {
+        if !matches!(project.source, ProjectSource::Local) {
+            return;
+        }
+        if let Some(stop) = project.tests.listing.take() {
             stop.store(true, Ordering::Relaxed);
         }
         let stop = Arc::new(AtomicBool::new(false));
-        self.testing.listing = Some(Arc::clone(&stop));
-        self.testing.panel.update(cx, TestPanel::listing);
+        project.tests.listing = Some(Arc::clone(&stop));
+        let (root, panel) = (root.to_path_buf(), project.tests.panel.clone());
+        panel.update(cx, TestPanel::listing);
         cx.spawn(async move |this, cx| {
             let (at, flag) = (root.clone(), Arc::clone(&stop));
             let listing = cx
                 .background_spawn(async move { list_tests(&at, &flag) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let current = this
-                    .testing
+                let Some(project) = this.project_at_mut(&root) else {
+                    return;
+                };
+                let current = project
+                    .tests
                     .listing
                     .as_ref()
                     .is_some_and(|current| Arc::ptr_eq(current, &stop));
-                if current && this.test_root().as_ref() == Some(&root) {
-                    this.testing.listing = None;
-                    this.testing
+                if current {
+                    project.tests.listing = None;
+                    project
+                        .tests
                         .panel
                         .update(cx, |panel, cx| panel.discovered(listing, cx));
                     this.sync_run_states(cx);
@@ -219,13 +285,25 @@ impl Workspace {
 
     // --- Running ---------------------------------------------------------
 
-    /// Runs the tests `request` names, one command for each tool.
-    fn run_tests(&mut self, request: &RunRequest, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = self.testing.panel.clone();
-        if panel.read(cx).is_running() {
+    /// Runs the tests of the folder `root` that `request` names, one command
+    /// for each tool.
+    fn run_tests(
+        &mut self,
+        root: &Path,
+        request: &RunRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .running_test_panel()
+            .is_some_and(|panel| panel.read(cx).is_running())
+        {
             notify(window, cx, "Tests are running already.");
             return;
         }
+        let Some(panel) = self.test_panel_of(root) else {
+            return;
+        };
         let indices = panel.read(cx).cases_of(request);
         if indices.is_empty() {
             let word = match request {
@@ -235,19 +313,24 @@ impl Workspace {
             notify(window, cx, word);
             return;
         }
-        self.run_cases(&indices, window, cx);
+        self.run_cases(root, &indices, window, cx);
     }
 
-    /// Runs the cases at `indices` of the panel's suite.
-    fn run_cases(&mut self, indices: &[usize], window: &mut Window, cx: &mut Context<Self>) {
-        if self.task_root(window, cx).is_none() {
+    /// Runs the cases at `indices` of the suite of the folder `root`.
+    fn run_cases(
+        &mut self,
+        root: &Path,
+        indices: &[usize],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.test_panel_of(root) else {
             return;
-        }
-        let batches = runner::batches(self.testing.panel.read(cx).suite(), indices);
+        };
+        let batches = runner::batches(panel.read(cx).suite(), indices);
         self.testing.queue = batches.into();
-        self.testing
-            .panel
-            .update(cx, |panel, cx| panel.run_started(indices, cx));
+        self.testing.running_in = Some(root.to_path_buf());
+        panel.update(cx, |panel, cx| panel.run_started(indices, cx));
         self.sync_run_states(cx);
         self.start_next_batch(window, cx);
     }
@@ -259,7 +342,11 @@ impl Workspace {
             self.end_test_run(cx);
             return;
         };
-        let (Some(root), Some(runner)) = (self.test_root(), runner::by_id(batch.runner)) else {
+        let (Some(root), Some(runner), Some(panel)) = (
+            self.testing.running_in.clone(),
+            runner::by_id(batch.runner),
+            self.running_test_panel(),
+        ) else {
             self.end_test_run(cx);
             return;
         };
@@ -269,7 +356,7 @@ impl Workspace {
             root.join(&batch.project)
         };
         let mut task = {
-            let panel = self.testing.panel.read(cx);
+            let panel = panel.read(cx);
             let cases: Vec<&TestCase> = batch
                 .cases
                 .iter()
@@ -288,10 +375,13 @@ impl Workspace {
             task.cwd = Some(dir);
             task.name = format!("{} · {}", task.name, batch.project);
         }
-        self.testing
-            .panel
-            .update(cx, |panel, _| panel.focus_run(runner.id(), &batch.project));
+        panel.update(cx, |panel, _| panel.focus_run(runner.id(), &batch.project));
         self.testing.last_key = Some(task.key());
+        // The tests of a folder run there.
+        let task = Task {
+            cwd: task.cwd.or(Some(root)),
+            ..task
+        };
         self.start_test_task(task, runner.id(), window, cx);
     }
 
@@ -312,7 +402,9 @@ impl Workspace {
 
     /// The run is over: what it left running did not report.
     fn end_test_run(&mut self, cx: &mut Context<Self>) {
-        self.testing.panel.update(cx, TestPanel::run_ended);
+        if let Some(panel) = self.running_test_panel() {
+            panel.update(cx, TestPanel::run_ended);
+        }
         self.sync_run_states(cx);
     }
 
@@ -321,10 +413,10 @@ impl Workspace {
         if events.is_empty() {
             return;
         }
-        let changed = self
-            .testing
-            .panel
-            .update(cx, |panel, cx| panel.apply(events, cx));
+        let Some(panel) = self.running_test_panel() else {
+            return;
+        };
+        let changed = panel.update(cx, |panel, cx| panel.apply(events, cx));
         if changed {
             self.sync_run_states(cx);
         }
@@ -343,9 +435,12 @@ impl Workspace {
             self.testing.queue.clear();
         }
         self.start_next_batch(window, cx);
+        let running = self
+            .running_test_panel()
+            .is_some_and(|panel| panel.read(cx).is_running());
         if !matches!(outcome, Outcome::Succeeded | Outcome::Stopped)
             && self.testing.queue.is_empty()
-            && !self.testing.panel.read(cx).is_running()
+            && !running
         {
             self.explain_unreported(window, cx);
         }
@@ -354,7 +449,10 @@ impl Workspace {
     /// A run ended badly: says so when it left tests without a result, which
     /// is how a build that failed looks.
     fn explain_unreported(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let counts = self.testing.panel.read(cx).suite().counts();
+        let Some(panel) = self.running_test_panel() else {
+            return;
+        };
+        let counts = panel.read(cx).suite().counts();
         if counts.done() == 0 {
             notify(
                 window,
@@ -367,7 +465,10 @@ impl Workspace {
     /// The terminal is gone, and the tests with it.
     pub(super) fn tests_lost_terminal(&mut self, cx: &mut Context<Self>) {
         self.testing.queue.clear();
-        if self.testing.panel.read(cx).is_running() {
+        if self
+            .running_test_panel()
+            .is_some_and(|panel| panel.read(cx).is_running())
+        {
             self.end_test_run(cx);
         }
     }
@@ -379,13 +480,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let panel = self.testing.panel.read(cx);
-        if !panel.watching() || panel.is_running() {
+        let Some(root) = self.root_for(path).map(Path::to_path_buf) else {
+            return;
+        };
+        let Some(panel) = self.test_panel_of(&root) else {
+            return;
+        };
+        if self
+            .running_test_panel()
+            .is_some_and(|running| running.read(cx).is_running())
+        {
+            return;
+        }
+        let panel = panel.read(cx);
+        if !panel.watching() {
             return;
         }
         let cases = panel.cases_in(path).to_vec();
         if !cases.is_empty() {
-            self.run_cases(&cases, window, cx);
+            self.run_cases(&root, &cases, window, cx);
         }
     }
 
@@ -402,13 +515,17 @@ impl Workspace {
             return;
         };
         let failures: Vec<(usize, String)> = self
-            .testing
-            .panel
-            .read(cx)
-            .failures_in(&path)
-            .into_iter()
-            .map(|(line, failure)| (line, failure.message.clone()))
-            .collect();
+            .root_for(&path)
+            .and_then(|root| self.test_panel_of(root))
+            .map(|panel| {
+                panel
+                    .read(cx)
+                    .failures_in(&path)
+                    .into_iter()
+                    .map(|(line, failure)| (line, failure.message.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         editor.update(cx, |view, cx| {
             let buffer = view.editor().buffer();
             let version = buffer.version();

@@ -17,6 +17,7 @@ mod env_values;
 mod explain;
 mod extension_requests;
 mod focus;
+mod folders;
 mod folds;
 mod git;
 mod graph_ops;
@@ -48,6 +49,7 @@ mod reopen;
 mod saved_groups;
 mod search_index;
 mod search_replace;
+mod sections;
 mod settings_tab;
 mod shortcuts_tab;
 mod sidebar;
@@ -94,8 +96,8 @@ pub(crate) use self::groups::TabKey;
 use self::lsp::Lsp;
 pub(crate) use self::lsp::LspSummary;
 use self::outline::Outlines;
+use self::project::Project;
 pub(crate) use self::project::strip_verbatim;
-use self::project::{Project, ProjectSource};
 use self::settings_tab::SettingsTab;
 use self::shortcuts_tab::ShortcutsTab;
 use self::sidebar::Sidebar;
@@ -154,7 +156,14 @@ pub struct Workspace {
     docs: Documents,
     /// The groups of tabs the editors are shown in.
     area: EditorArea,
-    project: Option<Project>,
+    /// The folders of the window, in the order the explorer shows them; none
+    /// without a folder, one for a window as it was before workspaces.
+    projects: Vec<Project>,
+    /// The workspace file the folders were opened from or saved to, if any.
+    saved_as: Option<folders::SavedWorkspace>,
+    /// The folder the user last worked in, which commands that name no file
+    /// act on when the active file does not say.
+    focused_root: Option<PathBuf>,
     lsp: Lsp,
     /// The snippets of the user, read from their files.
     snippets: snippets::SnippetState,
@@ -200,7 +209,6 @@ pub struct Workspace {
     /// Which view the bottom panel shows, when it is open.
     bottom: Option<crate::bottom_tabs::Tab>,
     problems: (Entity<crate::problems_panel::ProblemsPanel>, Subscription),
-    scm: (Entity<crate::scm_panel::ScmPanel>, Subscription),
     /// The Test Explorer.
     testing: testing::Testing,
     /// Breakpoints, launch configurations and the debugging session.
@@ -232,9 +240,11 @@ pub struct Workspace {
     /// What the settings files make of this window's settings, to tell when
     /// they change for it.
     files_settings: Settings,
-    /// The folder whose settings this window holds a layer for: the open
-    /// folder, when it is on this computer.
-    settings_folder: Option<PathBuf>,
+    /// The folders whose settings this window holds a layer for: those of
+    /// its folders that are on this computer.
+    settings_folders: Vec<PathBuf>,
+    /// The workspace file whose settings this window holds a layer for.
+    held_workspace_file: Option<PathBuf>,
     /// The Commits tab, while it is open.
     commit_graph: Option<CommitGraphTab>,
     /// How tall the pane of a commit's details is, which the tab is opened with.
@@ -276,8 +286,6 @@ impl Workspace {
         );
 
         let problems = Self::new_problems_panel(window, cx);
-        let scm = Self::new_scm_panel(window, cx);
-        let testing = Self::new_testing(window, cx);
         let debug = Self::new_debug(window, cx);
         let focus_handle = cx.focus_handle();
         let menu_bar = Self::new_menu_bar(focus_handle.clone(), window, cx);
@@ -285,7 +293,9 @@ impl Workspace {
             items: Vec::new(),
             docs: Documents::default(),
             area: EditorArea::default(),
-            project: None,
+            projects: Vec::new(),
+            saved_as: None,
+            focused_root: None,
             lsp: Lsp::default(),
             snippets: snippets::SnippetState::default(),
             tasks: TaskState::default(),
@@ -313,8 +323,7 @@ impl Workspace {
             terminal: None,
             bottom: None,
             problems,
-            scm,
-            testing,
+            testing: testing::Testing::default(),
             debug,
             panel: panel::Panel::default(),
             preview: None,
@@ -329,7 +338,8 @@ impl Workspace {
             shortcuts: None,
             window_settings: settings::settings(cx),
             files_settings: settings::settings(cx),
-            settings_folder: None,
+            settings_folders: Vec::new(),
+            held_workspace_file: None,
             commit_graph: None,
             commit_details_height: COMMIT_DETAILS_HEIGHT_DEFAULT,
             commit_columns: CommitColumns::default(),
@@ -360,6 +370,10 @@ impl Workspace {
     /// Opens what a new window starts with.
     fn open_start(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
         match start {
+            Start::Path(path) if crate::workspace_file::is_workspace_file(&path) => {
+                self.open_workspace_here(path, window, cx);
+                self.focus_active(window, cx);
+            }
             Start::Path(path) if path.is_dir() => {
                 self.set_project(path, window, cx);
                 self.focus_active(window, cx);
@@ -844,9 +858,9 @@ impl Workspace {
         self.preview.is_some()
     }
 
-    /// `path` relative to the open folder, with `/` separators.
+    /// `path` relative to the folder that holds it, with `/` separators.
     pub(crate) fn relative_to_project(&self, path: &Path) -> Option<String> {
-        let relative = path.strip_prefix(&self.project.as_ref()?.root).ok()?;
+        let relative = path.strip_prefix(self.root_for(path)?).ok()?;
         Some(
             relative
                 .components()
@@ -883,24 +897,11 @@ impl Workspace {
         parts.push("Vireo".to_owned());
         window.set_window_title(&parts.join(" - "));
         window.set_window_edited(self.items.iter().any(|item| is_dirty(&item.editor, cx)));
-        if let Some(project) = &self.project {
+        for project in &self.projects {
             project
                 .panel
                 .update(cx, |panel, cx| panel.set_active_file(path.as_deref(), cx));
         }
-    }
-
-    fn folder_name(&self) -> Option<String> {
-        let project = self.project.as_ref()?;
-        let root = &project.root;
-        let name = root.file_name().map_or_else(
-            || root.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        Some(match &project.source {
-            ProjectSource::Remote { label, .. } => format!("{name} [{label}]"),
-            ProjectSource::Local => name,
-        })
     }
 
     /// Opens `path` and selects `range`, byte offsets within 0-based `line`.
@@ -1455,7 +1456,7 @@ impl Workspace {
             |editor| {
                 let path = editor.read(cx).path();
                 Some(
-                    path.and_then(|path| self.relative_to_project(path))
+                    path.and_then(|path| self.picked_path(path))
                         .map_or_else(|| file_name(path), SharedString::from),
                 )
             },
@@ -1510,7 +1511,7 @@ impl Workspace {
                 let language = view.language().map(|language| language.name());
                 let mut summary = self.lsp_summary();
                 summary.extra = self.extension_status.values().cloned().collect();
-                summary.branch = self.branch_summary();
+                summary.branch = self.branch_summary(cx);
                 summary.task = self.task_status();
                 if let Some(activity) = self.remote_activity() {
                     summary.activity = Some(activity.to_string());
@@ -1527,7 +1528,7 @@ impl Workspace {
         status_bar::render_empty(
             &LspSummary {
                 activity: self.remote_activity().map(|activity| activity.to_string()),
-                branch: self.branch_summary(),
+                branch: self.branch_summary(cx),
                 task: self.task_status(),
                 ..self.lsp_summary()
             },
@@ -1544,6 +1545,10 @@ impl Workspace {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::open_folder_in_new_window))
+            .on_action(cx.listener(Self::add_folder_to_workspace))
+            .on_action(cx.listener(Self::remove_folder_from_workspace))
+            .on_action(cx.listener(Self::save_workspace_as))
+            .on_action(cx.listener(Self::open_workspace_file_action))
             .on_action(cx.listener(Self::new_window))
             .on_action(cx.listener(Self::close_window))
             .on_action(cx.listener(Self::switch_window))

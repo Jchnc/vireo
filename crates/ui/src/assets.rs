@@ -109,6 +109,7 @@ icon_assets!(
         FolderGit2,
         FolderInput,
         FolderLock,
+        FolderMinus,
         FolderOutput,
         FolderOpen,
         FolderPlus,

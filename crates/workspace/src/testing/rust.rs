@@ -136,6 +136,7 @@ impl TestRunner for CargoTest {
             group: None,
             default: false,
             matcher: MatcherKind::Rustc,
+            scope: None,
         }
     }
 

@@ -56,6 +56,7 @@ impl Build {
             group: None,
             default: false,
             matcher: MatcherKind::Rustc,
+            scope: None,
         }
     }
 

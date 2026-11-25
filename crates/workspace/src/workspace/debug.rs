@@ -34,25 +34,71 @@ use crate::debug_console::{ConsoleEvent, DebugConsole};
 use crate::debug_panel::{BreakpointRow, DebugEvent, DebugPanel};
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
+/// What one folder can be debugged with.
+struct Launches {
+    root: PathBuf,
+    /// The entries of its `.vireo/launch.json`.
+    configs: Vec<LaunchConfig>,
+    /// What can be debugged without a launch file: the programs of a Rust project.
+    programs: Vec<Launch>,
+}
+
+impl Launches {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            configs: Vec::new(),
+            programs: Vec::new(),
+        }
+    }
+
+    /// What starts the entry called `name`.
+    fn find(&self, name: &str) -> Option<Launch> {
+        self.configs
+            .iter()
+            .find(|config| config.name == name)
+            .map(|config| Launch::Config(Box::new(config.clone())))
+            .or_else(|| {
+                self.programs
+                    .iter()
+                    .find(|program| program.name() == name)
+                    .cloned()
+            })
+    }
+}
+
+/// What starting uses: an entry of a folder.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Chosen {
+    pub(super) root: PathBuf,
+    pub(super) name: String,
+}
+
+/// What can be started, with the folder it is of and where it comes from.
+struct LaunchItem {
+    chosen: Chosen,
+    source: &'static str,
+}
+
 /// What the window knows of debugging.
 pub(super) struct DebugState {
     pub(super) panel: Entity<DebugPanel>,
     pub(super) console: Entity<DebugConsole>,
     _events: [Subscription; 2],
-    /// The breakpoints of the open folder, which survive sessions.
+    /// The breakpoints of the folders, which survive sessions.
     breakpoints: Breakpoints,
-    /// The entries of `.vireo/launch.json`.
-    configs: Vec<LaunchConfig>,
-    /// What can be debugged without a launch file: the programs of a Rust project.
-    programs: Vec<Launch>,
-    /// The name of the configuration that starting uses.
-    selected: Option<String>,
+    /// What each folder can start, in the order of the folders.
+    launches: Vec<Launches>,
+    /// What starting uses.
+    selected: Option<Chosen>,
     session: Option<Session>,
     next_session: u64,
     /// A build or task the session waits for before it starts.
     pending: Option<Pending>,
-    /// What was started last, which restarting starts again.
-    last: Option<Launch>,
+    /// What was started last, which restarting starts again, and the folder it runs in.
+    last: Option<(PathBuf, Launch)>,
+    /// The folder the session that is going on, or the last one, is for.
+    running_in: Option<PathBuf>,
 }
 
 impl Workspace {
@@ -71,13 +117,13 @@ impl Workspace {
             console,
             _events: [panel_events, console_events],
             breakpoints: Breakpoints::default(),
-            configs: Vec::new(),
-            programs: Vec::new(),
+            launches: Vec::new(),
             selected: None,
             session: None,
             next_session: 0,
             pending: None,
             last: None,
+            running_in: None,
         }
     }
 
@@ -155,26 +201,31 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.task_root(window, cx) else {
-            return;
-        };
-        let path = root.join(crate::tasks::config::DIR).join(config::FILE);
-        cx.spawn_in(window, async move |this, cx| {
-            let target = path.clone();
-            let created = cx
-                .background_spawn(async move {
-                    crate::tasks::config::create_with(&target, config::TEMPLATE)
+        self.pick_root(
+            "Select the folder whose launch file to configure",
+            window,
+            cx,
+            |_, root, window, cx| {
+                let path = root.join(crate::tasks::config::DIR).join(config::FILE);
+                cx.spawn_in(window, async move |this, cx| {
+                    let target = path.clone();
+                    let created = cx
+                        .background_spawn(async move {
+                            crate::tasks::config::create_with(&target, config::TEMPLATE)
+                        })
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| match created {
+                        Ok(()) => this.open_path(path, window, cx),
+                        Err(err) => window.push_notification(
+                            Toast::error(err.to_string())
+                                .title("The launch file could not be made"),
+                            cx,
+                        ),
+                    });
                 })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| match created {
-                Ok(()) => this.open_path(path, window, cx),
-                Err(err) => window.push_notification(
-                    Toast::error(err.to_string()).title("The launch file could not be made"),
-                    cx,
-                ),
-            });
-        })
-        .detach();
+                .detach();
+            },
+        );
     }
 
     /// Asks which launch configuration starting uses.
@@ -184,8 +235,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let names = self.launch_names();
-        if names.is_empty() {
+        let items = self.launch_items();
+        if items.is_empty() {
             notify(
                 window,
                 cx,
@@ -194,11 +245,21 @@ impl Workspace {
             );
             return;
         }
-        let items: Vec<QuickItem> = names
+        let several = self.has_several_folders();
+        let quick: Vec<QuickItem> = items
             .iter()
-            .map(|(name, source)| QuickItem {
-                label: name.clone().into(),
-                detail: (*source).into(),
+            .map(|item| QuickItem {
+                label: item.chosen.name.clone().into(),
+                detail: if several {
+                    format!(
+                        "{} \u{b7} {}",
+                        self.folder_label(&item.chosen.root),
+                        item.source
+                    )
+                } else {
+                    item.source.to_owned()
+                }
+                .into(),
                 ..QuickItem::default()
             })
             .collect();
@@ -206,35 +267,66 @@ impl Workspace {
             .debug
             .selected
             .as_ref()
-            .and_then(|chosen| names.iter().position(|(name, _)| name == chosen));
+            .and_then(|chosen| items.iter().position(|item| &item.chosen == chosen));
         let options = QuickInputOptions {
             title: Some("Launch configuration".into()),
             placeholder: "Pick what to debug".into(),
-            items,
+            items: quick,
             highlighted,
             ..QuickInputOptions::default()
         };
         self.show_quick_input(options, window, cx, move |this, _, item, _, _, cx| {
-            if let Some((name, _)) = item.and_then(|at| names.get(at)) {
-                this.debug.selected = Some(name.clone());
+            if let Some(item) = item.and_then(|at| items.get(at)) {
+                this.debug.selected = Some(item.chosen.clone());
                 this.sync_debug_panel(cx);
             }
         });
     }
 
-    /// The names of what can be started, with where each comes from.
-    fn launch_names(&self) -> Vec<(String, &'static str)> {
-        let file = self
-            .debug
-            .configs
+    /// What can be started, with where each comes from, folder by folder.
+    fn launch_items(&self) -> Vec<LaunchItem> {
+        let item = |root: &Path, name: String, source: &'static str| LaunchItem {
+            chosen: Chosen {
+                root: root.to_path_buf(),
+                name,
+            },
+            source,
+        };
+        self.debug
+            .launches
             .iter()
-            .map(|config| (config.name.clone(), "launch.json"));
-        let programs = self
-            .debug
-            .programs
-            .iter()
-            .map(|launch| (launch.name(), "cargo"));
-        file.chain(programs).collect()
+            .flat_map(|launches| {
+                let file = launches
+                    .configs
+                    .iter()
+                    .map(|config| item(&launches.root, config.name.clone(), "launch.json"));
+                let programs = launches
+                    .programs
+                    .iter()
+                    .map(|launch| item(&launches.root, launch.name(), "cargo"));
+                file.chain(programs)
+            })
+            .collect()
+    }
+
+    /// What starting uses: what was picked while it is still there, else the first entry of the
+    /// first folder that has one.
+    pub(super) fn chosen_launch(&self) -> Option<Chosen> {
+        let items = self.launch_items();
+        self.debug
+            .selected
+            .clone()
+            .filter(|chosen| items.iter().any(|item| &item.chosen == chosen))
+            .or_else(|| items.into_iter().next().map(|item| item.chosen))
+    }
+
+    /// What the folder `root` is called, for what names an entry of it.
+    fn folder_label(&self, root: &Path) -> String {
+        self.folder_names()
+            .into_iter()
+            .zip(&self.projects)
+            .find(|(_, project)| project.root == root)
+            .map_or_else(String::new, |(name, _)| name)
     }
 
     // --- Views -----------------------------------------------------------
@@ -259,46 +351,62 @@ impl Workspace {
             .contains_focused(window, cx)
     }
 
-    /// Hands the panel what it shows of the folder: the configuration chosen, the breakpoints.
+    /// Hands the panel what it shows of the folders: the configuration chosen, the breakpoints.
     pub(super) fn sync_debug_panel(&mut self, cx: &mut Context<Self>) {
-        let names = self.launch_names();
-        let chosen = self
-            .debug
-            .selected
-            .clone()
-            .filter(|chosen| names.iter().any(|(name, _)| name == chosen))
-            .or_else(|| names.first().map(|(name, _)| name.clone()));
-        self.debug.selected.clone_from(&chosen);
+        let label = self.chosen_launch().map(|chosen| {
+            if self.has_several_folders() {
+                format!("{} \u{b7} {}", self.folder_label(&chosen.root), chosen.name)
+            } else {
+                chosen.name
+            }
+        });
         let rows = BreakpointRow::of(&self.debug.breakpoints);
-        let root = self.project.as_ref().map(|project| project.root.clone());
+        let root = self.project_root().map(Path::to_path_buf);
         self.debug.panel.update(cx, |panel, cx| {
             panel.set_root(root, cx);
-            panel.set_config(chosen, cx);
+            panel.set_config(label, cx);
             panel.set_breakpoints(rows, cx);
         });
     }
 
-    /// The folder was opened or closed: the breakpoints and launch configurations are its
-    /// own, and a session of the one before ends.
+    /// The folders were opened, closed or replaced: the breakpoints and launch configurations
+    /// are those of the folders there are now, and a session of a folder that left ends.
     pub(super) fn reset_debug(&mut self, cx: &mut Context<Self>) {
-        self.end_debug_session(false, cx);
-        self.debug.pending = None;
-        self.debug.configs.clear();
-        self.debug.programs.clear();
-        self.debug.selected = None;
-        self.debug.last = None;
-        let root = self
-            .project
-            .as_ref()
+        let roots: Vec<PathBuf> = self
+            .projects
+            .iter()
             .map(|project| project.root.clone())
-            .filter(|root| !vireo_remote::is_remote_path(root));
-        self.debug.breakpoints = root
+            .filter(|root| !vireo_remote::is_remote_path(root))
+            .collect();
+        if self
+            .debug
+            .running_in
             .as_ref()
-            .map(|root| self.remembered_breakpoints(root))
-            .unwrap_or_default();
+            .is_some_and(|root| !roots.contains(root))
+        {
+            self.end_debug_session(false, cx);
+            self.debug.pending = None;
+            self.debug.last = None;
+        }
+        // The folders that were there keep their breakpoints, and those that come bring theirs.
+        self.debug
+            .breakpoints
+            .retain_files(|file| roots.iter().any(|root| file.starts_with(root)));
+        let mut known = std::mem::take(&mut self.debug.launches);
+        for root in &roots {
+            let launches =
+                if let Some(at) = known.iter().position(|launches| &launches.root == root) {
+                    known.swap_remove(at)
+                } else {
+                    let remembered = self.remembered_breakpoints(root);
+                    self.debug.breakpoints.absorb(remembered);
+                    Launches::new(root.clone())
+                };
+            self.debug.launches.push(launches);
+        }
         self.sync_breakpoint_marks(cx);
         self.sync_debug_panel(cx);
-        if let Some(root) = root {
+        for root in roots {
             Self::read_launch_file(root, cx);
         }
     }
@@ -317,25 +425,30 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                // Another folder was opened meanwhile.
-                if this.project.as_ref().map(|project| &project.root) != Some(&root) {
+                // The folder was taken out meanwhile.
+                let Some(launches) = this
+                    .debug
+                    .launches
+                    .iter_mut()
+                    .find(|launches| launches.root == root)
+                else {
                     return;
-                }
+                };
                 let parsed = text.as_deref().map(config::parse).unwrap_or_default();
                 for problem in &parsed.problems {
                     tracing::warn!(%problem, "launch.json");
                 }
-                this.debug.configs = parsed.configs;
-                this.debug.programs = programs;
+                launches.configs = parsed.configs;
+                launches.programs = programs;
                 this.sync_debug_panel(cx);
             });
         })
         .detach();
     }
 
-    /// A file was saved: the launch file is read again.
+    /// A file was saved: the launch file of its folder is read again.
     pub(super) fn debug_file_saved(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+        let Some(root) = self.root_for(path).map(Path::to_path_buf) else {
             return;
         };
         if path == root.join(crate::tasks::config::DIR).join(config::FILE) {
@@ -504,8 +617,20 @@ impl Workspace {
         self.sync_breakpoint_marks(cx);
         self.sync_debug_panel(cx);
         self.send_breakpoints(path, cx);
-        if let Some(root) = self.project.as_ref().map(|project| project.root.clone()) {
-            self.remember_breakpoints(&root, &self.debug.breakpoints.clone(), cx);
+        // Each folder keeps the breakpoints of its own files.
+        let kept: Vec<(PathBuf, Breakpoints)> = self
+            .debug
+            .launches
+            .iter()
+            .map(|launches| {
+                (
+                    launches.root.clone(),
+                    self.debug.breakpoints.within(&launches.root),
+                )
+            })
+            .collect();
+        for (root, breakpoints) in kept {
+            self.remember_breakpoints(&root, &breakpoints, cx);
         }
     }
 
@@ -671,5 +796,28 @@ impl DebugState {
             },
             Session::phase,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(name: &str) -> LaunchConfig {
+        LaunchConfig {
+            name: name.to_owned(),
+            ..LaunchConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_folder_starts_the_entries_of_its_own_launch_file() {
+        let mut api = Launches::new(PathBuf::from("/work/api"));
+        api.configs = vec![config("Serve"), config("Migrate")];
+
+        assert!(
+            matches!(api.find("Migrate"), Some(Launch::Config(found)) if found.name == "Migrate")
+        );
+        assert!(api.find("Debug web").is_none());
     }
 }

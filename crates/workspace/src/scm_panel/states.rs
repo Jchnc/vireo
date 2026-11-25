@@ -30,8 +30,35 @@ impl ScmPanel {
     }
 
     /// The folder is under no repository: says what one gives, and offers to create it.
-    pub(super) fn render_no_repository(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_no_repository(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        // Among several folders it takes a line, so that the folders that have repositories
+        // keep the room.
+        if self.compact {
+            return h_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .text_size(zoomed(12.5))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child("No repository yet"),
+                )
+                .child(
+                    Button::new("scm-initialize", "Initialize")
+                        .kind(ButtonKind::Primary)
+                        .icon(IconName::GitBranch)
+                        .busy(self.busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.initialize(cx))),
+                )
+                .into_any_element();
+        }
         state_card(
             IconName::FolderGit,
             theme.primary,
@@ -49,6 +76,7 @@ impl ScmPanel {
             ),
         )
         .children(self.render_error(cx).map(|error| div().mt_3().w_full().child(error)))
+        .into_any_element()
     }
 
     /// Nothing to commit: says so in a line, and shows the commit the work stands on in another.

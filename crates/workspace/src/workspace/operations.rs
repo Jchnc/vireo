@@ -102,7 +102,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         work: impl FnOnce(&Repository) -> Outcome + Send + 'static,
     ) {
-        let Some(root) = self.git_root() else {
+        let Some(root) = self.git_root(cx) else {
             window.push_notification(Toast::info("Open a folder in a git repository first."), cx);
             return;
         };

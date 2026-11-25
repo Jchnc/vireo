@@ -308,7 +308,7 @@ impl Workspace {
             );
             return;
         };
-        let root = self.project.as_ref().map(|project| project.root.clone());
+        let root = self.root_for(base).map(Path::to_path_buf);
         let (left, right) = compare_labels(base, &with, root.as_deref());
         let sides = (DiffBase::File, DiffTarget::WorkingTree);
         let view = self.new_diff(&editor, with, sides, None, window, cx);

@@ -63,6 +63,14 @@ impl DraggedFile {
     }
 }
 
+/// A folder of the workspace being dragged by the header of its section, to
+/// take the place of another.
+#[derive(Debug, Clone)]
+pub(crate) struct DraggedRoot {
+    pub root: PathBuf,
+    pub name: SharedString,
+}
+
 /// The label that follows the pointer during a drag.
 pub(crate) struct DragChip {
     label: SharedString,

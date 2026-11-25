@@ -15,7 +15,11 @@ use vireo_ui::gpui::{AppContext as _, Context, Entity, EntityId, Task};
 
 use super::Workspace;
 use super::operations::Operation;
+use super::project::Project;
 use crate::branch_summary::BranchSummary;
+
+/// What a read of a repository found; `None` for a folder in no repository.
+type GitRead = Option<Overview>;
 
 /// Pause after typing before the gutter is diffed again.
 const DIFF_DELAY: Duration = Duration::from_millis(150);
@@ -25,86 +29,157 @@ const STATUS_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub(super) struct Git {
-    pub(super) branch: Option<String>,
-    /// Where the branch stands against its upstream, as of the last read.
-    pub(super) sync: SyncStatus,
     /// The operation running in the background, which others wait for.
     pub(super) running: Option<Operation>,
+    /// The folder the running operation is for.
+    pub(super) running_in: Option<PathBuf>,
     pub(super) operation_task: Option<Task<()>>,
     /// The timer that fetches in the background now and then.
     pub(super) autofetch_timer: Option<Task<()>>,
     /// The background fetch in progress.
     pub(super) autofetch: Option<Task<()>>,
-    status_task: Option<Task<()>>,
     /// Each open file's text at the last commit; `None` when it has none.
     bases: HashMap<EntityId, Option<Arc<str>>>,
     diff_tasks: HashMap<EntityId, Task<()>>,
     /// The blame being read for each editor.
     pub(super) blame_tasks: HashMap<EntityId, Task<()>>,
+}
+
+/// What the window knows of the repository of one folder.
+#[derive(Default)]
+pub(super) struct RootGit {
+    pub(super) branch: Option<String>,
+    /// Where the branch stands against its upstream, as of the last read.
+    pub(super) sync: SyncStatus,
     /// The commit `HEAD` pointed at as of the last read.
     head: Option<String>,
+    status_task: Option<Task<()>>,
 }
 
 impl Workspace {
-    pub(super) fn git_root(&self) -> Option<PathBuf> {
-        self.project.as_ref().map(|project| project.root.clone())
+    /// The folder the git commands are for: the repository whose Commits tab
+    /// is showing, else the folder of the active file (see
+    /// [`Self::active_project`]). A folder on a host has its repository read
+    /// there.
+    pub(super) fn git_root(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        let graph = self
+            .commit_graph_active()
+            .then(|| self.commit_graph_view())
+            .flatten()
+            .map(|view| view.read(cx).root().to_path_buf());
+        graph
+            .filter(|root| self.project_at(root).is_some())
+            .or_else(|| self.active_project(cx).map(|project| project.root.clone()))
     }
 
-    /// Reads the branch and file states again, shortly.
+    /// What is known of the repository `git_root` names.
+    pub(super) fn git_state(&self, cx: &Context<Self>) -> Option<&RootGit> {
+        let root = self.git_root(cx)?;
+        self.project_at(&root).map(|project| &project.git)
+    }
+
+    /// The checked out branch of the repository `git_root` names.
+    pub(super) fn git_branch(&self, cx: &Context<Self>) -> Option<String> {
+        self.git_state(cx)?.branch.clone()
+    }
+
+    /// Reads the branch and file states of every folder again, shortly.
     pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.git_root() else {
-            self.git = Git::default();
-            self.scm.0.update(cx, |panel, cx| panel.set_root(None, cx));
+        let roots: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .map(|project| project.root.clone())
+            .collect();
+        if roots.is_empty() {
             self.update_branch_summary(cx);
             return;
-        };
-        self.git.status_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(STATUS_DELAY).await;
-            let read = cx
-                .background_spawn(async move {
-                    let repo = Repository::discover(&root).ok().flatten()?;
-                    Some(repo.overview())
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                let Overview {
-                    branch,
-                    sync,
-                    status,
-                    head,
-                } = read.unwrap_or_default();
-                this.git.branch = branch;
-                this.git.sync = sync;
-                // A commit or a checkout makes the blame out of date.
-                if this.git.head != head {
-                    this.git.head = head;
-                    this.reload_blame(cx);
-                }
-                this.update_branch_summary(cx);
-                this.scm.0.update(cx, crate::scm_panel::ScmPanel::refresh);
-                if let Some(project) = &this.project {
-                    project
-                        .panel
-                        .update(cx, |panel, cx| panel.set_git_status(status, cx));
-                }
-                this.reload_diff(cx);
-                this.refresh_commit_graph(cx);
-                // Commits and checkouts change what the gutter compares to.
-                let editors: Vec<_> = this.hosts().cloned().collect();
-                for editor in editors {
-                    this.load_git_base(&editor, cx);
-                }
-                cx.notify();
-            });
-        }));
+        }
+        self.read_git_of(roots, cx);
     }
 
-    /// The branch for the status bar: how it stands against its upstream, and whether an
-    /// operation on the remote is running.
-    pub(super) fn branch_summary(&self) -> Option<BranchSummary> {
-        let sync = &self.git.sync;
+    /// Reads the branch and file states of the folder `root` again, shortly, which is all that
+    /// changes in it need.
+    pub(super) fn refresh_git_of(&mut self, root: &Path, cx: &mut Context<Self>) {
+        if self.project_at(root).is_some() {
+            self.read_git_of(vec![root.to_path_buf()], cx);
+        }
+    }
+
+    fn read_git_of(&mut self, roots: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for root in roots {
+            let at = root.clone();
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(STATUS_DELAY).await;
+                let read = cx
+                    .background_spawn({
+                        let root = root.clone();
+                        async move {
+                            let repo = Repository::discover(&root).ok().flatten()?;
+                            Some(repo.overview())
+                        }
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| this.git_read(&root, read, cx));
+            });
+            if let Some(project) = self.project_at_mut(&at) {
+                project.git.status_task = Some(task);
+            }
+        }
+    }
+
+    /// Takes in what the background read found of the repository of `root`.
+    fn git_read(&mut self, root: &Path, read: GitRead, cx: &mut Context<Self>) {
+        let Overview {
+            branch,
+            sync,
+            status,
+            head,
+        } = read.unwrap_or_default();
+        let Some(project) = self.project_at_mut(root) else {
+            return;
+        };
+        project.git.branch = branch;
+        project.git.sync = sync;
+        // A commit or a checkout makes the blame out of date.
+        let moved = project.git.head != head;
+        project.git.head = head;
+        project
+            .panel
+            .update(cx, |panel, cx| panel.set_git_status(status, cx));
+        project
+            .scm
+            .panel
+            .update(cx, crate::scm_panel::ScmPanel::refresh);
+        if moved {
+            self.reload_blame(cx);
+        }
+        self.update_branch_summary(cx);
+        self.reload_diff(cx);
+        self.refresh_commit_graph(cx);
+        // Commits and checkouts change what the gutter compares to.
+        let editors: Vec<_> = self
+            .hosts()
+            .filter(|editor| {
+                editor
+                    .read(cx)
+                    .path()
+                    .is_some_and(|path| path.starts_with(root))
+            })
+            .cloned()
+            .collect();
+        for editor in editors {
+            self.load_git_base(&editor, cx);
+        }
+        cx.notify();
+    }
+
+    /// The branch of `project` for the status bar and its Source Control
+    /// section: how it stands against its upstream, and whether an operation
+    /// on the remote is running in it.
+    fn summary_of(&self, project: &Project) -> Option<BranchSummary> {
+        let sync = &project.git.sync;
         Some(BranchSummary {
-            name: self.git.branch.clone()?,
+            name: project.git.branch.clone()?,
             upstream: sync.upstream.clone(),
             ahead: sync.ahead,
             behind: sync.behind,
@@ -114,16 +189,27 @@ impl Workspace {
                 .git
                 .running
                 .filter(|operation| operation.is_remote())
+                .filter(|_| self.git.running_in.as_deref() == Some(project.root.as_path()))
                 .map(Operation::progress),
         })
     }
 
-    /// Passes the branch to the Source Control panel, and redraws the status bar.
+    /// The branch for the status bar: that of the folder git commands are for.
+    pub(super) fn branch_summary(&self, cx: &Context<Self>) -> Option<BranchSummary> {
+        let root = self.git_root(cx)?;
+        self.summary_of(self.project_at(&root)?)
+    }
+
+    /// Passes the branches to the Source Control sections, and redraws the status bar.
     pub(super) fn update_branch_summary(&mut self, cx: &mut Context<Self>) {
-        let summary = self.branch_summary();
-        self.scm
-            .0
-            .update(cx, |panel, cx| panel.set_branch(summary, cx));
+        let summaries: Vec<_> = self
+            .projects
+            .iter()
+            .map(|project| (project.scm.panel.clone(), self.summary_of(project)))
+            .collect();
+        for (panel, summary) in summaries {
+            panel.update(cx, |panel, cx| panel.set_branch(summary, cx));
+        }
         cx.notify();
     }
 
@@ -132,7 +218,7 @@ impl Workspace {
         let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
             return;
         };
-        if self.git_root().is_none() {
+        if self.git_root(cx).is_none() {
             return;
         }
         let id = self.doc_id(editor);

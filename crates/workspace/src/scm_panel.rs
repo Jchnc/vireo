@@ -143,6 +143,9 @@ pub(crate) struct ScmPanel {
     head: Option<HeadCommit>,
     /// The sections folded away.
     collapsed: HashSet<Section>,
+    /// Whether the panel is one of several, which keeps what it says of a folder with no
+    /// repository to a line.
+    compact: bool,
     /// Why the last operation failed.
     error: Option<String>,
     /// The stashes, and the section that lists them.
@@ -206,6 +209,7 @@ impl ScmPanel {
             branch: None,
             head: None,
             collapsed: HashSet::new(),
+            compact: false,
             error: None,
             stashes: Stashes::new(window, cx),
             rows: Vec::new(),
@@ -234,6 +238,21 @@ impl ScmPanel {
         self.error = None;
         self.rebuild_rows();
         self.refresh(cx);
+    }
+
+    /// Has the panel keep to a line what it says of a folder with no repository, as it does
+    /// when it shares the sidebar with the panels of other folders.
+    pub(crate) fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        if self.compact != compact {
+            self.compact = compact;
+            cx.notify();
+        }
+    }
+
+    /// Whether the folder is under a repository, or it is not known yet; a folder that is
+    /// not has only a card that offers to create one.
+    pub(crate) fn has_repository(&self) -> bool {
+        !matches!(self.load, Load::NoRepository)
     }
 
     /// Shows the branch and its sync button above the changes.
@@ -745,7 +764,7 @@ impl Render for ScmPanel {
             return Self::render_no_folder(cx).into_any_element();
         }
         if matches!(self.load, Load::NoRepository) {
-            return self.render_no_repository(cx).into_any_element();
+            return self.render_no_repository(cx);
         }
         let list = uniform_list(
             "scm-rows",

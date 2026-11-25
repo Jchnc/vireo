@@ -1,8 +1,7 @@
 //! Going to a place the go-to picker or a command names: a file, and a line
 //! in it.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 use ropey::Rope;
 use vireo_editor_core::Point;
@@ -36,7 +35,7 @@ impl Workspace {
     /// does.
     pub(super) fn go_to_file(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
         // With no folder there are no files to list: pick one to open.
-        if self.project.is_none() {
+        if self.projects.is_empty() {
             self.open(&Open, window, cx);
             return;
         }
@@ -62,7 +61,7 @@ impl Workspace {
             );
             return;
         };
-        if self.project.is_none() {
+        if self.projects.is_empty() {
             window.push_notification(
                 Toast::info("Open the folder that holds the other file first.")
                     .title("There is no folder to pick from"),
@@ -97,30 +96,19 @@ impl Workspace {
         // A picker still open is replaced: its editor goes back as it was.
         self.finish_preview(false, cx);
         self.comparing = None;
-        let (root, paths): (PathBuf, Arc<[Arc<str>]>) = match &self.project {
-            Some(project) => (
-                project.root.clone(),
-                project
-                    .index
-                    .as_ref()
-                    .map_or_else(|| Arc::from([]), |index| index.paths().into()),
-            ),
-            None => (PathBuf::new(), Arc::from([])),
-        };
+        let (folders, paths) = (self.picker_folders(), self.picker_paths());
         let visits = self.ranked_visits();
         let open = self.open_files(cx);
         let editor = self.active_editor().cloned();
         let path = editor
             .as_ref()
             .and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
-        let relative = path
-            .as_deref()
-            .and_then(|path| self.relative_to_project(path));
+        let relative = path.as_deref().and_then(|path| self.picked_path(path));
         let known = editor
             .as_ref()
             .and_then(|editor| self.cached_symbols(editor, cx));
         let sources = Sources {
-            recent: recent_hits(&root, &paths, &visits, relative.as_deref(), RECENT),
+            recent: recent_hits(&folders, &paths, &visits, relative.as_deref(), RECENT),
             boosts: standing::boosts(&paths, &visits, &open).into(),
             editing: editor
                 .is_some()
@@ -132,7 +120,7 @@ impl Workspace {
             commands: self.command_entries(cx),
             branches: Vec::new(),
             workspace: !self.workspace_symbol_servers().is_empty(),
-            root,
+            folders,
             paths,
             query,
         };
@@ -196,7 +184,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.git_root() else {
+        let Some(root) = self.git_root(cx) else {
             return;
         };
         cx.spawn_in(window, async move |_, cx| {

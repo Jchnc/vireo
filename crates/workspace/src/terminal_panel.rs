@@ -127,8 +127,8 @@ pub(crate) struct TerminalPanel {
     active: usize,
     next_id: u64,
     options: TerminalOptions,
-    /// The host whose folders sessions run on, when the open folder is on one.
-    host: Option<RemoteFs>,
+    /// The hosts whose folders sessions run on, those of the folders on one.
+    hosts: Vec<RemoteFs>,
     /// The settings of the window the panel is in.
     settings: TerminalSettings,
     focus_handle: FocusHandle,
@@ -159,7 +159,7 @@ impl Focusable for TerminalPanel {
 impl TerminalPanel {
     pub(crate) fn new(
         working_dir: Option<PathBuf>,
-        host: Option<RemoteFs>,
+        hosts: Vec<RemoteFs>,
         settings: TerminalSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -173,7 +173,7 @@ impl TerminalPanel {
                 working_dir,
                 ..TerminalOptions::default()
             },
-            host,
+            hosts,
             settings,
             focus_handle: cx.focus_handle(),
             grid_bounds: Rc::new(Cell::new(None)),
@@ -322,16 +322,16 @@ impl TerminalPanel {
     /// The host the program `options` describe runs on, when its folder is on one.
     fn host_for(&self, options: &TerminalOptions) -> Option<RemoteFs> {
         let dir = options.working_dir.as_deref()?;
-        self.host
-            .as_ref()
-            .filter(|host| host.to_remote(dir).is_some())
+        self.hosts
+            .iter()
+            .find(|host| host.to_remote(dir).is_some())
             .cloned()
     }
 
-    /// Makes the sessions to come run on the folders of `host`, or only on this machine when
-    /// there is none. Those running are left as they are.
-    pub(crate) fn set_host(&mut self, host: Option<RemoteFs>) {
-        self.host = host;
+    /// Makes the sessions to come run on the folders of `hosts`, and only on this machine
+    /// everywhere else. Those running are left as they are.
+    pub(crate) fn set_hosts(&mut self, hosts: Vec<RemoteFs>) {
+        self.hosts = hosts;
     }
 
     /// Starts a shell as `options` say. A cargo task on a host passes the file its JSON messages

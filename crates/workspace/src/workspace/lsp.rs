@@ -1,7 +1,7 @@
 //! Bridges open editors and language servers.
 //!
-//! One server runs per language, rooted at the open folder (or at the
-//! file's directory without one). Editors never see the protocol: their
+//! One server runs per language in each folder of the window, rooted at it (or at the
+//! directory of the file, for a file outside the folders). Editors never see the protocol: their
 //! requests arrive here as events and the answers go back through the
 //! view's methods, converted to byte offsets of the right text version.
 
@@ -34,6 +34,15 @@ use crate::actions::RestartLanguageServers;
 /// Text versions kept per document so late diagnostics can be placed on
 /// the text they were computed for.
 const KEPT_VERSIONS: usize = 32;
+
+/// Which server a document is served by: one runs for each language in each
+/// folder of the window, so that every folder has the project it is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ServerKey {
+    /// The folder the server is rooted at; empty for files outside the folders.
+    pub(super) root: PathBuf,
+    pub(super) language: String,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ServerStatus {
@@ -77,6 +86,8 @@ const STABLE_FOR: Duration = Duration::from_secs(60);
 struct Document {
     path: PathBuf,
     language: String,
+    /// The server that has the document open.
+    server: ServerKey,
     /// Protocol version and buffer version of each text sent, newest last.
     versions: VecDeque<(i32, u64, Rope)>,
 }
@@ -92,11 +103,11 @@ impl Document {
 #[derive(Default)]
 pub(super) struct Lsp {
     registry: ServerRegistry,
-    servers: HashMap<String, Server>,
-    /// What each language's server on the host is, as the host said.
-    remote: HashMap<String, RemoteLookup>,
+    servers: HashMap<ServerKey, Server>,
+    /// What each server on a host is, as the host said.
+    remote: HashMap<ServerKey, RemoteLookup>,
     /// Servers on a host that stopped on their own and were started again.
-    restarts: HashMap<String, u32>,
+    restarts: HashMap<ServerKey, u32>,
     /// Whether the user was told that the connection to the host is gone.
     connection_lost_told: bool,
     documents: HashMap<EntityId, Document>,
@@ -105,7 +116,7 @@ pub(super) struct Lsp {
     /// The diagnostics as the server sent them, for code action requests.
     pub(super) raw_diagnostics: HashMap<PathBuf, Vec<lsp_types::Diagnostic>>,
     events: Option<Task<()>>,
-    sender: Option<mpsc::UnboundedSender<(String, u64, ServerEvent)>>,
+    sender: Option<mpsc::UnboundedSender<(ServerKey, u64, ServerEvent)>>,
     /// The completion list on show, and the questions about its items.
     pub(super) completion: super::completion::CompletionState,
     /// Counts restarts, so events from servers already replaced are
@@ -182,17 +193,17 @@ impl Workspace {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> mpsc::UnboundedSender<(String, u64, ServerEvent)> {
+    ) -> mpsc::UnboundedSender<(ServerKey, u64, ServerEvent)> {
         if let Some(sender) = &self.lsp.sender {
             return sender.clone();
         }
-        let (sender, mut receiver) = mpsc::unbounded::<(String, u64, ServerEvent)>();
+        let (sender, mut receiver) = mpsc::unbounded::<(ServerKey, u64, ServerEvent)>();
         self.lsp.events = Some(cx.spawn_in(window, async move |this, cx| {
-            while let Some((language, generation, event)) = receiver.next().await {
+            while let Some((key, generation, event)) = receiver.next().await {
                 if this
                     .update_in(cx, |this, window, cx| {
                         if generation == this.lsp.generation {
-                            this.server_event(&language, event, window, cx);
+                            this.server_event(&key, event, window, cx);
                         }
                     })
                     .is_err()
@@ -205,7 +216,8 @@ impl Workspace {
         sender
     }
 
-    /// The running server for `language`, started on first use.
+    /// The running server for `language` in the folder that holds `path`,
+    /// started on first use.
     ///
     /// For a file of a remote folder the server runs on the host, once the lookup of what is
     /// installed there has answered; until then there is none.
@@ -215,36 +227,38 @@ impl Workspace {
         path: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Arc<LanguageServer>> {
-        if let Some(server) = self.lsp.servers.get(language) {
-            return (server.status != ServerStatus::Exited).then(|| Arc::clone(&server.handle));
+    ) -> Option<(ServerKey, Arc<LanguageServer>)> {
+        let folder = self.root_for(path).map(Path::to_path_buf);
+        let key = ServerKey {
+            root: folder.clone().unwrap_or_default(),
+            language: language.to_owned(),
+        };
+        if let Some(server) = self.lsp.servers.get(&key) {
+            return (server.status != ServerStatus::Exited)
+                .then(|| (key, Arc::clone(&server.handle)));
         }
         self.apply_extension_servers(cx);
-        let root = self
-            .project
-            .as_ref()
-            .map(|project| project.root.clone())
-            .filter(|root| path.starts_with(root))
-            .or_else(|| path.parent().map(Path::to_path_buf))?;
+        let root = folder.or_else(|| path.parent().map(Path::to_path_buf))?;
         if let Some(host) = self.remote_mapping(path) {
-            return self.remote_server_for(language, &root, &host, window, cx);
+            return self.remote_server_for(key, &root, &host, window, cx);
         }
         let config = self.lsp.registry.find(language)?;
-        self.start_server(language, &config, &root, &LocalLauncher, window, cx)
+        self.start_server(key, &config, &root, &LocalLauncher, window, cx)
     }
 
-    /// Starts the server `config` describes with `launcher`, for the folder `root`.
+    /// Starts the server `config` describes with `launcher`, as the one of `key`, for the folder
+    /// `root`.
     fn start_server(
         &mut self,
-        language: &str,
+        key: ServerKey,
         config: &vireo_lsp::ServerConfig,
         root: &Path,
         launcher: &dyn Launcher,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Arc<LanguageServer>> {
+    ) -> Option<(ServerKey, Arc<LanguageServer>)> {
         let sender = self.lsp_events(window, cx);
-        let name = language.to_owned();
+        let name = key.clone();
         let generation = self.lsp.generation;
         let started = LanguageServer::start_with(launcher, config, root, move |event| {
             let _ = sender.unbounded_send((name.clone(), generation, event));
@@ -254,7 +268,7 @@ impl Workspace {
                 tracing::info!(server = server.name(), root = %root.display(), "language server started");
                 let server = Arc::new(server);
                 self.lsp.servers.insert(
-                    language.to_owned(),
+                    key.clone(),
                     Server {
                         handle: Arc::clone(&server),
                         status: ServerStatus::Starting,
@@ -266,10 +280,10 @@ impl Workspace {
                     },
                 );
                 cx.notify();
-                Some(server)
+                Some((key, server))
             }
             Err(err) => {
-                tracing::warn!(language, "language server failed to start: {err}");
+                tracing::warn!(language = %key.language, "language server failed to start: {err}");
                 None
             }
         }
@@ -280,33 +294,31 @@ impl Workspace {
     /// the documents are opened when the answer is in.
     fn remote_server_for(
         &mut self,
-        language: &str,
+        key: ServerKey,
         root: &Path,
         host: &RemoteFs,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Arc<LanguageServer>> {
-        match self.lsp.remote.get(language) {
+    ) -> Option<(ServerKey, Arc<LanguageServer>)> {
+        match self.lsp.remote.get(&key) {
             Some(RemoteLookup::Found(config)) => {
                 let config = config.clone();
                 let launcher = RemoteLauncher::new(host.session().clone());
-                self.start_server(language, &config, root, &launcher, window, cx)
+                self.start_server(key, &config, root, &launcher, window, cx)
             }
             Some(RemoteLookup::Pending | RemoteLookup::Missing) => None,
             None => {
-                self.lsp
-                    .remote
-                    .insert(language.to_owned(), RemoteLookup::Pending);
-                self.look_for_remote_server(language, host, window, cx);
+                self.lsp.remote.insert(key.clone(), RemoteLookup::Pending);
+                self.look_for_remote_server(key, host, window, cx);
                 None
             }
         }
     }
 
-    /// Asks the host which of the servers that handle `language` is installed.
+    /// Asks the host which of the servers that handle the language of `key` is installed.
     fn look_for_remote_server(
         &mut self,
-        language: &str,
+        key: ServerKey,
         host: &RemoteFs,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -314,39 +326,39 @@ impl Workspace {
         let candidates: Vec<String> = self
             .lsp
             .registry
-            .candidates(language)
+            .candidates(&key.language)
             .iter()
             .map(|server| server.command.to_string_lossy().into_owned())
             .collect();
         let names: Vec<&str> = candidates.iter().map(String::as_str).collect();
         let lookup = host.session().find_programs(&names);
-        let (language, generation) = (language.to_owned(), self.lsp.generation);
+        let generation = self.lsp.generation;
         cx.spawn_in(window, async move |this, cx| {
             let found = lookup.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if generation == this.lsp.generation {
-                    this.remote_server_found(&language, found, window, cx);
+                    this.remote_server_found(&key, found, window, cx);
                 }
             });
         })
         .detach();
     }
 
-    /// The host said which servers it has for `language`: they are started for the documents
-    /// that waited, or the user is told how to install one.
+    /// The host said which servers it has for the language of `key`: they are started for the
+    /// documents that waited, or the user is told how to install one.
     fn remote_server_found(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         found: Result<HashMap<String, String>, vireo_remote::RemoteError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let host = self.remote_host_label();
+        let (language, host) = (key.language.as_str(), self.remote_host_label(&key.root));
         let found = match found {
             Ok(found) => found,
             Err(err) => {
                 // The host did not answer: asking again is what restarting the servers does.
-                self.lsp.remote.remove(language);
+                self.lsp.remote.remove(key);
                 window.push_notification(
                     Toast::warning(err.to_string()).title(format!(
                         "Could not look for a {language} language server on {host}"
@@ -362,9 +374,7 @@ impl Workspace {
                 .map(PathBuf::from)
         });
         let Some(config) = config else {
-            self.lsp
-                .remote
-                .insert(language.to_owned(), RemoteLookup::Missing);
+            self.lsp.remote.insert(key.clone(), RemoteLookup::Missing);
             let message = not_installed_message(
                 &host,
                 self.lsp.registry.candidates(language),
@@ -378,14 +388,15 @@ impl Workspace {
         };
         self.lsp
             .remote
-            .insert(language.to_owned(), RemoteLookup::Found(config));
-        self.open_waiting_documents(language, window, cx);
+            .insert(key.clone(), RemoteLookup::Found(config));
+        self.open_waiting_documents(key, window, cx);
     }
 
-    /// Opens, for the server of `language`, the documents of that language that have none yet.
+    /// Opens, for the server of `key`, the documents of that language in its folder that have
+    /// none yet.
     fn open_waiting_documents(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -393,7 +404,11 @@ impl Workspace {
             .hosts()
             .filter(|editor| {
                 let view = editor.read(cx);
-                view.language().is_some_and(|name| name.name() == language)
+                view.language()
+                    .is_some_and(|name| name.name() == key.language)
+                    && view.path().is_some_and(|path| {
+                        self.root_for(path).unwrap_or(Path::new("")) == key.root
+                    })
                     && !self.lsp.documents.contains_key(&self.doc_id(editor))
             })
             .cloned()
@@ -403,9 +418,9 @@ impl Workspace {
         }
     }
 
-    /// The name of the host of the open folder, for what is said to the user.
-    fn remote_host_label(&self) -> String {
-        match self.project.as_ref().map(|project| &project.source) {
+    /// The name of the host of the folder `root`, for what is said to the user.
+    fn remote_host_label(&self, root: &Path) -> String {
+        match self.project_at(root).map(|project| &project.source) {
             Some(ProjectSource::Remote { label, .. }) => label.clone(),
             _ => "the host".to_owned(),
         }
@@ -524,7 +539,7 @@ impl Workspace {
             let buffer = view.editor().buffer();
             (buffer.rope().clone(), buffer.version())
         };
-        let Some(server) = self.server_for(&language, &path, window, cx) else {
+        let Some((key, server)) = self.server_for(&language, &path, window, cx) else {
             return;
         };
         let language_id = self
@@ -542,11 +557,17 @@ impl Workspace {
             Document {
                 path,
                 language,
+                server: key,
                 versions: VecDeque::from([(1, version, rope)]),
             },
         );
         self.schedule_inlay_hints(editor, Duration::ZERO, window, cx);
         self.schedule_fold_ranges(editor, Duration::ZERO, window, cx);
+    }
+
+    /// The server that has the document of `editor` open.
+    pub(super) fn document_server_key(&self, editor: &Entity<EditorView>) -> Option<&ServerKey> {
+        Some(&self.lsp.documents.get(&self.doc_id(editor))?.server)
     }
 
     /// The language of the document of `editor`, when a server has it open.
@@ -560,7 +581,7 @@ impl Workspace {
         self.lsp
             .documents
             .get(&self.doc_id(editor))
-            .and_then(|document| self.lsp.servers.get(&document.language))
+            .and_then(|document| self.lsp.servers.get(&document.server))
             .is_some_and(|server| server.status != ServerStatus::Exited)
     }
 
@@ -577,7 +598,7 @@ impl Workspace {
         let Some(document) = self.lsp.documents.remove(&self.doc_id(editor)) else {
             return;
         };
-        if let Some(server) = self.lsp.servers.get(&document.language) {
+        if let Some(server) = self.lsp.servers.get(&document.server) {
             let _ = server.handle.did_close(&document.path);
         }
     }
@@ -587,7 +608,7 @@ impl Workspace {
         let Some(document) = self.lsp.documents.get_mut(&self.doc_id(editor)) else {
             return;
         };
-        let Some(server) = self.lsp.servers.get(&document.language) else {
+        let Some(server) = self.lsp.servers.get(&document.server) else {
             return;
         };
         let buffer = editor.read(cx).editor().buffer();
@@ -631,10 +652,14 @@ impl Workspace {
             .is_some_and(|document| {
                 Some(&document.path) == path.as_ref()
                     && Some(&document.language) == language.as_ref()
+                    // Saved as a file of another folder, which has servers of its own.
+                    && path.as_deref().is_none_or(|path| {
+                        self.root_for(path).unwrap_or(Path::new("")) == document.server.root
+                    })
             });
         if same {
             if let Some(document) = self.lsp.documents.get(&self.doc_id(editor))
-                && let Some(server) = self.lsp.servers.get(&document.language)
+                && let Some(server) = self.lsp.servers.get(&document.server)
             {
                 let _ = server.handle.did_save(&document.path, None);
             }
@@ -650,7 +675,7 @@ impl Workspace {
         editor: &Entity<EditorView>,
     ) -> Option<(PathBuf, Arc<LanguageServer>)> {
         let document = self.lsp.documents.get(&self.doc_id(editor))?;
-        let server = self.lsp.servers.get(&document.language)?;
+        let server = self.lsp.servers.get(&document.server)?;
         (server.status != ServerStatus::Exited)
             .then(|| (document.path.clone(), Arc::clone(&server.handle)))
     }
@@ -837,13 +862,13 @@ impl Workspace {
     /// Marks a server stopped, saying why when it failed.
     fn server_exited(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         status: Option<i32>,
         stderr: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        tracing::warn!(language, ?status, "language server exited");
+        tracing::warn!(language = %key.language, ?status, "language server exited");
         let failure = match (stderr, status) {
             (Some(stderr), _) if !stderr.trim().is_empty() => exit_message(stderr),
             (_, Some(code)) => format!("It exited with code {code}."),
@@ -852,48 +877,45 @@ impl Workspace {
         let remote = self
             .lsp
             .servers
-            .get(language)
+            .get(key)
             .filter(|server| server.remote)
             .map(|server| server.started.elapsed());
         // One on a host that stopped is started again, or the user is told why it is not.
         let handled = status != Some(0)
-            && remote
-                .is_some_and(|ran| self.remote_server_stopped(language, status, ran, window, cx));
+            && remote.is_some_and(|ran| self.remote_server_stopped(key, status, ran, window, cx));
         // A server that fails says why on its error output.
         if status != Some(0)
             && !handled
-            && let Some(server) = self.lsp.servers.get(language)
+            && let Some(server) = self.lsp.servers.get(key)
         {
             let title = format!("{} stopped", server.handle.name());
             window.push_notification(Toast::warning(failure.clone()).title(title), cx);
         }
-        if let Some(server) = self.lsp.servers.get_mut(language) {
+        if let Some(server) = self.lsp.servers.get_mut(key) {
             server.status = ServerStatus::Exited;
             server.failure = Some(failure);
             server.progress = None;
             server.tasks.clear();
         }
-        self.clear_inlay_hints_of(language, cx);
-        self.clear_fold_ranges_of(language, cx);
+        self.clear_inlay_hints_of(key, cx);
+        self.clear_fold_ranges_of(key, cx);
         cx.notify();
     }
 
-    /// What to do about the server for `language` on a host that stopped after running `ran`:
-    /// start it again unless it keeps failing, and say so when the connection or the server is
-    /// gone for good. Whether the user need not be told that it stopped.
+    /// What to do about the server of `key` on a host that stopped after running `ran`: start
+    /// it again unless it keeps failing, and say so when the connection or the server is gone
+    /// for good. Whether the user need not be told that it stopped.
     fn remote_server_stopped(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         status: Option<i32>,
         ran: Duration,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let host = self.remote_host_label();
+        let (language, host) = (key.language.as_str(), self.remote_host_label(&key.root));
         let connected = self
-            .project
-            .as_ref()
-            .and_then(|project| self.remote_mapping(&project.root))
+            .remote_mapping(&key.root)
             .is_some_and(|host| host.session().is_connected());
         if !connected {
             // Nothing can be started over a connection that is gone, and one message is
@@ -911,9 +933,7 @@ impl Workspace {
         }
         if status == Some(127) {
             // The shell found no such program: it was removed since it was looked for.
-            self.lsp
-                .remote
-                .insert(language.to_owned(), RemoteLookup::Missing);
+            self.lsp.remote.insert(key.clone(), RemoteLookup::Missing);
             let message = not_installed_message(
                 &host,
                 self.lsp.registry.candidates(language),
@@ -925,7 +945,7 @@ impl Workspace {
             );
             return true;
         }
-        let attempts = self.lsp.restarts.entry(language.to_owned()).or_default();
+        let attempts = self.lsp.restarts.entry(key.clone()).or_default();
         if ran >= STABLE_FOR {
             *attempts = 0;
         }
@@ -939,12 +959,12 @@ impl Workspace {
             ?delay,
             "starting the language server on the host again"
         );
-        let (language, generation) = (language.to_owned(), self.lsp.generation);
+        let (key, generation) = (key.clone(), self.lsp.generation);
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if generation == this.lsp.generation {
-                    this.restart_language(&language, window, cx);
+                    this.restart_server(&key, window, cx);
                 }
             });
         })
@@ -952,10 +972,10 @@ impl Workspace {
         true
     }
 
-    /// Stops the server for `language`, if one is there, and starts one for the documents of
-    /// that language again.
-    fn restart_language(&mut self, language: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(server) = self.lsp.servers.remove(language) {
+    /// Stops the server of `key`, if one is there, and starts one for the documents it served
+    /// again.
+    fn restart_server(&mut self, key: &ServerKey, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(server) = self.lsp.servers.remove(key) {
             cx.background_executor()
                 .spawn(async move {
                     if let Ok(server) = Arc::try_unwrap(server.handle) {
@@ -966,8 +986,8 @@ impl Workspace {
         }
         self.lsp
             .documents
-            .retain(|_, document| document.language != language);
-        self.open_waiting_documents(language, window, cx);
+            .retain(|_, document| document.server != *key);
+        self.open_waiting_documents(key, window, cx);
         cx.notify();
     }
 
@@ -975,7 +995,7 @@ impl Workspace {
     /// commands.
     fn server_edit(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         label: Option<String>,
         edit: lsp_types::WorkspaceEdit,
         window: &mut Window,
@@ -984,7 +1004,7 @@ impl Workspace {
         let Some(encoding) = self
             .lsp
             .servers
-            .get(language)
+            .get(key)
             .map(|server| server.handle.position_encoding())
         else {
             return;
@@ -1001,10 +1021,10 @@ impl Workspace {
     }
 
     /// Whether the server for `language` is in `status`.
-    fn has_status(&self, language: &str, status: ServerStatus) -> bool {
+    fn has_status(&self, key: &ServerKey, status: ServerStatus) -> bool {
         self.lsp
             .servers
-            .get(language)
+            .get(key)
             .is_some_and(|server| server.status == status)
     }
 
@@ -1012,7 +1032,7 @@ impl Workspace {
     /// have it open.
     fn server_diagnostics(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         uri: &lsp_types::Uri,
         version: Option<i32>,
         diagnostics: &[lsp_types::Diagnostic],
@@ -1024,7 +1044,7 @@ impl Workspace {
         let encoding = self
             .lsp
             .servers
-            .get(language)
+            .get(key)
             .map_or(PositionEncoding::Utf16, |server| {
                 server.handle.position_encoding()
             });
@@ -1054,7 +1074,7 @@ impl Workspace {
             .insert(path.clone(), diagnostics.to_vec());
         let all = self.all_problems();
         self.refresh_problems(all, cx);
-        self.apply_diagnostics(language, &path, version, diagnostics, cx);
+        self.apply_diagnostics(key, &path, version, diagnostics, cx);
         // What a task reported that the server now shows too is left to it.
         let editors: Vec<_> = self
             .hosts()
@@ -1068,19 +1088,19 @@ impl Workspace {
 
     fn server_event(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         event: ServerEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let starting = self.has_status(language, ServerStatus::Starting);
+        let starting = self.has_status(key, ServerStatus::Starting);
         let finishing = matches!(&event, ServerEvent::Progress { done: true, .. });
         match event {
             ServerEvent::Diagnostics {
                 uri,
                 version,
                 diagnostics,
-            } => self.server_diagnostics(language, &uri, version, &diagnostics, cx),
+            } => self.server_diagnostics(key, &uri, version, &diagnostics, cx),
             ServerEvent::Progress {
                 token,
                 title,
@@ -1088,7 +1108,7 @@ impl Workspace {
                 percentage,
                 done,
             } => {
-                if let Some(server) = self.lsp.servers.get_mut(language) {
+                if let Some(server) = self.lsp.servers.get_mut(key) {
                     server.status = ServerStatus::Ready;
                     if done {
                         server.tasks.retain(|(running, _)| *running != token);
@@ -1114,17 +1134,17 @@ impl Workspace {
                 }
             }
             ServerEvent::ApplyEdit { label, edit } => {
-                self.server_edit(language, label, edit, window, cx);
+                self.server_edit(key, label, edit, window, cx);
             }
-            ServerEvent::InlayHintsStale => self.refresh_inlay_hints(language, window, cx),
+            ServerEvent::InlayHintsStale => self.refresh_inlay_hints(key, window, cx),
             ServerEvent::Exited { status, stderr } => {
-                self.server_exited(language, status, stderr.as_deref(), window, cx);
+                self.server_exited(key, status, stderr.as_deref(), window, cx);
             }
             ServerEvent::LogMessage { message, .. } | ServerEvent::ShowMessage { message, .. } => {
-                tracing::debug!(language, "{message}");
+                tracing::debug!(language = %key.language, "{message}");
             }
         }
-        if let Some(server) = self.lsp.servers.get_mut(language)
+        if let Some(server) = self.lsp.servers.get_mut(key)
             && server.status == ServerStatus::Starting
             && server.handle.capabilities().is_some()
         {
@@ -1136,19 +1156,19 @@ impl Workspace {
             && self
                 .lsp
                 .servers
-                .get(language)
+                .get(key)
                 .is_some_and(|server| server.tasks.is_empty());
-        if idle || (starting && self.has_status(language, ServerStatus::Ready)) {
+        if idle || (starting && self.has_status(key, ServerStatus::Ready)) {
             self.refresh_outlines(window, cx);
-            self.refresh_inlay_hints(language, window, cx);
-            self.refresh_fold_ranges(language, window, cx);
+            self.refresh_inlay_hints(key, window, cx);
+            self.refresh_fold_ranges(key, window, cx);
         }
         cx.notify();
     }
 
     fn apply_diagnostics(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         path: &Path,
         version: Option<i32>,
         diagnostics: &[lsp_types::Diagnostic],
@@ -1157,7 +1177,7 @@ impl Workspace {
         let Some(encoding) = self
             .lsp
             .servers
-            .get(language)
+            .get(key)
             .map(|server| server.handle.position_encoding())
         else {
             return;

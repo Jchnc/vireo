@@ -85,7 +85,7 @@ impl Workspace {
         let view = editor.read(cx);
         layers::resolve(
             cx,
-            self.local_folder(),
+            self.settings_scope(),
             &self.window_settings,
             view.language().map(|language| language.name()),
             view.path(),
@@ -372,11 +372,11 @@ impl Workspace {
             let path = self.editor_for(key)?.read(cx).path()?;
             Some(path.to_path_buf())
         });
-        let session = Session::new(
-            self.project.as_ref().map(|project| project.root.clone()),
-            groups,
-        )
-        .with_layout(self.layout(cx));
+        let mut roots = self.projects.iter().map(|project| project.root.clone());
+        let session = Session::new(roots.next(), groups)
+            .with_more_folders(roots.collect())
+            .with_workspace(self.saved_as.as_ref().map(|saved| saved.file.clone()))
+            .with_layout(self.layout(cx));
         crate::windows::report(
             self.window,
             session,
@@ -406,9 +406,13 @@ impl Workspace {
 
     fn reopen_session(&mut self, session: &Session, window: &mut Window, cx: &mut Context<Self>) {
         self.restoring = true;
-        if let Some(folder) = session.folder.clone() {
-            self.set_project(folder, window, cx);
-        }
+        let folders: Vec<PathBuf> = session
+            .folder
+            .iter()
+            .chain(&session.more_folders)
+            .cloned()
+            .collect();
+        self.reopen_folders(session.workspace.as_deref(), &folders, window, cx);
         self.reopen_groups(&session.shape(), window, cx);
         self.restoring = false;
         self.groups_changed(window, cx);

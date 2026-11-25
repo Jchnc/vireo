@@ -17,6 +17,8 @@ use crate::workspace::Workspace;
 /// A run button asking for something, with what was found out to answer it.
 struct Request {
     file: PathBuf,
+    /// The folder it runs in.
+    root: PathBuf,
     runnable: Runnable,
     action: RunAction,
     resolved: Resolved,
@@ -42,10 +44,16 @@ impl Workspace {
             notify(window, cx, "Save the file to run what is in it.");
             return;
         };
-        let Some(root) = self.task_root(window, cx) else {
-            return;
+        // The file runs in the folder that holds it, else in the one worked in.
+        let root = if let Some(root) = self.root_for(&file) {
+            root.to_path_buf()
+        } else {
+            let Some(root) = self.task_root(window, cx) else {
+                return;
+            };
+            root
         };
-        let known = self.tasks.cargo.clone();
+        let known = self.tasks.cargo.get(&root).cloned();
         cx.spawn_in(window, async move |this, cx| {
             let (at, under) = (file.clone(), root.clone());
             let resolved = cx
@@ -53,13 +61,14 @@ impl Workspace {
                 .await;
             let request = Request {
                 file,
+                root: root.clone(),
                 runnable,
                 action,
                 resolved,
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                // Another folder was opened meanwhile.
-                if this.project.as_ref().map(|project| &project.root) == Some(&root) {
+                // The folder was taken out meanwhile.
+                if this.project_at(&root).is_some() {
                     this.run_resolved(request, window, cx);
                 }
             });
@@ -70,12 +79,13 @@ impl Workspace {
     fn run_resolved(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         let Request {
             file,
+            root,
             runnable,
             action,
             resolved,
         } = request;
         if let Some(targets) = resolved.targets {
-            self.tasks.cargo.get_or_insert(targets);
+            self.tasks.cargo.entry(root.clone()).or_insert(targets);
         }
         let setup = match resolved.setup {
             Ok(setup) => setup,
@@ -88,7 +98,10 @@ impl Workspace {
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let task = match task_for(&runnable, &setup, &name) {
-            Ok(task) => task,
+            Ok(mut task) => {
+                task.cwd.get_or_insert(root.clone());
+                task
+            }
             Err(message) => {
                 notify(window, cx, &message);
                 return;
@@ -108,11 +121,8 @@ impl Workspace {
                 self.start_task_for(task, Some(origin), window, cx);
             }
             RunAction::Debug => {
-                let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
-                    return;
-                };
                 match super::super::debug::launch_for(&runnable, &setup, &file, &root) {
-                    Ok(launch) => self.begin_debug(&launch, window, cx),
+                    Ok(launch) => self.begin_debug(&launch, &root, window, cx),
                     Err(message) => notify(window, cx, &message),
                 }
             }
@@ -172,7 +182,12 @@ impl Workspace {
         };
         let mut states = self.run_states(&path);
         // What the Test Explorer knows is as recent as the runs it started.
-        states.extend(self.testing.panel.read(cx).run_states(&path));
+        if let Some(panel) = self
+            .root_for(&path)
+            .and_then(|root| self.test_panel_of(root))
+        {
+            states.extend(panel.read(cx).run_states(&path));
+        }
         editor.update(cx, |view, cx| view.set_run_states(states, cx));
         self.apply_test_diagnostics(editor, cx);
     }

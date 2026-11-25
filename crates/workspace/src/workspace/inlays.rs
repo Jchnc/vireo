@@ -15,6 +15,7 @@ use vireo_lsp::{PositionEncoding, offset_from_lsp};
 use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
+use super::lsp::ServerKey;
 
 /// Pause after the last edit or scroll before hints are asked for again.
 pub(super) const SETTLE_DELAY: Duration = Duration::from_millis(250);
@@ -120,21 +121,21 @@ impl Workspace {
         self.inlay_tasks.insert(id, task);
     }
 
-    /// Asks again for the hints of every open document of `language`.
+    /// Asks again for the hints of every open document of the server `key`.
     pub(super) fn refresh_inlay_hints(
         &mut self,
-        language: &str,
+        key: &ServerKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for editor in self.editors_of(language) {
+        for editor in self.editors_of(key) {
             self.schedule_inlay_hints(&editor, Duration::ZERO, window, cx);
         }
     }
 
-    /// Takes the hints off the documents of `language`, whose server is gone.
-    pub(super) fn clear_inlay_hints_of(&mut self, language: &str, cx: &mut Context<Self>) {
-        for editor in self.editors_of(language) {
+    /// Takes the hints off the documents of the server `key`, whose server is gone.
+    pub(super) fn clear_inlay_hints_of(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
+        for editor in self.editors_of(key) {
             self.inlay_tasks.remove(&self.doc_id(&editor));
             editor.update(cx, |view, cx| {
                 let version = view.editor().buffer().version();
@@ -173,9 +174,10 @@ impl Workspace {
         }
     }
 
-    pub(super) fn editors_of(&self, language: &str) -> Vec<Entity<EditorView>> {
+    /// The open documents the server `key` has.
+    pub(super) fn editors_of(&self, key: &ServerKey) -> Vec<Entity<EditorView>> {
         self.hosts()
-            .filter(|editor| self.document_language(editor) == Some(language))
+            .filter(|editor| self.document_server_key(editor) == Some(key))
             .cloned()
             .collect()
     }

@@ -1,6 +1,8 @@
 //! Which tasks a list offers, in which order, and what the build and test
 //! keys do.
 
+use std::path::Path;
+
 use super::{Group, Task};
 
 /// The tasks in the order a list shows them: those run lately first, the
@@ -19,6 +21,21 @@ pub(crate) fn ordered(tasks: &[Task], recent: &[String]) -> Vec<Task> {
         )
     });
     ordered
+}
+
+/// The tasks the keys of a group choose among in a window of several folders:
+/// those of `root` when it has a task of the group, else all of them.
+pub(crate) fn narrowed_to(tasks: &[Task], root: &Path, group: Group) -> Vec<Task> {
+    let own: Vec<Task> = tasks
+        .iter()
+        .filter(|task| task.scope.as_ref().is_none_or(|scope| scope.root == root))
+        .cloned()
+        .collect();
+    if own.iter().any(|task| task.group == Some(group)) {
+        own
+    } else {
+        tasks.to_vec()
+    }
 }
 
 /// What the key of a group does.
@@ -68,6 +85,7 @@ mod tests {
             group,
             default,
             matcher: MatcherKind::Auto,
+            scope: None,
         }
     }
 
@@ -93,6 +111,51 @@ mod tests {
             labels(&ordered(&tasks, &[])),
             ["project: docs", "cargo: build", "cargo: test", "npm: lint"]
         );
+    }
+
+    fn scoped(mut task: Task, name: &str, root: &str) -> Task {
+        task.scope = Some(crate::tasks::Scope {
+            name: name.to_owned(),
+            root: std::path::PathBuf::from(root),
+        });
+        task
+    }
+
+    #[test]
+    fn the_keys_of_a_group_prefer_the_tasks_of_the_folder_worked_in() {
+        let api = scoped(
+            task(Source::Cargo, "build", Some(Group::Build), true),
+            "api",
+            "/w/api",
+        );
+        let web = scoped(
+            task(Source::Npm, "build", Some(Group::Build), true),
+            "web",
+            "/w/web",
+        );
+        let tasks = [api.clone(), web.clone()];
+
+        let narrowed = narrowed_to(&tasks, Path::new("/w/web"), Group::Build);
+
+        assert_eq!(narrowed, std::slice::from_ref(&web));
+        assert_eq!(for_group(&narrowed, Group::Build), Choice::Run(web));
+        // Without both defaults in one list, the two would have to be asked about.
+        assert!(matches!(for_group(&tasks, Group::Build), Choice::Pick(_)));
+    }
+
+    #[test]
+    fn a_folder_without_a_task_of_the_group_leaves_the_choice_to_all() {
+        let api = scoped(
+            task(Source::Cargo, "build", Some(Group::Build), true),
+            "api",
+            "/w/api",
+        );
+        let docs = scoped(task(Source::Make, "serve", None, false), "docs", "/w/docs");
+        let tasks = [api, docs];
+
+        let narrowed = narrowed_to(&tasks, Path::new("/w/docs"), Group::Build);
+
+        assert_eq!(narrowed, tasks);
     }
 
     #[test]

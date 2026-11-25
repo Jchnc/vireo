@@ -92,7 +92,8 @@ impl Tool {
         }
     }
 
-    fn button(&self) -> IconButton {
+    /// The tool as an icon button, for a header that draws its own row of them.
+    pub fn button(&self) -> IconButton {
         let button = IconButton::new(self.id, self.icon)
             .size(FieldSize::Small)
             .tooltip(self.tip())

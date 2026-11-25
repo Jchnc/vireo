@@ -105,6 +105,7 @@ pub(crate) fn task_for(item: &Runnable, setup: &Setup, file_name: &str) -> Resul
         group: None,
         default: false,
         matcher: command.matcher,
+        scope: None,
     })
 }
 

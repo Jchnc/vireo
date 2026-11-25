@@ -1,15 +1,16 @@
 //! Project-wide text search panel.
 
+use std::collections::HashSet;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::Duration;
 
 use vireo_search::{
-    FileMatches, LineMatch, Replacement, SearchError, SearchOptions, SearchQuery, SearchSummary,
-    TextSearch,
+    FileMatches, LineMatch, MultiSearch, Replacement, SearchError, SearchOptions, SearchQuery,
+    SearchSummary, TextSearch,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::form::{IconButton, SearchField, TextField};
@@ -21,9 +22,9 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, UniformListScrollHandle, Window,
-    actions, div, uniform_list,
+    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    UniformListScrollHandle, Window, actions, div, uniform_list,
 };
 use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::loading::{Loading, SkeletonRows};
@@ -126,7 +127,17 @@ struct Run {
     _poll: Task<()>,
 }
 
+/// A folder the panel searches, with how it is searched.
+pub(crate) struct SearchRoot {
+    /// What the folder is called in the results.
+    pub name: String,
+    pub root: PathBuf,
+    pub search: Arc<dyn TextSearch>,
+}
+
 struct FileGroup {
+    /// Which of the panel's folders holds the file.
+    root: usize,
     path: PathBuf,
     relative: String,
     name: SharedString,
@@ -148,14 +159,24 @@ struct LineHit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
+    /// The header of a folder's results, shown when there are several folders.
+    Root(usize),
     File(usize),
-    Line { file: usize, line: usize },
+    Line {
+        file: usize,
+        line: usize,
+    },
 }
 
 pub(crate) struct SearchPanel {
-    // Where the open folder's files are searched, on this machine or on
-    // another; `None` while no folder is open.
-    search: Option<Arc<dyn TextSearch>>,
+    // The folders whose files are searched, on this machine or on another;
+    // none while no folder is open.
+    roots: Vec<SearchRoot>,
+    // The folder a search was limited to from its tree, with the filter that
+    // did it, which counts only while the filter says so still.
+    scoped: Option<(PathBuf, String)>,
+    // The folders whose results are folded away.
+    folded: HashSet<usize>,
     query: Entity<InputState>,
     replacement: Entity<InputState>,
     show_replace: bool,
@@ -211,7 +232,9 @@ impl SearchPanel {
         });
         let (filters, [include_events, exclude_events]) = Filters::new(window, cx);
         Self {
-            search: None,
+            roots: Vec::new(),
+            scoped: None,
+            folded: HashSet::new(),
             query,
             replacement,
             show_replace: false,
@@ -237,14 +260,13 @@ impl SearchPanel {
         }
     }
 
-    /// Sets how the open folder is searched, or `None` when no folder is
-    /// open. Results of the previous folder are dropped.
-    pub(crate) fn set_search(
-        &mut self,
-        search: Option<Arc<dyn TextSearch>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.search = search;
+    /// Sets which folders are searched, in the order their results come,
+    /// none when no folder is open. Results of the previous folders are
+    /// dropped.
+    pub(crate) fn set_search(&mut self, roots: Vec<SearchRoot>, cx: &mut Context<Self>) {
+        self.roots = roots;
+        self.scoped = None;
+        self.folded.clear();
         self.debounce = None;
         self.stop();
         self.clear();
@@ -252,15 +274,18 @@ impl SearchPanel {
     }
 
     /// Limits the search to the files inside `folder`, a path relative to
-    /// the searched folder, and searches again.
+    /// `root`, one of the searched folders, and searches again. Only `root`
+    /// is searched, for as long as the filter stays as this set it.
     pub(crate) fn scope_to_folder(
         &mut self,
-        folder: &std::path::Path,
+        root: &Path,
+        folder: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.filters
-            .include_only(filters::folder_glob(folder), window, cx);
+        let glob = filters::folder_glob(folder);
+        self.scoped = Some((root.to_path_buf(), glob.clone()));
+        self.filters.include_only(glob, window, cx);
         self.schedule(true, cx);
         cx.notify();
     }
@@ -349,9 +374,9 @@ impl SearchPanel {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         self.stop();
-        let Some(search) = self.search.clone() else {
+        if self.roots.is_empty() {
             return;
-        };
+        }
         let text = self.query.read(cx).value().to_string();
         self.clear();
         if text.is_empty() {
@@ -359,6 +384,12 @@ impl SearchPanel {
             return;
         }
         let globs = self.filters.globs(cx);
+        let searched = self.searched_roots(&globs.include);
+        let search: Arc<dyn TextSearch> = match searched.as_slice() {
+            [] => return,
+            [only] => Arc::clone(only),
+            several => Arc::new(MultiSearch::new(several.to_vec())),
+        };
         // The filter fields say what is wrong; there is nothing to search yet.
         if !globs.is_valid() {
             cx.notify();
@@ -426,6 +457,17 @@ impl SearchPanel {
         cx.notify();
     }
 
+    /// How each folder to search is searched: all of them, or the one the
+    /// search was limited to from its tree while the filter still says so.
+    fn searched_roots(&self, include: &[String]) -> Vec<Arc<dyn TextSearch>> {
+        let scope = scope_of(self.scoped.as_ref(), include);
+        self.roots
+            .iter()
+            .filter(|searched| scope.is_none_or(|root| root == searched.root))
+            .map(|searched| Arc::clone(&searched.search))
+            .collect()
+    }
+
     fn apply(
         &mut self,
         files: Vec<FileMatches>,
@@ -453,15 +495,25 @@ impl SearchPanel {
         cx.notify();
     }
 
-    // Files arrive in no particular order; keeping them sorted by path
-    // stops the list from reshuffling as results stream in.
+    // Files arrive in no particular order; keeping them sorted by folder and
+    // path stops the list from reshuffling as results stream in.
     fn insert(&mut self, file: FileMatches) {
-        let at = self
-            .files
-            .partition_point(|existing| existing.relative < file.relative);
-        let group = FileGroup::new(file);
+        let root = self.root_of(&file.path);
+        let at = self.files.partition_point(|existing| {
+            (existing.root, existing.relative.as_str()) < (root, file.relative.as_str())
+        });
+        let group = FileGroup::new(root, file);
         self.matches += group.occurrences();
         self.files.insert(at, group);
+    }
+
+    /// Which of the searched folders holds `path`; the first when none does.
+    fn root_of(&self, path: &Path) -> usize {
+        crate::roots::innermost(
+            self.roots.iter().map(|searched| searched.root.as_path()),
+            path,
+        )
+        .unwrap_or_default()
     }
 
     fn clear(&mut self) {
@@ -478,8 +530,18 @@ impl SearchPanel {
         self.rows = flatten(
             self.files
                 .iter()
-                .map(|file| (file.collapsed, file.lines.len())),
+                .map(|file| (file.root, file.collapsed, file.lines.len())),
+            self.roots.len() > 1,
+            &self.folded,
         );
+    }
+
+    fn toggle_root(&mut self, root: usize, cx: &mut Context<Self>) {
+        if !self.folded.remove(&root) {
+            self.folded.insert(root);
+        }
+        self.rebuild_rows();
+        cx.notify();
     }
 
     fn toggle_file(&mut self, file: usize, cx: &mut Context<Self>) {
@@ -598,11 +660,54 @@ impl SearchPanel {
             .filter_map(|index| {
                 let row = *self.rows.get(index)?;
                 Some(match row {
+                    Row::Root(root) => self.render_root(index, root, cx),
                     Row::File(file) => self.render_file(index, file, cx),
                     Row::Line { file, line } => self.render_line(index, file, line, &theme, cx),
                 })
             })
             .collect()
+    }
+
+    /// The header over the results of one folder, when there are several.
+    fn render_root(&self, index: usize, root: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let matches: usize = self
+            .files
+            .iter()
+            .filter(|file| file.root == root)
+            .map(FileGroup::occurrences)
+            .sum();
+        let open = !self.folded.contains(&root);
+        ListRow::new(("root", index))
+            .w_full()
+            .disclosure(if open {
+                Disclosure::Expanded
+            } else {
+                Disclosure::Collapsed
+            })
+            .icon(if open {
+                IconName::FolderOpen
+            } else {
+                IconName::FolderClosed
+            })
+            .label(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(
+                        self.roots
+                            .get(root)
+                            .map_or_else(String::new, |r| r.name.clone()),
+                    ),
+            )
+            .trailing(
+                div()
+                    .text_size(zoomed(11.5))
+                    .text_color(theme.muted_foreground)
+                    .child(matches.to_string()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_root(root, cx)))
+            .into_any_element()
     }
 
     fn render_file(&self, index: usize, file: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -686,7 +791,7 @@ impl Render for SearchPanel {
             .text_color(theme.foreground)
             .text_size(zoomed(TEXT_SIZE));
 
-        if self.search.is_none() {
+        if self.roots.is_empty() {
             return root
                 .items_center()
                 .justify_center()
@@ -746,9 +851,10 @@ impl Render for SearchPanel {
 }
 
 impl FileGroup {
-    fn new(file: FileMatches) -> Self {
+    fn new(root: usize, file: FileMatches) -> Self {
         let (directory, name) = split_relative(&file.relative);
         Self {
+            root,
             name: name.to_owned().into(),
             directory: directory.to_owned().into(),
             lines: file.lines.into_iter().map(LineHit::new).collect(),
@@ -788,11 +894,33 @@ impl LineHit {
 
 // --- Pure helpers ------------------------------------------------------
 
+// The folder a search is limited to: the one it was limited to from its tree,
+// while the include filter is still the one that did it.
+fn scope_of<'a>(scoped: Option<&'a (PathBuf, String)>, include: &[String]) -> Option<&'a Path> {
+    scoped
+        .filter(|(_, glob)| include == std::slice::from_ref(glob))
+        .map(|(root, _)| root.as_path())
+}
+
 // Flattens files and their lines into list rows. A collapsed file keeps its
-// header row only. Each item is `(collapsed, line count)`.
-fn flatten(files: impl Iterator<Item = (bool, usize)>) -> Vec<Row> {
+// header row only. Each item is `(folder, collapsed, line count)`, in order of
+// folder. With `headers`, each folder's files come under a row of its own,
+// which hides them when the folder is in `folded`.
+fn flatten(
+    files: impl Iterator<Item = (usize, bool, usize)>,
+    headers: bool,
+    folded: &HashSet<usize>,
+) -> Vec<Row> {
     let mut rows = Vec::new();
-    for (file, (collapsed, lines)) in files.enumerate() {
+    let mut under = None;
+    for (file, (root, collapsed, lines)) in files.enumerate() {
+        if headers && under != Some(root) {
+            under = Some(root);
+            rows.push(Row::Root(root));
+        }
+        if headers && folded.contains(&root) {
+            continue;
+        }
         rows.push(Row::File(file));
         if !collapsed {
             rows.extend((0..lines).map(|line| Row::Line { file, line }));
@@ -910,7 +1038,11 @@ mod tests {
 
     #[test]
     fn collapsed_files_keep_only_their_header() {
-        let rows = flatten([(false, 2), (true, 3), (false, 1)].into_iter());
+        let rows = flatten(
+            [(0, false, 2), (0, true, 3), (0, false, 1)].into_iter(),
+            false,
+            &HashSet::new(),
+        );
         assert_eq!(
             rows,
             vec![
@@ -926,7 +1058,61 @@ mod tests {
 
     #[test]
     fn no_files_make_no_rows() {
-        assert_eq!(flatten(std::iter::empty()), Vec::<Row>::new());
+        assert_eq!(
+            flatten(std::iter::empty(), false, &HashSet::new()),
+            Vec::<Row>::new()
+        );
+    }
+
+    #[test]
+    fn each_folder_has_a_header_of_its_own_when_there_are_several() {
+        let files = [(0, false, 1), (0, true, 2), (1, false, 1)];
+
+        let rows = flatten(files.into_iter(), true, &HashSet::new());
+
+        assert_eq!(
+            rows,
+            vec![
+                Row::Root(0),
+                Row::File(0),
+                Row::Line { file: 0, line: 0 },
+                Row::File(1),
+                Row::Root(1),
+                Row::File(2),
+                Row::Line { file: 2, line: 0 },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folded_folder_keeps_its_header_only() {
+        let files = [(0, false, 1), (1, false, 1)];
+
+        let rows = flatten(files.into_iter(), true, &HashSet::from([0]));
+
+        assert_eq!(
+            rows,
+            vec![
+                Row::Root(0),
+                Row::Root(1),
+                Row::File(1),
+                Row::Line { file: 1, line: 0 },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_search_limited_to_a_folder_ends_with_the_filter_that_did_it() {
+        let scoped = (PathBuf::from("/w/api"), "src/**".to_owned());
+        let of = |include: &[&str]| {
+            let include: Vec<String> = include.iter().map(|glob| (*glob).to_owned()).collect();
+            scope_of(Some(&scoped), &include).map(Path::to_path_buf)
+        };
+
+        assert_eq!(of(&["src/**"]), Some(PathBuf::from("/w/api")));
+        assert_eq!(of(&["*.rs"]), None);
+        assert_eq!(of(&[]), None);
+        assert_eq!(scope_of(None, &[]), None);
     }
 
     #[test]

@@ -70,6 +70,14 @@ impl Source {
     }
 }
 
+/// The folder of a window of several that a task belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Scope {
+    /// What the folder is called in lists.
+    pub name: String,
+    pub root: PathBuf,
+}
+
 /// A command the project can run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Task {
@@ -88,12 +96,19 @@ pub(crate) struct Task {
     pub default: bool,
     /// How to read its output for problems.
     pub matcher: MatcherKind,
+    /// The folder it was found in, in a window that has several; the tasks of
+    /// the same name in two folders are two tasks. `None` in a window of one
+    /// folder, where its folder is the only one there is.
+    pub scope: Option<Scope>,
 }
 
 impl Task {
     /// What identifies the task across runs.
     pub fn key(&self) -> String {
-        format!("{}:{}", self.source.label(), self.name)
+        match &self.scope {
+            Some(scope) => format!("{}:{}@{}", self.source.label(), self.name, scope.name),
+            None => format!("{}:{}", self.source.label(), self.name),
+        }
     }
 
     /// The name in lists: `cargo: build`.
@@ -170,6 +185,7 @@ mod tests {
             group: Some(Group::Build),
             default: true,
             matcher: MatcherKind::Rustc,
+            scope: None,
         }
     }
 
@@ -179,6 +195,24 @@ mod tests {
 
         assert_eq!(task.key(), "cargo:build");
         assert_eq!(task.label(), "cargo: build");
+    }
+
+    #[test]
+    fn the_same_task_of_two_folders_is_two_tasks() {
+        let mut api = task("cargo", &["build"]);
+        api.scope = Some(Scope {
+            name: "api".to_owned(),
+            root: PathBuf::from("/w/api"),
+        });
+        let mut web = api.clone();
+        web.scope = Some(Scope {
+            name: "web".to_owned(),
+            root: PathBuf::from("/w/web"),
+        });
+
+        assert_eq!(api.key(), "cargo:build@api");
+        assert_eq!(web.key(), "cargo:build@web");
+        assert_eq!(api.label(), "cargo: build");
     }
 
     #[test]

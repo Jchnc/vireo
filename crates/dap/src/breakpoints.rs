@@ -209,6 +209,29 @@ impl Breakpoints {
         self.files.clear();
     }
 
+    /// The breakpoints of the files under `root`, as they are.
+    #[must_use]
+    pub fn within(&self, root: &Path) -> Self {
+        Self {
+            files: self
+                .files
+                .iter()
+                .filter(|(file, _)| file.starts_with(root))
+                .map(|(file, entries)| (file.clone(), entries.clone()))
+                .collect(),
+        }
+    }
+
+    /// Keeps only the breakpoints of the files `keep` says yes to.
+    pub fn retain_files(&mut self, mut keep: impl FnMut(&Path) -> bool) {
+        self.files.retain(|file, _| keep(file));
+    }
+
+    /// Takes in the breakpoints of `other`, which replace those of the files they are in.
+    pub fn absorb(&mut self, other: Self) {
+        self.files.extend(other.files);
+    }
+
     /// Replaces the breakpoints of `path` with `breakpoints`, as read from where they were
     /// kept.
     pub fn replace_file(&mut self, path: &Path, breakpoints: Vec<Breakpoint>) {
@@ -356,6 +379,38 @@ mod tests {
         breakpoints.toggle(&file, 3);
         breakpoints.toggle(&file, 9);
         assert!(breakpoints.is_empty());
+    }
+
+    #[test]
+    fn the_breakpoints_of_a_folder_are_those_of_the_files_under_it() {
+        let mut breakpoints = Breakpoints::default();
+        breakpoints.set(Path::new("/api/src/a.rs"), Breakpoint::new(1));
+        breakpoints.set(Path::new("/web/b.js"), Breakpoint::new(2));
+        breakpoints.set(Path::new("/api-old/c.rs"), Breakpoint::new(3));
+
+        let api = breakpoints.within(Path::new("/api"));
+
+        assert_eq!(
+            api.files().collect::<Vec<_>>(),
+            [Path::new("/api/src/a.rs")]
+        );
+    }
+
+    #[test]
+    fn folders_come_and_go_without_the_others_losing_theirs() {
+        let mut breakpoints = Breakpoints::default();
+        breakpoints.set(Path::new("/api/a.rs"), Breakpoint::new(1));
+        breakpoints.set(Path::new("/web/b.js"), Breakpoint::new(2));
+
+        breakpoints.retain_files(|file| file.starts_with("/api"));
+        let mut added = Breakpoints::default();
+        added.set(Path::new("/docs/c.md"), Breakpoint::new(3));
+        breakpoints.absorb(added);
+
+        assert_eq!(
+            breakpoints.files().collect::<Vec<_>>(),
+            [Path::new("/api/a.rs"), Path::new("/docs/c.md")]
+        );
     }
 
     #[test]

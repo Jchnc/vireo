@@ -19,7 +19,14 @@ const SESSION_FILE: &str = "session.json";
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Session {
+    /// The folder of the window, or the first of its folders.
     pub folder: Option<PathBuf>,
+    /// The folders after the first, for a window of several.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more_folders: Vec<PathBuf>,
+    /// The workspace file the folders came from or were saved to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<PathBuf>,
     pub files: Vec<PathBuf>,
     pub active: usize,
     pub groups: Option<Shape<PathBuf>>,
@@ -47,11 +54,42 @@ impl Session {
             .unwrap_or(0);
         Self {
             folder,
+            more_folders: Vec::new(),
+            workspace: None,
             files,
             active,
             groups,
             layout: None,
         }
+    }
+
+    /// The session with `folders` after its first folder.
+    pub(crate) fn with_more_folders(self, folders: Vec<PathBuf>) -> Self {
+        Self {
+            more_folders: folders,
+            ..self
+        }
+    }
+
+    /// The session with the workspace file its folders are kept in.
+    pub(crate) fn with_workspace(self, workspace: Option<PathBuf>) -> Self {
+        Self { workspace, ..self }
+    }
+
+    /// Every folder of the window, in order.
+    pub(crate) fn folders(&self) -> impl Iterator<Item = &Path> {
+        self.folder
+            .iter()
+            .chain(&self.more_folders)
+            .map(PathBuf::as_path)
+    }
+
+    /// Whether the window shows `folder` and nothing else of the kind: one
+    /// folder, not kept in a workspace file.
+    pub(crate) fn is_only(&self, folder: &Path) -> bool {
+        self.folder.as_deref() == Some(folder)
+            && self.more_folders.is_empty()
+            && self.workspace.is_none()
     }
 
     /// The session with the window laid out as `layout`.
@@ -64,7 +102,7 @@ impl Session {
 
     /// Whether the window had nothing open, so there is nothing to bring back.
     pub(crate) fn is_empty(&self) -> bool {
-        self.folder.is_none() && self.files.is_empty()
+        self.folder.is_none() && self.workspace.is_none() && self.files.is_empty()
     }
 
     /// How the files are split in groups: as written, or all in one.
@@ -84,10 +122,15 @@ impl Session {
         let groups = self
             .shape()
             .filter_map(&mut |file: PathBuf| is_file(&file).then_some(file));
-        let folder = self.folder.filter(|folder| is_dir(folder));
-        (folder.is_some() || groups.is_some()).then(|| Self {
+        let mut folders = self.folder.into_iter().chain(self.more_folders);
+        let first = folders.by_ref().find(|folder| is_dir(folder));
+        let more_folders: Vec<PathBuf> = folders.filter(|folder| is_dir(folder)).collect();
+        let workspace = self.workspace.filter(|file| is_file(file));
+        (first.is_some() || workspace.is_some() || groups.is_some()).then(|| Self {
             layout: self.layout,
-            ..Self::new(folder, groups)
+            more_folders,
+            workspace,
+            ..Self::new(first, groups)
         })
     }
 
@@ -99,6 +142,13 @@ impl Session {
             .filter_map(&mut |file: PathBuf| local(&file).then_some(file));
         Self {
             layout: self.layout.clone(),
+            more_folders: self
+                .more_folders
+                .iter()
+                .filter(|folder| local(folder))
+                .cloned()
+                .collect(),
+            workspace: self.workspace.clone().filter(|file| local(file)),
             ..Self::new(self.folder.clone().filter(|folder| local(folder)), groups)
         }
     }
@@ -195,6 +245,102 @@ mod tests {
             focused,
             tab_groups: Vec::new(),
         }
+    }
+
+    fn folders_of(session: &Session) -> Vec<&Path> {
+        session.folders().collect()
+    }
+
+    #[test]
+    fn a_window_of_several_folders_keeps_them_in_order_with_its_workspace_file() {
+        let session = Session::new(Some(PathBuf::from("/w/api")), None)
+            .with_more_folders(files(&["/w/web", "/w/docs"]))
+            .with_workspace(Some(PathBuf::from("/w/shop.vireo-workspace")));
+
+        let text = serde_json::to_string(&session).expect("written");
+        let read = parse_one(&text).expect("read");
+
+        assert_eq!(read, session);
+        assert_eq!(
+            folders_of(&read),
+            [
+                Path::new("/w/api"),
+                Path::new("/w/web"),
+                Path::new("/w/docs")
+            ]
+        );
+        assert_eq!(
+            read.workspace.as_deref(),
+            Some(Path::new("/w/shop.vireo-workspace"))
+        );
+    }
+
+    #[test]
+    fn a_session_of_one_folder_is_written_as_it_always_was() {
+        let session = Session::new(Some(PathBuf::from("/w/api")), None);
+
+        let text = serde_json::to_string(&session).expect("written");
+
+        assert!(!text.contains("more_folders"), "{text}");
+        assert!(!text.contains("workspace"), "{text}");
+        // And a session an older version wrote has one folder and no workspace.
+        let old = parse_one(r#"{ "folder": "/w/api", "files": [] }"#).expect("read");
+        assert_eq!(folders_of(&old), [Path::new("/w/api")]);
+        assert_eq!(old.workspace, None);
+    }
+
+    #[test]
+    fn only_a_window_with_just_the_folder_is_showing_it() {
+        let single = Session::new(Some(PathBuf::from("/w/api")), None);
+        let several = single.clone().with_more_folders(files(&["/w/web"]));
+        let saved = single
+            .clone()
+            .with_workspace(Some(PathBuf::from("/w/a.vireo-workspace")));
+
+        assert!(single.is_only(Path::new("/w/api")));
+        assert!(!single.is_only(Path::new("/w/web")));
+        assert!(!several.is_only(Path::new("/w/api")));
+        assert!(!saved.is_only(Path::new("/w/api")));
+    }
+
+    #[test]
+    fn folders_and_workspace_files_that_are_gone_are_dropped_and_the_next_folder_leads() {
+        let session = Session::new(Some(PathBuf::from("/gone")), None)
+            .with_more_folders(files(&["/w/web", "/gone/too", "/w/docs"]))
+            .with_workspace(Some(PathBuf::from("/gone/a.vireo-workspace")));
+
+        let kept = session
+            .clone()
+            .existing(|dir| dir.starts_with("/w"), |file| file.starts_with("/w"))
+            .expect("folders remain");
+
+        assert_eq!(
+            folders_of(&kept),
+            [Path::new("/w/web"), Path::new("/w/docs")]
+        );
+        assert_eq!(kept.workspace, None);
+        // With nothing left there is no window to bring back.
+        assert!(session.existing(|_| false, |_| false).is_none());
+    }
+
+    #[test]
+    fn a_workspace_file_alone_is_something_to_bring_back() {
+        let session =
+            Session::default().with_workspace(Some(PathBuf::from("/w/a.vireo-workspace")));
+
+        assert!(!session.is_empty());
+        assert!(session.clone().existing(|_| false, |_| true).is_some());
+    }
+
+    #[test]
+    fn what_lives_on_a_remote_host_is_left_out_of_the_folders_too() {
+        let remote = vireo_remote::root_for("box").join("srv");
+        let session =
+            Session::new(Some(PathBuf::from("/w/api")), None).with_more_folders(vec![remote]);
+
+        let local = session.local();
+
+        assert_eq!(folders_of(&local), [Path::new("/w/api")]);
     }
 
     fn two_groups() -> Shape<PathBuf> {

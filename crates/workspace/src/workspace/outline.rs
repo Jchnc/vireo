@@ -165,11 +165,6 @@ impl Workspace {
         })
     }
 
-    /// The folder all open files are shown relative to.
-    pub(crate) fn project_root(&self) -> Option<&Path> {
-        self.project.as_ref().map(|project| project.root.as_path())
-    }
-
     /// The symbols around the cursor of `editor`, outermost first.
     pub(crate) fn symbols_at_cursor(&self, editor: &Entity<EditorView>, cx: &App) -> Vec<Entry> {
         let Some(cached) = self.outlines.cached.get(&self.doc_id(editor)) else {
@@ -223,8 +218,7 @@ impl Workspace {
         let remote = self.remote_fs(&dir);
         // Ignore files count from the open folder down.
         let root = self
-            .project_root()
-            .filter(|root| dir.starts_with(root))
+            .root_for(&dir)
             .map_or_else(|| dir.clone(), Path::to_path_buf);
         let listing = cx.background_spawn({
             let dir = dir.clone();

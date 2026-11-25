@@ -3,7 +3,6 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,7 +26,7 @@ use vireo_ui::loading::Loading;
 
 use super::assemble::{Inputs, assemble};
 use super::entries::{CommandEntry, SymbolEntry, WorkspaceEntry};
-use super::files::rank;
+use super::files::{Folders, rank};
 use super::list::{self, Group, Hit, Key, Layout, Row, Section, Target};
 use super::preview::Place;
 use super::query::{Jump, Mode, Query, split_jump};
@@ -131,9 +130,9 @@ enum Choice {
 
 /// What the picker lists, known when it opens.
 pub(crate) struct Sources {
-    /// The folder the paths are relative to.
-    pub root: PathBuf,
-    /// Every file of the folder, `/`-separated and sorted.
+    /// The folders the paths belong to.
+    pub folders: Folders,
+    /// Every file of the folders, `/`-separated and sorted.
     pub paths: Arc<[Arc<str>]>,
     /// What raises a file in the ranking beyond its match.
     pub boosts: Arc<[Boost]>,
@@ -332,12 +331,12 @@ impl GoTo {
         let search = Arc::clone(&self.search);
         let paths = Arc::clone(&self.sources.paths);
         let boosts = Arc::clone(&self.sources.boosts);
-        let root = self.sources.root.clone();
+        let folders = self.sources.folders.clone();
         self.ranking = cx.spawn_in(window, async move |this, cx| {
             let query = text.clone();
             let (hits, total) = cx
                 .background_executor()
-                .spawn(async move { rank(&search, &query, &paths, &boosts, &root) })
+                .spawn(async move { rank(&search, &query, &paths, &boosts, &folders) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.files = Found { text, hits, total };

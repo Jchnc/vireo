@@ -56,6 +56,43 @@ pub(crate) fn absolute(root: &Path, relative: &str) -> PathBuf {
         .fold(root.to_path_buf(), |path, part| path.join(part))
 }
 
+/// The folders the picker's paths belong to. With one, the paths are relative
+/// to it; with several, each starts with the name of its folder, which is how
+/// files of the same path in two folders are told apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Folders {
+    /// Each folder with the name its paths start with.
+    roots: Vec<(String, PathBuf)>,
+}
+
+impl Folders {
+    /// One folder, whose paths have nothing before them.
+    pub(crate) fn single(root: PathBuf) -> Self {
+        Self {
+            roots: vec![(String::new(), root)],
+        }
+    }
+
+    /// Several folders, `(name, root)` for each.
+    pub(crate) fn several(roots: Vec<(String, PathBuf)>) -> Self {
+        Self { roots }
+    }
+
+    /// The file a path of the picker names.
+    pub(crate) fn absolute(&self, shown: &str) -> PathBuf {
+        if let [(_, root)] = self.roots.as_slice() {
+            return absolute(root, shown);
+        }
+        self.roots
+            .iter()
+            .find_map(|(name, root)| {
+                let rest = shown.strip_prefix(name.as_str())?.strip_prefix('/')?;
+                Some(absolute(root, rest))
+            })
+            .unwrap_or_else(|| PathBuf::from(shown))
+    }
+}
+
 /// The most files one search keeps.
 pub(crate) const FILE_LIMIT: usize = 200;
 
@@ -66,7 +103,7 @@ pub(crate) fn rank(
     query: &str,
     paths: &[Arc<str>],
     boosts: &[Boost],
-    root: &Path,
+    folders: &Folders,
 ) -> (Vec<Hit>, usize) {
     // A poisoned lock only means a ranking panicked midway; the search
     // starts from every path again when its last query is not a prefix of
@@ -75,21 +112,26 @@ pub(crate) fn rank(
     let found = search.search(query, paths, boosts, FILE_LIMIT);
     let hits = found
         .iter()
-        .map(|found| file_hit(root, &paths[found.index], &found.positions, None))
+        .map(|found| file_hit(folders, &paths[found.index], &found.positions, None))
         .collect();
     (hits, search.matched())
 }
 
-/// The hit for the file at `path`, relative to `root`, with the characters
-/// at `positions` of the path drawn out.
-pub(crate) fn file_hit(root: &Path, path: &str, positions: &[u32], jump: Option<Jump>) -> Hit {
+/// The hit for the file at `path` of the picker, with the characters at
+/// `positions` of the path drawn out.
+pub(crate) fn file_hit(
+    folders: &Folders,
+    path: &str,
+    positions: &[u32],
+    jump: Option<Jump>,
+) -> Hit {
     let parts = split(path, positions);
     Hit {
         label_ranges: parts.name_ranges,
         detail_ranges: parts.dir_ranges,
         ..Hit::new(
             Target::File {
-                path: absolute(root, path),
+                path: folders.absolute(path),
                 jump,
             },
             HitIcon::OfFile,
@@ -110,7 +152,7 @@ struct Visited<'a> {
 /// first. A file shows once, at the place it was left when it has one.
 /// Files that are gone, and `skip`, the one being edited, are left out.
 pub(crate) fn recent_hits(
-    root: &Path,
+    folders: &Folders,
     paths: &[Arc<str>],
     visits: &[Ranked],
     skip: Option<&str>,
@@ -139,15 +181,15 @@ pub(crate) fn recent_hits(
         .into_iter()
         .take(limit)
         .map(|(path, file)| match file.place {
-            Some(place) => place_hit(root, path, place),
-            None => file_hit(root, path, &[], None),
+            Some(place) => place_hit(folders, path, place),
+            None => file_hit(folders, path, &[], None),
         })
         .collect()
 }
 
 /// A hit that opens the file at `path` where `place` says: `main.rs:42`,
 /// then what is there and where the file is.
-fn place_hit(root: &Path, path: &str, place: &Ranked) -> Hit {
+fn place_hit(folders: &Folders, path: &str, place: &Ranked) -> Hit {
     let parts = split(path, &[]);
     let line = place.line.unwrap_or(0) as usize;
     let detail = match (place.label.is_empty(), parts.dir.is_empty()) {
@@ -158,7 +200,7 @@ fn place_hit(root: &Path, path: &str, place: &Ranked) -> Hit {
     };
     Hit::new(
         Target::File {
-            path: absolute(root, path),
+            path: folders.absolute(path),
             jump: Some(Jump { line, column: 0 }),
         },
         IconName::MapPin,
@@ -232,6 +274,42 @@ mod tests {
         assert_eq!(absolute(root, "src/main.rs"), expected);
     }
 
+    fn here() -> Folders {
+        Folders::single(PathBuf::from("p"))
+    }
+
+    #[test]
+    fn with_several_folders_a_path_starts_with_the_name_of_its_folder() {
+        let folders = Folders::several(vec![
+            ("api".to_owned(), PathBuf::from("work").join("api")),
+            ("web".to_owned(), PathBuf::from("play").join("web")),
+        ]);
+
+        let expected: PathBuf = ["play", "web", "src", "index.ts"].iter().collect();
+        assert_eq!(folders.absolute("web/src/index.ts"), expected);
+        let expected: PathBuf = ["work", "api", "main.rs"].iter().collect();
+        assert_eq!(folders.absolute("api/main.rs"), expected);
+        // A path of no folder is taken as it is.
+        assert_eq!(folders.absolute("other/x.rs"), PathBuf::from("other/x.rs"));
+    }
+
+    #[test]
+    fn a_name_is_matched_whole_before_the_separator() {
+        let folders = Folders::several(vec![
+            ("app".to_owned(), PathBuf::from("a")),
+            ("app2".to_owned(), PathBuf::from("b")),
+        ]);
+
+        assert_eq!(
+            folders.absolute("app2/x.rs"),
+            PathBuf::from("b").join("x.rs")
+        );
+        assert_eq!(
+            folders.absolute("app/x.rs"),
+            PathBuf::from("a").join("x.rs")
+        );
+    }
+
     fn visit(path: &str, line: Option<u32>, label: &str, score: f64) -> Ranked {
         Ranked {
             path: path.to_owned(),
@@ -250,7 +328,7 @@ mod tests {
 
     #[test]
     fn a_hit_shows_the_name_and_the_folder_with_the_match_in_each() {
-        let hit = file_hit(Path::new("p"), "src/main.rs", &[1, 5], None);
+        let hit = file_hit(&here(), "src/main.rs", &[1, 5], None);
         assert_eq!(hit.label, "main.rs");
         assert_eq!(hit.detail, "src");
         assert_eq!(hit.label_ranges, vec![1..2]);
@@ -265,13 +343,10 @@ mod tests {
             visit("README.md", None, "", 1.0),
             visit("gone.rs", None, "", 9.0),
         ];
-        let hits = recent_hits(Path::new("p"), &known(), &visits, Some("src/lib.rs"), 10);
+        let hits = recent_hits(&here(), &known(), &visits, Some("src/lib.rs"), 10);
         let names: Vec<_> = hits.iter().map(|hit| hit.label.as_ref()).collect();
         assert_eq!(names, ["main.rs", "README.md"]);
-        assert_eq!(
-            recent_hits(Path::new("p"), &known(), &visits, None, 1).len(),
-            1
-        );
+        assert_eq!(recent_hits(&here(), &known(), &visits, None, 1).len(), 1);
     }
 
     #[test]
@@ -281,14 +356,14 @@ mod tests {
             visit("src/main.rs", Some(41), "function parse", 1.0),
             visit("src/main.rs", Some(7), "function run", 0.5),
         ];
-        let hits = recent_hits(Path::new("p"), &known(), &visits, None, 10);
+        let hits = recent_hits(&here(), &known(), &visits, None, 10);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].label, "main.rs:42");
         assert_eq!(hits[0].detail, "function parse · src");
         assert_eq!(
             hits[0].target,
             Target::File {
-                path: absolute(Path::new("p"), "src/main.rs"),
+                path: here().absolute("src/main.rs"),
                 jump: Some(Jump {
                     line: 41,
                     column: 0
@@ -301,7 +376,7 @@ mod tests {
     fn a_place_with_nothing_to_say_has_the_folder_or_nothing() {
         let at = |path: &str| {
             let visits = [visit(path, Some(0), "", 1.0)];
-            recent_hits(Path::new("p"), &known(), &visits, None, 1).remove(0)
+            recent_hits(&here(), &known(), &visits, None, 1).remove(0)
         };
         assert_eq!(at("src/lib.rs").detail, "src");
         assert_eq!(at("README.md").detail, "");
@@ -313,15 +388,15 @@ mod tests {
             .map(|at| Arc::from(format!("src/part{}/file{at}.rs", at % 20)))
             .collect();
         let search = Mutex::new(PathSearch::new());
-        let (_, wide) = rank(&search, "fi", &paths, &[], Path::new("p"));
+        let (_, wide) = rank(&search, "fi", &paths, &[], &here());
         assert_eq!(wide, 400);
-        let (hits, narrow) = rank(&search, "file12", &paths, &[], Path::new("p"));
+        let (hits, narrow) = rank(&search, "file12", &paths, &[], &here());
         let scanned = search.lock().expect("unpoisoned").scanned();
         assert_eq!(scanned, wide);
         assert!(narrow < wide);
         // The answer is what a search from scratch gives.
         let fresh = Mutex::new(PathSearch::new());
-        let (again, total) = rank(&fresh, "file12", &paths, &[], Path::new("p"));
+        let (again, total) = rank(&fresh, "file12", &paths, &[], &here());
         assert_eq!(total, narrow);
         let names = |hits: &[Hit]| {
             hits.iter()
@@ -330,7 +405,7 @@ mod tests {
         };
         assert_eq!(names(&hits), names(&again));
         // And typing on narrows again from there.
-        let _ = rank(&search, "file120", &paths, &[], Path::new("p"));
+        let _ = rank(&search, "file120", &paths, &[], &here());
         assert_eq!(search.lock().expect("unpoisoned").scanned(), narrow);
     }
 }

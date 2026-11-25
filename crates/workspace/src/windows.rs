@@ -23,6 +23,7 @@ use vireo_ui::{ActiveVireoTheme as _, window_background};
 use crate::session::{Session, Sessions};
 use crate::settings;
 use crate::workspace::{Start, Workspace};
+use crate::workspace_file::is_workspace_file;
 
 /// How far each window opens from the one before it.
 const CASCADE_STEP: f32 = 32.0;
@@ -115,7 +116,15 @@ impl<H: Clone + PartialEq> Roster<H> {
     pub(crate) fn showing(&self, folder: &Path) -> Option<&H> {
         self.entries
             .iter()
-            .find(|entry| entry.session.folder.as_deref() == Some(folder))
+            .find(|entry| entry.session.is_only(folder))
+            .map(|entry| &entry.handle)
+    }
+
+    /// The window that has the workspace file `file` open.
+    pub(crate) fn showing_workspace(&self, file: &Path) -> Option<&H> {
+        self.entries
+            .iter()
+            .find(|entry| entry.session.workspace.as_deref() == Some(file))
             .map(|entry| &entry.handle)
     }
 
@@ -124,10 +133,12 @@ impl<H: Clone + PartialEq> Roster<H> {
     pub(crate) fn holding(&self, file: &Path) -> Option<&H> {
         self.entries
             .iter()
-            .filter_map(|entry| {
-                let folder = entry.session.folder.as_deref()?;
-                file.starts_with(folder)
-                    .then_some((folder.components().count(), &entry.handle))
+            .flat_map(|entry| {
+                entry
+                    .session
+                    .folders()
+                    .filter(|folder| file.starts_with(folder))
+                    .map(|folder| (folder.components().count(), &entry.handle))
             })
             .max_by_key(|(depth, _)| *depth)
             .map(|(_, handle)| handle)
@@ -318,7 +329,11 @@ pub(crate) fn listing(cx: &App) -> Vec<(Target, String, Option<PathBuf>)> {
                 (
                     entry.handle.clone(),
                     entry.label.clone(),
-                    entry.session.folder.clone(),
+                    entry
+                        .session
+                        .workspace
+                        .clone()
+                        .or_else(|| entry.session.folder.clone()),
                 )
             })
             .collect()
@@ -404,7 +419,7 @@ pub fn open_requested(paths: Vec<PathBuf>, cx: &mut App) {
         return;
     }
     for path in paths {
-        if path.is_dir() {
+        if path.is_dir() || is_workspace_file(&path) {
             open_folder_anywhere(path, cx);
         } else if let Some(target) = roster(cx, |roster| {
             roster
@@ -427,7 +442,7 @@ pub fn open_requested(paths: Vec<PathBuf>, cx: &mut App) {
 /// it in a window with nothing open, or in a new one.
 fn open_folder_anywhere(root: PathBuf, cx: &mut App) {
     let root = normalized(root);
-    if let Some(target) = roster(cx, |roster| roster.showing(&root).cloned()) {
+    if let Some(target) = roster(cx, |roster| showing(roster, &root).cloned()) {
         target.activate(cx);
         return;
     }
@@ -455,7 +470,7 @@ pub(crate) fn place_folder(
     cx: &mut App,
 ) -> Placement {
     let root = normalized(root.to_path_buf());
-    if let Some(target) = roster(cx, |roster| roster.showing(&root).cloned()) {
+    if let Some(target) = roster(cx, |roster| showing(roster, &root).cloned()) {
         if target.is(here.window_id()) {
             return Placement::Here(root);
         }
@@ -469,6 +484,15 @@ pub(crate) fn place_folder(
         tracing::error!("cannot open a window: {err:#}");
     }
     Placement::Shown
+}
+
+/// The window that has the folder or the workspace file `path` open.
+fn showing<'a>(roster: &'a Roster<Target>, path: &Path) -> Option<&'a Target> {
+    if is_workspace_file(path) {
+        roster.showing_workspace(path)
+    } else {
+        roster.showing(path)
+    }
 }
 
 /// What became of a folder a window chose.
@@ -597,6 +621,58 @@ mod tests {
         assert_eq!(roster.holding(Path::new("/elsewhere/c.rs")), None);
         // A folder with a similar name does not hold it.
         assert_eq!(roster.holding(Path::new("/work/apiary/d.rs")), Some(&1));
+    }
+
+    fn report_all(roster: &mut Roster<u32>, window: u32, session: Session) {
+        roster.report(&window, session, String::new(), false);
+    }
+
+    #[test]
+    fn a_window_of_several_folders_is_not_the_window_of_its_first() {
+        let mut roster = roster_of(&[1, 2]);
+        report_all(
+            &mut roster,
+            1,
+            session("/work/api").with_more_folders(vec![PathBuf::from("/work/web")]),
+        );
+        report(&mut roster, 2, "/work/docs");
+
+        // The folder alone is not shown by the window that has it among others.
+        assert_eq!(roster.showing(Path::new("/work/api")), None);
+        assert_eq!(roster.showing(Path::new("/work/docs")), Some(&2));
+    }
+
+    #[test]
+    fn a_workspace_file_is_found_by_the_window_that_has_it_open() {
+        let mut roster = roster_of(&[1, 2]);
+        let file = PathBuf::from("/work/shop.vireo-workspace");
+        report_all(
+            &mut roster,
+            1,
+            session("/work/api").with_workspace(Some(file.clone())),
+        );
+        report(&mut roster, 2, "/work/web");
+
+        assert_eq!(roster.showing_workspace(&file), Some(&1));
+        assert_eq!(
+            roster.showing_workspace(Path::new("/work/other.vireo-workspace")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_file_belongs_to_the_window_with_the_innermost_of_all_its_folders() {
+        let mut roster = roster_of(&[1, 2]);
+        report_all(
+            &mut roster,
+            1,
+            session("/work/api").with_more_folders(vec![PathBuf::from("/play/web")]),
+        );
+        report(&mut roster, 2, "/play");
+
+        assert_eq!(roster.holding(Path::new("/play/web/a.js")), Some(&1));
+        assert_eq!(roster.holding(Path::new("/play/other/b.js")), Some(&2));
+        assert_eq!(roster.holding(Path::new("/work/api/c.rs")), Some(&1));
     }
 
     #[test]

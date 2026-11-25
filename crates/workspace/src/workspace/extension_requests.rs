@@ -55,7 +55,7 @@ impl Workspace {
             }
             Request::OpenFile(path) => {
                 let path = PathBuf::from(path);
-                let path = match &self.project {
+                let path = match self.active_project(cx) {
                     Some(project) if path.is_relative() => project.root.join(path),
                     _ => path,
                 };

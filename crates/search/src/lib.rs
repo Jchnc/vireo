@@ -21,7 +21,7 @@ mod trigram;
 
 pub use fuzzy::{Boost, PathMatch, PathMatcher, PathSearch, Ranked, narrows};
 pub use index::{IndexHandle, IndexLimits, IndexStats, IndexStatus, TrigramIndex};
-pub use provider::{LocalSearch, PathFilter, TextSearch};
+pub use provider::{LocalSearch, MultiSearch, PathFilter, TextSearch};
 pub use replace::{ReplaceError, Replacement};
 pub use scorer::{Kind, Query, Scorer, TextMatcher, byte_ranges};
 pub use text::{

@@ -114,7 +114,7 @@ fn with_jump(mut hit: Hit, jump: Option<Jump>) -> Hit {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use vireo_git::BranchKind;
     use vireo_lsp::PositionEncoding;
@@ -122,7 +122,7 @@ mod tests {
 
     use super::*;
     use crate::go_to::entries::CommandId;
-    use crate::go_to::files::file_hit;
+    use crate::go_to::files::{Folders, file_hit};
     use crate::go_to::kinds::Family;
 
     struct World {
@@ -143,8 +143,18 @@ mod tests {
             suggested: false,
         };
         World {
-            recent: vec![file_hit(Path::new("p"), "src/lib.rs", &[], None)],
-            files: vec![file_hit(Path::new("p"), "src/parser.rs", &[], None)],
+            recent: vec![file_hit(
+                &Folders::single(PathBuf::from("p")),
+                "src/lib.rs",
+                &[],
+                None,
+            )],
+            files: vec![file_hit(
+                &Folders::single(PathBuf::from("p")),
+                "src/parser.rs",
+                &[],
+                None,
+            )],
             commands: vec![command("Go to Parser", None), command("Save", Some(0))],
             symbols: vec![SymbolEntry {
                 name: "parse".into(),

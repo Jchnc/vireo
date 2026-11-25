@@ -42,6 +42,7 @@ pub(crate) fn task(label: &str, command: impl Into<String>, args: Vec<String>) -
         group: None,
         default: false,
         matcher: MatcherKind::None,
+        scope: None,
     }
 }
 

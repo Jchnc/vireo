@@ -1,4 +1,4 @@
-//! The folders opened lately, kept on disk for the start screen and in
+//! The folders and workspaces opened lately, kept on disk for the start screen and in
 //! memory for drawing it: the disk is read, and the folders checked, in the
 //! background.
 //!
@@ -15,6 +15,7 @@ use vireo_ui::gpui::Context;
 use super::Workspace;
 use super::project::strip_verbatim;
 use crate::persist;
+use crate::workspace_file::is_workspace_file;
 
 /// Folders kept in the recent list besides the pinned ones.
 const RECENT_LIMIT: usize = 10;
@@ -54,6 +55,11 @@ impl Folder {
             path,
             ..Self::default()
         }
+    }
+
+    /// Whether the entry is a workspace file, which opens several folders, rather than a folder.
+    pub(crate) fn is_workspace(&self) -> bool {
+        is_workspace_file(&self.path)
     }
 }
 
@@ -150,7 +156,9 @@ impl Workspace {
         let reading = cx.background_executor().spawn(async {
             let mut folders = recent_folders();
             for folder in &mut folders {
-                folder.branch = vireo_git::current_branch(&folder.path);
+                if !folder.is_workspace() {
+                    folder.branch = vireo_git::current_branch(&folder.path);
+                }
             }
             folders
         });
@@ -254,7 +262,7 @@ impl From<Read> for Stored {
     }
 }
 
-/// Recently opened local folders that still exist, as the file lists them.
+/// Recently opened local folders and workspace files that still exist, as the file lists them.
 fn recent_folders() -> Vec<Folder> {
     let Some(text) = recent_file().and_then(|file| std::fs::read_to_string(file).ok()) else {
         return Vec::new();
@@ -264,7 +272,8 @@ fn recent_folders() -> Vec<Folder> {
     for stored in saved.into_iter().map(Stored::from) {
         // Older versions saved some folders with a `\\?\` prefix.
         let path = strip_verbatim(PathBuf::from(stored.path));
-        if path.is_dir() && folders.iter().all(|folder| folder.path != path) {
+        let exists = path.is_dir() || (is_workspace_file(&path) && path.is_file());
+        if exists && folders.iter().all(|folder| folder.path != path) {
             folders.push(Folder {
                 path,
                 opened: stored.opened,
@@ -297,6 +306,17 @@ mod tests {
 
     fn opened(name: &str, at: u64) -> Change {
         Change::Opened(PathBuf::from(name), at)
+    }
+
+    #[test]
+    fn a_workspace_file_is_told_from_a_folder_by_its_extension() {
+        assert!(folder("/work/shop.vireo-workspace", 1, false).is_workspace());
+        assert!(!folder("/work/shop", 1, false).is_workspace());
+        // It lists, ages and pins like a folder.
+        let mut list = vec![folder("/work/a", 1, false)];
+        apply(&mut list, &opened("/work/shop.vireo-workspace", 5));
+        apply(&mut list, &Change::Pinned("/work/a".into(), true));
+        assert_eq!(names(&list), ["/work/a", "/work/shop.vireo-workspace"]);
     }
 
     #[test]

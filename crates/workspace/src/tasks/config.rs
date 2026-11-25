@@ -204,6 +204,7 @@ fn entry(value: serde_json::Value, root: &Path) -> Result<Task, String> {
         group,
         default: raw.default && group.is_some(),
         matcher,
+        scope: None,
     })
 }
 
@@ -263,6 +264,7 @@ mod tests {
                 group: Some(Group::Build),
                 default: true,
                 matcher: MatcherKind::Rustc,
+                scope: None,
             }]
         );
     }

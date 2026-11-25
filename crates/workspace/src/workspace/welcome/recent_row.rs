@@ -38,8 +38,12 @@ pub(super) struct Place {
     pub compact: bool,
 }
 
-/// The name of the folder, or its whole path when it has none, as in `C:\`.
+/// The name of the folder, or its whole path when it has none, as in `C:\`; that of a
+/// workspace is its file's, without the extension.
 fn name_of(folder: &Folder) -> String {
+    if folder.is_workspace() {
+        return crate::workspace_file::name_of(&folder.path);
+    }
     folder.path.file_name().map_or_else(
         || folder.path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
@@ -106,7 +110,8 @@ pub(super) fn render(
         .into_any_element()
 }
 
-/// The initial of the folder in a soft square, in the accent once pinned.
+/// The initial of the folder in a soft square, in the accent once pinned; a workspace has
+/// the layers glyph in place of one.
 fn monogram(folder: &Folder, cx: &Context<Workspace>) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let (fill, ink) = if folder.pinned {
@@ -125,13 +130,20 @@ fn monogram(folder: &Folder, cx: &Context<Workspace>) -> impl IntoElement + use<
         .text_color(ink)
         .text_size(zoomed(14.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(initial(&name_of(folder)))
+        .child(if folder.is_workspace() {
+            Icon::new(IconName::Layers)
+                .with_size(zoomed(16.0))
+                .into_any_element()
+        } else {
+            initial(&name_of(folder)).into_any_element()
+        })
 }
 
 /// The name with its branch, and the path under it.
 fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
-    let branch = folder.branch.clone().map(|branch| {
+    // A folder says which branch it is on, a workspace that it is one.
+    let pill = |icon: IconName, text: String| {
         h_flex()
             .flex_none()
             .max_w(zoomed(150.0))
@@ -139,9 +151,17 @@ fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoE
             .gap_1()
             .text_size(zoomed(11.5))
             .text_color(muted)
-            .child(Icon::new(IconName::GitBranch).with_size(zoomed(11.0)))
-            .child(div().truncate().child(branch))
-    });
+            .child(Icon::new(icon).with_size(zoomed(11.0)))
+            .child(div().truncate().child(text))
+    };
+    let hint = if folder.is_workspace() {
+        Some(pill(IconName::Layers, "Workspace".to_owned()))
+    } else {
+        folder
+            .branch
+            .clone()
+            .map(|branch| pill(IconName::GitBranch, branch))
+    };
     v_flex()
         .flex_1()
         .min_w_0()
@@ -159,7 +179,7 @@ fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoE
                         .truncate()
                         .child(name_of(folder)),
                 )
-                .children(branch),
+                .children(hint),
         )
         .child(
             div()
