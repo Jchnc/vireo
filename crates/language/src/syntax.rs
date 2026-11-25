@@ -24,7 +24,12 @@ use crate::{
 
 /// Largest text that is parsed, in bytes. Beyond it [`Syntax::parse`]
 /// returns `None` and the file is shown unhighlighted.
-pub const MAX_PARSE_BYTES: usize = 16 * 1024 * 1024;
+///
+/// A tree takes about forty times the text it stands for (a Rust file of 7.6 MB
+/// held 300 MB of nodes), so this is also what a document may cost in memory:
+/// about 170 MB, held for as long as the document is open. The text of larger
+/// files is nearly always generated or data, which is not worth that.
+pub const MAX_PARSE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Injections nest this deep at most: Markdown, its inline layer, an HTML tag.
 const MAX_INJECTION_DEPTH: u8 = 2;
@@ -44,6 +49,7 @@ pub struct Syntax {
     language: Arc<Language>,
     tree: ts::Tree,
     layers: Arc<[Layer]>,
+    changed: Option<Arc<[Range<usize>]>>,
 }
 
 /// A region of the document parsed with another grammar.
@@ -80,17 +86,46 @@ impl Syntax {
                 for change in changes {
                     tree.edit(&input_edit(change));
                 }
-                tree
+                // Layers are parsed anew every time, so what they color is not known to
+                // have stayed.
+                (tree, prev.layers.is_empty(), changes)
             });
-        let tree = run_parser(language.grammar(), rope, &[], edited.as_ref(), cancel)?;
+        let tree = run_parser(
+            language.grammar(),
+            rope,
+            &[],
+            edited.as_ref().map(|(tree, ..)| tree),
+            cancel,
+        )?;
 
         let mut layers = Vec::new();
         collect_layers(&language, &tree, rope, 1, cancel, &mut layers)?;
+        let changed: Option<Arc<[Range<usize>]>> = edited
+            .filter(|(_, plain, _)| *plain && layers.is_empty())
+            .map(|(old, _, changes)| {
+                // The tree reports where its structure changed, which an identifier that
+                // was only written otherwise does not; the text of a token can color it.
+                let mut ranges: Vec<Range<usize>> = old
+                    .changed_ranges(&tree)
+                    .map(|range| range.start_byte..range.end_byte)
+                    .collect();
+                ranges.extend(edited_ranges(changes));
+                ranges.into()
+            });
         Some(Syntax {
             language,
             tree,
             layers: layers.into(),
+            changed,
         })
+    }
+
+    /// Where the tree differs from the one it replaced, in bytes of the text
+    /// it was parsed from: what outside them is colored as before. `None`
+    /// when that is not known, as for a first parse or a document with
+    /// injected languages.
+    pub fn changed_ranges(&self) -> Option<&[Range<usize>]> {
+        self.changed.as_deref()
     }
 
     /// The language this document was parsed as.
@@ -389,6 +424,27 @@ fn content_ranges(node: ts::Node) -> Vec<ts::Range> {
     ranges
 }
 
+/// The ranges of the text left by `changes`, applied in order, that they wrote.
+fn edited_ranges(changes: &[TextChange]) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = Vec::with_capacity(changes.len());
+    for change in changes {
+        for range in &mut ranges {
+            let moved = |offset: usize, inside: usize| {
+                if offset >= change.old_end {
+                    offset - change.old_end + change.new_end
+                } else if offset > change.start {
+                    inside
+                } else {
+                    offset
+                }
+            };
+            *range = moved(range.start, change.start)..moved(range.end, change.new_end);
+        }
+        ranges.push(change.start..change.new_end);
+    }
+    ranges
+}
+
 fn input_edit(change: &TextChange) -> ts::InputEdit {
     let point = |p: vireo_editor_core::Point| ts::Point {
         row: p.row,
@@ -626,8 +682,8 @@ mod tests {
     fn cancelling_during_the_parse_gives_none_and_leaves_the_parser_usable() {
         // Large enough that a parse cannot finish before the other thread
         // sets the flag, even in a release build.
-        let big = Rope::from_str(&rust_doc(120_000));
-        assert!(big.len_bytes() > 8 * 1024 * 1024);
+        let big = Rope::from_str(&rust_doc(50_000));
+        assert!(big.len_bytes() > 3 * 1024 * 1024 && big.len_bytes() <= MAX_PARSE_BYTES);
         let cancel = Arc::new(AtomicBool::new(false));
         let setter = {
             let cancel = Arc::clone(&cancel);
@@ -649,6 +705,85 @@ mod tests {
             .unwrap();
         let fresh = parser.parse(&text, None).unwrap();
         assert_eq!(after.root_sexp(), fresh.root_node().to_sexp());
+    }
+
+    /// What an edit left out of `changed_ranges` is colored as before.
+    #[test]
+    fn what_the_edit_left_out_of_the_changed_ranges_is_colored_as_before() {
+        let rust = language("rust");
+        let mut buffer = Buffer::new(&rust_doc(300));
+        let before = Syntax::parse(rust.clone(), buffer.rope(), None, &no_cancel()).unwrap();
+        assert!(
+            before.changed_ranges().is_none(),
+            "a first parse knows no change"
+        );
+        let old_text = buffer.rope().clone();
+
+        let version = buffer.version();
+        // `let x = 150;` becomes `let xs = 150;`.
+        let at = buffer.rope().to_string().find("let x = 150").unwrap() + 5;
+        buffer
+            .edit([Edit {
+                range: at..at,
+                text: "s".to_owned(),
+            }])
+            .unwrap();
+        let changes = buffer.changes_since(version).unwrap();
+        let after =
+            Syntax::parse(rust, buffer.rope(), Some((&before, &changes)), &no_cancel()).unwrap();
+        let written = after.changed_ranges().expect("an incremental parse knows");
+        assert_ne!(written.len(), 0);
+        assert!(
+            written.iter().all(|range| range.len() < 200),
+            "{written:?} is more than the item that was edited"
+        );
+
+        let old_spans = before.highlights(&old_text, 0..old_text.len_bytes());
+        let new_spans = after.highlights(buffer.rope(), 0..buffer.len());
+        let moved = |offset: usize| if offset >= at { offset + 1 } else { offset };
+        for span in &new_spans {
+            if written
+                .iter()
+                .any(|range| range.start < span.range.end && span.range.start < range.end)
+            {
+                continue;
+            }
+            assert!(
+                old_spans.iter().any(|old| {
+                    moved(old.range.start) == span.range.start
+                        && moved(old.range.end) == span.range.end
+                        && old.highlight == span.highlight
+                }),
+                "{span:?} is colored anew outside the changed ranges"
+            );
+        }
+    }
+
+    fn change(start: usize, old_end: usize, new_end: usize) -> TextChange {
+        let at = vireo_editor_core::Point::default();
+        TextChange {
+            start,
+            old_end,
+            new_end,
+            start_point: at,
+            old_end_point: at,
+            new_end_point: at,
+        }
+    }
+
+    #[test]
+    fn the_ranges_edits_wrote_follow_the_edits_after_them() {
+        // Three bytes at 10, then two at the start, then the first three are cut to one.
+        let ranges = edited_ranges(&[change(10, 10, 13), change(0, 0, 2)]);
+        assert_eq!(ranges, [12..15, 0..2]);
+        let ranges = edited_ranges(&[change(10, 10, 13), change(11, 12, 11)]);
+        assert_eq!(ranges, [10..12, 11..11]);
+        // An edit over the start of a range pulls it in; over all of it leaves it empty.
+        assert_eq!(
+            edited_ranges(&[change(10, 10, 14), change(8, 12, 8)]),
+            [8..10, 8..8]
+        );
+        assert_eq!(edited_ranges(&[]).len(), 0);
     }
 
     #[test]
