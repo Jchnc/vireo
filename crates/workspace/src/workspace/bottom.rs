@@ -12,7 +12,7 @@ use crate::actions::{
     CloseBottomPanel, NewTerminal, ToggleMaximizedPanel, ToggleProblems, ToggleTerminal,
 };
 use crate::bottom_tabs::Tab;
-use crate::problems_panel::{Problem, ProblemsEvent, ProblemsPanel};
+use crate::problems_panel::{Problem, ProblemsEvent, ProblemsPanel, counts};
 use crate::roots;
 use crate::terminal_panel::{TerminalPanel, TerminalPanelEvent};
 
@@ -321,6 +321,7 @@ impl Workspace {
                 .unwrap_or_default();
             (name, dir)
         };
+        self.lsp.counts = counts(&files);
         self.problems
             .0
             .update(cx, |panel, cx| panel.set_problems(files, display, cx));
@@ -328,8 +329,8 @@ impl Workspace {
     }
 
     fn sync_problem_count(&self, cx: &mut Context<Self>) {
-        let summary = self.lsp_summary();
-        let count = summary.errors + summary.warnings;
+        let (errors, warnings) = self.lsp.counts;
+        let count = errors + warnings;
         if let Some((terminal, _)) = &self.terminal {
             terminal.update(cx, |terminal, cx| terminal.set_problem_count(count, cx));
         }
