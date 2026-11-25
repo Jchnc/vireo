@@ -19,6 +19,7 @@ use vireo_ui::gpui::{
 
 use vireo_ui::form::IconButton;
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::scrolled;
 
 use crate::bottom_tabs;
 use crate::file_icons;
@@ -388,18 +389,22 @@ impl Render for ProblemsPanel {
         let total: usize = self.files.iter().map(|(_, problems)| problems.len()).sum();
         let body = if self.rows.is_empty() {
             div()
-                .p_3()
+                .p_4()
                 .text_color(theme.muted_foreground)
                 .child("No problems have been detected.")
                 .into_any_element()
         } else {
-            uniform_list(
-                "problem-rows",
-                self.rows.len(),
-                cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+            scrolled(
+                uniform_list(
+                    "problem-rows",
+                    self.rows.len(),
+                    cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+                )
+                .track_scroll(&self.scroll)
+                .size_full()
+                .p_1(),
+                &self.scroll,
             )
-            .track_scroll(&self.scroll)
-            .size_full()
             .into_any_element()
         };
         v_flex()
@@ -414,7 +419,7 @@ impl Render for ProblemsPanel {
                 self.maximized,
                 cx,
             ))
-            .child(div().flex_1().min_h_0().p_1().child(body))
+            .child(div().flex_1().min_h_0().child(body))
     }
 }
 

@@ -18,9 +18,10 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
+use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
 
 use crate::debug::model::{Phase, Place, ScopeInfo, ThreadInfo, Variables, Watch, Watched};
@@ -132,6 +133,8 @@ pub(crate) struct DebugPanel {
     adding_watch: bool,
     breakpoints: Vec<BreakpointRow>,
     folded: HashSet<Section>,
+    /// How far the sections are scrolled.
+    scroll: ScrollHandle,
     focus_handle: FocusHandle,
     _watch_input_events: Subscription,
 }
@@ -174,6 +177,7 @@ impl DebugPanel {
             adding_watch: false,
             breakpoints: Vec::new(),
             folded: HashSet::new(),
+            scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             _watch_input_events: events,
         }
@@ -358,17 +362,21 @@ impl Render for DebugPanel {
             .text_color(theme.sidebar_foreground)
             .child(self.render_launch(cx))
             .child(
-                v_flex()
-                    .id("debug-sections")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_1()
-                    .pb_2()
-                    .child(self.render_variables(cx))
-                    .child(self.render_watch(cx))
-                    .child(self.render_call_stack(cx))
-                    .child(self.render_breakpoints(cx)),
+                scrolled(
+                    v_flex()
+                        .id("debug-sections")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .px_1()
+                        .pb_2()
+                        .child(self.render_variables(cx))
+                        .child(self.render_watch(cx))
+                        .child(self.render_call_stack(cx))
+                        .child(self.render_breakpoints(cx)),
+                    &self.scroll,
+                )
+                .flex_1(),
             )
     }
 }

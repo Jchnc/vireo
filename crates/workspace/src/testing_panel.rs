@@ -418,7 +418,7 @@ impl Render for TestPanel {
         self.refresh(cx);
         let theme = cx.theme().clone();
         let body: AnyElement = match self.state(cx) {
-            Some(state) => state.into_any_element(),
+            Some(state) => div().px_1().child(state).into_any_element(),
             None => self.render_tree(cx),
         };
         v_flex()
@@ -429,15 +429,7 @@ impl Render for TestPanel {
             .child(self.render_summary(cx))
             .child(self.render_filter(cx))
             .children(self.render_problems(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .px_1()
-                    .child(body),
-            )
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(self.render_detail(cx))
     }
 }

@@ -15,6 +15,7 @@ use vireo_ui::gpui::{
     IntoElement, ParentElement as _, Render, ScrollStrategy, Styled as _, Subscription,
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
+use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
 
 use crate::bottom_tabs;
@@ -323,13 +324,16 @@ impl Render for DebugConsole {
                 .into_any_element()
         } else {
             let colors = theme.clone();
-            uniform_list(
-                "debug-console-lines",
-                count,
-                cx.processor(move |this, range, _, _| this.render_lines(range, &colors)),
+            scrolled(
+                uniform_list(
+                    "debug-console-lines",
+                    count,
+                    cx.processor(move |this, range, _, _| this.render_lines(range, &colors)),
+                )
+                .track_scroll(&self.scroll)
+                .size_full(),
+                &self.scroll,
             )
-            .track_scroll(&self.scroll)
-            .size_full()
             .into_any_element()
         };
         v_flex()

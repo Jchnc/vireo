@@ -13,6 +13,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::loading::Spinner;
+use vireo_ui::scrolled;
 
 use super::{RunRequest, TestEvent, TestPanel};
 use crate::file_icons;
@@ -59,17 +60,21 @@ fn row_button(id: &'static str, icon: IconName, tip: &'static str) -> IconButton
 
 impl TestPanel {
     pub(super) fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
-        uniform_list(
-            "test-rows",
-            self.rows.len(),
-            cx.processor(|this, range: Range<usize>, _, cx| {
-                range
-                    .filter_map(|row| this.render_row(row, cx))
-                    .collect::<Vec<_>>()
-            }),
+        scrolled(
+            uniform_list(
+                "test-rows",
+                self.rows.len(),
+                cx.processor(|this, range: Range<usize>, _, cx| {
+                    range
+                        .filter_map(|row| this.render_row(row, cx))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .size_full()
+            .px_1(),
+            &self.scroll,
         )
-        .track_scroll(&self.scroll)
-        .flex_1()
         .into_any_element()
     }
 
