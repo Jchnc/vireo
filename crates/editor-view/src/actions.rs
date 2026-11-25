@@ -114,6 +114,7 @@ vireo_ui::gpui::actions!(
         RenameSymbol,
         FindReferences,
         FormatDocument,
+        FormatSelection,
         CodeActions,
         Fold,
         Unfold,
@@ -231,6 +232,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("f2", RenameSymbol, context),
         KeyBinding::new("shift-f12", FindReferences, context),
         KeyBinding::new("shift-alt-f", FormatDocument, context),
+        KeyBinding::new(chord!("f"), FormatSelection, context),
         KeyBinding::new(secondary!("."), CodeActions, context),
         KeyBinding::new(secondary!("f"), Find, context),
         KeyBinding::new(

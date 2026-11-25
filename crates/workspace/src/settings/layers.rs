@@ -201,7 +201,7 @@ fn folder_refusal(key: &str) -> Option<String> {
 /// Whether a language block may hold `key`: the settings that are applied to
 /// one editor at a time.
 fn applies_per_language(key: &str) -> bool {
-    key.starts_with("editor.") || key.starts_with("files.")
+    key.starts_with("editor.") || key.starts_with("files.") || key.starts_with("format.")
 }
 
 /// Why the number `value` is not a value of the setting `key`, when the
@@ -458,6 +458,8 @@ pub struct Resolved {
     pub line_ending: Option<LineEnding>,
     /// Whether `.editorconfig` asks for a byte order mark, or for none.
     pub byte_order_mark: Option<bool>,
+    /// The longest line `.editorconfig` allows, which formatters keep to.
+    pub max_line_length: Option<usize>,
 }
 
 /// The settings file of one open folder.
@@ -674,6 +676,7 @@ impl Layers {
             byte_order_mark: properties
                 .charset
                 .map(|charset| charset == Charset::Utf8Bom),
+            max_line_length: properties.max_line_length,
         }
     }
 }
@@ -776,6 +779,7 @@ pub fn resolve(
             indentation_set: false,
             line_ending: None,
             byte_order_mark: None,
+            max_line_length: None,
         },
     }
 }
@@ -1140,6 +1144,54 @@ mod tests {
                 .files
                 .format_on_save
         );
+    }
+
+    #[test]
+    fn a_formatter_is_chosen_for_one_language_and_never_by_a_folder() {
+        let text = r#"{ "format": { "print_width": 100 },
+            "[typescript]": { "format": { "formatter": "biome", "quote_style": "single" } } }"#;
+        let analysis = analyze(text, Origin::User);
+        assert_eq!(analysis.problems.len(), 0);
+        let layers = layers(analysis.layer, Layer::default());
+        let ts = resolve_in(&layers, Some("TypeScript"), None)
+            .settings
+            .format;
+        assert_eq!(ts.formatter, crate::settings::Formatter::Biome);
+        assert_eq!(ts.quote_style, crate::settings::FormatQuotes::Single);
+        assert_eq!(ts.print_width, 100);
+        let rust = resolve_in(&layers, Some("Rust"), None).settings.format;
+        assert_eq!(rust.formatter, crate::settings::Formatter::Auto);
+        // A folder's file may set the style but not who runs, which could be a program of its own.
+        let folder = analyze(
+            r#"{ "format": { "formatter": "prettier", "print_width": 60 } }"#,
+            Origin::Folder,
+        );
+        assert_eq!(folder.problems.len(), 1);
+        assert_eq!(
+            folder.layer.settings().format.formatter,
+            crate::settings::Formatter::Auto
+        );
+        assert_eq!(folder.layer.settings().format.print_width, 60);
+    }
+
+    #[test]
+    fn editorconfig_gives_the_longest_line() {
+        let dir = tempfile::tempdir().expect("a directory");
+        std::fs::write(
+            dir.path().join(".editorconfig"),
+            "root = true
+[*.ts]
+max_line_length = 72
+[*.md]
+max_line_length = off
+",
+        )
+        .expect("written");
+        let layers = layers(Layer::default(), Layer::default());
+        let ts = resolve_in(&layers, Some("TypeScript"), Some(&dir.path().join("a.ts")));
+        assert_eq!(ts.max_line_length, Some(72));
+        let md = resolve_in(&layers, Some("Markdown"), Some(&dir.path().join("a.md")));
+        assert_eq!(md.max_line_length, None);
     }
 
     #[test]

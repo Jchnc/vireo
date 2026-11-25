@@ -101,9 +101,10 @@ impl Default for Page {
 }
 
 impl Page {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Section(Section::Editor),
         Self::Section(Section::Files),
+        Self::Section(Section::Format),
         Self::Section(Section::Terminal),
         Self::Section(Section::Tasks),
         Self::Section(Section::Git),
@@ -160,6 +161,7 @@ impl Page {
         match self {
             Self::Section(Section::Editor) => Lucide::Code,
             Self::Section(Section::Files) => Lucide::FileText,
+            Self::Section(Section::Format) => Lucide::WandSparkles,
             Self::Section(Section::Terminal) => Lucide::SquareTerminal,
             Self::Section(Section::Tasks) => Lucide::Hammer,
             Self::Section(Section::Git) => Lucide::GitBranch,

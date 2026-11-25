@@ -50,6 +50,7 @@ impl Workspace {
     fn menu_context(&self, editor: &Entity<EditorView>, cx: &App) -> MenuContext {
         MenuContext {
             language_server: self.has_language_server(editor),
+            formatter: self.can_format(editor, cx),
             git: self.has_git_base(editor),
             relative_path: editor
                 .read(cx)

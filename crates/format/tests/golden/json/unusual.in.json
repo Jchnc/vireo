@@ -1,0 +1,2 @@
+{"a" : "\u0041\n\t\"" , "日本語": "テキスト", "emoji": "😀", "big": 123456789012345678901234567890, "neg": -0.0, "exp": 1E+5,
+"long_string": "this string is much longer than the print width of eighty characters but strings never break"}

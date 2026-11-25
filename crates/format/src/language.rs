@@ -1,0 +1,188 @@
+use std::path::Path;
+
+/// A kind of file the built-in formatters know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Language {
+    /// XML and what is written in it: project files, XAML, SVG, property lists, Android layouts.
+    Xml,
+    /// JSON.
+    Json,
+    /// JSON with comments, which also takes trailing commas.
+    Jsonc,
+    /// JavaScript.
+    JavaScript,
+    /// JavaScript with JSX.
+    Jsx,
+    /// TypeScript.
+    TypeScript,
+    /// TypeScript with JSX.
+    Tsx,
+    /// CSS.
+    Css,
+    /// HTML.
+    Html,
+    /// Markdown.
+    Markdown,
+    /// YAML.
+    Yaml,
+    /// TOML.
+    Toml,
+}
+
+/// Extensions of files that are XML though no one calls them that.
+const XML_EXTENSIONS: &[&str] = &[
+    "xml",
+    "csproj",
+    "vbproj",
+    "fsproj",
+    "vcxproj",
+    "props",
+    "targets",
+    "nuspec",
+    "resx",
+    "xaml",
+    "axaml",
+    "svg",
+    "plist",
+    "xsd",
+    "xsl",
+    "xslt",
+    "wsdl",
+    "config",
+    "manifest",
+    "storyboard",
+    "xib",
+    "rss",
+    "atom",
+    "gpx",
+    "kml",
+    "ui",
+    "glade",
+    "iml",
+    "launch",
+    "xliff",
+    "ruleset",
+    "appxmanifest",
+    "pubxml",
+    "slnx",
+    "csl",
+    "dtd",
+    "mm",
+    "rdf",
+    "xhtml",
+    "fxml",
+    "mxml",
+];
+
+impl Language {
+    /// The kind of file at `path`, from its name, or from `name`, the name of the language the
+    /// editor recognised it as, when that is better: a `.js` file with JSX in it is `Jsx`, but
+    /// the editor calls it JavaScript.
+    pub fn detect(path: Option<&Path>, name: Option<&str>) -> Option<Self> {
+        let extension = path
+            .and_then(Path::extension)
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase);
+        let extension = extension.as_deref();
+        match name {
+            Some("JSON") => return Some(Self::Json),
+            Some("JSONC") => return Some(Self::Jsonc),
+            Some("JavaScript") => {
+                return Some(if extension == Some("jsx") {
+                    Self::Jsx
+                } else {
+                    Self::JavaScript
+                });
+            }
+            Some("TypeScript") => return Some(Self::TypeScript),
+            Some("TSX") => return Some(Self::Tsx),
+            Some("CSS") => return Some(Self::Css),
+            Some("HTML") => return Some(Self::Html),
+            Some("Markdown") => return Some(Self::Markdown),
+            Some("YAML") => return Some(Self::Yaml),
+            Some("TOML") => return Some(Self::Toml),
+            _ => {}
+        }
+        Some(match extension? {
+            ext if XML_EXTENSIONS.contains(&ext) => Self::Xml,
+            "json" => Self::Json,
+            "jsonc" | "code-workspace" => Self::Jsonc,
+            "js" | "mjs" | "cjs" => Self::JavaScript,
+            "jsx" => Self::Jsx,
+            "ts" | "mts" | "cts" => Self::TypeScript,
+            "tsx" => Self::Tsx,
+            "css" => Self::Css,
+            "html" | "htm" => Self::Html,
+            "md" | "markdown" => Self::Markdown,
+            "yml" | "yaml" => Self::Yaml,
+            "toml" => Self::Toml,
+            _ => return None,
+        })
+    }
+
+    /// The name people know it by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Xml => "XML",
+            Self::Json => "JSON",
+            Self::Jsonc => "JSON with Comments",
+            Self::JavaScript => "JavaScript",
+            Self::Jsx => "JSX",
+            Self::TypeScript => "TypeScript",
+            Self::Tsx => "TSX",
+            Self::Css => "CSS",
+            Self::Html => "HTML",
+            Self::Markdown => "Markdown",
+            Self::Yaml => "YAML",
+            Self::Toml => "TOML",
+        }
+    }
+
+    /// The name of the parser Prettier uses for it.
+    pub fn prettier_parser(self) -> &'static str {
+        match self {
+            Self::Xml => "xml",
+            Self::Json => "json",
+            Self::Jsonc => "jsonc",
+            Self::JavaScript | Self::Jsx => "babel",
+            Self::TypeScript | Self::Tsx => "typescript",
+            Self::Css => "css",
+            Self::Html => "html",
+            Self::Markdown => "markdown",
+            Self::Yaml => "yaml",
+            Self::Toml => "toml",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_by_extension() {
+        let detect = |path: &str| Language::detect(Some(Path::new(path)), None);
+        assert_eq!(detect("App.csproj"), Some(Language::Xml));
+        assert_eq!(detect("a/b/layout.XML"), Some(Language::Xml));
+        assert_eq!(detect("logo.svg"), Some(Language::Xml));
+        assert_eq!(detect("tsconfig.json"), Some(Language::Json));
+        assert_eq!(detect("x.jsonc"), Some(Language::Jsonc));
+        assert_eq!(detect("main.mts"), Some(Language::TypeScript));
+        assert_eq!(detect("README"), None);
+        assert_eq!(detect("a.rs"), None);
+    }
+
+    #[test]
+    fn the_name_of_the_editor_wins_except_for_jsx() {
+        let path = Some(Path::new("view.jsx"));
+        assert_eq!(
+            Language::detect(path, Some("JavaScript")),
+            Some(Language::Jsx)
+        );
+        assert_eq!(
+            Language::detect(Some(Path::new("a.json")), Some("JSONC")),
+            Some(Language::Jsonc)
+        );
+        assert_eq!(Language::detect(None, Some("Rust")), None);
+    }
+}

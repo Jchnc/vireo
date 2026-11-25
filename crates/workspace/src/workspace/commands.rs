@@ -158,6 +158,7 @@ fn code_commands() -> Vec<Command> {
         command!("Language Servers: Restart", RestartLanguageServers),
         command!("Find All References", editor::FindReferences),
         command!("Format Document", editor::FormatDocument),
+        command!("Format Selection", editor::FormatSelection),
         command!("Paste Plain", editor::PastePlain),
         command!("Quick Fix…", editor::CodeActions),
         command!("Find…", editor::Find),

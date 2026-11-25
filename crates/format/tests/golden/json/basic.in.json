@@ -1,0 +1,1 @@
+{"name":"vireo","version":"1.0.0","private":true,"scripts":{"build":"tsc -p .","test":"vitest run"},"files":["dist","README.md"],"nested":{"deep":{"deeper":[1,2,{"x":null}]}},"empty":{},"none":[],"unicode":"héllo \"quoted\" \\ back","num":[1.5,-2e10,0,100]}

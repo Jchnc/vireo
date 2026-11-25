@@ -17,6 +17,7 @@ vireo-editor-core = { path = "crates/editor-core" }
 vireo-editor-view = { path = "crates/editor-view" }
 vireo-explain = { path = "crates/explain" }
 vireo-extensions = { path = "crates/extensions" }
+vireo-format = { path = "crates/format" }
 vireo-fs = { path = "crates/fs" }
 vireo-git = { path = "crates/git" }
 vireo-language = { path = "crates/language" }
@@ -79,6 +80,21 @@ zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 url = "2.5.9"
 embed-resource = "3.0.12"
 roxmltree = "0.21.2"
+globset = "0.4.21"
+pretty_yaml = "0.6.0"
+taplo = { version = "0.14.0", default-features = false }
+# Biome's formatters, which format JavaScript, TypeScript, CSS, HTML and Markdown;
+# they are released together, so they are pinned together.
+biome_css_formatter = "=0.7.3"
+biome_css_parser = "=0.7.3"
+biome_formatter = "=0.7.3"
+biome_html_formatter = "=0.7.3"
+biome_html_parser = "=0.7.3"
+biome_js_formatter = "=0.7.3"
+biome_js_parser = "=0.7.3"
+biome_languages = { version = "=0.7.3", features = ["lang_js", "lang_css", "lang_html"] }
+biome_markdown_formatter = "=0.7.3"
+biome_markdown_parser = "=0.7.3"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
 tree-sitter-c = "0.24.2"
@@ -126,6 +142,50 @@ debug = false
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Biome's formatters are big and run in the background, so they are built for size: a
+# quarter smaller, and a tenth slower on 500 KB of JavaScript, which still takes 50 ms.
+[profile.release.package.biome_js_formatter]
+opt-level = "s"
+
+[profile.release.package.biome_css_formatter]
+opt-level = "s"
+
+[profile.release.package.biome_html_formatter]
+opt-level = "s"
+
+[profile.release.package.biome_markdown_formatter]
+opt-level = "s"
+
+[profile.release.package.biome_js_syntax]
+opt-level = "s"
+
+[profile.release.package.biome_css_syntax]
+opt-level = "s"
+
+[profile.release.package.biome_html_syntax]
+opt-level = "s"
+
+[profile.release.package.biome_markdown_syntax]
+opt-level = "s"
+
+[profile.release.package.biome_js_parser]
+opt-level = "s"
+
+[profile.release.package.biome_css_parser]
+opt-level = "s"
+
+[profile.release.package.biome_html_parser]
+opt-level = "s"
+
+[profile.release.package.biome_markdown_parser]
+opt-level = "s"
+
+[profile.release.package.biome_js_factory]
+opt-level = "s"
+
+[profile.release.package.biome_formatter]
+opt-level = "s"
 
 [profile.profiling]
 inherits = "release"

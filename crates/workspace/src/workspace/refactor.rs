@@ -303,14 +303,16 @@ impl Workspace {
         .detach();
     }
 
-    /// Formats the text just pasted, `range` of the text at buffer `version`, with the language
-    /// server, as part of the undo step of the paste. Does nothing when the server cannot format
-    /// a range, and drops the answer if the text has changed since.
-    pub(super) fn lsp_format_pasted(
+    /// Formats `range` of the text at buffer `version` with the language server: as part of the
+    /// undo step of the last change when `joined`, as the paste just made, else as one of its own.
+    /// Does nothing when the server cannot format a range, and drops the answer if the text has
+    /// changed since.
+    pub(super) fn lsp_format_range(
         &mut self,
         editor: &Entity<EditorView>,
         range: std::ops::Range<usize>,
         version: u64,
+        joined: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -350,11 +352,15 @@ impl Workspace {
                     let rope = editor.read(cx).editor().buffer().rope().clone();
                     let changes = byte_edits(&rope, &edits, encoding);
                     editor.update(cx, |view, cx| {
-                        view.apply_edits_joined(changes, version, window, cx);
+                        if joined {
+                            view.apply_edits_joined(changes, version, window, cx);
+                        } else {
+                            view.apply_edits(changes, window, cx);
+                        }
                     });
                 }
                 Ok(_) => {}
-                Err(err) => tracing::debug!("formatting the paste failed: {err}"),
+                Err(err) => tracing::debug!("formatting a range failed: {err}"),
             });
         })
         .detach();
