@@ -122,14 +122,15 @@ impl Workspace {
         cx.open_with_system(&dir);
     }
 
+    #[expect(clippy::unused_self, reason = "action handlers take the view")]
     pub(super) fn reload_extensions(
         &mut self,
         _: &ReloadExtensions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The servers follow once loaded, in every window.
         extensions::load_extensions(cx);
-        self.lsp_reset_extension_servers();
         let count = cx
             .try_global::<extensions::Extensions>()
             .map_or(0, |extensions| extensions.list.len());
