@@ -9,13 +9,15 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
+use regex::Regex;
 use serde::Deserialize;
 
 use super::junit;
 use super::locate::Finder;
-use super::model::{Event, Failure, Group, GroupKind, Status, TestCase};
+use super::model::{Event, Failure, Group, GroupKind, Location, Status, TestCase};
 use super::place;
 use super::runner::{Error, Selection};
 use super::walk;
@@ -212,7 +214,7 @@ pub(crate) fn case(
     label: &str,
     file: &str,
     titles: &[String],
-    location: Option<super::model::Location>,
+    location: Option<Location>,
 ) -> TestCase {
     let mut groups = vec![
         Group::new(GroupKind::Package, label),
@@ -344,9 +346,24 @@ struct TestReport {
 /// What the report `json` of a Jest-style tool says about each test of the
 /// project in `dir`.
 pub(crate) fn report_events(json: &str, dir: &Path) -> Vec<Event> {
+    events_of(json, dir, None)
+}
+
+/// What the report `json` says about each test of the project in `dir`,
+/// which `runner` runs, with the tests it names declared. Jest cannot list
+/// the tests that a loop or `test.each` makes, so the report of a run is
+/// where the Test Explorer learns of them.
+pub(crate) fn report_events_declaring(runner: &'static str, json: &str, dir: &Path) -> Vec<Event> {
+    events_of(json, dir, Some(runner))
+}
+
+/// The events of the report `json`, preceded for each test by the case that
+/// declares it when `declaring` names the runner that lists the tests.
+fn events_of(json: &str, dir: &Path, declaring: Option<&'static str>) -> Vec<Event> {
     let Ok(report) = serde_json::from_str::<Report>(json) else {
         return Vec::new();
     };
+    let label = declaring.map(|_| Package::read(dir).map_or_else(|| folder_name(dir), |p| p.name));
     let mut events = Vec::new();
     for file in report.files {
         let relative = walk::relative(dir, Path::new(&file.name));
@@ -358,6 +375,11 @@ pub(crate) fn report_events(json: &str, dir: &Path) -> Vec<Event> {
             };
             let mut titles = test.ancestors;
             titles.push(test.title);
+            if let (Some(runner), Some(label)) = (declaring, &label) {
+                events.push(Event::declared(made_case(
+                    runner, label, dir, &relative, &titles,
+                )));
+            }
             let took = test
                 .duration
                 .filter(|ms| ms.is_finite() && *ms >= 0.0)
@@ -379,6 +401,59 @@ pub(crate) fn report_events(json: &str, dir: &Path) -> Vec<Event> {
         }
     }
     events
+}
+
+/// The test of `file`, relative to `dir`, that a loop or a table of cases
+/// made, which the file's source does not show. It is placed at the top of
+/// the file.
+fn made_case(
+    runner: &'static str,
+    label: &str,
+    dir: &Path,
+    file: &str,
+    titles: &[String],
+) -> TestCase {
+    let place = Location {
+        file: dir.join(file),
+        line: 0,
+        key: None,
+    };
+    case(runner, label, file, titles, Some(place))
+}
+
+/// The tests the report `json` names, as cases of `runner`, made by a loop
+/// or a table of cases or not: a run that matches no test name reports each
+/// test as skipped, which lists them without running them.
+pub(crate) fn report_cases(runner: &'static str, json: &str, dir: &Path) -> Vec<TestCase> {
+    let Ok(report) = serde_json::from_str::<Report>(json) else {
+        return Vec::new();
+    };
+    let label = Package::read(dir).map_or_else(|| folder_name(dir), |package| package.name);
+    let mut cases = Vec::new();
+    for file in &report.files {
+        let relative = walk::relative(dir, Path::new(&file.name));
+        for test in &file.tests {
+            let mut titles = test.ancestors.clone();
+            titles.push(test.title.clone());
+            cases.push(made_case(runner, &label, dir, &relative, &titles));
+        }
+    }
+    cases
+}
+
+/// Matches a test or group declared with a title that is not plain text, or
+/// a table of cases: what the source of a file cannot name the tests of.
+static DYNAMIC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\.each\b|\b(?:test|it|describe|suite)(?:\.\w+)*\s*\(\s*(?:[^'\x22`\s)]|`[^`]*\$\{)",
+    )
+    .expect("valid pattern")
+});
+
+/// Whether the file declares tests that the editor's reading of it cannot
+/// list: a table of cases (`test.each`), or titles that are worked out.
+pub(crate) fn declares_dynamically(file: &Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|text| DYNAMIC.is_match(&text))
 }
 
 /// The path a `file:` URL names, or the text itself when it is not one.
@@ -598,6 +673,52 @@ mod tests {
             "AssertionError: expected 2 to be 3 // Object.is equality"
         );
         assert_eq!(failure.place.as_ref().map(|p| p.line), Some(5));
+    }
+
+    #[test]
+    fn a_report_names_the_tests_that_were_not_run_as_cases() {
+        let cases = report_cases("vitest", REPORT, Path::new("/work/vt"));
+
+        assert_eq!(cases.len(), 6);
+        let adds = &cases[0];
+        assert_eq!(adds.filter, "src/math.test.ts > math > adds");
+        assert_eq!(
+            adds.location.as_ref().map(|place| place.line),
+            Some(0),
+            "the top of its file"
+        );
+        assert_eq!(report_cases("vitest", "not json", Path::new("/p")), []);
+    }
+
+    #[test]
+    fn tables_of_cases_and_made_up_titles_are_what_the_source_cannot_name() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let write = |name: &str, text: &str| {
+            let file = dir.path().join(name);
+            std::fs::write(&file, text).expect("written");
+            file
+        };
+        let table = write("a.test.js", "test.each([1, 2])('case %i', () => {});\n");
+        let group = write("b.test.js", "describe.each(rows)('row %s', () => {});\n");
+        let looped = write(
+            "c.test.js",
+            "for (const n of ns) { test(`n ${n}`, () => {}); }\n",
+        );
+        let named = write(
+            "d.test.js",
+            "for (const n of ns) { it(n.title, () => {}); }\n",
+        );
+        let plain = write(
+            "e.test.js",
+            "describe('math', () => {\n  it.skip('adds', () => {});\n  test.only(\"b\", () => {});\n});\n",
+        );
+
+        assert!(declares_dynamically(&table));
+        assert!(declares_dynamically(&group));
+        assert!(declares_dynamically(&looped));
+        assert!(declares_dynamically(&named));
+        assert!(!declares_dynamically(&plain));
+        assert!(!declares_dynamically(&dir.path().join("gone.js")));
     }
 
     #[test]

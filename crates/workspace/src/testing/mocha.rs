@@ -160,12 +160,29 @@ fn cases(tests: &[Test], dir: &Path, label: &str) -> Vec<TestCase> {
                     .collect()
             });
             let (titles, place) = known.get(&test.full_title).cloned().unzip();
-            let titles = titles.unwrap_or_else(|| vec![test.title.clone()]);
+            let titles = titles.unwrap_or_else(|| blocks_of(test));
             let relative = walk::relative(dir, &file);
             let mut case = js::case(ID, label, &relative, &titles, place);
             case.filter = js::name_of(&relative, std::slice::from_ref(&test.full_title));
             case
         })
+        .collect()
+}
+
+/// The titles of a test that the file does not show, such as one a loop
+/// made: its own, below the blocks around it, which are all that is left of
+/// its full title once its own is taken off. They cannot be told apart, so
+/// they are one block.
+fn blocks_of(test: &Test) -> Vec<String> {
+    let blocks = test
+        .full_title
+        .strip_suffix(test.title.as_str())
+        .map(str::trim)
+        .filter(|blocks| !blocks.is_empty());
+    blocks
+        .map(str::to_owned)
+        .into_iter()
+        .chain(std::iter::once(test.title.clone()))
         .collect()
 }
 
@@ -238,6 +255,29 @@ mod tests {
             js::spaced_name(&cases[2]),
             "math division by zero is infinity"
         );
+    }
+
+    #[test]
+    fn a_test_a_loop_made_is_below_the_blocks_of_its_title() {
+        let tests = [
+            ("adds 3 and 4", "math adds 3 and 4"),
+            ("top level", "top level"),
+        ]
+        .map(|(title, full_title)| Test {
+            title: title.to_owned(),
+            full_title: full_title.to_owned(),
+            file: "/work/mc/test/gen.test.js".to_owned(),
+            duration: None,
+            err: None,
+        });
+
+        let cases = cases(&tests, Path::new("/work/mc"), "mc");
+
+        let groups: Vec<&str> = cases[0].groups.iter().map(|g| g.label.as_str()).collect();
+        assert_eq!(groups, ["mc", "test/gen.test.js", "math"]);
+        assert_eq!(cases[0].name, "adds 3 and 4");
+        assert_eq!(cases[0].filter, "test/gen.test.js > math adds 3 and 4");
+        assert_eq!(cases[1].groups.len(), 2);
     }
 
     #[test]
@@ -316,5 +356,24 @@ mod tests {
 
         assert_eq!(&task.args[..3], ["--reporter", "json", "--reporter-option"]);
         assert_eq!(task.args[4..], ["test/a.test.js", "--grep", "^(?:x y)$"]);
+    }
+
+    /// Lists the tests of the project in `VIREO_MOCHA_PROJECT`, a folder with
+    /// Mocha installed and a test file that makes tests in a loop.
+    #[test]
+    #[ignore = "needs a project with Mocha installed, named by VIREO_MOCHA_PROJECT"]
+    fn the_tests_a_loop_makes_are_listed_by_the_real_mocha() {
+        let dir = PathBuf::from(std::env::var("VIREO_MOCHA_PROJECT").expect("a project"));
+
+        let cases = Mocha
+            .discover(&dir, &AtomicBool::new(false))
+            .expect("Mocha lists the tests");
+
+        let doubles = cases
+            .iter()
+            .find(|case| case.name == "doubles 2")
+            .expect("a test the loop made");
+        let blocks: Vec<&str> = doubles.groups.iter().map(|g| g.label.as_str()).collect();
+        assert_eq!(&blocks[1..], ["test/gen.test.js", "math"]);
     }
 }
