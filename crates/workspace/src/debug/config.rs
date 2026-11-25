@@ -21,10 +21,10 @@
 
 use std::collections::HashSet;
 
-use serde::Deserialize;
 use vireo_dap::LaunchConfig;
 
-use crate::jsonc;
+use crate::config_problems::{Located, Problem, entries_in, read_entry};
+use crate::json_tree::Node;
 
 /// Name of the file, in the folder of the project's own files.
 pub(crate) const FILE: &str = "launch.json";
@@ -64,65 +64,55 @@ pub(crate) const TEMPLATE: &str = "\
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Parsed {
     pub configs: Vec<LaunchConfig>,
-    pub problems: Vec<String>,
+    /// One for each entry left out, and one for a file that cannot be read.
+    pub problems: Vec<Problem>,
 }
 
-/// Other keys, such as the `version` files written for other tools have, are accepted and
-/// ignored.
-#[derive(Deserialize)]
-struct File {
-    #[serde(default)]
-    configurations: Vec<serde_json::Value>,
-}
-
-/// Reads the file, ignoring a byte order mark.
+/// Reads the file, which may have comments, trailing commas and a byte order
+/// mark. Each mistake says where it is in `text`.
 pub(crate) fn parse(text: &str) -> Parsed {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let file: File = match serde_json::from_str(&jsonc::lenient_json(text)) {
-        Ok(file) => file,
-        Err(error) => {
-            return Parsed {
-                configs: Vec::new(),
-                problems: vec![format!("The file is not valid: {error}")],
-            };
-        }
+    let found = entries_in(text, "configurations", "launch configurations");
+    let mut parsed = Parsed {
+        configs: Vec::new(),
+        problems: found.problems,
     };
-    let mut parsed = Parsed::default();
     let mut names = HashSet::new();
-    for (index, value) in file.configurations.into_iter().enumerate() {
-        let label = value
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .map_or_else(
-                || format!("Configuration {}", index + 1),
-                |name| format!("\"{name}\""),
-            );
-        match entry(value) {
+    for node in &found.items {
+        match entry(&found.clean, node) {
             Ok(config) if names.insert(config.name.clone()) => parsed.configs.push(config),
-            Ok(config) => parsed.problems.push(format!(
-                "{label}: another configuration is named \"{}\"",
-                config.name
-            )),
-            Err(problem) => parsed.problems.push(format!("{label}: {problem}")),
+            Ok(config) => {
+                let message = format!("another configuration is named \"{}\"", config.name);
+                parsed
+                    .problems
+                    .push(Located::new(node.place("name"), message).warning(text));
+            }
+            Err(mistake) => parsed.problems.push(mistake.warning(text)),
         }
     }
     parsed
 }
 
-fn entry(value: serde_json::Value) -> Result<LaunchConfig, String> {
-    let mut config: LaunchConfig =
-        serde_json::from_value(value).map_err(|error| error.to_string())?;
+fn entry(clean: &str, node: &Node) -> Result<LaunchConfig, Located> {
+    let mut config: LaunchConfig = read_entry(clean, node)?;
     config.name = config.name.trim().to_owned();
     if config.name.is_empty() {
-        return Err("the name is empty".to_owned());
+        return Err(Located::new(node.place("name"), "the name is empty"));
     }
-    config.adapters().map_err(|error| error.to_string())?;
+    config.adapters().map_err(|error| {
+        // The place says which configuration, so its name is left out.
+        let message = error.to_string();
+        let message = message
+            .strip_prefix(&format!("\"{}\": ", config.name))
+            .unwrap_or(&message);
+        Located::new(node.place("adapter"), message.trim_end_matches('.'))
+    })?;
     Ok(config)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config_problems::Severity;
 
     #[test]
     fn the_starter_file_is_valid_and_holds_no_configurations() {
@@ -139,7 +129,7 @@ mod tests {
 
         let parsed = parse(&example);
 
-        assert_eq!(parsed.problems, Vec::<String>::new());
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
         assert_eq!(parsed.configs.len(), 1);
         assert_eq!(
             parsed.configs[0].pre_launch_task.as_deref(),
@@ -154,7 +144,7 @@ mod tests {
 
         let parsed = parse(text);
 
-        assert_eq!(parsed.problems, Vec::<String>::new());
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
         assert_eq!(parsed.configs[0].name, "Run");
         assert_eq!(parsed.configs[0].args, ["-v"]);
         assert!(parsed.configs[0].stop_on_entry);
@@ -174,22 +164,64 @@ mod tests {
 
         assert_eq!(parsed.configs.len(), 1);
         assert_eq!(parsed.problems.len(), 4, "{:#?}", parsed.problems);
-        assert!(parsed.problems[0].starts_with("Configuration 2: missing field `name`"));
-        assert!(parsed.problems[1].contains("the name is empty"));
-        assert!(parsed.problems[2].contains("\"gdb\" is not one of"));
+        // What each is about, where it is, and what is said of it.
+        let found: Vec<(&str, usize)> = parsed
+            .problems
+            .iter()
+            .map(|problem| (&text[problem.range.clone()], problem.line))
+            .collect();
         assert_eq!(
-            parsed.problems[3],
-            "\"ok\": another configuration is named \"ok\""
+            found,
+            [("{", 3), ("\" \"", 4), ("\"gdb\"", 5), ("\"ok\"", 6)]
+        );
+        assert_eq!(parsed.problems[0].message, "missing field `name`");
+        assert_eq!(parsed.problems[1].message, "the name is empty");
+        assert_eq!(
+            parsed.problems[2].message,
+            "the adapter \"gdb\" is not one of codelldb, lldb-dap and debugpy"
+        );
+        assert_eq!(
+            parsed.problems[3].located(),
+            "another configuration is named \"ok\" at line 6 column 23"
         );
     }
 
     #[test]
-    fn a_file_that_is_not_json_gives_one_problem() {
+    fn a_value_of_the_wrong_kind_is_told_short_at_the_value() {
+        let text = r#"{ "configurations": [
+            { "name": "a", "program": 7 },
+            { "name": "b", "program": "p", "args": "-v" }
+        ] }"#;
+
+        let parsed = parse(text);
+
+        let found: Vec<(&str, &str)> = parsed
+            .problems
+            .iter()
+            .map(|problem| (&text[problem.range.clone()], problem.message.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("7", "expected a string, found a number"),
+                ("\"-v\"", "expected a list, found a string"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_json_gives_one_error_where_it_breaks() {
         let parsed = parse("{ \"configurations\": [ ");
 
         assert_eq!(parsed.configs.len(), 0);
-        assert!(parsed.problems[0].starts_with("The file is not valid:"));
+        assert_eq!(parsed.problems.len(), 1);
+        assert_eq!(parsed.problems[0].severity, Severity::Error);
+        assert_eq!(parsed.problems[0].message, "unexpected end of file");
         assert_eq!(parse("{}"), Parsed::default());
         assert_eq!(parse("").configs.len(), 0);
+        assert_eq!(
+            parse("[]").problems[0].message,
+            "the file must hold an object with a list of launch configurations"
+        );
     }
 }

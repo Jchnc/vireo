@@ -25,7 +25,9 @@ use std::path::Path;
 use serde::Deserialize;
 
 use super::{Group, MatcherKind, Source, Task};
-use crate::jsonc;
+use crate::config_problems::{Located, Problem, entries_in, read_entry};
+use crate::json_tree::Node;
+use crate::suggest;
 
 /// The folder in the project that holds Vireo's own files.
 pub(crate) const DIR: &str = ".vireo";
@@ -95,15 +97,8 @@ pub(crate) async fn create_starter_on(fs: &dyn vireo_fs::Fs, path: &Path) -> std
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Parsed {
     pub tasks: Vec<Task>,
-    pub problems: Vec<String>,
-}
-
-/// Other keys, such as the `version` files written for other tools have,
-/// are accepted and ignored.
-#[derive(Deserialize)]
-struct File {
-    #[serde(default)]
-    tasks: Vec<serde_json::Value>,
+    /// One for each entry left out, and one for a file that cannot be read.
+    pub problems: Vec<Problem>,
 }
 
 #[derive(Deserialize)]
@@ -125,63 +120,68 @@ struct Entry {
     problem_matcher: Option<String>,
 }
 
-/// Reads the file, ignoring a byte order mark. `root` is the project's
-/// folder, which relative folders are taken from.
+/// Reads the file, which may have comments, trailing commas and a byte order
+/// mark. `root` is the project's folder, which relative folders are taken
+/// from. Each mistake says where it is in `text`.
 pub(crate) fn parse(text: &str, root: &Path) -> Parsed {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let file: File = match serde_json::from_str(&jsonc::lenient_json(text)) {
-        Ok(file) => file,
-        Err(err) => {
-            return Parsed {
-                tasks: Vec::new(),
-                problems: vec![format!("The file is not valid: {err}")],
-            };
-        }
+    let found = entries_in(text, "tasks", "tasks");
+    let mut parsed = Parsed {
+        tasks: Vec::new(),
+        problems: found.problems,
     };
-    let mut parsed = Parsed::default();
     let mut names = HashSet::new();
-    for (index, value) in file.tasks.into_iter().enumerate() {
-        let number = index + 1;
-        let name = value
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
-        let label = name.map_or_else(|| format!("Task {number}"), |name| format!("\"{name}\""));
-        match entry(value, root) {
+    for node in &found.items {
+        match entry(&found.clean, node, root) {
             Ok(task) if names.insert(task.name.clone()) => parsed.tasks.push(task),
-            Ok(task) => parsed
-                .problems
-                .push(format!("{label}: another task is named \"{}\"", task.name)),
-            Err(problem) => parsed.problems.push(format!("{label}: {problem}")),
+            Ok(task) => {
+                let message = format!("another task is named \"{}\"", task.name);
+                parsed
+                    .problems
+                    .push(Located::new(node.place("name"), message).warning(text));
+            }
+            Err(mistake) => parsed.problems.push(mistake.warning(text)),
         }
     }
     parsed
 }
 
-fn entry(value: serde_json::Value, root: &Path) -> Result<Task, String> {
-    let raw: Entry = serde_json::from_value(value).map_err(|err| err.to_string())?;
+fn entry(clean: &str, node: &Node, root: &Path) -> Result<Task, Located> {
+    let raw: Entry = read_entry(clean, node)?;
+    let wrong = |field: &str, message: String| Located::new(node.place(field), message);
     if raw.name.trim().is_empty() {
-        return Err("the name is empty".to_owned());
+        return Err(wrong("name", "the name is empty".to_owned()));
     }
     if raw.command.trim().is_empty() {
-        return Err("the command is empty".to_owned());
+        return Err(wrong("command", "the command is empty".to_owned()));
     }
     let group = match raw.group.as_deref() {
         None => None,
         Some("build") => Some(Group::Build),
         Some("test") => Some(Group::Test),
         Some(other) => {
-            return Err(format!(
-                "the group \"{other}\" is not \"build\" or \"test\""
+            return Err(wrong(
+                "group",
+                format!("the group \"{other}\" is not \"build\" or \"test\""),
             ));
         }
     };
     let matcher = match raw.problem_matcher.as_deref() {
         None => MatcherKind::Auto,
         Some(name) => MatcherKind::from_name(name).ok_or_else(|| {
-            format!(
-                "the problem matcher \"{name}\" is not one of {}",
-                MatcherKind::NAMES
+            let message = match suggest::closest(name, MatcherKind::NAMES.split(", ")) {
+                Some(near) => {
+                    format!(
+                        "the problem matcher \"{name}\" is not known (did you mean \"{near}\"?)"
+                    )
+                }
+                None => format!(
+                    "the problem matcher \"{name}\" is not one of {}",
+                    MatcherKind::NAMES
+                ),
+            };
+            Located::new(
+                node.place_of(&["problem_matcher", "problemMatcher"]),
+                message,
             )
         })?,
     };
@@ -213,6 +213,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::config_problems::Severity;
 
     fn root() -> PathBuf {
         std::env::temp_dir().join("vireo-config-test")
@@ -248,7 +249,7 @@ mod tests {
 
         let parsed = parse(text, &root());
 
-        assert_eq!(parsed.problems, Vec::<String>::new());
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
         assert_eq!(
             parsed.tasks,
             [Task {
@@ -276,7 +277,7 @@ mod tests {
             &root(),
         );
 
-        assert_eq!(parsed.problems, Vec::<String>::new());
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
         let task = &parsed.tasks[0];
         assert!(task.args.is_empty() && task.env.is_empty());
         assert_eq!(task.cwd, None);
@@ -291,7 +292,7 @@ mod tests {
 
         let parsed = parse(text, &root());
 
-        assert_eq!(parsed.problems, Vec::<String>::new());
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
         assert_eq!(parsed.tasks.len(), 1);
     }
 
@@ -312,7 +313,7 @@ mod tests {
 
         let parsed = parse(&example, &root());
 
-        assert_eq!(parsed.problems, Vec::<String>::new());
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
         assert_eq!(parsed.tasks.len(), 1);
         assert_eq!(parsed.tasks[0].name, "Serve docs");
         assert_eq!(parsed.tasks[0].group, Some(Group::Build));
@@ -366,24 +367,111 @@ mod tests {
         let parsed = parse(text, &root());
 
         assert_eq!(parsed.tasks.len(), 1);
-        assert_eq!(parsed.problems.len(), 8, "{:#?}", parsed.problems);
-        assert!(parsed.problems[0].starts_with("\"no command\": missing field `command`"));
-        assert!(parsed.problems[1].contains("\"deploy\" is not \"build\" or \"test\""));
-        assert!(parsed.problems[2].contains("\"javac\" is not one of"));
-        assert!(parsed.problems[3].contains("unknown field `arg`"));
-        assert!(parsed.problems[4].contains("the name is empty"));
-        assert!(parsed.problems[5].contains("the command is empty"));
-        assert!(parsed.problems[6].starts_with("Task 8: missing field `name`"));
-        assert_eq!(parsed.problems[7], "\"ok\": another task is named \"ok\"");
+        // What each is about, where it is, and what is said of it.
+        let found: Vec<(&str, usize, &str)> = parsed
+            .problems
+            .iter()
+            .map(|problem| {
+                (
+                    &text[problem.range.clone()],
+                    problem.line,
+                    problem.message.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("\"no command\"", 3, "missing field `command`"),
+                (
+                    "\"deploy\"",
+                    4,
+                    "the group \"deploy\" is not \"build\" or \"test\""
+                ),
+                (
+                    "\"javac\"",
+                    5,
+                    &*format!(
+                        "the problem matcher \"javac\" is not one of {}",
+                        MatcherKind::NAMES
+                    )
+                ),
+                ("\"arg\"", 6, "unknown field `arg` (did you mean `args`?)"),
+                ("\" \"", 7, "the name is empty"),
+                ("\"\"", 8, "the command is empty"),
+                ("{", 9, "missing field `name`"),
+                ("\"ok\"", 10, "another task is named \"ok\""),
+            ]
+        );
+        assert_eq!(
+            parsed.problems[3].located(),
+            "unknown field `arg` (did you mean `args`?) at line 6 column 47"
+        );
     }
 
     #[test]
-    fn a_file_that_is_not_json_gives_one_problem_and_no_tasks() {
+    fn a_mistyped_problem_matcher_offers_the_one_it_is_near() {
+        let text = r#"{ "tasks": [{ "name": "a", "command": "x", "problem_matcher": "cargoo" }] }"#;
+
+        let parsed = parse(text, &root());
+
+        assert_eq!(
+            parsed.problems[0].message,
+            "the problem matcher \"cargoo\" is not known (did you mean \"cargo\"?)"
+        );
+        assert_eq!(&text[parsed.problems[0].range.clone()], "\"cargoo\"");
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_kind_is_told_short_at_the_value() {
+        let text = r#"{ "tasks": [
+            { "name": "a", "command": "x", "args": "--fast" },
+            { "name": "b", "command": 5 },
+            { "name": "c", "command": "x", "default": "yes" }
+        ] }"#;
+
+        let parsed = parse(text, &root());
+
+        let found: Vec<(&str, &str)> = parsed
+            .problems
+            .iter()
+            .map(|problem| (&text[problem.range.clone()], problem.message.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("\"--fast\"", "expected a list, found a string"),
+                ("5", "expected a string, found a number"),
+                ("\"yes\"", "expected a boolean, found a string"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_json_gives_one_error_where_it_breaks() {
         let parsed = parse("{ \"tasks\": [ ", &root());
 
         assert_eq!(parsed.tasks, []);
         assert_eq!(parsed.problems.len(), 1);
-        assert!(parsed.problems[0].starts_with("The file is not valid:"));
+        assert_eq!(parsed.problems[0].severity, Severity::Error);
+        assert_eq!(parsed.problems[0].message, "unexpected end of file");
+        assert_eq!(parsed.problems[0].line, 1);
+    }
+
+    #[test]
+    fn a_file_that_is_not_an_object_or_has_no_list_of_tasks_is_told_so() {
+        let parsed = parse("[1]", &root());
+        assert_eq!(
+            parsed.problems[0].message,
+            "the file must hold an object with a list of tasks"
+        );
+        let text = r#"{ "tasks": { "a": 1 } }"#;
+        let parsed = parse(text, &root());
+        assert_eq!(
+            parsed.problems[0].message,
+            "`tasks` must be a list of tasks"
+        );
+        assert_eq!(&text[parsed.problems[0].range.clone()], "{");
     }
 
     #[test]

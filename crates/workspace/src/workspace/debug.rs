@@ -440,7 +440,7 @@ impl Workspace {
                 };
                 let parsed = text.as_deref().map(config::parse).unwrap_or_default();
                 for problem in &parsed.problems {
-                    tracing::warn!(%problem, "launch.json");
+                    tracing::warn!(problem = %problem.located(), "launch.json");
                 }
                 launches.configs = parsed.configs;
                 launches.programs = programs;

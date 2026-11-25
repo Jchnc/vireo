@@ -5,17 +5,16 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use vireo_editor_view::{Diagnostic, DiagnosticDetails, EditorView, Severity};
 use vireo_project::PathChange;
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{App, Context, Entity, Window};
+use vireo_ui::gpui::{App, Context, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use super::project::ProjectSource;
 use crate::actions::OpenFolderSettingsJson;
 use crate::local_history;
-use crate::settings::layers::{self, Analysis, Origin};
+use crate::settings::layers::{self, Analysis};
 use crate::settings::{Settings, settings_path};
 use crate::settings_view::Target;
 
@@ -25,10 +24,6 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The name `.editorconfig` files have.
 const EDITORCONFIG: &str = ".editorconfig";
-
-/// The origin of the diagnostics the settings files get, apart from those of
-/// a language server.
-const DIAGNOSTICS_ORIGIN: &str = "settings";
 
 /// How many ignored settings a notification names.
 const IGNORED_SHOWN: usize = 3;
@@ -162,7 +157,7 @@ impl Workspace {
     }
 
     /// The folder whose settings file is `path`, when the window has it.
-    fn folder_with_settings_file(&self, path: &Path) -> Option<&Path> {
+    pub(super) fn folder_with_settings_file(&self, path: &Path) -> Option<&Path> {
         self.settings_folders
             .iter()
             .map(PathBuf::as_path)
@@ -409,7 +404,7 @@ impl Workspace {
         }
         let editors: Vec<_> = self.items.iter().map(|item| item.editor.clone()).collect();
         for editor in &editors {
-            self.sync_settings_diagnostics(editor, cx);
+            self.sync_config_diagnostics(editor, cx);
         }
         cx.notify();
     }
@@ -506,49 +501,12 @@ impl Workspace {
             },
         );
     }
-
-    /// Marks the mistakes of an open settings file in its text: unknown keys,
-    /// values of the wrong kind and keys that are ignored.
-    pub(super) fn sync_settings_diagnostics(
-        &self,
-        editor: &Entity<EditorView>,
-        cx: &mut Context<Self>,
-    ) {
-        let origin = match editor.read(cx).path() {
-            Some(path) if settings_path().as_deref() == Some(path) => Origin::User,
-            Some(path) if self.folder_with_settings_file(path).is_some() => Origin::Folder,
-            _ => return,
-        };
-        editor.update(cx, |view, cx| {
-            let (version, text) = {
-                let buffer = view.editor().buffer();
-                (buffer.version(), buffer.rope().to_string())
-            };
-            let analysis = layers::analyze(&text, origin);
-            let diagnostics = analysis
-                .problems
-                .into_iter()
-                .map(|problem| Diagnostic {
-                    range: problem.range,
-                    severity: match problem.severity {
-                        layers::Severity::Error => Severity::Error,
-                        layers::Severity::Warning => Severity::Warning,
-                    },
-                    message: problem.message,
-                    source: Some("vireo".to_owned()),
-                    code: None,
-                    code_url: None,
-                    details: DiagnosticDetails::default(),
-                })
-                .collect();
-            view.set_diagnostics_from(DIAGNOSTICS_ORIGIN, version, diagnostics, cx);
-        });
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::layers::Origin;
 
     #[test]
     fn the_notice_names_the_first_keys_left_out_with_their_lines() {

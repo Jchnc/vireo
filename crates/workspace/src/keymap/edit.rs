@@ -7,7 +7,8 @@
 use std::ops::Range;
 
 use super::{AnyCommand, Entry, Op, entry, insertion, parse_keys};
-use crate::jsonc::{blank_comments, blank_trailing_commas, code_indices, cut_element};
+use crate::json_tree;
+use crate::jsonc::{cut_element, lenient_json};
 
 /// What the shortcuts editor asks of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,55 +151,19 @@ fn append(text: &mut String, object: &str) -> Result<(), String> {
     text.insert_str(place.at, &piece);
     Ok(())
 }
-
 /// The entries of the list that can be read, with where each is.
 fn locate(text: &str) -> Vec<Located> {
-    let clean = blank_trailing_commas(&blank_comments(
-        text.strip_prefix('\u{feff}').unwrap_or(text),
-    ));
-    // A byte order mark would shift every offset.
-    let shift = text.len() - text.strip_prefix('\u{feff}').unwrap_or(text).len();
-    object_spans(&clean)
-        .into_iter()
-        .filter_map(|span| {
-            let value = serde_json::from_str(&clean[span.clone()]).ok()?;
-            let entry = entry(value, &AnyCommand).ok()?;
+    let clean = lenient_json(text);
+    json_tree::parse(&clean)
+        .items()
+        .iter()
+        .filter_map(|node| {
             Some(Located {
-                span: span.start + shift..span.end + shift,
-                entry,
+                span: node.span.clone(),
+                entry: entry(&clean, node, &AnyCommand).ok()?,
             })
         })
         .collect()
-}
-
-/// Where the objects directly in the top-level list are.
-fn object_spans(clean: &str) -> Vec<Range<usize>> {
-    let bytes = clean.as_bytes();
-    let mut spans = Vec::new();
-    let mut depth = 0_usize;
-    let mut start = None;
-    for index in code_indices(bytes) {
-        match bytes[index] {
-            b'[' => depth += 1,
-            b'{' => {
-                depth += 1;
-                if depth == 2 {
-                    start = Some(index);
-                }
-            }
-            b']' => depth = depth.saturating_sub(1),
-            b'}' => {
-                if depth == 2
-                    && let Some(start) = start.take()
-                {
-                    spans.push(start..index + 1);
-                }
-                depth = depth.saturating_sub(1);
-            }
-            _ => {}
-        }
-    }
-    spans
 }
 
 /// The entries of `text`, for callers that only need to read them.
