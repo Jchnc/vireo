@@ -529,11 +529,12 @@ impl Workspace {
         if !phase.is_active() {
             return None;
         }
-        let left = if self.sidebar.visible {
-            self.sidebar.width.as_f32()
-        } else {
-            0.0
-        };
+        let left = super::sidebar::rail::width(cx)
+            + if self.sidebar.visible {
+                self.sidebar.width.as_f32()
+            } else {
+                0.0
+            };
         // Under the tabs and the breadcrumbs, which the toolbar leaves readable.
         let top = super::TITLE_BAR_HEIGHT + crate::tab_bar::height(cx) + BREADCRUMBS_HEIGHT + 8.0;
         Some(crate::debug_toolbar::toolbar(phase, (left, top), cx).into_any_element())

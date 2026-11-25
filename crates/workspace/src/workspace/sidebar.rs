@@ -23,6 +23,8 @@ use crate::view_state::{SIDEBAR_WIDTH, SIDEBAR_WIDTH_DEFAULT};
 use vireo_ui::zoom::{self, zoomed};
 
 mod header;
+pub(super) mod rail;
+mod switch;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SidebarView {
@@ -162,6 +164,16 @@ impl Workspace {
         self.show_view(view, window, cx);
     }
 
+    /// The press of a view's icon: it shows the view, or, when that is the
+    /// view the sidebar already shows, closes the sidebar.
+    fn press_view(&mut self, view: SidebarView, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.visible && self.sidebar.view == view {
+            self.toggle_sidebar(&ToggleSidebar, window, cx);
+        } else {
+            self.show_view(view, window, cx);
+        }
+    }
+
     fn show_view(&mut self, view: SidebarView, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.visible = true;
         self.sidebar.view = view;
@@ -233,8 +245,9 @@ impl Workspace {
             return;
         }
         if event.dragging() {
-            // The width is kept as it is at a zoom of one, which the pointer is not.
-            self.sidebar.width = (event.position.x / zoom::factor())
+            // The width is kept as it is at a zoom of one, which the pointer is not,
+            // and the sidebar starts where the rail ends.
+            self.sidebar.width = (event.position.x / zoom::factor() - px(rail::width(cx)))
                 .clamp(px(*SIDEBAR_WIDTH.start()), px(*SIDEBAR_WIDTH.end()));
         } else {
             self.sidebar.resizing = false;

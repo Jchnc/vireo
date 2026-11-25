@@ -478,6 +478,9 @@ pub struct WorkbenchSettings {
     pub tab_style: TabStyle,
     /// `top` or `side`.
     pub tab_position: TabPosition,
+    /// Switch the views of the sidebar from a slim rail down the left edge of
+    /// the window; off, the switcher sits in the sidebar's header instead.
+    pub view_rail: bool,
     /// Draw files with an icon and a color for their language, rather than
     /// with one generic icon.
     pub file_icons: bool,
@@ -494,6 +497,7 @@ impl Default for WorkbenchSettings {
         Self {
             tab_style: TabStyle::default(),
             tab_position: TabPosition::default(),
+            view_rail: true,
             file_icons: true,
             icon_theme: IconThemeRegistry::DEFAULT.to_owned(),
             reduce_motion: false,
@@ -545,6 +549,13 @@ pub fn tab_position(cx: &App) -> TabPosition {
     cx.try_global::<Settings>()
         .map(|settings| settings.workbench.tab_position)
         .unwrap_or_default()
+}
+
+/// Whether the views of the sidebar are switched from a rail along the
+/// window's left edge, rather than from the sidebar's header.
+pub fn view_rail(cx: &App) -> bool {
+    cx.try_global::<Settings>()
+        .is_none_or(|settings| settings.workbench.view_rail)
 }
 
 /// Whether files are drawn with an icon of their language.
@@ -1135,6 +1146,14 @@ mod tests {
             Settings::parse(r#"{ "workbench": { "reduce_motion": true } }"#).expect("valid");
         assert!(still.workbench.reduce_motion);
         assert!(Settings::parse(r#"{ "workbench": { "reduce_motion": "yes" } }"#).is_err());
+    }
+
+    #[test]
+    fn the_view_rail_is_on_unless_turned_off() {
+        assert!(Settings::default().workbench.view_rail);
+        let off = Settings::parse(r#"{ "workbench": { "view_rail": false } }"#).expect("valid");
+        assert!(!off.workbench.view_rail);
+        assert!(Settings::parse(r#"{ "workbench": { "view_rail": "no" } }"#).is_err());
     }
 
     #[test]

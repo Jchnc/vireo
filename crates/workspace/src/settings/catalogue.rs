@@ -653,6 +653,15 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Enum(&[("top", "Top"), ("side", "Side")]),
     },
     SettingSpec {
+        key: "workbench.view_rail",
+        section: Section::Workbench,
+        scope: Scope::User,
+        group: "Sidebar",
+        title: "View Rail",
+        description: "Switch between Explorer, Search, Source Control, Testing and Run and Debug from a slim rail along the left edge of the window. Off, the switcher is a row of icons in the sidebar's header.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "workbench.file_icons",
         section: Section::Workbench,
         scope: Scope::User,
