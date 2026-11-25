@@ -24,7 +24,9 @@ pub use badge::CountBadge;
 pub use link_row::LinkRow;
 pub use row::{Disclosure, ListRow};
 pub use status_item::StatusItem;
-pub use tab_item::{COMPACT_RADIUS, PILL_RADIUS, ROW_HEIGHT, TabItem, TabShape, pill_surface};
+pub use tab_item::{
+    COMPACT_RADIUS, PILL_HEIGHT, PILL_RADIUS, ROW_HEIGHT, TabItem, TabShape, pill_surface,
+};
 
 /// Makes a component that wraps a `base: Stateful<Div>` an element callers
 /// can chain `on_click`, `on_mouse_down`, `tooltip` and layout calls on.
