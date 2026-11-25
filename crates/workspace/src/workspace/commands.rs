@@ -38,6 +38,10 @@ use crate::actions::{
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
     ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
+use crate::actions::{
+    ClearAllBookmarks, ClearFileBookmarks, EditBookmarkLabel, GoToBookmark, NextBookmark,
+    PreviousBookmark, ShowBookmarks, ToggleBookmark,
+};
 use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
 use crate::file_icons;
 use crate::go_to::{CommandEntry, CommandId};
@@ -86,6 +90,7 @@ fn commands() -> Vec<Command> {
         task_commands(),
         testing_commands(),
         debug_commands(),
+        bookmark_commands(),
         snippet_commands(),
         editor_commands(),
     ]
@@ -328,6 +333,20 @@ fn debug_commands() -> Vec<Command> {
         command!("Debug: Configure Launch", ConfigureLaunch),
         command!("Debug: Add Launch Configuration", AddLaunchConfiguration),
         command!("Debug: Show Debug Console", ToggleDebugConsole),
+    ]
+}
+
+/// Marking lines, walking from one marked line to the next, and the list of them.
+fn bookmark_commands() -> Vec<Command> {
+    vec![
+        command!("Bookmarks: Toggle Bookmark", ToggleBookmark),
+        command!("Bookmarks: Name Bookmark…", EditBookmarkLabel),
+        command!("Bookmarks: Next Bookmark", NextBookmark),
+        command!("Bookmarks: Previous Bookmark", PreviousBookmark),
+        command!("Bookmarks: Go to Bookmark…", GoToBookmark),
+        command!("Bookmarks: Show Bookmarks and Things To Do", ShowBookmarks),
+        command!("Bookmarks: Clear Bookmarks in File", ClearFileBookmarks),
+        command!("Bookmarks: Clear All Bookmarks", ClearAllBookmarks),
     ]
 }
 

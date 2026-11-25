@@ -128,6 +128,7 @@ struct Run {
 }
 
 /// A folder the panel searches, with how it is searched.
+#[derive(Clone)]
 pub(crate) struct SearchRoot {
     /// What the folder is called in the results.
     pub name: String,

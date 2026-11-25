@@ -13,6 +13,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use crate::accents::{AccentRun, RowAccent};
 use crate::display::{DisplayMap, Side};
 use crate::geometry::{MAX_SHAPED_BYTES, expand_tabs};
 use crate::inlays::LineHint;
@@ -37,6 +38,17 @@ pub(crate) struct TextStyle {
     pub wrap_columns: Option<usize>,
     /// Color and font of each highlight; `None` keeps the plain style.
     pub syntax: Arc<[Option<SyntaxRun>; Highlight::ALL.len()]>,
+    /// How comments that start with a tag are drawn, by the index of the tag.
+    pub accents: Arc<[AccentRun]>,
+}
+
+/// What a stretch of a line is painted as.
+#[derive(Clone, Copy)]
+enum Paint {
+    /// The color and font of a syntax class.
+    Syntax(Highlight),
+    /// The look of a comment tag, by its index.
+    Accent(usize),
 }
 
 /// How one kind of highlighted text is drawn.
@@ -79,6 +91,7 @@ impl TextStyle {
             tab_width,
             wrap_columns: None,
             syntax: Arc::new(syntax),
+            accents: Arc::from([]),
         }
     }
 
@@ -97,6 +110,25 @@ impl TextStyle {
     /// The run of the bullets that stand for a hidden value.
     fn bullet_run(&self, len: usize) -> TextRun {
         self.hint_run(len)
+    }
+
+    /// The run of a comment that starts with the tag at `index`: a comment's
+    /// own font with the tag's color and marks over it.
+    fn accent_run(&self, len: usize, index: usize) -> TextRun {
+        let mut run = self.styled_run(len, Some(Highlight::Comment));
+        let Some(accent) = self.accents.get(index) else {
+            return run;
+        };
+        run.color = accent.color;
+        if accent.italic {
+            run.font.style = FontStyle::Italic;
+        }
+        if accent.bold {
+            run.font.weight = FontWeight::BOLD;
+        }
+        run.strikethrough = accent.strikethrough;
+        run.background_color = accent.background;
+        run
     }
 
     fn styled_run(&self, len: usize, highlight: Option<Highlight>) -> TextRun {
@@ -134,6 +166,8 @@ pub(crate) struct Piece {
 pub(crate) struct RowSource {
     /// Highlighted ranges in byte columns of the row, sorted and disjoint.
     pub highlights: Vec<HighlightSpan>,
+    /// The comments of the row that start with a tag, in the same columns.
+    pub accents: Vec<RowAccent>,
     /// Inlay hints inserted into the row.
     pub hints: Vec<LineHint>,
     /// Byte columns of the line drawn as bullets instead of their text. A
@@ -364,9 +398,15 @@ fn shape(
 
     let to_display = |column: usize| tabs.to_display(column).min(text.len());
     let segments = input.highlights.iter().map(|span| {
+        let accent = input
+            .accents
+            .iter()
+            .find(|accent| accent.range.contains(&span.range.start));
         (
             to_display(span.range.start)..to_display(span.range.end),
-            span.highlight,
+            accent.map_or(Paint::Syntax(span.highlight), |accent| {
+                Paint::Accent(accent.tag)
+            }),
         )
     });
     let marked = marked.map(|columns| {
@@ -527,10 +567,10 @@ fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
 fn runs(
     style: &TextStyle,
     len: usize,
-    segments: impl Iterator<Item = (Range<usize>, Highlight)>,
+    segments: impl Iterator<Item = (Range<usize>, Paint)>,
     marked: Option<&Range<usize>>,
 ) -> Vec<TextRun> {
-    let mut pieces: Vec<(Range<usize>, Option<Highlight>)> = Vec::new();
+    let mut pieces: Vec<(Range<usize>, Option<Paint>)> = Vec::new();
     let mut at = 0;
     for (range, highlight) in segments {
         let range = range.start.max(at)..range.end.min(len);
@@ -564,7 +604,11 @@ fn runs(
             if part.is_empty() {
                 continue;
             }
-            let mut run = style.styled_run(part.len(), highlight);
+            let mut run = match highlight {
+                Some(Paint::Accent(index)) => style.accent_run(part.len(), index),
+                Some(Paint::Syntax(class)) => style.styled_run(part.len(), Some(class)),
+                None => style.styled_run(part.len(), None),
+            };
             if underlined {
                 run.underline = Some(UnderlineStyle {
                     color: Some(run.color),
@@ -599,6 +643,7 @@ mod tests {
             tab_width: 4,
             wrap_columns,
             syntax: Arc::new([None; Highlight::ALL.len()]),
+            accents: Arc::from([]),
         }
     }
 
@@ -654,6 +699,76 @@ mod tests {
             ]
         );
         assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+    }
+
+    fn accented(style: &mut TextStyle) {
+        use crate::accents::AccentRun;
+        use vireo_ui::gpui::{StrikethroughStyle, hsla};
+
+        style.syntax = Arc::new(std::array::from_fn(|index| {
+            (Highlight::ALL[index] == Highlight::Comment).then_some(SyntaxRun {
+                color: Some(hsla(0.5, 0.1, 0.5, 1.0)),
+                italic: true,
+                bold: false,
+            })
+        }));
+        style.accents = Arc::from([
+            AccentRun {
+                tag: "TODO".into(),
+                color: hsla(0.1, 0.8, 0.5, 1.0),
+                bold: true,
+                italic: false,
+                strikethrough: None,
+                background: None,
+            },
+            AccentRun {
+                tag: "//".into(),
+                color: hsla(0.0, 0.0, 0.5, 1.0),
+                bold: false,
+                italic: false,
+                strikethrough: Some(StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: None,
+                }),
+                background: Some(hsla(0.0, 0.0, 0.5, 0.1)),
+            },
+        ]);
+    }
+
+    #[test]
+    fn a_comment_with_a_tag_is_drawn_in_the_color_and_marks_of_its_tag() {
+        let mut style = style(None);
+        accented(&mut style);
+        let comment = style.styled_run(5, Some(Highlight::Comment));
+        let todo = style.accent_run(5, 0);
+        assert_eq!(todo.color, style.accents[0].color);
+        assert_eq!(todo.font.weight, FontWeight::BOLD);
+        // The font of comments is kept: this theme writes them in italics.
+        assert_eq!(todo.font.style, FontStyle::Italic);
+        assert_eq!(comment.font.style, FontStyle::Italic);
+        assert!(todo.strikethrough.is_none() && todo.background_color.is_none());
+        let struck = style.accent_run(5, 1);
+        assert!(struck.strikethrough.is_some());
+        assert_eq!(struck.background_color, style.accents[1].background);
+        // A tag that is not in the table is a plain comment.
+        assert_eq!(style.accent_run(5, 9).color, comment.color);
+    }
+
+    #[test]
+    fn the_runs_of_a_line_put_the_tagged_comment_between_code_and_the_end() {
+        let mut style = style(None);
+        accented(&mut style);
+        let segments = [
+            (0..3, Paint::Syntax(Highlight::Keyword)),
+            (4..9, Paint::Accent(0)),
+            (9..12, Paint::Accent(0)),
+        ];
+        let runs = runs(&style, 14, segments.into_iter(), None);
+        let lens: Vec<usize> = runs.iter().map(|run| run.len).collect();
+        assert_eq!(lens, [3, 1, 5, 3, 2]);
+        assert_eq!(runs[2].color, style.accents[0].color);
+        assert_eq!(runs[3].color, style.accents[0].color);
+        assert_eq!(runs[4].color, style.color);
     }
 
     #[test]

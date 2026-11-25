@@ -16,6 +16,7 @@ use vireo_ui::gpui::{
 use vireo_ui::tip::{self, Tip};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use crate::accents;
 use crate::appearance::{
     CURSOR_WIDTH, CursorShape, LineNumbers, Whitespace, cell_width, cursor_rect, displayed_number,
     mark_rects, whitespace_marks,
@@ -32,6 +33,7 @@ use crate::probe;
 use crate::rows::Visible;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
+mod bookmarks;
 mod conflicts;
 mod debug;
 mod ghost;
@@ -41,6 +43,7 @@ mod minimap;
 mod run;
 mod sticky;
 
+use bookmarks::BookmarkMarks;
 use conflicts::ConflictMarks;
 use debug::DebugMarks;
 use ghost::Ghost;
@@ -139,6 +142,8 @@ pub(crate) struct Frame {
     run: RunButtons,
     /// The dots of breakpoints and the line the program stopped on.
     debug: DebugMarks,
+    /// The bookmarks beside the text.
+    bookmarks: BookmarkMarks,
     /// Merge conflicts: tints, links and scrollbar marks.
     conflicts: ConflictMarks,
     /// The overview along the right edge.
@@ -167,6 +172,8 @@ struct Hitboxes {
     runs: Vec<Hitbox>,
     /// Where a click sets a breakpoint.
     breakpoints: Vec<Hitbox>,
+    /// Where a click takes a bookmark away.
+    bookmarks: Vec<Hitbox>,
     /// Over the links of merge conflicts.
     conflicts: Vec<Hitbox>,
 }
@@ -174,7 +181,13 @@ struct Hitboxes {
 impl Hitboxes {
     fn new(
         (folds, changes): (&Hits, &Hits),
-        (inline, runs, conflicts, breakpoints): (&Inline, &RunButtons, &ConflictMarks, &DebugMarks),
+        (inline, runs, conflicts, breakpoints, bookmarks): (
+            &Inline,
+            &RunButtons,
+            &ConflictMarks,
+            &DebugMarks,
+            &BookmarkMarks,
+        ),
         window: &mut Window,
     ) -> Self {
         Self {
@@ -183,6 +196,7 @@ impl Hitboxes {
             inline: hitboxes(&inline.hits, window),
             runs: hitboxes(&runs.hits, window),
             breakpoints: hitboxes(&breakpoints.hits, window),
+            bookmarks: hitboxes(&bookmarks.hits, window),
             conflicts: hitboxes(&conflicts.hits, window),
         }
     }
@@ -238,6 +252,7 @@ impl Element for EditorElement {
             .collect()
         });
         frame.debug.prepaint_tips(window, cx);
+        frame.bookmarks.prepaint_tips(window, cx);
         frame.run_tips = frame
             .run
             .tips
@@ -279,6 +294,7 @@ impl Element for EditorElement {
             .chain(&boxes.changes)
             .chain(&boxes.runs)
             .chain(&boxes.breakpoints)
+            .chain(&boxes.bookmarks)
             .chain(&boxes.conflicts)
         {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
@@ -333,12 +349,14 @@ impl Element for EditorElement {
                 frame.folds.paint_chevrons(window, cx);
                 frame.run.paint(window, cx);
                 frame.debug.paint(window, cx);
+                frame.bookmarks.paint(window, cx);
             },
         );
         for tip in &mut frame.run_tips {
             tip.paint(window, cx);
         }
         frame.debug.paint_tips(window, cx);
+        frame.bookmarks.paint_tips(window, cx);
         if let Some(sticky) = &frame.sticky {
             sticky.paint(window, cx);
         }
@@ -401,6 +419,14 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
     for (origin, row) in &frame.lines {
         let mut origin = *origin;
         for piece in row.pieces() {
+            // The tint of a comment tag lies behind its text.
+            if let Err(error) =
+                piece
+                    .line
+                    .paint_background(origin, line_height, TextAlign::Left, None, window, cx)
+            {
+                tracing::warn!(%error, "failed to paint the background of a text line");
+            }
             paint_line(&piece.line, origin, line_height, window, cx);
             origin.y += line_height;
         }
@@ -604,8 +630,7 @@ impl EditorView {
         self.fold_ui.hits.clone_from(&marks.hits);
         let inline = self.inline_messages(&rows, &shaped, &grid, &style, (window, cx));
         let ghost = self.blame_ghost(&rows, &shaped, &grid, &style, &inline, (window, cx));
-        let run = self.run_buttons(&rows, &grid, cx);
-        let debug = self.debug_marks(&rows, &grid, cx);
+        let (run, debug, bookmarks) = self.gutter_marks(&rows, &grid, cx);
         let conflicts = self.conflict_marks(&rows, &shaped, &grid, &style, (window, cx));
         self.changes.hits.clone_from(&annotations.markers.hits);
 
@@ -665,7 +690,7 @@ impl EditorView {
             bars,
             hitboxes: Hitboxes::new(
                 (&marks.hits, &annotations.markers.hits),
-                (&inline, &run, &conflicts, &debug),
+                (&inline, &run, &conflicts, &debug, &bookmarks),
                 window,
             ),
             annotations,
@@ -675,6 +700,7 @@ impl EditorView {
             inline,
             run,
             debug,
+            bookmarks,
             conflicts,
             minimap,
             hint_tips: Vec::new(),
@@ -689,6 +715,20 @@ impl EditorView {
         } else {
             CursorStyle::IBeam
         }
+    }
+
+    /// The marks of the gutter: the run buttons, the dots of breakpoints and the bookmarks.
+    fn gutter_marks(
+        &mut self,
+        rows: &Visible,
+        grid: &Grid,
+        cx: &Context<Self>,
+    ) -> (RunButtons, DebugMarks, BookmarkMarks) {
+        (
+            self.run_buttons(rows, grid, cx),
+            self.debug_marks(rows, grid, cx),
+            self.bookmark_marks(rows, grid, cx),
+        )
     }
 
     /// What the line numbers show, in `gutter` pixels of room, in the
@@ -711,6 +751,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> (TextStyle, Layout) {
         let mut style = TextStyle::resolve(self.editor().settings().tab_width, window, cx);
+        style.accents = accents::resolve(&self.comment_accents, cx.vireo_theme());
         let (bounds, minimap) = self.split_minimap(bounds);
         let line_count = self.editor().buffer().line_count();
         let folds = fold_width(self.appearance.folding);

@@ -1,5 +1,6 @@
 mod accent;
 mod blame;
+mod bookmarks;
 mod bottom;
 mod branches;
 mod cloning;
@@ -227,6 +228,8 @@ pub struct Workspace {
     preview: Option<Entity<MarkdownPreview>>,
     /// The panel that explains a diagnostic, beside the focused group's editor.
     explain: Option<explain::ExplainState>,
+    /// The bookmarks of the folders, and the sidebar view that lists them.
+    bookmarks: bookmarks::BookmarkState,
     /// Share of the editor area the preview takes, and whether its edge is
     /// being dragged.
     preview_share: f32,
@@ -301,6 +304,7 @@ impl Workspace {
 
         let problems = Self::new_problems_panel(window, cx);
         let debug = Self::new_debug(window, cx);
+        let bookmarks = Self::new_bookmarks(window, cx);
         let focus_handle = cx.focus_handle();
         let menu_bar = Self::new_menu_bar(focus_handle.clone(), window, cx);
         let mut this = Self {
@@ -342,6 +346,7 @@ impl Workspace {
             panel: panel::Panel::default(),
             preview: None,
             explain: None,
+            bookmarks,
             preview_share: PREVIEW_SHARE_DEFAULT,
             preview_resizing: false,
             diff_share: DIFF_SHARE_DEFAULT,
@@ -460,20 +465,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            EditorEvent::Changed => {
-                self.keep_diff_tab_if_shown(editor);
-                self.sync_settings_guard(cx);
-                self.sync_config_diagnostics(editor, cx);
-                self.schedule_auto_save(editor, window, cx);
-                self.lsp_changed(editor, cx);
-                self.schedule_outline(editor, window, cx);
-                self.schedule_inlay_hints(editor, inlays::SETTLE_DELAY, window, cx);
-                self.schedule_fold_ranges(editor, inlays::SETTLE_DELAY, window, cx);
-                self.schedule_diff(editor, cx);
-                self.follow_breakpoints(editor, cx);
-                self.sync_window_title(window, cx);
-                cx.notify();
-            }
+            EditorEvent::Changed => self.editor_changed(editor, window, cx),
             EditorEvent::Saved => self.editor_saved(editor, window, cx),
             EditorEvent::SelectionsChanged | EditorEvent::FoldsChanged => {
                 self.remember_soon(cx);
@@ -501,6 +493,7 @@ impl Workspace {
             EditorEvent::BreakpointRequested { line, change } => {
                 self.breakpoint_requested(editor, line, change, window, cx);
             }
+            EditorEvent::BookmarkRequested { line } => self.bookmark_requested(editor, line, cx),
             EditorEvent::ExplainRequested { diagnostic } => {
                 self.explain_diagnostic(editor, &diagnostic, window, cx);
             }
@@ -561,6 +554,27 @@ impl Workspace {
         }
     }
 
+    /// The text of `editor` changed: everything that follows it is brought along.
+    fn editor_changed(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_diff_tab_if_shown(editor);
+        self.sync_settings_guard(cx);
+        self.sync_config_diagnostics(editor, cx);
+        self.schedule_auto_save(editor, window, cx);
+        self.lsp_changed(editor, cx);
+        self.schedule_outline(editor, window, cx);
+        self.schedule_inlay_hints(editor, inlays::SETTLE_DELAY, window, cx);
+        self.schedule_fold_ranges(editor, inlays::SETTLE_DELAY, window, cx);
+        self.schedule_diff(editor, cx);
+        self.follow_marked_lines(editor, cx);
+        self.sync_window_title(window, cx);
+        cx.notify();
+    }
+
     fn add_item(
         &mut self,
         editor: Editor,
@@ -586,6 +600,7 @@ impl Workspace {
         self.apply_task_diagnostics(&view, cx);
         self.apply_run_states(&view, cx);
         self.apply_breakpoint_marks(&view, cx);
+        self.apply_bookmark_marks(&view, cx);
         Self::emit_extension_event(&view, false, cx);
         let key = TabKey::Editor(view.entity_id());
         let item = Item {
@@ -643,6 +658,7 @@ impl Workspace {
             self.apply_view_settings(window, cx);
         }
         Self::emit_extension_event(editor, true, cx);
+        self.bookmarks_saved(editor, cx);
         self.lsp_saved(editor, window, cx);
         self.refresh_git(cx);
         if editor.read(cx).has_blame() {
@@ -1719,6 +1735,7 @@ impl Render for Workspace {
         // Sizes in rems, such as the padding and gaps of the rows, follow the zoom.
         window.set_rem_size(vireo_ui::zoom::rem_size());
         self.sync_panel(cx);
+        self.sync_bookmarks_visibility(cx);
         self.crumbs.measure_with(window);
         self.watch_layout(cx);
         let title = self.render_title(cx);
@@ -1733,13 +1750,16 @@ impl Render for Workspace {
         let dragging = self.dragged_edge();
         let fills = self.panel_fills();
 
-        let root = Self::workbench_actions(
-            Self::group_actions(
-                Self::layout_actions(
-                    Self::debug_actions(
-                        Self::testing_actions(
-                            Self::task_actions(
-                                Self::stash_actions(Self::git_actions(v_flex(), cx), cx),
+        let root = Self::bookmark_actions(
+            Self::workbench_actions(
+                Self::group_actions(
+                    Self::layout_actions(
+                        Self::debug_actions(
+                            Self::testing_actions(
+                                Self::task_actions(
+                                    Self::stash_actions(Self::git_actions(v_flex(), cx), cx),
+                                    cx,
+                                ),
                                 cx,
                             ),
                             cx,

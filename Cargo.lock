@@ -9865,6 +9865,7 @@ dependencies = [
  "vireo-language",
  "vireo-markdown",
  "vireo-search",
+ "vireo-theme",
  "vireo-ui",
 ]
 

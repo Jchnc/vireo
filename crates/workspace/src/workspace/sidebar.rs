@@ -17,6 +17,7 @@ use crate::actions::{
     CollapseAllFolders, OpenFolder, RefreshExplorer, RevealActiveFile, ShowExplorer, ShowReplace,
     ShowSearch, ShowSourceControl, ToggleSidebar,
 };
+use crate::bookmarks_panel;
 use crate::project_panel::{self, ProjectPanel};
 use crate::scm_panel::{self, ScmEvent, ScmPanel};
 use crate::search_panel::{self, SearchPanel};
@@ -36,6 +37,7 @@ pub(super) enum SidebarView {
     SourceControl,
     Testing,
     Debug,
+    Bookmarks,
 }
 
 /// The Source Control panel of one folder.
@@ -217,6 +219,10 @@ impl Workspace {
                 let handle = self.debug.panel.focus_handle(cx);
                 window.focus(&handle, cx);
             }
+            SidebarView::Bookmarks => {
+                let handle = self.bookmarks.panel.focus_handle(cx);
+                window.focus(&handle, cx);
+            }
         }
     }
 
@@ -305,6 +311,7 @@ impl Workspace {
             (SidebarView::SourceControl, _) => "SOURCE CONTROL".into(),
             (SidebarView::Testing, _) => "TESTING".into(),
             (SidebarView::Debug, _) => "RUN AND DEBUG".into(),
+            (SidebarView::Bookmarks, _) => "BOOKMARKS".into(),
         }
     }
 
@@ -321,6 +328,7 @@ impl Workspace {
                 .active_project(cx)
                 .map(|project| scm_panel::tools(&project.scm.panel))
                 .unwrap_or_default(),
+            (SidebarView::Bookmarks, _) => bookmarks_panel::tools(&self.bookmarks.panel),
             (SidebarView::Testing, [_, ..]) => self
                 .active_project(cx)
                 .map(|project| testing_panel::tools(&project.tests.panel))
@@ -335,6 +343,7 @@ impl Workspace {
                 no_folder(&theme, cx).into_any_element()
             }
             SidebarView::Debug => self.debug.panel.clone().into_any_element(),
+            SidebarView::Bookmarks => self.bookmarks.panel.clone().into_any_element(),
             // Source Control reads "no repository" for itself without a folder.
             SidebarView::SourceControl if self.projects.is_empty() => div().into_any_element(),
             view => self.render_sections(view, cx),

@@ -5,6 +5,7 @@
 //! [`TextChange`](vireo_editor_core::TextChange) log, and answers
 //! [`highlights`](Syntax::highlights) for the visible byte range.
 
+mod comment_tags;
 mod docs;
 mod dotenv;
 mod expand;
@@ -15,6 +16,7 @@ mod registry;
 mod runnables;
 mod syntax;
 
+pub use comment_tags::{CommentSyntax, REPEATED_OPENER, Tagged, find_in_line, tag_at};
 pub use docs::{Documentation, SYMBOL_LINK};
 pub use dotenv::{Secret, secrets};
 pub use folds::{FoldKind, FoldRange, from_indentation, normalize};

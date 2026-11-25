@@ -15,22 +15,23 @@ use vireo_ui::menu::{Build, Menu, MenuItem, Title};
 
 use crate::actions::{
     AddFolderToWorkspace, AddLaunchConfiguration, AddWatchExpression, CheckForUpdates,
-    ChooseAccent, CloneRepository, CloseAllTabs, CloseBottomPanel, CloseFolder, CloseTab,
-    CloseWindow, CommandPalette, CompareActiveFileWith, ConfigureLaunch, ConfigureSnippets,
-    ConfigureTasks, ConnectToHost, Exit, ExplainError, FocusTerminal, GoToFile, GoToLine,
-    GoToSymbolInFile, GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile, NewTerminal,
-    NewWindow, NextProblem, NextTab, Open, OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow,
-    OpenFolderSettingsJson, OpenSettings, OpenSettingsJson, OpenWorkspaceFile, PauseDebugging,
-    PreviousProblem, PreviousTab, ReloadExtensions, RemoveAllBreakpoints,
-    RemoveFolderFromWorkspace, ResetZoom, RestartDebugging, RestartTask, RestartToUpdate,
-    RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs,
-    SaveWorkspaceAs, SelectIconTheme, SelectTheme, ShowAbout, ShowDebug, ShowExplorer,
-    ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput,
-    ShowTesting, StartDebugging, StepInto, StepOut, StepOver, StopDebugging, SwitchWindow,
-    TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole,
-    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
-    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleWordWrap, ZoomIn,
-    ZoomOut,
+    ChooseAccent, ClearAllBookmarks, ClearFileBookmarks, CloneRepository, CloseAllTabs,
+    CloseBottomPanel, CloseFolder, CloseTab, CloseWindow, CommandPalette, CompareActiveFileWith,
+    ConfigureLaunch, ConfigureSnippets, ConfigureTasks, ConnectToHost, EditBookmarkLabel, Exit,
+    ExplainError, FocusTerminal, GoToBookmark, GoToFile, GoToLine, GoToSymbolInFile,
+    GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile, NewTerminal, NewWindow,
+    NextBookmark, NextProblem, NextTab, Open, OpenExtensionsFolder, OpenFolder,
+    OpenFolderInNewWindow, OpenFolderSettingsJson, OpenSettings, OpenSettingsJson,
+    OpenWorkspaceFile, PauseDebugging, PreviousBookmark, PreviousProblem, PreviousTab,
+    ReloadExtensions, RemoveAllBreakpoints, RemoveFolderFromWorkspace, ResetZoom, RestartDebugging,
+    RestartTask, RestartToUpdate, RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask,
+    Save, SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme, SelectTheme, ShowAbout, ShowBookmarks,
+    ShowDebug, ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch,
+    ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver,
+    StopDebugging, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBookmark, ToggleBreadcrumbs,
+    ToggleBreakpoint, ToggleDebugConsole, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
+    ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
 use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
@@ -72,6 +73,7 @@ pub(crate) enum Mark {
     SourceControl,
     Testing,
     Debug,
+    Bookmarks,
     Terminal,
     Problems,
     DebugConsole,
@@ -325,6 +327,7 @@ const VIEW: &[Node] = &[
             .when(When::Folder),
     ),
     Node::Item(command!("Run and Debug", ShowDebug).marked(Mark::Debug)),
+    Node::Item(command!("Bookmarks", ShowBookmarks).marked(Mark::Bookmarks)),
     Node::Item(command!("Problems", ToggleProblems).marked(Mark::Problems)),
     Node::Item(command!("Debug Console", ToggleDebugConsole).marked(Mark::DebugConsole)),
     Node::Item(command!("Terminal", ToggleTerminal).marked(Mark::Terminal)),
@@ -372,6 +375,22 @@ const GO: &[Node] = &[
     Node::Separator,
     Node::Item(command!("Next Problem", NextProblem)),
     Node::Item(command!("Previous Problem", PreviousProblem)),
+    Node::Separator,
+    Node::Submenu("Bookmarks", BOOKMARKS),
+];
+
+const BOOKMARKS: &[Node] = &[
+    Node::Item(command!("Toggle Bookmark", ToggleBookmark).when(When::Editor)),
+    Node::Item(command!("Name Bookmark…", EditBookmarkLabel).when(When::Editor)),
+    Node::Separator,
+    Node::Item(command!("Next Bookmark", NextBookmark).when(When::Folder)),
+    Node::Item(command!("Previous Bookmark", PreviousBookmark).when(When::Folder)),
+    Node::Item(command!("Go to Bookmark…", GoToBookmark).when(When::Folder)),
+    Node::Separator,
+    Node::Item(command!("Show Bookmarks", ShowBookmarks).marked(Mark::Bookmarks)),
+    Node::Separator,
+    Node::Item(command!("Clear Bookmarks in File", ClearFileBookmarks).when(When::Editor)),
+    Node::Item(command!("Clear All Bookmarks", ClearAllBookmarks).when(When::Folder)),
 ];
 
 const RUN: &[Node] = &[
@@ -473,9 +492,12 @@ impl Facts {
             Mark::StickyScroll => editor.sticky_scroll,
             Mark::Breadcrumbs => editor.breadcrumbs,
             Mark::InlayHints => editor.inlay_hints.is_on(),
-            Mark::Explorer | Mark::Search | Mark::SourceControl | Mark::Testing | Mark::Debug => {
-                self.sidebar == Some(mark)
-            }
+            Mark::Explorer
+            | Mark::Search
+            | Mark::SourceControl
+            | Mark::Testing
+            | Mark::Debug
+            | Mark::Bookmarks => self.sidebar == Some(mark),
             Mark::Terminal | Mark::Problems | Mark::DebugConsole => self.panel == Some(mark),
         }
     }

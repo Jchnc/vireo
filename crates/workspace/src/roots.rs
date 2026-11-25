@@ -28,6 +28,27 @@ pub(crate) fn innermost<'a>(
     best.map(|(index, _)| index)
 }
 
+/// How a list names the file `path`: its name, and the folder it is in, relative to the
+/// innermost of `roots` that holds it.
+pub(crate) fn describe_file(roots: &[PathBuf], path: &Path) -> (String, String) {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let root = innermost(roots.iter().map(PathBuf::as_path), path).and_then(|at| roots.get(at));
+    let dir = path
+        .parent()
+        .map(|parent| match root {
+            Some(root) => parent.strip_prefix(root).map_or_else(
+                |_| parent.display().to_string(),
+                |dir| dir.display().to_string(),
+            ),
+            None => parent.display().to_string(),
+        })
+        .unwrap_or_default();
+    (name, dir)
+}
+
 /// What each of `roots` is called: the name it was given, else the name of
 /// its folder, with the folder around it added when two would read the same.
 /// `roots` pairs each folder with the name it was given, if any.
@@ -122,6 +143,24 @@ mod tests {
         assert_eq!(holder(&roots, "/elsewhere/a.rs"), None);
         // Another folder with a similar name does not hold it.
         assert_eq!(holder(&roots, "/work/apiary/a.rs"), None);
+    }
+
+    #[test]
+    fn a_file_is_named_with_the_folder_it_is_in_relative_to_its_root() {
+        let roots = paths(&["/work/api", "/work/web"]);
+        let describe = |path: &str| describe_file(&roots, Path::new(path));
+        assert_eq!(
+            describe("/work/api/src/main.rs"),
+            ("main.rs".to_owned(), Path::new("src").display().to_string())
+        );
+        assert_eq!(
+            describe("/work/web/index.html"),
+            ("index.html".to_owned(), String::new())
+        );
+        // A file outside every root is placed by its whole folder.
+        let outside = describe("/elsewhere/a.rs");
+        assert_eq!(outside.0, "a.rs");
+        assert_eq!(Path::new(&outside.1), Path::new("/elsewhere"));
     }
 
     #[test]

@@ -7,10 +7,12 @@
 #![warn(missing_docs)]
 
 // The `actions!` macro cannot carry doc comments; each name says what it does.
+mod accents;
 #[allow(missing_docs)]
 pub mod actions;
 mod appearance;
 mod blame;
+mod bookmarks;
 mod box_select;
 mod censor;
 mod changes;
@@ -50,8 +52,10 @@ mod view;
 mod viewpoint;
 mod wrap;
 
+pub use accents::{AccentColor, AccentTag};
 pub use appearance::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Whitespace};
 pub use blame::{Blame, BlameCommit, CommitDetails};
+pub use bookmarks::BookmarkMark;
 pub use changes::Hunk;
 pub use debug::{BreakpointChange, BreakpointKind, BreakpointMark, BreakpointState, ExecutionMark};
 pub use features::{

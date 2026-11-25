@@ -13,6 +13,7 @@ use vireo_ui::gpui::{App, Context, Entity, Task, Window, px};
 
 use super::sidebar::SidebarView;
 use super::{Workspace, is_markdown};
+use crate::bookmarks::Bookmarks;
 use crate::bottom_tabs::Tab;
 use crate::go_to::frecency::{Ranked, Spot};
 use crate::group::SavedGroup;
@@ -98,6 +99,25 @@ impl Workspace {
             .remembered_state()
             .breakpoints
             .record(folder, breakpoints);
+        if changed {
+            self.remembered.unsaved = true;
+            self.remember_soon(cx);
+        }
+    }
+
+    /// The bookmarks kept for `folder`.
+    pub(super) fn remembered_bookmarks(&mut self, folder: &Path) -> Bookmarks {
+        self.remembered_state().bookmarks.get(folder)
+    }
+
+    /// Keeps the bookmarks of `folder`, to be written soon.
+    pub(super) fn remember_bookmarks(
+        &mut self,
+        folder: &Path,
+        bookmarks: &Bookmarks,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.remembered_state().bookmarks.record(folder, bookmarks);
         if changed {
             self.remembered.unsaved = true;
             self.remember_soon(cx);
@@ -251,6 +271,7 @@ impl Workspace {
                 SidebarView::SourceControl => SidebarPane::SourceControl,
                 SidebarView::Testing => SidebarPane::Testing,
                 SidebarView::Debug => SidebarPane::Debug,
+                SidebarView::Bookmarks => SidebarPane::Bookmarks,
             },
             bottom: self.bottom.map(|tab| match tab {
                 Tab::Problems => BottomPane::Problems,
@@ -324,6 +345,7 @@ impl Workspace {
             SidebarPane::SourceControl => SidebarView::SourceControl,
             SidebarPane::Testing => SidebarView::Testing,
             SidebarPane::Debug => SidebarView::Debug,
+            SidebarPane::Bookmarks => SidebarView::Bookmarks,
         };
         self.preview_share = layout.preview_share;
         self.diff_share = layout.diff_share;
