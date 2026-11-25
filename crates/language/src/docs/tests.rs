@@ -315,3 +315,32 @@ fn other_languages_have_no_documentation() {
     assert!(at("JSON", "{\"a|\": 1}").is_none());
     assert!(at("Markdown", "# Ti|tle\n").is_none());
 }
+
+#[test]
+fn kdoc_documents_functions_classes_and_objects() {
+    let source = "class Calc {
+    /**
+     * Adds two numbers.
+     * @param a the first
+     */
+    @Synchronized
+    fun ad|d(a: Int, b: Int): Int {
+        return a + b
+    }
+}
+";
+    let found = at("Kotlin", source).expect("documentation");
+    assert!(found.markdown.starts_with("Adds two numbers."), "{found:?}");
+    assert!(
+        found.signature.contains("fun add(a: Int, b: Int): Int"),
+        "{found:?}"
+    );
+    let source = "/** A calculator. */
+class Ca|lc
+";
+    assert_eq!(markdown("Kotlin", source), "A calculator.");
+    let source = "/** The only one. */
+object Sin|gle
+";
+    assert_eq!(markdown("Kotlin", source), "The only one.");
+}

@@ -231,6 +231,14 @@ class A<T> { int n = 1; void f(String s) { n += 2; var t = \"é😀\"; } } // c
 ",
     ),
     (
+        "kotlin",
+        "package demo
+/** dóc */
+@Test
+class A<T>(val n: Int) { fun f(s: String) { val t = \"é😀\"; n + 2 } } // c
+",
+    ),
+    (
         "c",
         "#include <stdio.h>\nint main(void) { char *s = \"é\"; return 0; } // c\n",
     ),
@@ -489,6 +497,28 @@ class MathTest {
     assert_has(&found, "label", Highlight::Variable);
     assert_has(&found, "\"x\"", Highlight::String);
     assert_has(&found, "null", Highlight::Constant);
+    assert_has(&found, "// note", Highlight::Comment);
+    assert_has(&found, "{", Highlight::Punctuation);
+}
+
+#[test]
+fn kotlin_declarations_annotations_and_literals() {
+    let text = "@Test
+class MathTest(private val seed: Int) {
+    fun adds(label: String): Int { return call(label, \"x$seed\", null, 4.5) } // note
+}
+";
+    let found = highlighted("kotlin", text);
+    assert_has(&found, "class", Highlight::Keyword);
+    assert_has(&found, "fun", Highlight::Keyword);
+    assert_has(&found, "@Test", Highlight::Attribute);
+    assert_has(&found, "MathTest", Highlight::Type);
+    assert_has(&found, "String", Highlight::Type);
+    assert_has(&found, "adds", Highlight::Function);
+    assert_has(&found, "label", Highlight::Variable);
+    assert_has(&found, "call", Highlight::Function);
+    assert_has(&found, "null", Highlight::Constant);
+    assert_has(&found, "4.5", Highlight::Number);
     assert_has(&found, "// note", Highlight::Comment);
     assert_has(&found, "{", Highlight::Punctuation);
 }

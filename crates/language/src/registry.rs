@@ -274,6 +274,8 @@ mod tests {
             ("a.pyi", "Python"),
             ("a.go", "Go"),
             ("a.java", "Java"),
+            ("a.kt", "Kotlin"),
+            ("a.kts", "Kotlin"),
             ("a.c", "C"),
             ("a.h", "C"),
             ("a.cc", "C++"),
@@ -364,7 +366,7 @@ mod tests {
         let registry = LanguageRegistry::new();
         assert!(registry.names().all(|n| n != "Markdown Inline"));
         assert!(registry.by_name("markdown_inline").is_some());
-        assert_eq!(registry.names().count(), 26);
+        assert_eq!(registry.names().count(), 27);
     }
 
     #[test]

@@ -71,6 +71,9 @@ const DECLARATIONS: &[&str] = &[
     "constructor_declaration",
     "record_declaration",
     "annotation_type_declaration",
+    // Kotlin
+    "object_declaration",
+    "secondary_constructor",
     // Python and Bash
     "function_definition",
     "class_definition",
@@ -136,6 +139,7 @@ const CONTAINERS: &[&str] = &[
     "interface_declaration",
     "enum_declaration",
     "record_declaration",
+    "object_declaration",
     "class_definition",
     "class_specifier",
     "struct_specifier",
@@ -450,6 +454,17 @@ fn body_start(owner: ts::Node<'_>) -> Option<usize> {
     let mut node = owner;
     loop {
         if let Some(body) = node.child_by_field_name("body") {
+            return Some(body.start_byte());
+        }
+        // Kotlin's grammar does not name its bodies.
+        let mut cursor = node.walk();
+        let unnamed = node.children(&mut cursor).find(|child| {
+            matches!(
+                child.kind(),
+                "function_body" | "class_body" | "enum_class_body"
+            )
+        });
+        if let Some(body) = unnamed {
             return Some(body.start_byte());
         }
         node = ["declaration", "definition", "value"]

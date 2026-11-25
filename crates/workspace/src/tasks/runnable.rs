@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use vireo_language::{Runnable, RunnableKind};
 
 use super::{MatcherKind, Source, Task};
+use crate::testing::java::Build;
 
 /// Which Cargo target of a package a test is in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +84,39 @@ pub(crate) enum Setup {
     Java {
         /// The file relative to the project, with `/` separators.
         file: String,
+        /// How the project's build tool runs it, when the project has one that can.
+        build: Option<JavaBuild>,
     },
+}
+
+/// How a Maven or Gradle project starts a Java program, with the classes and
+/// libraries it builds and depends on, which `java File.java` does not know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct JavaBuild {
+    pub tool: Build,
+    /// The tool's wrapper in the project, else the tool.
+    pub program: String,
+    /// The folder of the project or module that has the build file.
+    pub dir: PathBuf,
+    /// The class whose `main` is run, with its package.
+    pub class: String,
+}
+
+impl JavaBuild {
+    /// Compiles, then runs the class: Maven's exec plugin, which needs no
+    /// declaring in the project, or Gradle's `run` task.
+    fn command(&self) -> Command {
+        let command = match self.tool {
+            Build::Maven => Command::new(
+                &self.program,
+                &["-q", "compile", "exec:java"],
+                MatcherKind::Generic,
+            )
+            .then([format!("-Dexec.mainClass={}", self.class)]),
+            Build::Gradle => Command::new(&self.program, &["-q", "run"], MatcherKind::Generic),
+        };
+        command.in_dir(&self.dir)
+    }
 }
 
 /// The task that runs `item`, found in the file called `file_name`, with
@@ -98,12 +131,12 @@ pub(crate) fn task_for(item: &Runnable, setup: &Setup, file_name: &str) -> Resul
         Setup::JavaScript { runner, cwd, file } => javascript(item, *runner, cwd, file)?,
         Setup::Python { file } => python(item, file),
         Setup::Go { cwd, package } => go(item, cwd, package)?,
-        Setup::Java { file } => java(item, file)?,
+        Setup::Java { file, build } => java(item, file, build.as_ref())?,
     };
     Ok(Task {
         source: Source::Run,
         name: format!("{} ({file_name})", describe(item)),
-        command: command.program.to_owned(),
+        command: command.program,
         args: command.args,
         cwd: command.cwd,
         env: Vec::new(),
@@ -126,16 +159,16 @@ fn describe(item: &Runnable) -> String {
 
 /// A command before it is a task.
 struct Command {
-    program: &'static str,
+    program: String,
     args: Vec<String>,
     cwd: Option<PathBuf>,
     matcher: MatcherKind,
 }
 
 impl Command {
-    fn new(program: &'static str, args: &[&str], matcher: MatcherKind) -> Self {
+    fn new(program: &str, args: &[&str], matcher: MatcherKind) -> Self {
         Self {
-            program,
+            program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             cwd: None,
             matcher,
@@ -259,11 +292,15 @@ fn python(item: &Runnable, file: &str) -> Command {
     }
 }
 
-/// A Java program is started from its source, as `java File.java` does. The
-/// tests are run by the Test Explorer, which knows the build tool.
-fn java(item: &Runnable, file: &str) -> Result<Command, String> {
+/// A Java program is started by the project's build tool, which knows its
+/// classpath, and else from its source, as `java File.java` does. The tests
+/// are run by the Test Explorer, which knows the build tool too.
+fn java(item: &Runnable, file: &str, build: Option<&JavaBuild>) -> Result<Command, String> {
     match item.kind {
-        RunnableKind::Main => Ok(Command::new("java", &[file], MatcherKind::Generic)),
+        RunnableKind::Main => Ok(build.map_or_else(
+            || Command::new("java", &[file], MatcherKind::Generic),
+            JavaBuild::command,
+        )),
         RunnableKind::Test | RunnableKind::Group => {
             Err("Java tests are run by the Test Explorer.".to_owned())
         }
@@ -436,6 +473,7 @@ mod tests {
     fn a_java_program_is_started_from_its_source() {
         let setup = Setup::Java {
             file: "src/main/java/demo/App.java".to_owned(),
+            build: None,
         };
 
         assert_eq!(
@@ -443,6 +481,32 @@ mod tests {
             "java src/main/java/demo/App.java"
         );
         assert!(task_for(&item(RunnableKind::Test, &["AppTest", "adds"]), &setup, "f").is_err());
+        assert!(task_for(&item(RunnableKind::Group, &["AppTest"]), &setup, "f").is_err());
+    }
+
+    #[test]
+    fn a_java_program_of_a_build_runs_with_its_classpath() {
+        let setup = |tool, program: &str| Setup::Java {
+            file: "src/main/java/demo/App.java".to_owned(),
+            build: Some(JavaBuild {
+                tool,
+                program: program.to_owned(),
+                dir: PathBuf::from("/p"),
+                class: "demo.App".to_owned(),
+            }),
+        };
+        let main = item(RunnableKind::Main, &["main"]);
+
+        assert_eq!(
+            line(&main, &setup(Build::Maven, "mvn")),
+            "mvn -q compile exec:java -Dexec.mainClass=demo.App"
+        );
+        assert_eq!(
+            line(&main, &setup(Build::Gradle, "./gradlew")),
+            "./gradlew -q run"
+        );
+        let task = task_for(&main, &setup(Build::Maven, "mvn"), "App.java").expect("a task");
+        assert_eq!(task.cwd.as_deref(), Some(std::path::Path::new("/p")));
     }
 
     #[test]

@@ -32,7 +32,7 @@ const NAMES_BUDGET: usize = 16_000;
 /// The build tools, which differ in where they put reports and how they
 /// select tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Build {
+pub(crate) enum Build {
     Gradle,
     Maven,
 }
@@ -41,7 +41,11 @@ impl Build {
     /// The build tool of the project in `dir`: Gradle when it has a Gradle
     /// build file.
     fn of(dir: &Path) -> Option<Self> {
-        let has = |name: &str| dir.join(name).is_file();
+        Self::in_files(|name| dir.join(name).is_file())
+    }
+
+    /// The build tool of a project whose files `has` tells of.
+    pub(crate) fn in_files(has: impl Fn(&str) -> bool) -> Option<Self> {
         if has("build.gradle")
             || has("build.gradle.kts")
             || has("settings.gradle")
@@ -65,7 +69,7 @@ impl Build {
 
     /// The program that runs the build: the project's wrapper, else the
     /// tool on the path.
-    fn program(self, dir: &Path) -> String {
+    pub(crate) fn program(self, dir: &Path) -> String {
         let (wrapper, tool) = match (self, cfg!(windows)) {
             (Self::Gradle, true) => ("gradlew.bat", "gradle"),
             (Self::Gradle, false) => ("gradlew", "gradle"),

@@ -27,7 +27,7 @@ impl Style {
     pub(crate) fn of(language: &str) -> Option<Self> {
         match language {
             "Rust" => Some(Self::Rust),
-            "JavaScript" | "TypeScript" | "TSX" | "Java" => Some(Self::JsDoc),
+            "JavaScript" | "TypeScript" | "TSX" | "Java" | "Kotlin" => Some(Self::JsDoc),
             "Python" | "Bash" => Some(Self::Hash),
             "Go" | "C" | "C++" => Some(Self::Slashes),
             "Lua" => Some(Self::Dashes),

@@ -24,6 +24,7 @@ tree-sitter-ini.workspace = true
 tree-sitter-java.workspace = true
 tree-sitter-javascript.workspace = true
 tree-sitter-json.workspace = true
+tree-sitter-kotlin-ng.workspace = true
 tree-sitter-lua.workspace = true
 tree-sitter-make.workspace = true
 tree-sitter-md.workspace = true
