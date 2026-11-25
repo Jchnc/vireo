@@ -1,0 +1,20 @@
+[package]
+name = "tree-sitter-http"
+description = "HTTP request grammar for tree-sitter"
+version = "0.1.0"
+publish = false
+license = "MIT"
+edition = "2021"
+autoexamples = false
+
+build = "build.rs"
+include = ["build.rs", "src/*"]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.1.22"

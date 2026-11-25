@@ -555,3 +555,35 @@ fn xml_files_are_found_by_extension_and_by_alias() {
     }
     assert!(registry.by_name("svg").is_some());
 }
+
+#[test]
+fn http_requests_headers_variables_and_json_bodies() {
+    let text = "@host = https://x.test\n### Create\n# @name make\nPOST {{host}}/users HTTP/1.1\nContent-Type: application/json\n\n{\"id\": 7}\n";
+    let found = highlighted("http", text);
+    assert_has(&found, "POST", Highlight::Keyword);
+    assert_has(&found, "host", Highlight::Variable);
+    assert_has(&found, "Content-Type", Highlight::Property);
+    assert_has(&found, "HTTP/1.1", Highlight::Constant);
+    assert_has(&found, "Create", Highlight::Type);
+    // The body is JSON, on one line or over several.
+    assert_has(&found, "7", Highlight::Number);
+    let found = highlighted(
+        "http",
+        "POST /a
+
+{
+ \"id\": 8
+}
+",
+    );
+    assert_has(&found, "8", Highlight::Number);
+}
+
+#[test]
+fn http_files_are_found_by_extension() {
+    let registry = LanguageRegistry::new();
+    for name in ["a.http", "api/b.REST"] {
+        let found = registry.for_path(Path::new(name), None);
+        assert_eq!(found.map(|l| l.name().to_owned()).as_deref(), Some("HTTP"));
+    }
+}

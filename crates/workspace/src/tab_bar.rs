@@ -287,7 +287,9 @@ fn tab_child(
                 index,
                 key,
                 carried,
-                label: workspace.scratch_label(key, cx),
+                label: workspace
+                    .scratch_label(key, cx)
+                    .or_else(|| workspace.request_label(key, cx)),
                 is_active,
                 styling,
             },
@@ -724,6 +726,10 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
             let (name, icon) = label.unwrap_or(("Scratchpad".into(), Lucide::NotebookPen));
             (name, icon, "scratch-tab")
         }
+        TabKey::Request(_) => {
+            let (name, icon) = label.unwrap_or(("Request".into(), Lucide::SendHorizontal));
+            (name, icon, "request-tab")
+        }
         TabKey::Settings | TabKey::Editor(_) | TabKey::Browser(_) => {
             ("Settings".into(), Lucide::Settings, "settings-tab")
         }
@@ -731,7 +737,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
     let label: SharedString = name;
     // Todo lists and drawings come in numbers, so the id tells them apart.
     let element_id = match key {
-        TabKey::Scratch(entity) => entity.as_u64(),
+        TabKey::Scratch(entity) | TabKey::Request(entity) => entity.as_u64(),
         _ => u64::from(group.get()),
     };
     let shown = tab_icon(FileIcon::plain(icon), icon, styling, cx);
@@ -747,6 +753,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
             TabKey::Commits => this.close_commit_graph(window, cx),
             TabKey::Shortcuts => this.close_shortcuts(window, cx),
             TabKey::Scratch(entity) => this.close_scratch(entity, window, cx),
+            TabKey::Request(entity) => this.close_request(entity, window, cx),
             TabKey::Settings | TabKey::Editor(_) | TabKey::Browser(_) => {
                 this.close_settings(window, cx);
             }

@@ -257,6 +257,9 @@ fn lua() -> tree_sitter::Language {
     tree_sitter_lua::LANGUAGE.into()
 }
 
+fn http() -> tree_sitter::Language {
+    tree_sitter_http::LANGUAGE.into()
+}
 fn properties() -> tree_sitter::Language {
     tree_sitter_properties::LANGUAGE.into()
 }
@@ -800,6 +803,19 @@ pub(crate) static DEFS: &[Def] = &[
             include_str!("../queries/xml.scm"),
         ],
         injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "HTTP",
+        aliases: &["http", "rest"],
+        extensions: &["http", "rest"],
+        file_names: &[],
+        interpreters: &[],
+        line_comment: Some("# "),
+        block_comment: None,
+        grammar: http,
+        highlights: &[include_str!("../queries/http.scm")],
+        injections: Some(include_str!("../queries/http_injections.scm")),
         hidden: false,
     },
 ];

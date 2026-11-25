@@ -366,7 +366,7 @@ mod tests {
         let registry = LanguageRegistry::new();
         assert!(registry.names().all(|n| n != "Markdown Inline"));
         assert!(registry.by_name("markdown_inline").is_some());
-        assert_eq!(registry.names().count(), 28);
+        assert_eq!(registry.names().count(), 29);
     }
 
     #[test]

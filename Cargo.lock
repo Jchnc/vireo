@@ -10277,6 +10277,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-http"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-ini"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10775,6 +10783,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-chirp"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "vireo-dap"
 version = "0.0.0"
 dependencies = [
@@ -10900,6 +10922,7 @@ dependencies = [
  "tree-sitter-css",
  "tree-sitter-go",
  "tree-sitter-html",
+ "tree-sitter-http",
  "tree-sitter-ini",
  "tree-sitter-java",
  "tree-sitter-javascript",
@@ -11114,6 +11137,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+ "vireo-chirp",
  "vireo-dap",
  "vireo-editor-core",
  "vireo-editor-view",

@@ -54,6 +54,7 @@ mod refactor;
 mod remote;
 mod renames;
 mod reopen;
+mod requests;
 mod save_conflict;
 mod saved_groups;
 mod scratch;
@@ -239,6 +240,8 @@ pub struct Workspace {
     debug: debug::DebugState,
     /// The scratchpad: its list in the sidebar and its tabs.
     scratch: scratch::ScratchState,
+    /// The request tabs and what they share.
+    requests: requests::RequestsState,
     panel: panel::Panel,
     preview: Option<Entity<MarkdownPreview>>,
     /// The panel that explains a diagnostic, beside the focused group's editor.
@@ -324,7 +327,6 @@ impl Workspace {
         let problems = Self::new_problems_panel(window, cx);
         let debug = Self::new_debug(window, cx);
         let bookmarks = Self::new_bookmarks(window, cx);
-        let scratch = Self::new_scratch(window, cx);
         let focus_handle = cx.focus_handle();
         let menu_bar = Self::new_menu_bar(focus_handle.clone(), window, cx);
         let mut this = Self {
@@ -364,7 +366,8 @@ impl Workspace {
             problems,
             testing: testing::Testing::default(),
             debug,
-            scratch,
+            scratch: Self::new_scratch(window, cx),
+            requests: Self::new_requests(cx),
             panel: panel::Panel::default(),
             preview: None,
             explain: None,
@@ -911,6 +914,10 @@ impl Workspace {
             return;
         }
         if let Some(handle) = self.active_scratch_focus(cx) {
+            window.focus(&handle, cx);
+            return;
+        }
+        if let Some(handle) = self.active_request_focus(cx) {
             window.focus(&handle, cx);
             return;
         }

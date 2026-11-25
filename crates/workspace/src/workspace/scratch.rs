@@ -117,17 +117,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> vireo_ui::gpui::Div {
         use vireo_ui::gpui::InteractiveElement as _;
-        root.on_action(cx.listener(Self::show_scratchpad))
-            .on_action(cx.listener(Self::capture_idea))
-            .on_action(cx.listener(|this, _: &NewScratchNote, window, cx| {
-                this.new_scratch_of(Kind::Note, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewScratchTodoList, window, cx| {
-                this.new_scratch_of(Kind::Todo, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewScratchDrawing, window, cx| {
-                this.new_scratch_of(Kind::Drawing, window, cx);
-            }))
+        Self::request_actions(
+            root.on_action(cx.listener(Self::show_scratchpad))
+                .on_action(cx.listener(Self::capture_idea))
+                .on_action(cx.listener(|this, _: &NewScratchNote, window, cx| {
+                    this.new_scratch_of(Kind::Note, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &NewScratchTodoList, window, cx| {
+                    this.new_scratch_of(Kind::Todo, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &NewScratchDrawing, window, cx| {
+                    this.new_scratch_of(Kind::Drawing, window, cx);
+                })),
+            cx,
+        )
     }
 
     pub(super) fn new_scratch(window: &mut Window, cx: &mut Context<Self>) -> ScratchState {

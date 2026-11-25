@@ -4,6 +4,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
+use vireo_language::RunnableKind;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::{
     Action, App, ClipboardItem, Context, Entity, Focusable as _, Pixels, Point, WeakEntity, Window,
@@ -292,6 +293,22 @@ fn run_menu(view: &Entity<EditorView>, index: usize, cx: &App) -> Menu {
     };
     let title = describe(item, None).0;
     let weak = view.downgrade();
+    if item.kind == RunnableKind::Request {
+        return Menu::new()
+            .header(title)
+            .item(MenuItem::new("Send").icon(Lucide::SendHorizontal).on_view(
+                &weak,
+                move |this, _, cx| {
+                    this.run_item(index, RunAction::Run, cx);
+                },
+            ))
+            .item(MenuItem::new("Copy as cURL").icon(Lucide::Copy).on_view(
+                &weak,
+                move |this, _, cx| {
+                    this.run_item(index, RunAction::CopyCommand, cx);
+                },
+            ));
+    }
     Menu::new()
         .header(title)
         .item(

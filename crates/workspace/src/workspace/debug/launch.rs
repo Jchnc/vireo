@@ -111,7 +111,7 @@ pub(in crate::workspace) fn launch_for(
             }
             let full = rust_name(module, runnable);
             let args = match runnable.kind {
-                RunnableKind::Main => Vec::new(),
+                RunnableKind::Main | RunnableKind::Request => Vec::new(),
                 RunnableKind::Test => vec![full, "--exact".to_owned(), "--nocapture".to_owned()],
                 RunnableKind::Group => vec![format!("{full}::"), "--nocapture".to_owned()],
             };

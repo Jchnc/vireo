@@ -121,6 +121,7 @@ impl TabChip {
             TabKey::Shortcuts => Some(FileIcon::plain(IconName::Keyboard)),
             TabKey::Scratch(_) => Some(FileIcon::plain(IconName::NotebookPen)),
             TabKey::Browser(_) => Some(FileIcon::plain(IconName::Globe)),
+            TabKey::Request(_) => Some(FileIcon::plain(IconName::SendHorizontal)),
         };
         Self {
             label: tab.label.clone(),

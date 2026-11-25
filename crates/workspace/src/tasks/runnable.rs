@@ -147,6 +147,10 @@ pub(crate) fn task_for(item: &Runnable, setup: &Setup, file_name: &str) -> Resul
     })
 }
 
+/// What is said of a request that reaches the tasks: it is sent, not run, and the window
+/// sends it before it gets here.
+const NOT_A_PROGRAM: &str = "A request is sent, not run.";
+
 /// What the task is called: `test tests::adds`.
 fn describe(item: &Runnable) -> String {
     let path = item.path.join("::");
@@ -154,6 +158,7 @@ fn describe(item: &Runnable) -> String {
         RunnableKind::Main => "run".to_owned(),
         RunnableKind::Test => format!("test {path}"),
         RunnableKind::Group => format!("tests {path}"),
+        RunnableKind::Request => format!("send {path}"),
     }
 }
 
@@ -217,6 +222,7 @@ fn rust(
         RunnableKind::Group => Ok(base("test")
             .then(select.flags())
             .then(["--".to_owned(), format!("{}::", rust_name(module, item))])),
+        RunnableKind::Request => Err(NOT_A_PROGRAM.to_owned()),
     }
 }
 
@@ -285,7 +291,7 @@ fn python(item: &Runnable, file: &str) -> Command {
     let python = |args: &[&str]| Command::new("python", args, MatcherKind::Python);
     match item.kind {
         RunnableKind::Main => python(&[file]),
-        RunnableKind::Test | RunnableKind::Group => {
+        RunnableKind::Test | RunnableKind::Group | RunnableKind::Request => {
             let id = std::iter::once(file).chain(item.path.iter().map(String::as_str));
             python(&["-m", "pytest"]).then([id.collect::<Vec<_>>().join("::")])
         }
@@ -304,6 +310,7 @@ fn java(item: &Runnable, file: &str, build: Option<&JavaBuild>) -> Result<Comman
         RunnableKind::Test | RunnableKind::Group => {
             Err("Java tests are run by the Test Explorer.".to_owned())
         }
+        RunnableKind::Request => Err(NOT_A_PROGRAM.to_owned()),
     }
 }
 
@@ -314,6 +321,7 @@ fn go(item: &Runnable, cwd: &std::path::Path, package: &str) -> Result<Command, 
         RunnableKind::Test => Command::new("go", &["test", "-run"], MatcherKind::Generic)
             .then([format!("^{name}$"), package.to_owned()]),
         RunnableKind::Group => return Err("Go tests are run one at a time.".to_owned()),
+        RunnableKind::Request => return Err(NOT_A_PROGRAM.to_owned()),
     };
     Ok(command.in_dir(cwd))
 }
