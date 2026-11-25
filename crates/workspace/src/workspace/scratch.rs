@@ -436,7 +436,7 @@ impl Workspace {
         if fresh {
             let body = body.clone();
             window.on_next_frame(move |window, cx| match &body {
-                Body::Todo(view) => view.update(cx, |view, cx| view.focus_title(window, cx)),
+                Body::Todo(view) => view.update(cx, |view, cx| view.focus_new_item(window, cx)),
                 Body::Draw(view) => view.update(cx, |view, cx| view.focus_title(window, cx)),
             });
         }

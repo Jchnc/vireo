@@ -147,9 +147,10 @@ impl TodoView {
         }
     }
 
-    /// Puts the cursor in the title, for a list that was just made.
-    pub(crate) fn focus_title(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.title.update(cx, |input, cx| input.focus(window, cx));
+    /// Puts the cursor in the box for the first todo, for a list that was just made: what is
+    /// typed there is the list, and the title above it can be clicked when it is wanted.
+    pub(crate) fn focus_new_item(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add.update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// Links the todo `id` to a line of a file.
