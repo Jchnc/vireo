@@ -121,7 +121,7 @@ impl Workspace {
             let text = profile.encode(now_seconds(), env!("CARGO_PKG_VERSION"));
             let _ = this.update_in(cx, |_, window, cx| {
                 let toast = match std::fs::write(&path, text) {
-                    Ok(()) => Toast::success(path.display().to_string()).title("Settings exported"),
+                    Ok(()) => Toast::file(&path).title("Settings exported"),
                     Err(err) => {
                         Toast::error(err.to_string()).title("The settings were not exported")
                     }
