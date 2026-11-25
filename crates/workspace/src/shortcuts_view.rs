@@ -22,8 +22,8 @@ use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    ScrollHandle, Styled, Subscription, Window, div,
+    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment, ListState,
+    ParentElement as _, Render, ScrollHandle, Styled, Subscription, Window, div, px,
 };
 use vireo_ui::zoom::zoomed;
 
@@ -31,6 +31,11 @@ use crate::keymap::Change;
 use crate::settings_view::CONTENT_WIDTH;
 use crate::shortcuts::{self, Category, Recording, Row, Typed};
 use capture::Capture;
+use rows::Item;
+
+/// How far past the edge of the view the list lays out lines, so that scrolling does not show
+/// them being made.
+const OVERDRAW: f32 = 600.0;
 
 /// What the tab asks of the workspace.
 pub(crate) enum ShortcutsEvent {
@@ -77,10 +82,15 @@ pub(crate) struct ShortcutsView {
     /// The command whose row is selected.
     selected: Option<String>,
     capture: Option<Capture>,
+    /// The scroll of the cheat sheet.
     scroll: ScrollHandle,
-    /// The index among the children of the list of each listed row, to
-    /// scroll the selected one into view.
-    slots: Vec<(String, usize)>,
+    /// What the list is made of, and how tall each of its lines was.
+    list: ListState,
+    items: Vec<Item>,
+    /// How many commands the list shows.
+    shown: usize,
+    /// The zoom the lines were measured at.
+    zoom: f32,
     focus_handle: FocusHandle,
     /// Reads keys before the key map does, while keys are being recorded.
     interceptor: Option<Subscription>,
@@ -117,7 +127,10 @@ impl ShortcutsView {
             selected: None,
             capture: None,
             scroll: ScrollHandle::new(),
-            slots: Vec::new(),
+            list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
+            items: Vec::new(),
+            shown: 0,
+            zoom: vireo_ui::zoom::factor(),
             focus_handle: cx.focus_handle(),
             interceptor: None,
             _subscriptions: vec![search],
@@ -128,6 +141,8 @@ impl ShortcutsView {
     pub(crate) fn set_rows(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
         self.conflicts = shortcuts::conflicts(&rows);
         self.rows = rows;
+        // The keys of a row may take another height.
+        self.list.remeasure();
         cx.notify();
     }
 
@@ -250,8 +265,12 @@ impl ShortcutsView {
             return;
         };
         let command = self.rows[row].command.clone();
-        if let Some((_, slot)) = self.slots.iter().find(|(shown, _)| *shown == command) {
-            self.scroll.scroll_to_item(*slot);
+        let line = self
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::Row { index, .. } if *index == row));
+        if let Some(line) = line {
+            self.list.scroll_to_reveal_item(line);
         }
         self.selected = Some(command);
         cx.notify();

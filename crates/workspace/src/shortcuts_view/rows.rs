@@ -4,14 +4,14 @@
 use vireo_ui::Shortcut;
 use vireo_ui::form::IconButton;
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::scroll::ScrollableElement as _;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, ClickEvent, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
-    px, transparent_black,
+    list, px, transparent_black,
 };
+use vireo_ui::scrolled;
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 
@@ -27,57 +27,122 @@ fn card_radius() -> Pixels {
 /// Widest the list grows.
 const WIDTH: f32 = 816.0;
 
+/// A line of the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Item {
+    Heading,
+    /// The line that says keys are being read.
+    Finding,
+    /// What is shown when nothing is listed.
+    Nothing,
+    /// The title of a category, over its commands.
+    Group(Category),
+    /// A command, and whether it is the first or the last of its card.
+    Row {
+        index: usize,
+        first: bool,
+        last: bool,
+    },
+    /// Room under the last card.
+    Bottom,
+}
+
+/// The lines of the list for the rows `visible`, whose categories `category_of`
+/// tells. `titled` puts a title over each category, which a list of one
+/// category does not need, and `finding` is whether keys are being read.
+pub(super) fn items(
+    visible: &[usize],
+    category_of: impl Fn(usize) -> Category,
+    titled: bool,
+    finding: bool,
+) -> Vec<Item> {
+    let mut items = vec![Item::Heading];
+    if finding {
+        items.push(Item::Finding);
+    }
+    if visible.is_empty() {
+        items.push(Item::Nothing);
+    }
+    let mut previous: Option<Category> = None;
+    for (position, &index) in visible.iter().enumerate() {
+        let category = category_of(index);
+        if previous != Some(category) && titled {
+            items.push(Item::Group(category));
+        }
+        let first = previous != Some(category) || !titled && position == 0;
+        let last = visible
+            .get(position + 1)
+            .is_none_or(|&next| category_of(next) != category);
+        previous = Some(category);
+        items.push(Item::Row { index, first, last });
+    }
+    items.push(Item::Bottom);
+    items
+}
+
 impl ShortcutsView {
     /// The list page: a heading, then the rows of each category in a card.
+    ///
+    /// The lines are worked out for every frame, which takes no time, but
+    /// only those in view are drawn: a list of hundreds of rows takes longer
+    /// to lay out than a frame has.
     pub(super) fn render_rows(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let visible = self.visible(cx);
-        let theme = cx.theme().clone();
-        let mut items: Vec<AnyElement> = vec![self.render_heading(visible.len(), &theme)];
-        if let Some(banner) = self.render_finding(&theme) {
-            items.push(banner);
-        }
-        if visible.is_empty() {
-            items.push(self.render_nothing(&theme));
-        }
-        self.slots.clear();
         let titled = !matches!(self.filter, Filter::Category(_));
-        let mut previous: Option<Category> = None;
-        for (position, &index) in visible.iter().enumerate() {
-            let category = self.rows[index].category;
-            if previous != Some(category) && titled {
-                items.push(group_title(category.title(), &theme).into_any_element());
-            }
-            let first = previous != Some(category) || !titled && position == 0;
-            let last = visible
-                .get(position + 1)
-                .is_none_or(|&next| self.rows[next].category != category);
-            previous = Some(category);
-            self.slots
-                .push((self.rows[index].command.clone(), items.len()));
-            items.push(self.render_row(index, first, last, &theme, cx));
+        let lines = items(
+            &visible,
+            |index| self.rows[index].category,
+            titled,
+            self.finding.is_some(),
+        );
+        if lines != self.items {
+            self.list.reset(lines.len());
+            self.items = lines;
         }
-        let children = items.into_iter().map(|item| {
-            div()
-                .w_full()
-                .max_w(zoomed(WIDTH - 48.0))
-                .mx_auto()
-                .child(item)
-        });
+        self.shown = visible.len();
+        // Sizes that follow the zoom are not what the list measured.
+        let zoom = vireo_ui::zoom::factor();
+        if (zoom - self.zoom).abs() > f32::EPSILON {
+            self.zoom = zoom;
+            self.list.remeasure();
+        }
         div()
             .relative()
             .flex_1()
             .min_h_0()
-            .child(
-                v_flex()
-                    .id("shortcuts-rows")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px_6()
-                    .pb_10()
-                    .children(children),
-            )
-            .vertical_scrollbar(&self.scroll)
+            .px_6()
+            .child(scrolled(
+                list(
+                    self.list.clone(),
+                    cx.processor(|this, at: usize, _, cx| this.render_item(at, cx)),
+                )
+                .size_full(),
+                &self.list,
+            ))
+            .into_any_element()
+    }
+
+    /// The line `at` of the list.
+    fn render_item(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let item = match self.items.get(at) {
+            Some(Item::Heading) => self.render_heading(self.shown, &theme),
+            Some(Item::Finding) => self
+                .render_finding(&theme)
+                .unwrap_or_else(|| div().into_any_element()),
+            Some(Item::Nothing) => self.render_nothing(&theme),
+            Some(Item::Group(category)) => group_title(category.title(), &theme).into_any_element(),
+            Some(&Item::Row { index, first, last }) => {
+                self.render_row(index, first, last, &theme, cx)
+            }
+            Some(Item::Bottom) | None => div().h(zoomed(40.0)).into_any_element(),
+        };
+        // A line of the list is as wide as the list, so the card is centered by the line.
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(div().w_full().max_w(zoomed(WIDTH - 48.0)).child(item))
             .into_any_element()
     }
 
@@ -516,5 +581,109 @@ fn source_mark(source: Source, theme: &Theme) -> AnyElement {
             .text_color(theme.muted_foreground.opacity(0.55))
             .child(source.title())
             .into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn category(index: usize) -> Category {
+        // Two rows of one category, then two of another.
+        if index < 2 {
+            Category::File
+        } else {
+            Category::Edit
+        }
+    }
+
+    #[test]
+    fn the_cards_of_the_categories_are_titled_and_their_ends_marked() {
+        let lines = items(&[0, 1, 2, 3], category, true, false);
+        assert_eq!(
+            lines,
+            [
+                Item::Heading,
+                Item::Group(Category::File),
+                Item::Row {
+                    index: 0,
+                    first: true,
+                    last: false
+                },
+                Item::Row {
+                    index: 1,
+                    first: false,
+                    last: true
+                },
+                Item::Group(Category::Edit),
+                Item::Row {
+                    index: 2,
+                    first: true,
+                    last: false
+                },
+                Item::Row {
+                    index: 3,
+                    first: false,
+                    last: true
+                },
+                Item::Bottom,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_of_one_category_has_no_titles_and_one_card() {
+        let lines = items(&[2, 3], category, false, false);
+        assert_eq!(
+            lines,
+            [
+                Item::Heading,
+                Item::Row {
+                    index: 2,
+                    first: true,
+                    last: false
+                },
+                Item::Row {
+                    index: 3,
+                    first: false,
+                    last: true
+                },
+                Item::Bottom,
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_that_the_filter_skips_leave_cards_that_end_where_the_category_does() {
+        // Rows 1 and 2 are of two categories and are listed with row 0 gone.
+        let lines = items(&[1, 2], category, true, true);
+        assert_eq!(
+            lines,
+            [
+                Item::Heading,
+                Item::Finding,
+                Item::Group(Category::File),
+                Item::Row {
+                    index: 1,
+                    first: true,
+                    last: true
+                },
+                Item::Group(Category::Edit),
+                Item::Row {
+                    index: 2,
+                    first: true,
+                    last: true
+                },
+                Item::Bottom,
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_listed_says_so() {
+        assert_eq!(
+            items(&[], category, true, false),
+            [Item::Heading, Item::Nothing, Item::Bottom]
+        );
     }
 }
