@@ -225,6 +225,11 @@ impl TerminalPanel {
         {
             return tasks::exit_notice(run, session);
         }
+        if let Some(session) = self.session()
+            && let Some(label) = &session.label
+        {
+            return programs::exit_notice(label, session);
+        }
         match self
             .session()
             .and_then(|session| session.failure.as_deref())
@@ -547,7 +552,15 @@ impl TerminalPanel {
         // A finished shell restarts on Enter, as other terminals offer.
         if self.exited() {
             if keystroke.key == "enter" {
-                self.restart(cx);
+                if self
+                    .session()
+                    .is_some_and(|session| session.label.is_some())
+                {
+                    // What a debugger ran has nothing to start again: the tab goes.
+                    self.close_session(self.active, cx);
+                } else {
+                    self.restart(cx);
+                }
             }
             cx.stop_propagation();
             return;

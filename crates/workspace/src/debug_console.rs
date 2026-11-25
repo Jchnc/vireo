@@ -2,18 +2,17 @@
 //! expressions typed and what they came to, and the protocol traffic on a second page.
 
 use std::collections::VecDeque;
-use std::ops::Range;
 
 use vireo_dap::Direction;
-use vireo_ui::form::{FieldSize, IconButton, TextField};
+use vireo_ui::form::{FieldSize, IconButton, SearchField, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    IntoElement, ParentElement as _, Render, ScrollStrategy, Styled as _, Subscription,
-    UniformListScrollHandle, Window, div, uniform_list,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FollowMode, Hsla, IntoElement, ListAlignment, ListState, ParentElement as _, Render,
+    Styled as _, Subscription, Window, div, list, px,
 };
 use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
@@ -26,8 +25,15 @@ const MAX_LINES: usize = 5000;
 /// How many lines of protocol traffic are kept.
 const MAX_TRAFFIC: usize = 2000;
 
-/// The height of a line.
+/// The height of a line, which one that wraps is a few of.
 const LINE_HEIGHT: f32 = 20.0;
+
+/// How far past the edge of the view the list lays out lines, so that scrolling does not show
+/// them being drawn.
+const OVERDRAW: f32 = 400.0;
+
+/// How wide the filter is.
+const FILTER_WIDTH: f32 = 176.0;
 
 /// What the console asks of the workspace.
 pub(crate) enum ConsoleEvent {
@@ -66,6 +72,8 @@ struct Transcript {
     lines: VecDeque<Line>,
     /// Whether the last line has not been ended by a line break yet.
     open: bool,
+    /// How many lines went from the start, which moves the rest.
+    dropped: usize,
 }
 
 impl Transcript {
@@ -78,6 +86,7 @@ impl Transcript {
     }
 
     fn clear(&mut self) {
+        self.dropped += self.lines.len();
         self.lines.clear();
         self.open = false;
     }
@@ -131,6 +140,7 @@ impl Transcript {
     fn push_line(&mut self, text: &str, tone: Tone) {
         if self.lines.len() == MAX_LINES {
             self.lines.pop_front();
+            self.dropped += 1;
         }
         self.lines.push_back(Line {
             text: without_return(text).to_owned(),
@@ -166,6 +176,15 @@ fn strip_escapes(text: &str) -> std::borrow::Cow<'_, str> {
     plain.into()
 }
 
+/// What the list of lines was made from, which tells whether a change only added to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Listed {
+    page: Page,
+    filtering: bool,
+    /// How many lines of the console had gone from its start.
+    dropped: usize,
+}
+
 /// Which page the console shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -180,10 +199,16 @@ pub(crate) struct DebugConsole {
     input: Entity<InputState>,
     /// What was typed before, newest last, which the arrow keys walk through.
     history: Vec<String>,
-    scroll: UniformListScrollHandle,
+    /// The lines of the page that show: all of them, or those that have the text of the filter.
+    list: ListState,
+    listed: Listed,
+    /// The lines that have the text of the filter, while it has some.
+    matching: Option<Vec<usize>>,
+    filter: Entity<InputState>,
     problem_count: usize,
     maximized: bool,
     _input_events: Subscription,
+    _filter_events: Subscription,
 }
 
 impl EventEmitter<ConsoleEvent> for DebugConsole {}
@@ -204,31 +229,48 @@ impl DebugConsole {
                 this.submit(window, cx);
             }
         });
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let filter_events =
+            cx.subscribe_in(&filter, window, |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.show_lines(cx);
+                }
+            });
+        // Follows the end of what is printed until it is scrolled away from, and again once it is
+        // scrolled back.
+        let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
+        list.set_follow_mode(FollowMode::Tail);
         Self {
             lines: Transcript::default(),
             traffic: VecDeque::new(),
             page: Page::Console,
             input,
             history: Vec::new(),
-            scroll: UniformListScrollHandle::new(),
+            list,
+            listed: Listed {
+                page: Page::Console,
+                filtering: false,
+                dropped: 0,
+            },
+            matching: None,
+            filter,
             problem_count: 0,
             maximized: false,
             _input_events: events,
+            _filter_events: filter_events,
         }
     }
 
     /// Prints `text`, which may be several lines, as `tone`.
     pub(crate) fn print(&mut self, text: &str, tone: Tone, cx: &mut Context<Self>) {
         self.lines.push(text, tone);
-        self.follow_end();
-        cx.notify();
+        self.show_lines(cx);
     }
 
     /// Prints a piece of what the program writes, which may end in the middle of a line.
     pub(crate) fn write(&mut self, text: &str, tone: Tone, cx: &mut Context<Self>) {
         self.lines.write(text, tone);
-        self.follow_end();
-        cx.notify();
+        self.show_lines(cx);
     }
 
     /// Notes one line of the protocol traffic.
@@ -243,8 +285,7 @@ impl DebugConsole {
         }
         self.traffic.push_back(format!("{arrow} {text}"));
         if self.page == Page::Protocol {
-            self.follow_end();
-            cx.notify();
+            self.show_lines(cx);
         }
     }
 
@@ -253,7 +294,7 @@ impl DebugConsole {
             Page::Console => self.lines.clear(),
             Page::Protocol => self.traffic.clear(),
         }
-        cx.notify();
+        self.show_lines(cx);
     }
 
     /// Whether the panel fills the body, which the header's button shows.
@@ -272,21 +313,59 @@ impl DebugConsole {
         }
     }
 
-    fn follow_end(&self) {
-        let count = match self.page {
+    /// How many lines the page has, whatever the filter.
+    fn total(&self) -> usize {
+        match self.page {
             Page::Console => self.lines.len(),
             Page::Protocol => self.traffic.len(),
-        };
-        if count > 0 {
-            self.scroll
-                .scroll_to_item(count - 1, ScrollStrategy::Bottom);
         }
+    }
+
+    /// The text of the line `at` of the page.
+    fn text_at(&self, at: usize) -> Option<&str> {
+        match self.page {
+            Page::Console => self.lines.get(at).map(|line| line.text.as_str()),
+            Page::Protocol => self.traffic.get(at).map(String::as_str),
+        }
+    }
+
+    /// Takes the lines of the page as they are now: the list is told what changed, which is only
+    /// the end of it while the lines are all shown and only more came.
+    fn show_lines(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.filter.read(cx).value().trim().to_lowercase();
+        self.matching = (!wanted.is_empty()).then(|| {
+            (0..self.total())
+                .filter(|at| {
+                    self.text_at(*at)
+                        .is_some_and(|text| text.to_lowercase().contains(&wanted))
+                })
+                .collect()
+        });
+        let count = self.matching.as_ref().map_or(self.total(), Vec::len);
+        let now = Listed {
+            page: self.page,
+            filtering: self.matching.is_some(),
+            dropped: self.lines.dropped,
+        };
+        let before = self.list.item_count();
+        if now == self.listed && !now.filtering && now.page == Page::Console && count >= before {
+            // The last line may have grown, and the ones after it are new.
+            if before > 0 {
+                self.list.remeasure_items(before - 1..before);
+            }
+            self.list.splice(before..before, count - before);
+        } else {
+            self.list.reset(count);
+            // A page or a filter that is new is read from its end, as it comes.
+            self.list.set_follow_mode(FollowMode::Tail);
+        }
+        self.listed = now;
+        cx.notify();
     }
 
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.follow_end();
-        cx.notify();
+        self.show_lines(cx);
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -311,58 +390,57 @@ impl DebugConsole {
         }
     }
 
-    fn render_lines(&self, range: Range<usize>, theme: &Theme) -> Vec<AnyElement> {
-        let mono = theme.mono_font_family.clone();
-        range
-            .filter_map(|at| {
-                let (text, color, mark) = match self.page {
-                    Page::Console => {
-                        let line = self.lines.get(at)?;
-                        let mark = match line.tone {
-                            Tone::Input => Some(IconName::ChevronRight),
-                            Tone::Result => Some(IconName::ArrowLeft),
-                            _ => None,
-                        };
-                        (line.text.clone(), Self::tone_color(line.tone, theme), mark)
-                    }
-                    Page::Protocol => {
-                        let text = self.traffic.get(at)?;
-                        let sent = text.starts_with('\u{2192}');
-                        let color = if sent {
-                            theme.primary
-                        } else {
-                            theme.muted_foreground
-                        };
-                        (text.clone(), color, None)
-                    }
+    /// The line `at` of the list: wrapped, as long as it is, in the color of what it is.
+    fn render_line(&self, at: usize, theme: &Theme) -> AnyElement {
+        let at = self.matching.as_ref().map_or(at, |shown| shown[at]);
+        let (text, color, mark) = match self.page {
+            Page::Console => {
+                let Some(line) = self.lines.get(at) else {
+                    return div().into_any_element();
                 };
-                Some(
-                    h_flex()
-                        .h(zoomed(LINE_HEIGHT))
-                        .px_3()
-                        .gap_1p5()
-                        .items_center()
-                        .font_family(mono.clone())
-                        .text_size(zoomed(12.0))
-                        .text_color(color)
-                        .child(div().w(zoomed(12.0)).flex_none().children(
-                            mark.map(|icon| {
-                                Icon::new(icon).with_size(zoomed(12.0)).text_color(color)
-                            }),
-                        ))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(text),
-                        )
-                        .into_any_element(),
-                )
-            })
-            .collect()
+                let mark = match line.tone {
+                    Tone::Input => Some(IconName::ChevronRight),
+                    Tone::Result => Some(IconName::ArrowLeft),
+                    _ => None,
+                };
+                (line.text.clone(), Self::tone_color(line.tone, theme), mark)
+            }
+            Page::Protocol => {
+                let Some(text) = self.traffic.get(at) else {
+                    return div().into_any_element();
+                };
+                let color = if text.starts_with('\u{2192}') {
+                    theme.primary
+                } else {
+                    theme.muted_foreground
+                };
+                (text.clone(), color, None)
+            }
+        };
+        h_flex()
+            .w_full()
+            .min_h(zoomed(LINE_HEIGHT))
+            .px_3()
+            .py(zoomed(1.0))
+            .gap_1p5()
+            .items_start()
+            .font_family(theme.mono_font_family.clone())
+            .text_size(zoomed(12.0))
+            .line_height(zoomed(LINE_HEIGHT - 2.0))
+            .text_color(color)
+            .child(
+                div()
+                    .flex_none()
+                    .w(zoomed(12.0))
+                    .h(zoomed(LINE_HEIGHT - 2.0))
+                    .flex()
+                    .items_center()
+                    .children(
+                        mark.map(|icon| Icon::new(icon).with_size(zoomed(12.0)).text_color(color)),
+                    ),
+            )
+            .child(div().min_w_0().flex_1().whitespace_normal().child(text))
+            .into_any_element()
     }
 
     /// The tabs of the panel, and the buttons of the console.
@@ -370,6 +448,14 @@ impl DebugConsole {
         let protocol = self.page == Page::Protocol;
         let extra = h_flex()
             .gap_0p5()
+            .items_center()
+            .child(
+                div().w(zoomed(FILTER_WIDTH)).mr_1().child(
+                    SearchField::new("console-filter", &self.filter)
+                        .size(FieldSize::Small)
+                        .w_full(),
+                ),
+            )
             .child(
                 IconButton::new("console-protocol", IconName::Server)
                     .size(FieldSize::Small)
@@ -411,16 +497,16 @@ impl DebugConsole {
 impl Render for DebugConsole {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let count = match self.page {
-            Page::Console => self.lines.len(),
-            Page::Protocol => self.traffic.len(),
-        };
+        let count = self.list.item_count();
         let body: AnyElement = if count == 0 {
-            let text = match self.page {
-                Page::Console => {
+            let text = match (self.page, self.matching.is_some()) {
+                (_, true) => "No line has this text.",
+                (Page::Console, false) => {
                     "The output of the program and the expressions you evaluate show here."
                 }
-                Page::Protocol => "The messages between Vireo and the debug adapter show here.",
+                (Page::Protocol, false) => {
+                    "The messages between Vireo and the debug adapter show here."
+                }
             };
             div()
                 .p_3()
@@ -428,16 +514,15 @@ impl Render for DebugConsole {
                 .child(text)
                 .into_any_element()
         } else {
-            let colors = theme.clone();
+            let (colors, console) = (theme.clone(), cx.weak_entity());
             scrolled(
-                uniform_list(
-                    "debug-console-lines",
-                    count,
-                    cx.processor(move |this, range, _, _| this.render_lines(range, &colors)),
-                )
-                .track_scroll(&self.scroll)
+                list(self.list.clone(), move |at, _, cx| {
+                    console
+                        .read_with(cx, |this, _| this.render_line(at, &colors))
+                        .unwrap_or_else(|_| div().into_any_element())
+                })
                 .size_full(),
-                &self.scroll,
+                &self.list,
             )
             .into_any_element()
         };

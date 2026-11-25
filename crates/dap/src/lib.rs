@@ -25,6 +25,7 @@ pub use adapter::{Adapter, AdapterKind};
 pub use breakpoints::{Breakpoint, Breakpoints, Entry, Kind, Verification};
 pub use client::{
     AdapterCommand, Call, Client, Connection, Direction, Events, LogSink, Opener, Reverse,
+    end_adapters,
 };
 pub use error::DapError;
 pub use launch::{LaunchConfig, RequestKind};

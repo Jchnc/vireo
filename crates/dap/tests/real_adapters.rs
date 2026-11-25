@@ -392,3 +392,46 @@ fn node_attach_to_a_program_with_an_inspector_and_leave_it_running() {
     std::thread::sleep(Duration::from_secs(1));
     assert!(program.0.try_wait().expect("a status").is_none());
 }
+
+/// What the end of the application does with an adapter that is being ended, and with one that
+/// is not: neither is left running.
+fn adapters_end_with_the_application(command: &AdapterCommand) {
+    let (ending, _events) = Client::spawn(command, None).expect("the adapter starts");
+    let (idle, _more) = Client::spawn(command, None).expect("the adapter starts");
+    assert!(ending.is_running() && idle.is_running());
+    // The window closes a moment after the session ended: the reaper has barely begun.
+    ending.close(true);
+    vireo_dap::end_adapters(Duration::from_secs(10));
+    assert!(!ending.is_running(), "the adapter that was ending is left");
+    assert!(
+        !idle.is_running(),
+        "the adapter of the open session is left"
+    );
+}
+
+#[test]
+#[ignore = "needs debugpy"]
+fn debugpy_ends_with_the_application() {
+    match debugpy() {
+        Some(command) => adapters_end_with_the_application(&command),
+        None => eprintln!("skipped: debugpy is not available"),
+    }
+}
+
+#[test]
+#[ignore = "needs js-debug and Node"]
+fn js_debug_ends_with_the_application() {
+    match js_debug() {
+        Some(command) => adapters_end_with_the_application(&command),
+        None => eprintln!("skipped: js-debug is not available"),
+    }
+}
+
+#[test]
+#[ignore = "needs CodeLLDB"]
+fn codelldb_ends_with_the_application() {
+    match codelldb() {
+        Some(command) => adapters_end_with_the_application(&command),
+        None => eprintln!("skipped: CodeLLDB is not available"),
+    }
+}

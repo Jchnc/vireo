@@ -1,13 +1,14 @@
 //! The four sections of the Run and Debug view: variables, watched expressions, call stacks
 //! and breakpoints.
 
+use vireo_dap::protocol::Variable;
 use vireo_dap::{Kind, Verification};
-use vireo_ui::form::IconButton;
+use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, FontWeight, Hsla, IntoElement, ParentElement as _,
+    AnyElement, ClickEvent, Context, FontWeight, Hsla, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div,
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
@@ -22,6 +23,10 @@ use crate::scm_panel::section_title;
 
 /// How far each level of the variables is set in.
 const INDENT: f32 = 12.0;
+
+/// How far the middle of the arrow of a row is from the row's own start, which is where the
+/// guide of the level below it runs.
+const ARROW_MIDDLE: f32 = 13.0;
 
 fn row_button(id: &'static str, icon: IconName, tip: &'static str) -> IconButton {
     IconButton::new(id, icon).row().tooltip(tip)
@@ -50,6 +55,30 @@ fn value_color(value: &str, theme: &Theme, cx: &Context<DebugPanel>) -> Hsla {
         .map_or(theme.muted_foreground, |ink| Hsla::from(color(ink)))
 }
 
+/// `row` with a faint line down each level it is set in, which join those of the rows around it
+/// into the line of the branch they belong to.
+fn guided(row: AnyElement, depth: usize, theme: &Theme) -> AnyElement {
+    if depth == 0 {
+        return row;
+    }
+    // A line runs under the arrow of each branch the row is in.
+    let guides = (0..depth).map(|level| {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(zoomed(ARROW_MIDDLE + indent(level)))
+            .w(zoomed(1.0))
+            .bg(theme.border.opacity(0.8))
+    });
+    div()
+        .relative()
+        .w_full()
+        .child(row)
+        .children(guides)
+        .into_any_element()
+}
+
 /// The name of a variable and its value, which gives way first.
 fn name_and_value(
     name: &str,
@@ -76,6 +105,15 @@ fn name_and_value(
                 .text_color(value_color)
                 .child(value.to_owned()),
         )
+}
+
+/// A variable of the tree, and where it is in it.
+struct Item<'a> {
+    key: &'a str,
+    depth: usize,
+    variable: &'a Variable,
+    /// `None` for one without children.
+    open: Option<bool>,
 }
 
 impl DebugPanel {
@@ -119,7 +157,7 @@ impl DebugPanel {
         } else {
             rows.iter()
                 .enumerate()
-                .map(|(at, row)| Self::variable_row(at, row, self.can_edit, &theme, cx))
+                .map(|(at, row)| self.variable_row(at, row, &theme, cx))
                 .collect()
         };
         v_flex()
@@ -129,9 +167,9 @@ impl DebugPanel {
     }
 
     fn variable_row(
+        &self,
         at: usize,
         row: &Row,
-        can_edit: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -153,78 +191,154 @@ impl DebugPanel {
                 key,
                 depth,
                 variable,
-                parent,
                 open,
+                ..
             } => {
-                let key = key.clone();
-                let expandable = open.is_some();
-                let disclosure = match open {
-                    None => Disclosure::Leaf,
-                    Some(true) => Disclosure::Expanded,
-                    Some(false) => Disclosure::Collapsed,
+                let item = Item {
+                    key,
+                    depth: *depth,
+                    variable,
+                    open: *open,
                 };
-                let mut listed = ListRow::new(("debug-var", at))
-                    .w_full()
-                    .indent(indent(*depth))
-                    .disclosure(disclosure)
-                    .label(name_and_value(
-                        &variable.name,
-                        &variable.value,
-                        if is_group(variable) {
-                            theme.muted_foreground
-                        } else {
-                            theme.foreground
-                        },
-                        value_color(&variable.value, theme, cx),
-                    ));
-                if let Some(type_name) = &variable.type_name {
-                    listed = listed.detail(type_name.clone()).detail_end();
-                }
-                let expression = variable
-                    .evaluate_name
-                    .clone()
-                    .unwrap_or_else(|| variable.name.clone());
-                let mut actions = vec![
-                    row_button("debug-watch-variable", IconName::Eye, "Watch").on_click(
-                        cx.listener(move |_, _, _, cx| {
-                            cx.emit(DebugEvent::AddWatch(expression.clone()));
-                        }),
-                    ),
-                ];
-                // What only groups others has no value to change.
-                if can_edit && !is_group(variable) {
-                    let (parent, name, value) =
-                        (*parent, variable.name.clone(), variable.value.clone());
-                    actions.insert(
-                        0,
-                        row_button("debug-edit-variable", IconName::Pencil, "Edit Value").on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                cx.emit(DebugEvent::EditVariable {
-                                    parent,
-                                    name: name.clone(),
-                                    value: value.clone(),
-                                });
-                            }),
-                        ),
-                    );
-                }
-                listed
-                    .actions(actions)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if expandable {
-                            this.toggle_row(&key, cx);
-                        }
-                    }))
-                    .into_any_element()
+                self.variable_item(at, &item, theme, cx)
             }
-            Row::Loading { depth } => div()
-                .pl(zoomed(indent(*depth) + 28.0))
-                .py_0p5()
-                .text_size(zoomed(12.0))
-                .text_color(theme.muted_foreground)
-                .child("Loading\u{2026}")
-                .into_any_element(),
+            Row::Loading { depth } => guided(
+                div()
+                    .pl(zoomed(indent(*depth) + 28.0))
+                    .py_0p5()
+                    .text_size(zoomed(12.0))
+                    .text_color(theme.muted_foreground)
+                    .child("Loading\u{2026}")
+                    .into_any_element(),
+                *depth,
+                theme,
+            ),
         }
+    }
+
+    /// A variable of the tree, in the box that takes its new value while that is typed.
+    fn variable_item(
+        &self,
+        at: usize,
+        item: &Item<'_>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Item {
+            key,
+            depth,
+            variable,
+            open,
+        } = *item;
+        let can_edit = self.can_edit;
+        let editing = self.editing.as_ref().is_some_and(|edit| edit.key == key);
+        let selected = self.selected_variable.as_deref() == Some(key);
+        let refused = self
+            .refused
+            .as_ref()
+            .filter(|(refused, _)| refused == key)
+            .map(|(_, reason)| reason.clone());
+        let expandable = open.is_some();
+        let disclosure = match open {
+            None => Disclosure::Leaf,
+            Some(true) => Disclosure::Expanded,
+            Some(false) => Disclosure::Collapsed,
+        };
+        let base = ListRow::new(("debug-var", at))
+            .w_full()
+            .indent(indent(depth))
+            .disclosure(disclosure)
+            .selected(selected)
+            .focused(true);
+        if editing {
+            // A click inside the box is not a click on the row.
+            let field = self.value_field(&variable.name);
+            return guided(base.passive().field(field).into_any_element(), depth, theme);
+        }
+        let mut listed = base.label(name_and_value(
+            &variable.name,
+            &variable.value,
+            if is_group(variable) {
+                theme.muted_foreground
+            } else {
+                theme.foreground
+            },
+            value_color(&variable.value, theme, cx),
+        ));
+        if let Some(type_name) = &variable.type_name {
+            listed = listed.detail(type_name.clone()).detail_end();
+        }
+        let expression = variable
+            .evaluate_name
+            .clone()
+            .unwrap_or_else(|| variable.name.clone());
+        let mut actions = vec![
+            row_button("debug-watch-variable", IconName::Eye, "Watch").on_click(cx.listener(
+                move |_, _, _, cx| {
+                    cx.emit(DebugEvent::AddWatch(expression.clone()));
+                },
+            )),
+        ];
+        // What only groups others has no value to change.
+        if can_edit && !is_group(variable) {
+            let edit_key = key.to_owned();
+            actions.insert(
+                0,
+                row_button("debug-edit-variable", IconName::Pencil, "Edit Value").on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.begin_edit(&edit_key, window, cx);
+                    }),
+                ),
+            );
+        }
+        let key = key.to_owned();
+        let listed = listed
+            .actions(actions)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.click_variable(&key, expandable, event.click_count(), window, cx);
+            }))
+            .into_any_element();
+        let listed = guided(listed, depth, theme);
+        match refused {
+            Some(reason) => v_flex()
+                .child(listed)
+                .child(Self::refusal(&reason, depth, theme))
+                .into_any_element(),
+            None => listed,
+        }
+    }
+
+    /// The box that takes the new value of the variable `name`, after its name.
+    fn value_field(&self, name: &str) -> impl IntoElement + use<> {
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1p5()
+            .items_center()
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name.to_owned()),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    TextField::new("debug-variable-value", &self.value_input)
+                        .size(FieldSize::Small)
+                        .text_size(zoomed(12.5)),
+                ),
+            )
+    }
+
+    /// Why the adapter did not change a value, under the row of the variable.
+    fn refusal(reason: &str, depth: usize, theme: &Theme) -> impl IntoElement + use<> {
+        div()
+            .pl(zoomed(indent(depth) + 28.0))
+            .pr_2()
+            .pb_0p5()
+            .text_size(zoomed(12.0))
+            .text_color(theme.danger)
+            .child(reason.to_owned())
     }
 
     pub(super) fn render_watch(&self, cx: &mut Context<Self>) -> AnyElement {

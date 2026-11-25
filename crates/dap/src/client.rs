@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -120,7 +120,15 @@ struct Shared {
     /// Whether the adapter is a server that goes on listening when a session is over, so that it
     /// ends only when it is made to.
     serves: AtomicBool,
+    /// Whether the session is of a program that was running before, which the adapter leaves
+    /// running when it ends.
+    attached: AtomicBool,
+    /// Whether the adapter is being ended already.
+    closing: AtomicBool,
 }
+
+/// The adapters that were started, for [`end_adapters`] to find the ones that still run.
+static ADAPTERS: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
 
 /// Opens one more connection to an adapter: to the one that runs, or to a new one. It is given
 /// the log of the connection, which is the first one's when there is none.
@@ -280,8 +288,15 @@ impl Client {
                 child: Mutex::new(child),
                 opener: Mutex::new(None),
                 serves: AtomicBool::new(false),
+                attached: AtomicBool::new(false),
+                closing: AtomicBool::new(false),
             }),
         };
+        if lock(&client.shared.child).is_some() {
+            let mut known = lock(&ADAPTERS);
+            known.retain(|adapter| adapter.strong_count() > 0);
+            known.push(Arc::downgrade(&client.shared));
+        }
         spawn_thread(&format!("dap-{name}-writer"), move || {
             write_loop(writer, &queue);
         })?;
@@ -365,6 +380,10 @@ impl Client {
     /// moment later. With `terminate`, the program ends too: it is asked to first, when the
     /// adapter can, so that it gets to clean up, and `disconnect` ends it if it does not.
     pub fn close(&self, terminate: bool) {
+        // Once is enough: the one that began it goes on.
+        if self.shared.closing.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let client = self.clone();
         let wait_for_terminate = terminate && self.capabilities().supports_terminate_request;
         let ending = std::thread::Builder::new()
@@ -396,6 +415,18 @@ impl Client {
             });
             kill(&self.shared);
         }
+    }
+
+    /// Whether the adapter process runs; a connection that has no process of its own never
+    /// does.
+    pub fn is_running(&self) -> bool {
+        !exited(&self.shared)
+    }
+
+    /// Says that the session is one of a program that was running before: ending the session
+    /// leaves the program running, and so does the end of the application.
+    pub fn set_attached(&self, attached: bool) {
+        self.shared.attached.store(attached, Ordering::Relaxed);
     }
 
     /// Asks the adapter to disconnect, and waits until it answers or [`SHUTDOWN_GRACE`] is over;
@@ -647,6 +678,30 @@ fn exited(shared: &Shared) -> bool {
     match lock(&shared.child).as_mut() {
         Some(child) => matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
         None => true,
+    }
+}
+
+/// Ends the adapters that still run, and waits for them for at most `limit`: the ones that were
+/// being ended go on with it, which the end of the process would cut short, and the ones that
+/// were not, such as those of a session the application ended with, are ended as a session ends.
+/// What is left after `limit` is killed.
+pub fn end_adapters(limit: Duration) {
+    let running: Vec<Client> = lock(&ADAPTERS)
+        .iter()
+        .filter_map(Weak::upgrade)
+        .map(|shared| Client { shared })
+        .filter(|client| !exited(&client.shared))
+        .collect();
+    tracing::debug!(count = running.len(), "ending the debug adapters that run");
+    for client in &running {
+        client.close(!client.shared.attached.load(Ordering::Relaxed));
+    }
+    let started = Instant::now();
+    while started.elapsed() < limit && !running.iter().all(|client| exited(&client.shared)) {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    for client in &running {
+        kill(&client.shared);
     }
 }
 

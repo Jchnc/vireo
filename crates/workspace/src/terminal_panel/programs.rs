@@ -4,9 +4,9 @@
 use std::path::Path;
 
 use vireo_terminal::{ShellKind, shell_kind};
-use vireo_ui::gpui::Context;
+use vireo_ui::gpui::{Context, SharedString};
 
-use super::TerminalPanel;
+use super::{Session, TerminalPanel};
 
 /// The line that makes a shell of `kind` run the program `args` begin with, given the rest.
 fn command_line(kind: ShellKind, args: &[String]) -> String {
@@ -19,6 +19,18 @@ fn command_line(kind: ShellKind, args: &[String]) -> String {
         line.push_str(&kind.quote(word));
     }
     line
+}
+
+/// What the footer of a finished program says: how it ended, like the footer of a task, and that
+/// the tab is the one thing left to do something with.
+pub(super) fn exit_notice(label: &str, session: &Session) -> SharedString {
+    let ended = match (&session.failure, session.exit_code) {
+        (Some(failure), _) => format!("{label} could not start: {failure}."),
+        (None, Some(0)) => format!("{label} finished."),
+        (None, Some(code)) => format!("{label} failed with exit code {code}."),
+        (None, None) => format!("{label} was stopped."),
+    };
+    format!("{ended} Press Enter to close this tab.").into()
 }
 
 impl TerminalPanel {
@@ -64,6 +76,43 @@ impl TerminalPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ended(exit_code: Option<i32>, failure: Option<&str>) -> Session {
+        Session {
+            id: 1,
+            terminal: None,
+            title: None,
+            exited: true,
+            exit_code,
+            failure: failure.map(str::to_owned),
+            size: (0, 0),
+            task: None,
+            label: Some("app.js".into()),
+            _events: vireo_ui::gpui::Task::ready(()),
+        }
+    }
+
+    #[test]
+    fn a_program_that_ended_says_how_and_that_the_tab_is_left_to_close() {
+        let notice = |session| exit_notice("app.js", &session).to_string();
+
+        assert_eq!(
+            notice(ended(Some(0), None)),
+            "app.js finished. Press Enter to close this tab."
+        );
+        assert_eq!(
+            notice(ended(Some(3), None)),
+            "app.js failed with exit code 3. Press Enter to close this tab."
+        );
+        assert_eq!(
+            notice(ended(None, None)),
+            "app.js was stopped. Press Enter to close this tab."
+        );
+        assert_eq!(
+            notice(ended(None, Some("no such shell"))),
+            "app.js could not start: no such shell. Press Enter to close this tab."
+        );
+    }
 
     fn words(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
