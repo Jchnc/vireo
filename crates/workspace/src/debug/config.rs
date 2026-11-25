@@ -45,7 +45,8 @@ pub(crate) const TEMPLATE: &str = "\
 //   preLaunchTask  a task to run first, by its key (cargo:build) or its name
 //   stopOnEntry    true to stop on the first line
 //   adapterPath    the adapter's executable, when it is not on the PATH
-// To attach, use \"request\": \"attach\" with \"pid\" (LLDB) or \"port\" (debugpy).
+// To attach, use \"request\": \"attach\" with \"pid\" (LLDB) or, for a Python program that
+// runs `python -m debugpy --listen`, \"adapter\": \"debugpy\" with \"port\" (and \"host\").
 // ${workspaceFolder} stands for the project's folder.
 {
     \"configurations\": [

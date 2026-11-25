@@ -26,7 +26,8 @@ use vireo_lsp::{Frame, encode_frame, read_frame};
 
 use crate::DapError;
 use crate::protocol::{
-    Cancel, CancelArguments, Capabilities, Disconnect, DisconnectArguments, Event, Request,
+    Cancel, CancelArguments, Capabilities, Disconnect, DisconnectArguments, Event, OutputEvent,
+    Request,
 };
 
 #[cfg(windows)]
@@ -81,6 +82,8 @@ pub struct AdapterCommand {
     pub args: Vec<String>,
     /// The folder it runs in, which is ours when absent.
     pub cwd: Option<PathBuf>,
+    /// Environment variables it gets besides ours.
+    pub env: Vec<(String, String)>,
     /// How to reach it.
     pub connection: Connection,
 }
@@ -145,14 +148,16 @@ impl Client {
                 "the adapter has no standard streams".to_owned(),
             ));
         };
-        let (client, events) = match port {
+        let (sender, receiver) = events_channel::unbounded();
+        let client = match port {
             None => {
-                forward_output(&name, stderr, log.clone(), &tail)?;
-                Self::connect_with(&name, stdout, stdin, log, Some((child, tail)))?
+                forward_output(&name, stderr, log.clone(), &tail, None)?;
+                Self::connect_with(&name, stdout, stdin, log, Some((child, tail)), sender)?
             }
             Some(port) => {
-                forward_output(&name, stdout, log.clone(), &tail)?;
-                forward_output(&name, stderr, log.clone(), &tail)?;
+                // The program shares the adapter's streams, so what they carry is its output.
+                forward_output(&name, stdout, log.clone(), &tail, Some(("stdout", &sender)))?;
+                forward_output(&name, stderr, log.clone(), &tail, Some(("stderr", &sender)))?;
                 drop(stdin);
                 let stream = connect_when_ready(port, &mut child).inspect_err(|_| {
                     let _ = child.kill();
@@ -160,10 +165,29 @@ impl Client {
                 let writer = stream
                     .try_clone()
                     .map_err(|error| DapError::Spawn(error.to_string()))?;
-                Self::connect_with(&name, stream, writer, log, Some((child, tail)))?
+                Self::connect_with(&name, stream, writer, log, Some((child, tail)), sender)?
             }
         };
-        Ok((client, events))
+        Ok((client, receiver))
+    }
+
+    /// Connects to a debug server that listens already, such as the one a Python program
+    /// starts with `debugpy --listen`, which speaks the protocol itself. Waits for the
+    /// connection, so it belongs in the background.
+    pub fn connect_tcp(
+        host: &str,
+        port: u16,
+        log: Option<LogSink>,
+    ) -> Result<(Self, Events), DapError> {
+        let stream = TcpStream::connect((host, port)).map_err(|error| {
+            DapError::Spawn(format!("nothing listens on {host}:{port}: {error}"))
+        })?;
+        // Requests are small and waiting for more of them only slows stepping down.
+        let _ = stream.set_nodelay(true);
+        let writer = stream
+            .try_clone()
+            .map_err(|error| DapError::Spawn(error.to_string()))?;
+        Self::connect(&format!("{host}-{port}"), stream, writer, log)
     }
 
     /// Connects over a pair of streams, such as the ends of an in-process adapter.
@@ -177,7 +201,9 @@ impl Client {
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
-        Self::connect_with(name, reader, writer, log, None)
+        let (events, receiver) = events_channel::unbounded();
+        let client = Self::connect_with(name, reader, writer, log, None, events)?;
+        Ok((client, receiver))
     }
 
     fn connect_with<R, W>(
@@ -186,13 +212,13 @@ impl Client {
         writer: W,
         log: Option<LogSink>,
         process: Option<(Child, Tail)>,
-    ) -> Result<(Self, Events), DapError>
+        events: events_channel::UnboundedSender<Event>,
+    ) -> Result<Self, DapError>
     where
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
         let (out, queue) = mpsc::channel();
-        let (events, receiver) = events_channel::unbounded();
         let (ready, initialized) = oneshot::channel();
         let (child, tail) = match process {
             Some((child, tail)) => (Some(child), Some(tail)),
@@ -216,7 +242,7 @@ impl Client {
         spawn_thread(&format!("dap-{name}-reader"), move || {
             for_reader.read_loop(reader, &events, ready, tail.as_ref());
         })?;
-        Ok((client, receiver))
+        Ok(client)
     }
 
     /// What the adapter said it can do; nothing is known before `initialize` is answered.
@@ -402,6 +428,10 @@ impl Client {
                 let Some(event) = Event::parse(&name, body) else {
                     return;
                 };
+                if let Event::Capabilities(update) = &event {
+                    let mut known = lock(&self.shared.capabilities);
+                    *known = known.updated(update);
+                }
                 if event == Event::Initialized
                     && let Some(ready) = ready.take()
                 {
@@ -533,30 +563,76 @@ fn write_loop<W: Write>(mut writer: W, queue: &mpsc::Receiver<Vec<u8>>) {
     }
 }
 
-fn read_lines<R: Read>(stream: R, log: Option<&LogFn>, tail: &Mutex<VecDeque<String>>) {
-    use std::io::BufRead as _;
-    for line in BufReader::new(stream).lines().map_while(Result::ok) {
-        if let Some(log) = log {
-            log(Direction::AdapterError, &line);
+/// Where program output goes, and as which kind: the events of the connection.
+type Program<'a> = Option<(&'static str, &'a events_channel::UnboundedSender<Event>)>;
+
+/// Reads `stream` as the adapter writes it: the traffic log gets each line, the tail keeps
+/// the last ones, and `program` gets the text as it comes, even the part of a line a prompt
+/// has written.
+fn read_output<R: Read>(
+    mut stream: R,
+    log: Option<&LogFn>,
+    tail: &Mutex<VecDeque<String>>,
+    program: Option<&(&'static str, events_channel::UnboundedSender<Event>)>,
+) {
+    let mut pending = String::new();
+    let mut chunk = [0_u8; 4096];
+    // A character may be cut in two by the end of a chunk.
+    let mut cut = Vec::new();
+    while let Ok(count) = stream.read(&mut chunk) {
+        if count == 0 {
+            break;
         }
-        let mut lines = lock(tail);
-        if lines.len() == STDERR_LINES {
-            lines.pop_front();
+        cut.extend_from_slice(&chunk[..count]);
+        let valid = match std::str::from_utf8(&cut) {
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            Ok(_) | Err(_) => cut.len(),
+        };
+        let text = String::from_utf8_lossy(&cut[..valid]).into_owned();
+        cut.drain(..valid);
+        if let Some((category, events)) = program {
+            let _ = events.unbounded_send(Event::Output(OutputEvent {
+                category: Some((*category).to_owned()),
+                output: text.clone(),
+                source: None,
+                line: None,
+            }));
         }
-        lines.push_back(line);
+        pending.push_str(&text);
+        while let Some(end) = pending.find('\n') {
+            let line: String = pending.drain(..=end).collect();
+            note_line(line.trim_end_matches(['\r', '\n']), log, tail);
+        }
+    }
+    if !pending.is_empty() {
+        note_line(&pending, log, tail);
     }
 }
 
-/// Logs what the adapter prints on `stream`, and keeps its last lines in `tail`.
+fn note_line(line: &str, log: Option<&LogFn>, tail: &Mutex<VecDeque<String>>) {
+    if let Some(log) = log {
+        log(Direction::AdapterError, line);
+    }
+    let mut lines = lock(tail);
+    if lines.len() == STDERR_LINES {
+        lines.pop_front();
+    }
+    lines.push_back(line.to_owned());
+}
+
+/// Logs what the adapter prints on `stream`, and keeps its last lines in `tail`. Output of
+/// `program` goes to its events as well.
 fn forward_output<R: Read + Send + 'static>(
     name: &str,
     stream: R,
     log: Option<LogSink>,
     tail: &Tail,
+    program: Program<'_>,
 ) -> Result<(), DapError> {
     let tail = Arc::clone(tail);
+    let program = program.map(|(category, events)| (category, events.clone()));
     spawn_thread(&format!("dap-{name}-output"), move || {
-        read_lines(stream, log.as_deref(), &tail);
+        read_output(stream, log.as_deref(), &tail, program.as_ref());
     })
 }
 
@@ -578,6 +654,7 @@ fn start_process(
     if let Some(cwd) = &command.cwd {
         process.current_dir(cwd);
     }
+    process.envs(command.env.iter().map(|(name, value)| (name, value)));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -674,5 +751,50 @@ impl<B> Drop for Call<B> {
         client.notify::<Cancel>(&CancelArguments {
             request_id: self.id,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::StreamExt as _;
+    use futures::executor::block_on;
+
+    use super::*;
+
+    /// A stream that gives out its pieces one at a time, as a pipe does.
+    struct Pieces(VecDeque<&'static [u8]>);
+
+    impl Read for Pieces {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let Some(piece) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            buffer[..piece.len()].copy_from_slice(piece);
+            Ok(piece.len())
+        }
+    }
+
+    #[test]
+    fn what_a_program_writes_to_the_streams_of_its_adapter_becomes_output() {
+        let (events, mut received) = events_channel::unbounded();
+        let tail = Mutex::new(VecDeque::new());
+        // A prompt with no line break, and a character cut in two.
+        let pieces = Pieces(VecDeque::from([
+            b"Name: ".as_slice(),
+            b"caf\xc3".as_slice(),
+            b"\xa9\nbye\n".as_slice(),
+        ]));
+
+        read_output(pieces, None, &tail, Some(&("stdout", events.clone())));
+        drop(events);
+
+        let mut text = String::new();
+        while let Some(Event::Output(output)) = block_on(received.next()) {
+            assert_eq!(output.category.as_deref(), Some("stdout"));
+            text.push_str(&output.output);
+        }
+        assert_eq!(text, "Name: caf\u{e9}\nbye\n");
+        let lines: Vec<String> = lock(&tail).iter().cloned().collect();
+        assert_eq!(lines, ["Name: caf\u{e9}", "bye"]);
     }
 }

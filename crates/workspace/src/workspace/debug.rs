@@ -87,6 +87,9 @@ pub(super) struct DebugState {
     _events: [Subscription; 2],
     /// The breakpoints of the folders, which survive sessions.
     breakpoints: Breakpoints,
+    /// The kinds of exceptions the program stops on, as chosen; what each adapter has on by
+    /// default until then.
+    exception_filters: Option<Vec<String>>,
     /// What each folder can start, in the order of the folders.
     launches: Vec<Launches>,
     /// What starting uses.
@@ -117,6 +120,7 @@ impl Workspace {
             console,
             _events: [panel_events, console_events],
             breakpoints: Breakpoints::default(),
+            exception_filters: None,
             launches: Vec::new(),
             selected: None,
             session: None,
@@ -498,6 +502,7 @@ impl Workspace {
                 self.debug.breakpoints.set_enabled(path, *line, *enabled);
                 self.breakpoints_changed(path, cx);
             }
+            DebugEvent::ToggleException(filter) => self.toggle_exception_filter(filter, cx),
             DebugEvent::RemoveAllBreakpoints => self.remove_all_breakpoints(cx),
             DebugEvent::EnableAllBreakpoints(enabled) => {
                 self.debug.breakpoints.set_all_enabled(*enabled);

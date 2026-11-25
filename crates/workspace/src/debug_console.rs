@@ -58,6 +58,114 @@ struct Line {
     tone: Tone,
 }
 
+/// The lines of the console. What a program prints comes in pieces that end wherever the
+/// program flushed, so the last line stays open for the next piece until a line break closes
+/// it.
+#[derive(Default)]
+struct Transcript {
+    lines: VecDeque<Line>,
+    /// Whether the last line has not been ended by a line break yet.
+    open: bool,
+}
+
+impl Transcript {
+    fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn get(&self, at: usize) -> Option<&Line> {
+        self.lines.get(at)
+    }
+
+    fn clear(&mut self) {
+        self.lines.clear();
+        self.open = false;
+    }
+
+    /// Adds `text`, which is whole lines, as `tone`. Lines of output, such as the message of
+    /// a logpoint, go above the line the program has not finished, which would be cut in two
+    /// by them; anything else ends that line first.
+    fn push(&mut self, text: &str, tone: Tone) {
+        let unfinished = if self.open && tone == Tone::Output {
+            self.lines.pop_back()
+        } else {
+            None
+        };
+        self.open = false;
+        // An adapter ends its text with the line break, which is not a line of its own.
+        for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
+            self.push_line(line, tone);
+        }
+        if let Some(line) = unfinished {
+            self.lines.push_back(line);
+            self.open = true;
+        }
+    }
+
+    /// Adds a piece of what a program prints: it goes on from where the last piece ended,
+    /// when that was not the end of a line and was of the same kind.
+    fn write(&mut self, text: &str, tone: Tone) {
+        let text = strip_escapes(text);
+        if text.is_empty() {
+            return;
+        }
+        let mut pieces = text.split('\n');
+        let first = pieces.next().unwrap_or_default();
+        match self.lines.back_mut() {
+            Some(last) if self.open && last.tone == tone => {
+                last.text.push_str(without_return(first));
+            }
+            _ => self.push_line(first, tone),
+        }
+        self.open = true;
+        for piece in pieces {
+            self.push_line(piece, tone);
+        }
+        // A line break closes the line before it; the last piece stays open unless it is empty.
+        if text.ends_with('\n') {
+            self.lines.pop_back();
+            self.open = false;
+        }
+    }
+
+    fn push_line(&mut self, text: &str, tone: Tone) {
+        if self.lines.len() == MAX_LINES {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(Line {
+            text: without_return(text).to_owned(),
+            tone,
+        });
+    }
+}
+
+fn without_return(text: &str) -> &str {
+    text.strip_suffix('\r').unwrap_or(text)
+}
+
+/// `text` without the escape sequences that color a terminal, which a list of lines cannot
+/// show.
+fn strip_escapes(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\u{1b}') {
+        return text.into();
+    }
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            plain.push(c);
+        } else if chars.next_if_eq(&'[').is_some() {
+            // A sequence ends with a letter or one of a few signs.
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+        }
+    }
+    plain.into()
+}
+
 /// Which page the console shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -66,7 +174,7 @@ enum Page {
 }
 
 pub(crate) struct DebugConsole {
-    lines: VecDeque<Line>,
+    lines: Transcript,
     traffic: VecDeque<String>,
     page: Page,
     input: Entity<InputState>,
@@ -97,7 +205,7 @@ impl DebugConsole {
             }
         });
         Self {
-            lines: VecDeque::new(),
+            lines: Transcript::default(),
             traffic: VecDeque::new(),
             page: Page::Console,
             input,
@@ -109,19 +217,16 @@ impl DebugConsole {
         }
     }
 
-    /// Prints `text`, which may be several lines or the part of one, as `tone`.
+    /// Prints `text`, which may be several lines, as `tone`.
     pub(crate) fn print(&mut self, text: &str, tone: Tone, cx: &mut Context<Self>) {
-        // An adapter ends its text with the line break, which is not a line of its own.
-        for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if self.lines.len() == MAX_LINES {
-                self.lines.pop_front();
-            }
-            self.lines.push_back(Line {
-                text: line.to_owned(),
-                tone,
-            });
-        }
+        self.lines.push(text, tone);
+        self.follow_end();
+        cx.notify();
+    }
+
+    /// Prints a piece of what the program writes, which may end in the middle of a line.
+    pub(crate) fn write(&mut self, text: &str, tone: Tone, cx: &mut Context<Self>) {
+        self.lines.write(text, tone);
         self.follow_end();
         cx.notify();
     }
@@ -366,5 +471,79 @@ impl Render for DebugConsole {
                         ),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(transcript: &Transcript) -> Vec<String> {
+        (0..transcript.len())
+            .filter_map(|at| transcript.get(at))
+            .map(|line| line.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn output_that_arrives_in_pieces_is_put_back_into_lines() {
+        let mut transcript = Transcript::default();
+
+        // How `debugpy` sends `print("starting")` and the lines after it.
+        transcript.write("starting", Tone::Output);
+        transcript.write("\nloop 0\nloop 1\n", Tone::Output);
+        transcript.write("bg tick", Tone::Output);
+        transcript.write(" 0", Tone::Output);
+        transcript.write("\n", Tone::Output);
+
+        assert_eq!(
+            texts(&transcript),
+            ["starting", "loop 0", "loop 1", "bg tick 0"]
+        );
+    }
+
+    #[test]
+    fn a_line_stays_open_for_the_same_kind_of_output_only() {
+        let mut transcript = Transcript::default();
+
+        transcript.write("out", Tone::Output);
+        transcript.write("err", Tone::Error);
+        transcript.push("The program exited.", Tone::Note);
+        transcript.write("more", Tone::Output);
+
+        assert_eq!(
+            texts(&transcript),
+            ["out", "err", "The program exited.", "more"]
+        );
+    }
+
+    #[test]
+    fn a_logpoint_does_not_cut_a_line_the_program_is_in_the_middle_of() {
+        let mut transcript = Transcript::default();
+
+        transcript.write("loop", Tone::Output);
+        transcript.push("loop 1\r\n", Tone::Output);
+        transcript.write(" 1\n", Tone::Output);
+
+        assert_eq!(texts(&transcript), ["loop 1", "loop 1"]);
+    }
+
+    #[test]
+    fn blank_lines_the_program_prints_are_kept() {
+        let mut transcript = Transcript::default();
+
+        transcript.write("a\n\nb\n", Tone::Output);
+        transcript.write("", Tone::Output);
+
+        assert_eq!(texts(&transcript), ["a", "", "b"]);
+    }
+
+    #[test]
+    fn colors_are_taken_out_and_carriage_returns_ended_lines_are_trimmed() {
+        let mut transcript = Transcript::default();
+
+        transcript.write("\u{1b}[31mred\u{1b}[0m text\r\n", Tone::Error);
+
+        assert_eq!(texts(&transcript), ["red text"]);
     }
 }

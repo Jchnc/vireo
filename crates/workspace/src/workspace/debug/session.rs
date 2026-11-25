@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use futures::StreamExt as _;
 use vireo_dap::protocol::{
-    Breakpoint as Placed, Capabilities, Continue, Evaluate, EvaluateArguments, Next, Pause, Scopes,
-    ScopesArguments, StackTrace, StackTraceArguments, StepIn, StepOut, StoppedEvent,
-    ThreadArguments, Threads, Variables, VariablesArguments,
+    Breakpoint as Placed, Capabilities, Continue, Evaluate, EvaluateArguments, ExceptionInfo,
+    ExceptionInfoBody, Next, Pause, Scopes, ScopesArguments, StackTrace, StackTraceArguments,
+    StepIn, StepOut, StoppedEvent, ThreadArguments, Threads, Variables, VariablesArguments,
 };
 use vireo_dap::session::{self, Plan, Started};
 use vireo_dap::{Client, DapError, Event, Events};
@@ -20,6 +20,7 @@ use crate::actions::{PauseDebugging, StepInto, StepOut as StepOutAction, StepOve
 use crate::debug::expression::expression_at;
 use crate::debug::model::{FrameInfo, Phase, ScopeInfo, ThreadInfo, Watched};
 use crate::debug_console::Tone;
+use crate::debug_panel::ExceptionRow;
 use crate::workspace::Workspace;
 
 /// How many frames of a call stack are read.
@@ -145,6 +146,7 @@ impl Workspace {
                 }
                 self.sync_breakpoint_marks(cx);
                 self.sync_debug_panel(cx);
+                self.sync_exception_rows(cx);
                 if self.debug.phase() == Phase::Starting {
                     self.debug_phase(Phase::Running, None, cx);
                 }
@@ -201,6 +203,7 @@ impl Workspace {
         }
         self.debug_phase(Phase::Idle, None, cx);
         self.sync_debug_panel(cx);
+        self.sync_exception_rows(cx);
     }
 
     // --- What the adapter reports ----------------------------------------
@@ -216,9 +219,18 @@ impl Workspace {
                     Some("telemetry") => return,
                     _ => Tone::Output,
                 };
-                self.debug
-                    .console
-                    .update(cx, |console, cx| console.print(&output.output, tone, cx));
+                // What the program writes comes in pieces; what the debugger says, such as the
+                // message of a logpoint, which names the line it is of, is whole lines.
+                let stream = matches!(output.category.as_deref(), Some("stdout" | "stderr"))
+                    && output.source.is_none()
+                    && output.line.is_none();
+                self.debug.console.update(cx, |console, cx| {
+                    if stream {
+                        console.write(&output.output, tone, cx);
+                    } else {
+                        console.print(&output.output, tone, cx);
+                    }
+                });
             }
             Event::Stopped(stop) => self.debug_stopped(id, &stop, window, cx),
             Event::Continued(_) => {
@@ -244,8 +256,111 @@ impl Workspace {
             Event::AdapterExited { status, stderr } => {
                 self.debug_adapter_exited(status, stderr, window, cx);
             }
+            Event::Capabilities(_) => self.sync_exception_rows(cx),
             Event::Initialized | Event::Thread(_) => {}
         }
+    }
+
+    // --- Exceptions ------------------------------------------------------
+
+    /// The kinds of exceptions that are on: as chosen, or what the adapter has on by default.
+    fn active_exception_filters(&self, capabilities: &Capabilities) -> Vec<String> {
+        self.debug
+            .exception_filters
+            .clone()
+            .unwrap_or_else(|| session::default_exception_filters(capabilities))
+    }
+
+    /// Hands the panel the kinds of exceptions the adapter offers, and which are on.
+    pub(super) fn sync_exception_rows(&mut self, cx: &mut Context<Self>) {
+        let rows = self
+            .debug
+            .session
+            .as_ref()
+            .map_or_else(Vec::new, |session| {
+                let capabilities = session.client.capabilities();
+                let on = self.active_exception_filters(&capabilities);
+                capabilities
+                    .exception_breakpoint_filters
+                    .into_iter()
+                    .map(|filter| ExceptionRow {
+                        enabled: on.contains(&filter.filter),
+                        filter: filter.filter,
+                        label: filter.label,
+                    })
+                    .collect()
+            });
+        self.debug
+            .panel
+            .update(cx, |panel, cx| panel.set_exceptions(rows, cx));
+    }
+
+    /// Turns the kind of exception `filter` on or off, for this session and the next ones.
+    pub(super) fn toggle_exception_filter(&mut self, filter: &str, cx: &mut Context<Self>) {
+        let Some(session) = &self.debug.session else {
+            return;
+        };
+        let mut filters = self.active_exception_filters(&session.client.capabilities());
+        if let Some(at) = filters.iter().position(|known| known == filter) {
+            filters.remove(at);
+        } else {
+            filters.push(filter.to_owned());
+        }
+        let call = session::set_exception_breakpoints(&session.client, filters.clone());
+        let id = session.id;
+        self.debug.exception_filters = Some(filters);
+        self.sync_exception_rows(cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = call.await {
+                let _ = this.update(cx, |this, cx| this.debug_command_failed(id, &error, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The program stopped on an exception: says which, and where it was raised.
+    fn debug_exception_info(
+        &mut self,
+        id: u64,
+        thread: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        if !session
+            .client
+            .capabilities()
+            .supports_exception_info_request
+        {
+            return;
+        }
+        let (client, epoch) = (session.client.clone(), session.epoch);
+        cx.spawn_in(window, async move |this, cx| {
+            let info = client
+                .request::<ExceptionInfo>(&ThreadArguments { thread_id: thread })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Ok(info) = info else {
+                    return;
+                };
+                if this
+                    .session_mut(id)
+                    .is_none_or(|session| session.epoch != epoch)
+                {
+                    return;
+                }
+                let text = exception_text(&info);
+                this.debug
+                    .panel
+                    .update(cx, |panel, cx| panel.set_status(text.headline.clone(), cx));
+                this.debug.console.update(cx, |console, cx| {
+                    console.print(&text.full, Tone::Failure, cx);
+                });
+            });
+        })
+        .detach();
     }
 
     /// The adapter went away while the session was on.
@@ -292,6 +407,11 @@ impl Workspace {
         });
         cx.notify();
         let wanted = stop.thread_id;
+        if stop.reason == "exception"
+            && let Some(thread) = wanted
+        {
+            self.debug_exception_info(id, thread, window, cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
             let read = read_stack(&client, wanted).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -859,6 +979,45 @@ fn failure_text(error: &DapError) -> String {
         DapError::Response { message, .. } => message.clone(),
         other => other.to_string(),
     }
+}
+
+/// What an exception comes to in words: the line the panel shows, and everything the console
+/// prints.
+struct ExceptionText {
+    headline: String,
+    full: String,
+}
+
+fn exception_text(info: &ExceptionInfoBody) -> ExceptionText {
+    let details = info.details.as_ref();
+    let kind = details
+        .and_then(|details| details.type_name.as_deref())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&info.exception_id);
+    let message = details
+        .and_then(|details| details.message.as_deref())
+        .or(info.description.as_deref())
+        .filter(|message| !message.is_empty());
+    let what = match (kind.is_empty(), message) {
+        (false, Some(message)) => format!("{kind}: {message}"),
+        (false, None) => kind.to_owned(),
+        (true, Some(message)) => message.to_owned(),
+        (true, None) => String::new(),
+    };
+    let headline = if what.is_empty() {
+        "Paused on exception".to_owned()
+    } else {
+        format!("Paused on exception: {what}")
+    };
+    let mut full = what;
+    if let Some(trace) = details
+        .and_then(|details| details.stack_trace.as_deref())
+        .filter(|trace| !trace.trim().is_empty())
+    {
+        full.push('\n');
+        full.push_str(trace.trim_end());
+    }
+    ExceptionText { headline, full }
 }
 
 /// The hover that shows the value of `expression`.
