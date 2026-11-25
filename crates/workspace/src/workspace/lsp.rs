@@ -31,6 +31,7 @@ use super::Workspace;
 use super::project::ProjectSource;
 use super::tasks::shown_path;
 use crate::actions::RestartLanguageServers;
+use crate::tasks::matcher;
 use crate::tasks::merge::{self, notes};
 
 /// Text versions kept per document so late diagnostics can be placed on
@@ -1051,8 +1052,12 @@ impl Workspace {
                 server.handle.position_encoding()
             });
         let root = self.root_for(&path);
+        // What a server says of the toolchain's sources echoes a problem of the project, which
+        // lists it; the editors that have them open still underline it.
+        let listed = !matcher::is_dependency(&path.to_string_lossy());
         let problems = notes::group(diagnostics, uri)
             .iter()
+            .filter(|_| listed)
             .map(|grouped| {
                 let d = grouped.head;
                 crate::problems_panel::Problem {

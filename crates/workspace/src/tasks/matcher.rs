@@ -18,6 +18,16 @@ use super::ansi;
 
 pub(crate) use cargo_json::CargoJson;
 
+/// Places that only dependencies and the toolchain live in.
+const DEPENDENCIES: [&str; 4] = ["/rustc/", "/.cargo/registry/", "/.cargo/git/", "/rustlib/"];
+
+/// Whether `file` is a source of a dependency or of the toolchain, which is
+/// not the project's to fix.
+pub(crate) fn is_dependency(file: &str) -> bool {
+    let file = file.replace('\\', "/");
+    DEPENDENCIES.iter().any(|place| file.contains(place))
+}
+
 /// How serious a problem is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Severity {
@@ -265,6 +275,17 @@ mod tests {
         assert_eq!(MatcherKind::from_name("auto"), Some(MatcherKind::Auto));
         assert_eq!(MatcherKind::from_name("none"), Some(MatcherKind::None));
         assert_eq!(MatcherKind::from_name("javac"), None);
+    }
+
+    #[test]
+    fn the_sources_of_the_toolchain_and_the_registries_are_dependencies() {
+        assert!(is_dependency(
+            "C:\\Users\\me\\.rustup\\toolchains\\stable\\lib\\rustlib\\src\\rust\\library\\std\\src\\macros.rs"
+        ));
+        assert!(is_dependency(
+            "/home/me/.cargo/registry/src/x/serde-1.0/lib.rs"
+        ));
+        assert!(!is_dependency("C:\\work\\demo\\src\\main.rs"));
     }
 
     #[test]

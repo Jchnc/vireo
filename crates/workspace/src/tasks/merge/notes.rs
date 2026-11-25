@@ -2,18 +2,16 @@
 //!
 //! `rust-analyzer` turns each note and help of a compiler message into a
 //! diagnostic of its own, a hint or an information, which points back at the
-//! message with the words `original diagnostic`, while the message lists the
-//! notes it has among its related places. Shown as they come, one problem
-//! fills the list with a row for every remark it makes. Here those are put
-//! back under the diagnostic they belong to.
+//! message (`original diagnostic`), while the message lists the notes it has
+//! among its related places. It does the same for the macro call an error
+//! came from, with the words of the error itself. Shown as they come, one
+//! problem fills the list with a row for every remark it makes. Here those
+//! are put back under the diagnostic they belong to.
 
 use std::path::{Path, PathBuf};
 
 use vireo_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Location, Position, Uri};
 use vireo_lsp::path_from_uri;
-
-/// What `rust-analyzer` says at the place a remark points back to.
-const BACK_POINTER: &str = "original diagnostic";
 
 /// A diagnostic with the remarks the server made of it as diagnostics of
 /// their own.
@@ -54,11 +52,17 @@ impl Grouped<'_> {
     /// for: first its notes, as the head lists them, then what else it
     /// names. Places in files that are not on disk are left out.
     pub fn places(&self, file: &Path) -> Vec<Place> {
-        let notes = self.notes.iter().map(|note| Place {
-            path: file.to_path_buf(),
-            position: note.range.start,
-            message: note.message.clone(),
-        });
+        // A remark that says what the head says adds nothing.
+        let headline = |message: &str| message.trim().to_owned();
+        let notes = self
+            .notes
+            .iter()
+            .filter(|note| headline(&note.message) != headline(&self.head.message))
+            .map(|note| Place {
+                path: file.to_path_buf(),
+                position: note.range.start,
+                message: note.message.clone(),
+            });
         let others = self.others().filter_map(|(location, message)| {
             Some(Place {
                 path: path_from_uri(&location.uri)?,
@@ -86,8 +90,8 @@ fn is_remark(diagnostic: &Diagnostic) -> bool {
 }
 
 /// The one of `all` that remark `at`, a diagnostic of the file `uri`, is
-/// about: the less serious diagnostic that lists it, or else the one it
-/// points back to with the same code.
+/// about: the more serious diagnostic that lists it, or else the one it
+/// points back to, at its place in the file, with the same code.
 fn parent_of(all: &[Diagnostic], at: usize, uri: &Uri) -> Option<usize> {
     let remark = &all[at];
     let more_serious = |other: &Diagnostic| rank(other.severity) < rank(remark.severity);
@@ -104,7 +108,7 @@ fn parent_of(all: &[Diagnostic], at: usize, uri: &Uri) -> Option<usize> {
             .related_information
             .iter()
             .flatten()
-            .filter(|info| info.location.uri == *uri && info.message == BACK_POINTER)
+            .filter(|info| info.location.uri == *uri)
             .find_map(|info| {
                 all.iter().position(|other| {
                     more_serious(other)
@@ -204,13 +208,13 @@ mod tests {
                 DiagnosticSeverity::HINT,
                 moved,
                 "value moved here",
-                vec![info(error, BACK_POINTER)],
+                vec![info(error, "original diagnostic")],
             ),
             diagnostic(
                 DiagnosticSeverity::HINT,
                 help,
                 "consider cloning the value",
-                vec![info(error, BACK_POINTER)],
+                vec![info(error, "original diagnostic")],
             ),
             diagnostic(
                 DiagnosticSeverity::WARNING,
@@ -329,7 +333,7 @@ mod tests {
                 DiagnosticSeverity::HINT,
                 at,
                 "second",
-                vec![info(at, BACK_POINTER)],
+                vec![info(at, "original diagnostic")],
             ),
         ];
 
@@ -349,5 +353,42 @@ mod tests {
 
         // The hints are told apart by the file the head is in, not guessed at.
         assert_eq!(group(&all, &uri()).len(), 4);
+    }
+
+    /// What rust-analyzer 1.99.1 published for a moved value, with the
+    /// paths shortened: the error, a hint for each of its notes and one for
+    /// the macro call, which repeats the error's own words.
+    fn real() -> Vec<Diagnostic> {
+        serde_json::from_str(include_str!("../fixtures/rust_analyzer_moved.json"))
+            .expect("what the server sent")
+    }
+
+    #[test]
+    fn what_rust_analyzer_really_sends_is_one_problem_with_its_notes() {
+        let all = real();
+        assert_eq!(all.len(), 5);
+
+        let groups = group(&all, &uri());
+
+        assert_eq!(groups.len(), 1, "{groups:#?}");
+        let head = groups[0].head;
+        assert_eq!(head.severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(groups[0].notes.len(), 4);
+        let places = groups[0].places(Path::new("C:/w/src/main.rs"));
+        let said: Vec<&str> = places.iter().map(|place| place.message.as_str()).collect();
+        // The macro call's hint says the error again and is left out; what
+        // the error lists of the macro's own file is kept.
+        assert!(said[0].starts_with("value moved here"), "{said:?}");
+        assert!(
+            said.iter()
+                .any(|message| message.starts_with("consider cloning")),
+            "{said:?}"
+        );
+        assert!(
+            !said
+                .iter()
+                .any(|message| message.starts_with("borrow of moved value")),
+            "{said:?}"
+        );
     }
 }

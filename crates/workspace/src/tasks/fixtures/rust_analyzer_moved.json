@@ -1,0 +1,273 @@
+[
+ {
+  "range": {
+   "start": {
+    "line": 3,
+    "character": 4
+   },
+   "end": {
+    "line": 3,
+    "character": 34
+   }
+  },
+  "severity": 4,
+  "code": "E0382",
+  "codeDescription": {
+   "href": "https://doc.rust-lang.org/error-index.html#E0382"
+  },
+  "source": "rustc",
+  "message": "borrow of moved value: `name`\nvalue borrowed here after move",
+  "relatedInformation": [
+   {
+    "location": {
+     "uri": "file:///C:/w/src/main.rs",
+     "range": {
+      "start": {
+       "line": 3,
+       "character": 22
+      },
+      "end": {
+       "line": 3,
+       "character": 26
+      }
+     }
+    },
+    "message": "Exact error occurred here"
+   }
+  ],
+  "data": {
+   "rendered": "error[E0382]: borrow of moved value: `name`\n --> src\\main.rs:4:23\n  |\n2 |     let name = String::from(\"x\");\n  |         ---- move occurs because `name` has type `String`, which does not implement the `Copy` trait\n3 |     let moved = name;\n  |                 ---- value moved here\n4 |     println!(\"{} {}\", name, moved);\n  |                       ^^^^ value borrowed here after move\n  |\nhelp: consider cloning the value if the performance cost is acceptable\n  |\n3 |     let moved = name.clone();\n  |                     ++++++++\n\n"
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 3,
+    "character": 22
+   },
+   "end": {
+    "line": 3,
+    "character": 26
+   }
+  },
+  "severity": 1,
+  "code": "E0382",
+  "codeDescription": {
+   "href": "https://doc.rust-lang.org/error-index.html#E0382"
+  },
+  "source": "rustc",
+  "message": "borrow of moved value: `name`\nvalue borrowed here after move",
+  "relatedInformation": [
+   {
+    "location": {
+     "uri": "file:///C:/Users/me/.rustup/toolchains/stable/lib/rustlib/src/rust/library/std/src/macros.rs",
+     "range": {
+      "start": {
+       "line": 147,
+       "character": 27
+      },
+      "end": {
+       "line": 147,
+       "character": 60
+      }
+     }
+    },
+    "message": "Actual error occurred here"
+   },
+   {
+    "location": {
+     "uri": "file:///C:/Users/me/.rustup/toolchains/stable/lib/rustlib/src/rust/library/std/src/macros.rs",
+     "range": {
+      "start": {
+       "line": 147,
+       "character": 27
+      },
+      "end": {
+       "line": 147,
+       "character": 60
+      }
+     }
+    },
+    "message": "Error originated from macro call here"
+   },
+   {
+    "location": {
+     "uri": "file:///C:/w/src/main.rs",
+     "range": {
+      "start": {
+       "line": 3,
+       "character": 4
+      },
+      "end": {
+       "line": 3,
+       "character": 34
+      }
+     }
+    },
+    "message": "Error originated from macro call here"
+   },
+   {
+    "location": {
+     "uri": "file:///C:/w/src/main.rs",
+     "range": {
+      "start": {
+       "line": 2,
+       "character": 16
+      },
+      "end": {
+       "line": 2,
+       "character": 20
+      }
+     }
+    },
+    "message": "value moved here"
+   },
+   {
+    "location": {
+     "uri": "file:///C:/w/src/main.rs",
+     "range": {
+      "start": {
+       "line": 1,
+       "character": 8
+      },
+      "end": {
+       "line": 1,
+       "character": 12
+      }
+     }
+    },
+    "message": "move occurs because `name` has type `String`, which does not implement the `Copy` trait"
+   },
+   {
+    "location": {
+     "uri": "file:///C:/w/src/main.rs",
+     "range": {
+      "start": {
+       "line": 2,
+       "character": 20
+      },
+      "end": {
+       "line": 2,
+       "character": 20
+      }
+     }
+    },
+    "message": "consider cloning the value if the performance cost is acceptable: `.clone()`"
+   }
+  ],
+  "data": {
+   "rendered": "error[E0382]: borrow of moved value: `name`\n --> src\\main.rs:4:23\n  |\n2 |     let name = String::from(\"x\");\n  |         ---- move occurs because `name` has type `String`, which does not implement the `Copy` trait\n3 |     let moved = name;\n  |                 ---- value moved here\n4 |     println!(\"{} {}\", name, moved);\n  |                       ^^^^ value borrowed here after move\n  |\nhelp: consider cloning the value if the performance cost is acceptable\n  |\n3 |     let moved = name.clone();\n  |                     ++++++++\n\n"
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 2,
+    "character": 16
+   },
+   "end": {
+    "line": 2,
+    "character": 20
+   }
+  },
+  "severity": 4,
+  "code": "E0382",
+  "codeDescription": {
+   "href": "https://doc.rust-lang.org/error-index.html#E0382"
+  },
+  "source": "rustc",
+  "message": "value moved here",
+  "relatedInformation": [
+   {
+    "location": {
+     "uri": "file:///C:/w/src/main.rs",
+     "range": {
+      "start": {
+       "line": 3,
+       "character": 22
+      },
+      "end": {
+       "line": 3,
+       "character": 26
+      }
+     }
+    },
+    "message": "original diagnostic"
+   }
+  ]
+ },
+ {
+  "range": {
+   "start": {
+    "line": 1,
+    "character": 8
+   },
+   "end": {
+    "line": 1,
+    "character": 12
+   }
+  },
+  "severity": 4,
+  "code": "E0382",
+  "codeDescription": {
+   "href": "https://doc.rust-lang.org/error-index.html#E0382"
+  },
+  "source": "rustc",
+  "message": "move occurs because `name` has type `String`, which does not implement the `Copy` trait",
+  "relatedInformation": [
+   {
+    "location": {
+     "uri": "file:///C:/w/src/main.rs",
+     "range": {
+      "start": {
+       "line": 3,
+       "character": 22
+      },
+      "end": {
+       "line": 3,
+       "character": 26
+      }
+     }
+    },
+    "message": "original diagnostic"
+   }
+  ]
+ },
+ {
+  "range": {
+   "start": {
+    "line": 2,
+    "character": 20
+   },
+   "end": {
+    "line": 2,
+    "character": 20
+   }
+  },
+  "severity": 4,
+  "code": "E0382",
+  "codeDescription": {
+   "href": "https://doc.rust-lang.org/error-index.html#E0382"
+  },
+  "source": "rustc",
+  "message": "consider cloning the value if the performance cost is acceptable: `.clone()`",
+  "relatedInformation": [
+   {
+    "location": {
+     "uri": "file:///C:/w/src/main.rs",
+     "range": {
+      "start": {
+       "line": 3,
+       "character": 22
+      },
+      "end": {
+       "line": 3,
+       "character": 26
+      }
+     }
+    },
+    "message": "original diagnostic"
+   }
+  ]
+ }
+]
