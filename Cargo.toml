@@ -132,5 +132,9 @@ strip = "none"
 
 # The properties grammar keeps the state of its scanner per parser instead
 # of in one static that parsers on several threads overwrite.
+#
+# The toast stack clips the toasts behind the front one to its height, so
+# that a taller one does not poke out below the collapsed stack.
 [patch.crates-io]
 tree-sitter-properties = { path = "vendor/tree-sitter-properties" }
+gpui-base = { path = "vendor/gpui-base" }
