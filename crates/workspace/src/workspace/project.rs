@@ -534,7 +534,7 @@ impl Workspace {
     }
 
     /// Moves open tabs along with a renamed file or folder.
-    fn follow_rename(
+    pub(super) fn follow_rename(
         &mut self,
         from: &Path,
         to: &Path,
@@ -613,6 +613,8 @@ impl Workspace {
         project
             .panel
             .update(cx, |panel, cx| panel.apply_changes(changes, cx));
+
+        self.follow_external_renames(changes, window, cx);
 
         // Files changed by other programs are reloaded unless they have
         // unsaved edits, which win until the user saves or reverts.

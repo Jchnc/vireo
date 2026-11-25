@@ -46,6 +46,7 @@ mod project_settings;
 mod recent;
 mod refactor;
 mod remote;
+mod renames;
 mod reopen;
 mod saved_groups;
 mod search_index;
