@@ -588,6 +588,16 @@ impl Layout {
             ..self
         }
     }
+
+    /// The layout without the tabs that are shown once: what another window had open is not
+    /// what a window of its own starts with.
+    pub(crate) fn without_tabs(self) -> Self {
+        Self {
+            settings: OpenTab::Closed,
+            commits: OpenTab::Closed,
+            ..self
+        }
+    }
 }
 
 /// Everything that is remembered.
@@ -1206,6 +1216,27 @@ mod tests {
         assert_eq!(
             tall.layout.map(|layout| layout.commit_details_height),
             Some(*COMMIT_DETAILS_HEIGHT.end())
+        );
+    }
+
+    #[test]
+    fn a_new_window_takes_the_sizes_of_a_layout_but_not_its_tabs() {
+        let layout = Layout {
+            sidebar_width: 300.0,
+            settings: OpenTab::Showing,
+            commits: OpenTab::Open,
+            ..Layout::default()
+        };
+        let kept = layout.clone().without_tabs();
+        assert_eq!(kept.settings, OpenTab::Closed);
+        assert_eq!(kept.commits, OpenTab::Closed);
+        assert_eq!(
+            kept,
+            Layout {
+                settings: OpenTab::Closed,
+                commits: OpenTab::Closed,
+                ..layout
+            }
         );
     }
 
