@@ -30,6 +30,7 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 use crate::bottom_tabs;
 use crate::settings::TerminalSettings;
 
+mod chips;
 mod clipboard;
 mod find;
 mod links;
@@ -656,6 +657,33 @@ impl TerminalPanel {
             .on_close(cx.listener(move |this, (), _, cx| this.close_session(index, cx)))
     }
 
+    /// Lets the strip of chips come to rest on a chip, as [`chips::rest`] says from how the chips
+    /// were laid out in the last frame, with `keep` the one that has to show.
+    fn rest_chips(&self, keep: Option<usize>) -> chips::Rest {
+        let strip = self.chips.bounds();
+        let origin = strip.left();
+        let spans: Vec<_> = (0..self.chips.children_count())
+            .filter_map(|index| self.chips.bounds_for_item(index))
+            .map(|bounds| chips::Span {
+                left: (bounds.left() - origin).as_f32(),
+                right: (bounds.right() - origin).as_f32(),
+            })
+            .collect();
+        let width = strip.size.width.as_f32();
+        let scrolled = -self.chips.offset().x.as_f32();
+        let rest = if width > 0.0 {
+            chips::rest(&spans, width, scrolled, keep)
+        } else {
+            chips::Rest {
+                offset: 0.0,
+                padding: 0.0,
+            }
+        };
+        self.chips
+            .set_offset(vireo_ui::gpui::point(px(-rest.offset), px(0.0)));
+        rest
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = |id: &'static str, icon: Lucide, tip: &'static str| {
             IconButton::new(id, icon)
@@ -667,9 +695,16 @@ impl TerminalPanel {
         // The chips give way to the buttons, and scroll when there are more than fit, to the active
         // one when it or its label changes.
         let shown = labels.get(active).map(|label| (active, label.clone()));
-        if *self.revealed.borrow() != shown {
-            self.chips.scroll_to_item(active);
-            *self.revealed.borrow_mut() = shown;
+        let reveal = *self.revealed.borrow() != shown;
+        let measured = self.chips.children_count() == labels.len();
+        let rest = self.rest_chips(reveal.then_some(active).filter(|_| measured));
+        if reveal {
+            if measured {
+                *self.revealed.borrow_mut() = shown;
+            } else {
+                // The chips are measured as they are drawn, which is the next frame for new ones.
+                cx.notify();
+            }
         }
         let chips: Vec<_> = labels
             .into_iter()
@@ -686,6 +721,9 @@ impl TerminalPanel {
                     .gap_1()
                     .overflow_x_scroll()
                     .track_scroll(&self.chips)
+                    // Scrolling by hand lands on a chip, once the next frame is made.
+                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                    .pr(px(rest.padding))
                     .children(chips),
             )
             .child(div().flex_none().w(zoomed(6.0)))
