@@ -662,6 +662,15 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "workbench.scrollbars",
+        section: Section::Workbench,
+        scope: Scope::User,
+        group: "Scrolling",
+        title: "Scrollbars",
+        description: "Auto keeps the scrollbars of lists and panels out of the way until the pointer is over them or they scroll; always keeps them in view while there is more to scroll.",
+        kind: Kind::Enum(&[("auto", "Auto"), ("always", "Always")]),
+    },
+    SettingSpec {
         key: "workbench.file_icons",
         section: Section::Workbench,
         scope: Scope::User,

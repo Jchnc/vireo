@@ -21,6 +21,7 @@ use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 use vireo_ui::zoom::zoomed;
 
 use super::Workspace;
+use super::project::ProjectSource;
 use super::sidebar::SidebarView;
 use super::welcome::display_path;
 use crate::actions::AddFolderToWorkspace;
@@ -49,9 +50,16 @@ impl Workspace {
         for (index, name) in names.iter().enumerate() {
             let project = &self.projects[index];
             let collapsed = project.collapsed.contains(&view);
-            // A folder with no repository has a line to say so, which needs no more room than that.
-            let compact =
-                view == SidebarView::SourceControl && !project.scm.panel.read(cx).has_repository();
+            // A folder with no repository, or no tests, has a line to say so, which needs no more
+            // room than that.
+            let compact = match view {
+                SidebarView::SourceControl => !project.scm.panel.read(cx).has_repository(),
+                SidebarView::Testing => {
+                    !matches!(project.source, ProjectSource::Local)
+                        || project.tests.panel.read(cx).is_vacant()
+                }
+                _ => false,
+            };
             let body = (!collapsed).then(|| self.section_body(index, view, cx));
             sections.push(self.render_section(index, name, view, body, compact, cx));
         }

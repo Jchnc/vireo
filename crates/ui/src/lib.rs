@@ -38,7 +38,7 @@ pub use file_icon::{
 pub use gpui_kit as gpui;
 pub use keys::{KeySize, Shortcut};
 pub use resize_handle::{Edge, Press, ResizeHandle, follow_pointer};
-pub use scrollbar::{popup_scrollbar, scrolled};
+pub use scrollbar::{popup_scrollbar, scrolled, show_scrollbars_always};
 pub use selectable_text::{LinkHover, OnLink, OnLinkHover, SelectableText};
 pub use theme::{ActiveVireoTheme, FontOverrides, apply_theme, color, window_background};
 pub use theme_state::{

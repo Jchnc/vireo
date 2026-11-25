@@ -9,7 +9,9 @@ use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{Action, Context, Styled as _};
 
 use super::{SidebarView, Workspace};
-use crate::actions::{ShowDebug, ShowExplorer, ShowSearch, ShowSourceControl, ShowTesting};
+use crate::actions::{
+    OpenSettings, ShowDebug, ShowExplorer, ShowSearch, ShowSourceControl, ShowTesting,
+};
 use crate::keybindings::with_shortcut;
 
 /// A view the sidebar switches to.
@@ -19,6 +21,17 @@ pub(super) struct Switch {
     pub(super) target: SidebarView,
     tip: &'static str,
     action: fn() -> Box<dyn Action>,
+}
+
+/// The button that opens the settings, drawn at the foot of the rail and,
+/// without a rail, at the end of the header's switcher.
+pub(super) fn settings_button(size: FieldSize, cx: &mut Context<Workspace>) -> IconButton {
+    IconButton::new("view-settings", Lucide::Settings)
+        .size(size)
+        .tooltip(with_shortcut("Settings", &OpenSettings, cx))
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.open_settings(&OpenSettings, window, cx);
+        }))
 }
 
 /// The views, in the order they are offered.

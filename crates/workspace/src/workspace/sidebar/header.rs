@@ -3,22 +3,22 @@
 //! One row, level with the tab bar: the view's title on the left and the
 //! view's own tools on the right. The tools thin out into a "…" menu as the
 //! sidebar narrows, so the title is never pushed out. Views are switched
-//! from the view rail; with `workbench.view_rail` off the row also carries
-//! a compact switcher of plain icons in place of the title.
+//! from the view rail; with `workbench.view_rail` off a slim row of plain
+//! icons under the title row switches them instead, so that the title still
+//! says which folder or view this is.
 
 use vireo_ui::form::FieldSize;
-use vireo_ui::gpui::component::{ActiveTheme as _, h_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, Div, FontWeight, IntoElement, ParentElement as _, SharedString,
-    Styled as _, div, px,
+    Context, Div, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _, div, px,
 };
 
 use vireo_ui::tool_strip::{Tool, ToolStrip};
 use vireo_ui::zoom::zoomed;
 
 use super::Workspace;
-use super::switch::SWITCHES;
+use super::switch::{SWITCHES, settings_button};
 use crate::settings;
 use crate::tab_bar;
 
@@ -28,18 +28,16 @@ const INLINE_TOOLS: usize = 3;
 const TITLE_ROOM: f32 = 76.0;
 /// What the row's padding and the gap before the tools take, at a zoom of one.
 const ROW_MARGIN: f32 = 22.0;
-/// The width of the compact switcher: five small buttons and the gaps between.
-const SWITCHER_WIDTH: f32 = 5.0 * 24.0 + 4.0 * SWITCHER_GAP;
-/// The gap between the buttons of the compact switcher.
-const SWITCHER_GAP: f32 = 2.0;
-/// The width of the accent mark under the view showing, in the compact switcher.
+/// The height of the row of the switcher, at a zoom of one.
+const SWITCHER_HEIGHT: f32 = 30.0;
+/// The width of the accent mark under the view showing, in the switcher.
 const MARK_WIDTH: f32 = 14.0;
 /// The height of that mark.
 const MARK_HEIGHT: f32 = 2.0;
 
 impl Workspace {
-    /// The header over the view shown: `title`, or the compact switcher when
-    /// there is no rail, and `tools`.
+    /// The header over the view shown: the row of `title` and `tools`, and
+    /// when there is no rail the row that switches views under it.
     pub(super) fn render_sidebar_header(
         &self,
         title: SharedString,
@@ -47,63 +45,65 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let railed = settings::view_rail(cx);
-        let leading: AnyElement = if railed {
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(zoomed(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.muted_foreground)
-                .child(title)
-                .into_any_element()
-        } else {
-            self.compact_switcher(cx).into_any_element()
-        };
-        let taken = if railed { TITLE_ROOM } else { SWITCHER_WIDTH };
-        let room = self.sidebar.width.as_f32() - taken - ROW_MARGIN;
-
-        h_flex()
+        let room = self.sidebar.width.as_f32() - TITLE_ROOM - ROW_MARGIN;
+        let row = h_flex()
             .h(zoomed(tab_bar::height(cx)))
             .flex_none()
             .items_center()
             .gap_1()
-            .pl(zoomed(if railed { 12.0 } else { 6.0 }))
+            .pl(zoomed(12.0))
             .pr_1p5()
-            .border_b_1()
-            .border_color(theme.sidebar_border)
-            .child(leading)
-            .when(!railed, |row| row.child(div().flex_1()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(zoomed(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(title),
+            )
             .child(
                 ToolStrip::new("sidebar-tools", tools)
                     .inline(INLINE_TOOLS)
                     .room(room),
-            )
+            );
+        v_flex()
+            .flex_none()
+            .border_b_1()
+            .border_color(theme.sidebar_border)
+            .child(row)
+            .when(!settings::view_rail(cx), |header| {
+                header.child(self.compact_switcher(cx))
+            })
     }
 
-    /// The five views as plain small icons, for the header of a sidebar
-    /// without a rail. The view showing has an accent mark along the foot of
-    /// the row, as the tabs of the strip have.
+    /// The five views as plain small icons spread along the width of the
+    /// sidebar, and the settings after them, for the header of a sidebar
+    /// without a rail, which has no gear at its foot. The view showing has an
+    /// accent mark along the foot of its cell, as the tabs of the strip
+    /// have.
     fn compact_switcher(&self, cx: &mut Context<Self>) -> Div {
         let accent = cx.theme().primary;
         let views = SWITCHES.iter().map(|switch| {
             let shows = self.sidebar.view == switch.target;
             div()
                 .relative()
-                .flex_none()
-                .h(zoomed(tab_bar::height(cx)))
+                .flex_1()
+                .h(zoomed(SWITCHER_HEIGHT))
                 .flex()
                 .items_center()
+                .justify_center()
                 .child(switch.button(FieldSize::Small, shows, cx))
                 .when(shows, |slot| {
                     slot.child(
                         div()
                             .absolute()
                             .bottom_0()
-                            .left(zoomed((24.0 - MARK_WIDTH) / 2.0))
+                            .left_1_2()
+                            .ml(zoomed(-MARK_WIDTH / 2.0))
                             .w(zoomed(MARK_WIDTH))
                             .h(zoomed(MARK_HEIGHT))
                             .rounded_t(px(MARK_HEIGHT))
@@ -111,9 +111,19 @@ impl Workspace {
                     )
                 })
         });
+        let views: Vec<_> = views.collect();
+        let settings = div()
+            .flex_1()
+            .h(zoomed(SWITCHER_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(settings_button(FieldSize::Small, cx));
         h_flex()
+            .w_full()
             .flex_none()
-            .gap(zoomed(SWITCHER_GAP))
+            .px_1()
             .children(views)
+            .child(settings)
     }
 }

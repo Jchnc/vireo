@@ -481,6 +481,8 @@ pub struct WorkbenchSettings {
     /// Switch the views of the sidebar from a slim rail down the left edge of
     /// the window; off, the switcher sits in the sidebar's header instead.
     pub view_rail: bool,
+    /// `auto` or `always`.
+    pub scrollbars: Scrollbars,
     /// Draw files with an icon and a color for their language, rather than
     /// with one generic icon.
     pub file_icons: bool,
@@ -498,6 +500,7 @@ impl Default for WorkbenchSettings {
             tab_style: TabStyle::default(),
             tab_position: TabPosition::default(),
             view_rail: true,
+            scrollbars: Scrollbars::default(),
             file_icons: true,
             icon_theme: IconThemeRegistry::DEFAULT.to_owned(),
             reduce_motion: false,
@@ -528,6 +531,18 @@ pub enum TabPosition {
     Top,
     /// A list down the left side of the group.
     Side,
+}
+
+/// When the scrollbars of the lists and panels show.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scrollbars {
+    /// As the system does: out of the way until the pointer is over the
+    /// area or it scrolls.
+    #[default]
+    Auto,
+    /// Always in view while there is more to scroll.
+    Always,
 }
 
 /// How the menu bar is shown in the title bar, as set.
@@ -734,6 +749,7 @@ impl Settings {
         self.apply_fonts(cx);
         crate::file_icons::choose_theme(&self.workbench.icon_theme, cx);
         cx.set_reduce_motion(self.workbench.reduce_motion);
+        vireo_ui::show_scrollbars_always(self.workbench.scrollbars == Scrollbars::Always, cx);
         cx.set_global(self.clone());
     }
 
@@ -1147,6 +1163,15 @@ mod tests {
             Settings::parse(r#"{ "workbench": { "reduce_motion": true } }"#).expect("valid");
         assert!(still.workbench.reduce_motion);
         assert!(Settings::parse(r#"{ "workbench": { "reduce_motion": "yes" } }"#).is_err());
+    }
+
+    #[test]
+    fn scrollbars_follow_the_system_unless_asked_to_stay() {
+        assert_eq!(Settings::default().workbench.scrollbars, Scrollbars::Auto);
+        let shown =
+            Settings::parse(r#"{ "workbench": { "scrollbars": "always" } }"#).expect("valid");
+        assert_eq!(shown.workbench.scrollbars, Scrollbars::Always);
+        assert!(Settings::parse(r#"{ "workbench": { "scrollbars": "never" } }"#).is_err());
     }
 
     #[test]

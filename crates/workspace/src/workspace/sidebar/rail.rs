@@ -5,17 +5,14 @@
 //! boxes, the view showing wears the foreground color and a short accent
 //! mark on the edge of the window, and the settings gear sits at the foot.
 
-use vireo_ui::form::{FieldSize, IconButton};
-use vireo_ui::gpui::assets::IconName as Lucide;
+use vireo_ui::form::FieldSize;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{App, Context, Div, IntoElement, ParentElement as _, Styled as _, div, px};
 use vireo_ui::zoom::{scale, zoomed};
 
 use super::Workspace;
-use super::switch::SWITCHES;
-use crate::actions::OpenSettings;
-use crate::keybindings::with_shortcut;
+use super::switch::{SWITCHES, settings_button};
 use crate::settings;
 
 /// The width of the rail, at a zoom of one.
@@ -53,12 +50,7 @@ impl Workspace {
             })
             .collect();
 
-        let gear = IconButton::new("view-settings", Lucide::Settings)
-            .size(FieldSize::Large)
-            .tooltip(with_shortcut("Settings", &OpenSettings, cx))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_settings(&OpenSettings, window, cx);
-            }));
+        let gear = settings_button(FieldSize::Large, cx);
 
         v_flex()
             .flex_none()
