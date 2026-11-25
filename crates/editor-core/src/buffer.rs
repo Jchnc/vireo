@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::fs;
 use std::ops::Range;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ use thiserror::Error;
 use crate::history::{History, Step};
 use crate::io::{self, LoadError, LoadedText, SaveError};
 use crate::line_ending::LineEnding;
+use crate::stamp::DiskStamp;
 
 /// A position in a buffer as a zero-based row and a byte column within that row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -92,6 +94,8 @@ pub struct Buffer {
     history: History,
     version: u64,
     changes: VecDeque<(u64, Vec<TextChange>)>,
+    /// What the disk held when the buffer last read or wrote its file.
+    disk: Option<DiskStamp>,
 }
 
 impl Default for Buffer {
@@ -116,12 +120,24 @@ impl Buffer {
             history: History::new(),
             version: 0,
             changes: VecDeque::new(),
+            disk: None,
         }
     }
 
     /// Opens a file; see [`crate::load`] for the accepted formats.
     pub fn open(path: &Path) -> Result<Self, LoadError> {
-        io::load(path).map(Self::from)
+        // Looked at before the file is read: what changes while it is read
+        // then reads as a change.
+        let metadata = fs::metadata(path).ok();
+        let mut buffer = io::load(path).map(Self::from)?;
+        buffer.disk = DiskStamp::new(
+            path,
+            metadata.as_ref(),
+            &buffer.rope,
+            buffer.line_ending,
+            buffer.bom,
+        );
+        Ok(buffer)
     }
 
     /// The file content as [`Buffer::save`] would write it, with the buffer's
@@ -143,7 +159,29 @@ impl Buffer {
     pub fn save(&mut self, path: &Path) -> Result<(), SaveError> {
         io::save(path, &self.rope, self.line_ending, self.bom)?;
         self.mark_saved();
+        self.disk = DiskStamp::new(
+            path,
+            fs::metadata(path).ok().as_ref(),
+            &self.rope,
+            self.line_ending,
+            self.bom,
+        );
         Ok(())
+    }
+
+    /// Whether another program changed the file at `path` since this buffer
+    /// read or wrote it, so that saving would replace what that program put
+    /// there. A file that merely looks changed, because it was touched or
+    /// rewritten with the same text, or that already holds the text the buffer
+    /// would write, does not count.
+    ///
+    /// `false` for a buffer that did not read `path` or has not written it, such
+    /// as one of a new file, and for a file that is gone or cannot be read.
+    pub fn changed_on_disk(&mut self, path: &Path) -> bool {
+        let Some(stamp) = self.disk.as_mut() else {
+            return false;
+        };
+        stamp.changed(path, &self.rope, self.line_ending, self.bom)
     }
 
     /// The underlying rope.
@@ -247,6 +285,8 @@ impl Buffer {
     pub fn replace_with(&mut self, other: Buffer) -> bool {
         if self.rope == other.rope && self.line_ending == other.line_ending && self.bom == other.bom
         {
+            // The same text, but the file may have been written again.
+            self.disk = other.disk;
             return false;
         }
         let version = self.version + 1;
@@ -940,21 +980,21 @@ mod tests {
     fn open_and_save_keep_bom_and_mark_clean() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bom.txt");
-        std::fs::write(&path, b"\xEF\xBB\xBFhi\r\n").unwrap();
+        fs::write(&path, b"\xEF\xBB\xBFhi\r\n").unwrap();
         let mut buffer = Buffer::open(&path).unwrap();
         assert_eq!(text(&buffer), "hi\n");
         buffer.edit([ins(2, "!")]).unwrap();
         assert!(buffer.is_dirty());
         buffer.save(&path).unwrap();
         assert!(!buffer.is_dirty());
-        assert_eq!(std::fs::read(&path).unwrap(), b"\xEF\xBB\xBFhi!\r\n");
+        assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBFhi!\r\n");
     }
 
     fn saved(buffer: &mut Buffer) -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.txt");
         buffer.save(&path).unwrap();
-        std::fs::read(&path).unwrap()
+        fs::read(&path).unwrap()
     }
 
     #[test]

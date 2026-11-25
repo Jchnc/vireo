@@ -49,6 +49,7 @@ mod refactor;
 mod remote;
 mod renames;
 mod reopen;
+mod save_conflict;
 mod saved_groups;
 mod search_index;
 mod search_replace;
@@ -409,6 +410,8 @@ impl Workspace {
                 crate::windows::activated(window.window_handle(), cx);
                 // Another window may have opened folders meanwhile.
                 Self::load_recent_folders(cx);
+                // Other programs may have changed files that are not watched.
+                this.reload_changed_files(window, cx);
             } else {
                 this.save_all_on_blur(window, cx);
             }
@@ -823,6 +826,11 @@ impl Workspace {
             self.focus_bottom(window, cx);
             return;
         }
+        // The tabs under a visit of the welcome page do not take the keys.
+        if self.is_visiting_welcome() {
+            window.focus(self.welcome.focus_handle(), cx);
+            return;
+        }
         if let Some(settings) = self.active_settings() {
             let handle = settings.focus_handle(cx);
             window.focus(&handle, cx);
@@ -888,12 +896,14 @@ impl Workspace {
     /// Brings the window title, the edited marker and the file tree
     /// highlight in line with the active tab.
     fn sync_window_title(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self
-            .active_editor()
-            .and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
+        // The tabs under a visit of the welcome page are not what the window shows.
+        let shown = self.active_editor().filter(|_| !self.is_visiting_welcome());
+        let path = shown.and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
         let mut parts = Vec::new();
-        if let Some(editor) = self.active_editor() {
+        if let Some(editor) = shown {
             parts.push(file_name(editor.read(cx).path()).to_string());
+        } else if self.is_visiting_welcome() {
+            // Nothing of the tabs underneath is named.
         } else if self.settings_active() {
             parts.push("Settings".to_owned());
         } else if self.commit_graph_active() {
@@ -1240,6 +1250,29 @@ impl Workspace {
             .detach();
             return;
         }
+        // Another program may have written the file since it was opened: that is
+        // not replaced without the person knowing.
+        if editor.update(cx, |view, _| view.changed_on_disk()) {
+            if is_dirty(editor, cx) {
+                self.ask_about_conflict(editor, window, cx, then);
+            } else {
+                // Nothing here to lose: the file is what there is to save.
+                self.reload_from_disk(editor, window, cx);
+                then(self, window, cx);
+            }
+            return;
+        }
+        self.save_local(editor, window, cx, then);
+    }
+
+    /// Writes the file of `editor` on this machine, replacing what is there.
+    fn save_local(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Then,
+    ) {
         self.keep_before_save(editor, cx);
         match editor.update(cx, EditorView::save) {
             None => Self::save_as_then(editor, window, cx, then),
@@ -1471,6 +1504,8 @@ impl Workspace {
                 )
             },
         );
+        // A visit of the welcome page covers the tabs, so no file is named.
+        let file = file.filter(|_| !self.is_visiting_welcome());
         self.menu_bar.update(cx, |bar, cx| {
             bar.set_layout(settings::menu_bar_style(cx).layout(), cx);
         });
@@ -1516,7 +1551,11 @@ impl Workspace {
             } else {
                 0.0
             };
-        let status = match self.active_editor().cloned() {
+        let status = match self
+            .active_editor()
+            .filter(|_| !self.is_visiting_welcome())
+            .cloned()
+        {
             Some(editor) => {
                 let view = editor.read(cx);
                 let language = view.language().map(|language| language.name());

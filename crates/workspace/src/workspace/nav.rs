@@ -27,7 +27,7 @@ use crate::keybindings::with_shortcut;
 use crate::nav_history::{Location, NavHistory};
 
 use super::groups::TabKey;
-use super::{is_dirty, is_large, is_pristine};
+use super::{is_large, is_pristine};
 
 /// How many places the menu of a button lists.
 const MENU_PLACES: usize = 14;
@@ -85,6 +85,11 @@ pub(super) enum Move {
 impl Workspace {
     /// Asks for a note of where the user is, once what is going on now is done.
     pub(super) fn request_nav_sync(&mut self, cx: &mut Context<Self>) {
+        // Whatever else the user does to the editor area ends a visit of the welcome page; a
+        // move of Back or Forward to it is what the settling is for.
+        if !self.nav.settling && self.is_visiting_welcome() {
+            self.end_welcome_visit();
+        }
         if self.nav.pending {
             return;
         }
@@ -223,9 +228,10 @@ impl Workspace {
                 search: shortcuts.read(cx).search(cx),
             });
         }
-        let Some(editor) = self.active_editor() else {
-            return self.shows_welcome().then_some(Location::Welcome);
-        };
+        if self.shows_welcome() {
+            return Some(Location::Welcome);
+        }
+        let editor = self.active_editor()?;
         if let Some(spot) = self
             .diff_of(editor, cx)
             .and_then(|diff| diff.read(cx).spot())
@@ -249,43 +255,8 @@ impl Workspace {
             Location::Untitled { id, empty } => {
                 *empty || self.editor_for(TabKey::Editor(*id)).is_some()
             }
-            Location::Settings { .. } | Location::Shortcuts { .. } => true,
-            Location::Welcome => self.can_show_welcome(cx),
-        }
-    }
-
-    /// Whether the welcome page can be shown without losing anything: it shows already, or the
-    /// one tab that hides it can be closed, as it holds no unsaved changes and is not pinned.
-    fn can_show_welcome(&self, cx: &App) -> bool {
-        if self.group_count() != 1 {
-            return false;
-        }
-        match self.area.groups.focused_group().tabs.as_slice() {
-            [] => true,
-            [key] => {
-                !self.area.groups.is_locked(key)
-                    && !self
-                        .editor_for(*key)
-                        .is_some_and(|editor| is_dirty(editor, cx))
-            }
-            _ => false,
-        }
-    }
-
-    /// Shows the welcome page by closing the one tab that hides it, which Forward opens again.
-    fn show_welcome_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(&key) = self.area.groups.focused_group().tabs.first() else {
-            return;
-        };
-        match key {
-            TabKey::Settings => self.close_settings(window, cx),
-            TabKey::Commits => self.close_commit_graph(window, cx),
-            TabKey::Shortcuts => self.close_shortcuts(window, cx),
-            TabKey::Editor(_) => {
-                if let Some(editor) = self.editor_for(key).cloned() {
-                    self.close_item(&editor, window, cx);
-                }
-            }
+            // The welcome page is shown over the tabs, which nothing closes: it is always there.
+            Location::Settings { .. } | Location::Shortcuts { .. } | Location::Welcome => true,
         }
     }
 
@@ -316,6 +287,9 @@ impl Workspace {
     fn show_location(&mut self, location: Location, window: &mut Window, cx: &mut Context<Self>) {
         self.nav.settling = true;
         self.nav.arrival = None;
+        if !matches!(location, Location::Welcome) {
+            self.end_welcome_visit();
+        }
         match location {
             Location::File { path, line, column } => {
                 // A comparison stands in for its file: going to the file leaves it, and the file
@@ -356,7 +330,7 @@ impl Workspace {
                     view.update(cx, |view, cx| view.show_search(&search, window, cx));
                 }
             }
-            Location::Welcome => self.show_welcome_page(window, cx),
+            Location::Welcome => self.visit_welcome(window, cx),
         }
         self.request_nav_sync(cx);
     }

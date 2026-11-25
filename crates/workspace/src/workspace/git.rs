@@ -330,7 +330,8 @@ fn gutter_hunks(base: &str, current: &str) -> Vec<Hunk> {
         .collect()
 }
 
-/// What `HEAD` holds of a file.
+/// What the repository holds of a file to compare it with: its text in `HEAD`, or under its old
+/// name when it was renamed.
 #[derive(Debug, PartialEq, Eq)]
 enum Committed {
     /// No repository holds the file at all.
@@ -349,7 +350,7 @@ impl Committed {
         else {
             return Self::Outside;
         };
-        repo.head_text(path)
+        repo.base_text(path)
             .ok()
             .flatten()
             .map_or(Self::New, Self::Text)
