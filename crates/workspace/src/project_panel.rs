@@ -406,16 +406,21 @@ impl ProjectPanel {
     }
 
     /// Expands `dir` and the folders above it, listing those not loaded yet.
-    fn expand_to(&mut self, dir: &Path, cx: &mut Context<Self>) {
+    /// Returns whether any folder was closed before, which changes the rows.
+    fn expand_to(&mut self, dir: &Path, cx: &mut Context<Self>) -> bool {
+        let mut opened = false;
         for ancestor in dir.ancestors() {
             if ancestor == self.root || !ancestor.starts_with(&self.root) {
                 break;
             }
-            if self.expanded.insert(ancestor.to_path_buf()) && !self.children.contains_key(ancestor)
-            {
-                self.load(ancestor.to_path_buf(), cx);
+            if self.expanded.insert(ancestor.to_path_buf()) {
+                opened = true;
+                if !self.children.contains_key(ancestor) {
+                    self.load(ancestor.to_path_buf(), cx);
+                }
             }
         }
+        opened
     }
 
     /// Highlights the file shown in the editor and expands its folders.
@@ -445,12 +450,16 @@ impl ProjectPanel {
         }
         self.active_file = path.map(Path::to_path_buf);
         if let Some(path) = path {
-            if let Some(parent) = path.parent() {
-                self.expand_to(parent, cx);
+            // The rows of a big tree are not made again for a file whose
+            // folders are open already.
+            if path
+                .parent()
+                .is_some_and(|parent| self.expand_to(parent, cx))
+            {
+                self.rebuild_rows();
             }
             self.selected = Some(path.to_path_buf());
             self.marked.clear();
-            self.rebuild_rows();
             if let Some(index) = self.rows.iter().position(|row| row.path == path) {
                 self.scroll_to_row(index);
             }

@@ -141,6 +141,7 @@ impl PerfOverlay {
                         break;
                     };
                     let alive = this.update(cx, |this, cx| {
+                        this.log_frames();
                         if this.services != services {
                             this.services = services;
                             cx.notify();
@@ -161,6 +162,23 @@ impl PerfOverlay {
             _keys: keys,
             _refresh: refresh,
             _probe: probe::enable(),
+        }
+    }
+
+    /// Writes what the frames since the last call were like to the log, at
+    /// debug level, for measuring a window that nobody watches. Silent while
+    /// the window is idle.
+    fn log_frames(&self) {
+        if let Some(report) = self.stats.borrow_mut().take_report() {
+            tracing::debug!(
+                target: "vireo::perf",
+                "frames {} median {:.2} ms p95 {:.2} ms worst {:.2} ms key {:.2} ms",
+                report.frames,
+                millis(report.median),
+                millis(report.p95),
+                millis(report.worst),
+                report.worst_key.map_or(-1.0, millis),
+            );
         }
     }
 

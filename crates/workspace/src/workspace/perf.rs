@@ -17,10 +17,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.perf_overlay.take().is_none() {
-            let (workspace, services) = (cx.entity().downgrade(), self.perf_services());
-            self.perf_overlay = Some(cx.new(|cx| PerfOverlay::new(workspace, services, cx)));
+            self.show_performance_overlay(cx);
         }
         cx.notify();
+    }
+
+    /// Shows the overlay from the start in a window opened with `VIREO_PERF`
+    /// set, so that a run can be measured without a hand on the window.
+    pub(super) fn show_overlay_if_asked(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("VIREO_PERF").is_some() {
+            self.show_performance_overlay(cx);
+        }
+    }
+
+    fn show_performance_overlay(&mut self, cx: &mut Context<Self>) {
+        let (workspace, services) = (cx.entity().downgrade(), self.perf_services());
+        self.perf_overlay = Some(cx.new(|cx| PerfOverlay::new(workspace, services, cx)));
     }
 
     /// What the overlay shows of the search index and the language servers.

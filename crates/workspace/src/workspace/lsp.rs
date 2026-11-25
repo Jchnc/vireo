@@ -98,6 +98,9 @@ enum RemoteLookup {
 
 /// How many times a server on a host may stop on its own and be started again in a row.
 const MAX_RESTARTS: u32 = 3;
+/// How long the problems that arrive in a burst, such as a server reporting
+/// every file of a project, wait to be listed together.
+const PROBLEMS_DELAY: Duration = Duration::from_millis(60);
 
 /// How long a server on a host must run for its earlier failures to be forgiven.
 const STABLE_FOR: Duration = Duration::from_secs(60);
@@ -135,6 +138,12 @@ pub(super) struct Lsp {
     problems: HashMap<PathBuf, Vec<crate::problems_panel::Problem>>,
     /// The diagnostics as the server sent them, for code action requests.
     pub(super) raw_diagnostics: HashMap<PathBuf, Vec<lsp_types::Diagnostic>>,
+    /// The errors and warnings the status bar counts, as of the last time
+    /// the problems were listed.
+    pub(super) counts: (usize, usize),
+    /// The listing of the problems that is waiting for more to arrive; see
+    /// [`Workspace::schedule_problems_refresh`].
+    problems_refresh: Option<Task<()>>,
     events: Option<Task<()>>,
     sender: Option<mpsc::UnboundedSender<(ServerKey, u64, ServerEvent)>>,
     /// The completion list on show, and the questions about its items.
@@ -473,6 +482,7 @@ impl Workspace {
         self.outlines.clear();
         self.lsp.problems.clear();
         self.lsp.raw_diagnostics.clear();
+        self.schedule_problems_refresh(cx);
         let editors: Vec<_> = self.hosts().cloned().collect();
         for editor in &editors {
             editor.update(cx, |view, cx| {
@@ -1114,8 +1124,7 @@ impl Workspace {
         self.lsp
             .raw_diagnostics
             .insert(path.clone(), diagnostics.to_vec());
-        let all = self.all_problems();
-        self.refresh_problems(all, cx);
+        self.schedule_problems_refresh(cx);
         self.apply_diagnostics(key, (uri, &path), version, diagnostics, cx);
         // What a task reported that the server now shows too is left to it.
         let editors: Vec<_> = self
@@ -1289,18 +1298,28 @@ impl Workspace {
         files.into_iter().collect()
     }
 
+    /// Lists the problems of the servers and the tasks in the panel and the
+    /// counts shortly, once for all that arrive meanwhile. A server that
+    /// reports a whole project sends a list for each of its files, and
+    /// merging every list again for each one is quadratic.
+    pub(super) fn schedule_problems_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.lsp.problems_refresh.is_some() {
+            return;
+        }
+        self.lsp.problems_refresh = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PROBLEMS_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.lsp.problems_refresh = None;
+                let all = this.all_problems();
+                this.refresh_problems(all, cx);
+            });
+        }));
+    }
+
+    /// The status bar's summary: the counts are those of the last listing,
+    /// which the status bar would otherwise work out again in every frame.
     pub(super) fn lsp_summary(&self) -> LspSummary {
-        let level_count = |level| {
-            self.lsp
-                .problems
-                .values()
-                .flatten()
-                .filter(|problem| problem.level == level)
-                .count()
-        };
-        let (task_errors, task_warnings) = self.task_counts();
-        let errors = level_count(crate::problems_panel::Level::Error) + task_errors;
-        let warnings = level_count(crate::problems_panel::Level::Warning) + task_warnings;
+        let (errors, warnings) = self.lsp.counts;
         let activity = self.lsp.servers.values().find_map(|server| {
             let name = server.handle.name();
             match server.shown_status() {

@@ -95,6 +95,18 @@ pub(crate) fn in_order(mut files: Vec<(PathBuf, Vec<Problem>)>) -> Vec<(PathBuf,
     files
 }
 
+/// How many errors and warnings `files` list, for the status bar.
+pub(crate) fn counts(files: &[(PathBuf, Vec<Problem>)]) -> (usize, usize) {
+    let count = |level| {
+        files
+            .iter()
+            .flat_map(|(_, problems)| problems)
+            .filter(|problem| problem.level == level)
+            .count()
+    };
+    (count(Level::Error), count(Level::Warning))
+}
+
 /// What the panel asks of the workspace.
 pub(crate) enum ProblemsEvent {
     /// Open `path` at `range`, given in `encoding`.
@@ -469,6 +481,16 @@ mod tests {
                 vec![problem("dead code", 2, Vec::new())],
             ),
         ]
+    }
+
+    #[test]
+    fn errors_and_warnings_are_counted_and_the_rest_is_not() {
+        let mut files = files();
+        assert_eq!(counts(&files), (3, 0));
+        files[0].1[1].level = Level::Warning;
+        files[1].1[0].level = Level::Info;
+        assert_eq!(counts(&files), (1, 1));
+        assert_eq!(counts(&[]), (0, 0));
     }
 
     #[test]

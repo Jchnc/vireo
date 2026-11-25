@@ -11,6 +11,12 @@ use unicode_width::UnicodeWidthChar;
 /// keeps minified files from stalling a frame.
 pub(crate) const MAX_SHAPED_BYTES: usize = 16 * 1024;
 
+/// Lines are colored only this far, in characters, and drawn in the plain color past it. The
+/// text system takes longer than a frame to shape a line of thousands of colored runs, which is
+/// what a minified file's one line is, and the colors of what is far to the right of the view
+/// are not worth the stall.
+pub(crate) const MAX_COLORED_BYTES: usize = 4 * 1024;
+
 const MIN_GUTTER_DIGITS: usize = 3;
 pub(crate) const GUTTER_PADDING_LEFT: f32 = 16.0;
 pub(crate) const GUTTER_PADDING_RIGHT: f32 = 20.0;

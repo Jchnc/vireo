@@ -893,7 +893,8 @@ impl Workspace {
             .flat_map(|line| run.matcher.feed(line))
             .collect();
         found.extend(run.messages.iter_mut().flat_map(Messages::read));
-        if self.tasks.store.add(key, &run.cwd, found) {
+        // A run that starts over forgot what it reported before.
+        if self.tasks.store.add(key, &run.cwd, found) || restarted {
             self.sync_task_problems(cx);
         }
         if tested {
@@ -1009,35 +1010,9 @@ impl Workspace {
         files
     }
 
-    /// The problems tasks reported, by file, without those a language
-    /// server shows as well and without the repeats of one another.
-    pub(super) fn task_problems(&self) -> BTreeMap<PathBuf, Vec<Problem>> {
-        let mut files = self.reported_problems();
-        for (path, problems) in &mut files {
-            let mut fresh = merge::fresh(self.served_problems(path), problems).into_iter();
-            problems.retain(|_| fresh.next().unwrap_or(false));
-        }
-        files.retain(|_, problems| !problems.is_empty());
-        files
-    }
-
-    /// How many errors and warnings tasks reported.
-    pub(super) fn task_counts(&self) -> (usize, usize) {
-        let problems = self.task_problems();
-        let count = |level| {
-            problems
-                .values()
-                .flatten()
-                .filter(|problem| problem.level == level)
-                .count()
-        };
-        (count(Level::Error), count(Level::Warning))
-    }
-
     /// Shows what tasks reported in the Problems panel and in the editors.
     fn sync_task_problems(&mut self, cx: &mut Context<Self>) {
-        let all = self.all_problems();
-        self.refresh_problems(all, cx);
+        self.schedule_problems_refresh(cx);
         let editors: Vec<_> = self.hosts().cloned().collect();
         for editor in &editors {
             self.apply_task_diagnostics(editor, cx);

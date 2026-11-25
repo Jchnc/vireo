@@ -15,10 +15,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, App, Hsla, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StyleRefinement, Styled, Transformation, Window, div, percentage, px, relative,
+    App, Hsla, IntoElement, ParentElement as _, RenderOnce, SharedString, StyleRefinement, Styled,
+    Transformation, Window, div, percentage, px, relative,
 };
 
+use crate::motion;
 use crate::zoom::zoomed;
 
 /// How long a turn of the spinner takes.
@@ -78,17 +79,20 @@ impl Default for Spinner {
 }
 
 impl RenderOnce for Spinner {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color.unwrap_or(cx.theme().muted_foreground);
+        motion::keep_looping(window, cx);
+        // Held still while reduce_motion is on, which keeps the loop from being drawn.
+        let turn = if cx.reduce_motion() {
+            0.0
+        } else {
+            motion::turn(TURN)
+        };
         div().flex_none().child(
             Icon::new(self.icon)
                 .size(zoomed(self.size))
                 .text_color(color)
-                .with_animation(
-                    "spin",
-                    Animation::new(TURN).repeat_synced(),
-                    |icon, turn| icon.transform(Transformation::rotate(percentage(turn))),
-                ),
+                .transform(Transformation::rotate(percentage(turn))),
         )
     }
 }
@@ -197,14 +201,16 @@ fn wave(turn: f32) -> f32 {
 }
 
 impl RenderOnce for Skeleton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (base, glow) = tones(cx.theme().foreground);
+        motion::keep_looping(window, cx);
+        let turn = if cx.reduce_motion() {
+            0.0
+        } else {
+            motion::turn(PULSE)
+        };
         // A flat layer over the block that comes and goes, so nothing has edges.
-        let highlight = div().absolute().inset_0().bg(glow).with_animation(
-            "pulse",
-            Animation::new(PULSE).repeat_synced(),
-            |highlight, turn| highlight.opacity(wave(turn)),
-        );
+        let highlight = div().absolute().inset_0().bg(glow).opacity(wave(turn));
         div()
             .relative()
             .flex_none()

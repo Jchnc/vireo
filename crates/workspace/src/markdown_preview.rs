@@ -8,6 +8,7 @@
 //! the file and closes the preview.
 
 pub(crate) mod code_spans;
+mod layout;
 pub(crate) mod toggle;
 
 use std::cell::Cell;
@@ -29,7 +30,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, ParentElement as _, Render, ScrollHandle, SharedString,
+    MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledImage as _,
     Subscription, Task, TextRun, UnderlineStyle, Window, actions, div, font, img, point, px,
     relative,
@@ -41,6 +42,7 @@ use crate::actions::TogglePreview;
 use crate::breadcrumbs;
 use crate::keybindings::with_shortcut;
 use crate::workspace::file_name;
+use layout::{BlockLayout, WINDOWED_FROM};
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -51,6 +53,8 @@ const MAX_WIDTH: f32 = 780.0;
 const BODY_SIZE: f32 = 14.0;
 /// Space above the first block; a synced block lands this far from the top.
 const TOP_PADDING: f32 = 24.0;
+/// The height of the view to draw for before it has been laid out.
+const FIRST_VIEW: f32 = 900.0;
 const KEY_CONTEXT: &str = "MarkdownPreview";
 /// Space left of the header's icon, in line with the breadcrumbs' margin.
 const HEADER_INSET: f32 = 12.0;
@@ -81,6 +85,10 @@ pub(crate) struct MarkdownPreview {
     source: Entity<EditorView>,
     document: Arc<Document>,
     scroll: ScrollHandle,
+    /// Where the blocks are, for a document long enough to draw only some of them.
+    layout: BlockLayout,
+    /// Whether the document is drawn that way, which tells where block positions come from.
+    windowed: bool,
     focus_handle: FocusHandle,
     /// Scroll the preview to the editor once the new document is laid out.
     sync_pending: bool,
@@ -109,6 +117,8 @@ impl MarkdownPreview {
             source,
             document: Arc::new(Document::default()),
             scroll: ScrollHandle::new(),
+            layout: BlockLayout::default(),
+            windowed: false,
             focus_handle: cx.focus_handle(),
             sync_pending: true,
             hovered_link: None,
@@ -170,6 +180,7 @@ impl MarkdownPreview {
                 .background_spawn(async move { vireo_markdown::parse(&rope.to_string()) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.layout.restart(document.blocks.len());
                 this.document = Arc::new(document);
                 // The link may be gone, and with it the pointer's hover.
                 this.hovered_link = None;
@@ -186,6 +197,10 @@ impl MarkdownPreview {
 
     /// Top of block `index` in content coordinates, from the last layout.
     fn block_top(&self, index: usize) -> Option<f32> {
+        if self.windowed {
+            // Blocks that are not drawn have no layout of their own.
+            return self.layout.top_of(index);
+        }
         let bounds = self.scroll.bounds_for_item(index)?;
         Some((bounds.top() - self.scroll.bounds().top()).as_f32())
     }
@@ -237,9 +252,13 @@ impl MarkdownPreview {
     fn sync_to_editor(&mut self, cx: &mut Context<Self>) {
         let view_top = -self.scroll.offset().y.as_f32() + TOP_PADDING;
         let count = self.document.blocks.len();
-        let index = (0..count)
-            .take_while(|index| self.block_top(*index).is_some_and(|top| top <= view_top))
-            .last();
+        let index = if self.windowed {
+            self.layout.index_at(view_top)
+        } else {
+            (0..count)
+                .take_while(|index| self.block_top(*index).is_some_and(|top| top <= view_top))
+                .last()
+        };
         let line = match index {
             None => 0.0,
             Some(index) => {
@@ -458,6 +477,84 @@ impl Ctx {
     }
 }
 
+/// The space between blocks: three quarters of a rem, as `gap_3` makes it, which the spaces that
+/// stand for blocks that are not drawn have to count.
+fn block_gap() -> Pixels {
+    vireo_ui::zoom::rem_size() * 0.75
+}
+
+impl MarkdownPreview {
+    /// The blocks to draw, each a direct child of the scrolled element, so
+    /// that the scroll handle reports where it is; see the scroll sync above.
+    ///
+    /// A long document draws only the blocks in and near the view, between
+    /// two spaces for the others, as [`BlockLayout`] works out.
+    fn block_elements(&mut self, ctx: &Ctx, cx: &App) -> Vec<AnyElement> {
+        let document = Arc::clone(&self.document);
+        let draw = |index: usize, block: &Block| {
+            div()
+                .w_full()
+                .max_w(zoomed(MAX_WIDTH))
+                .mx_auto()
+                .px_8()
+                .child(render_block(block, ctx, &format!("b{index}"), cx))
+                .into_any_element()
+        };
+        self.windowed = document.blocks.len() >= WINDOWED_FROM;
+        if !self.windowed {
+            return document
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(index, block)| draw(index, block))
+                .collect();
+        }
+        let (gap, lead) = (block_gap().as_f32(), zoomed(TOP_PADDING).as_f32());
+        let bounds = self.scroll.bounds();
+        self.layout
+            .measured_at(bounds.size.width.as_f32(), vireo_ui::zoom::factor());
+        let heights: Vec<(usize, f32)> = self
+            .layout
+            .drawn()
+            .filter_map(|(block, child)| {
+                Some((
+                    block,
+                    self.scroll.bounds_for_item(child)?.size.height.as_f32(),
+                ))
+            })
+            .collect();
+        let scroll_top = -self.scroll.offset().y.as_f32();
+        let moved = self.layout.update(heights, (scroll_top, lead, gap));
+        // Blocks above the view that were not what they were taken for would
+        // push what is in it away.
+        let scroll_top = if moved.abs() > 0.5 {
+            self.scroll
+                .set_offset(point(px(0.0), px(-(scroll_top + moved))));
+            scroll_top + moved
+        } else {
+            scroll_top
+        };
+        // Before the first layout the view is not known; it is about a screen.
+        let view = match bounds.size.height.as_f32() {
+            height if height > 1.0 => height,
+            _ => FIRST_VIEW,
+        };
+        let window = self.layout.window(scroll_top, view, gap, lead);
+        let space = |height: f32| div().flex_none().h(px(height)).into_any_element();
+        window
+            .before
+            .map(space)
+            .into_iter()
+            .chain(
+                window
+                    .blocks
+                    .map(|index| draw(index, &document.blocks[index])),
+            )
+            .chain(window.after.map(space))
+            .collect()
+    }
+}
+
 impl Render for MarkdownPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.sync_pending && !self.document.blocks.is_empty() {
@@ -482,18 +579,7 @@ impl Render for MarkdownPreview {
                 let _ = hover_target.update(cx, |this, cx| this.set_hover(hover, cx));
             }),
         );
-        let document = Arc::clone(&self.document);
-        // Each block is a direct child of the scrolled element, so the scroll
-        // handle reports where it is; see the scroll sync above.
-        let blocks = document.blocks.iter().enumerate().map(|(index, block)| {
-            div()
-                .w_full()
-                .max_w(zoomed(MAX_WIDTH))
-                .mx_auto()
-                .px_8()
-                .child(render_block(block, &ctx, &format!("b{index}"), cx))
-        });
-        let blocks: Vec<_> = blocks.collect();
+        let blocks = self.block_elements(&ctx, cx);
 
         let body = div()
             .id("markdown-preview-body")
@@ -507,7 +593,7 @@ impl Render for MarkdownPreview {
             .size_full()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(block_gap())
             .pt(zoomed(TOP_PADDING))
             .pb_6()
             .overflow_y_scroll()

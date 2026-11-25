@@ -123,7 +123,47 @@ fn bench_language(c: &mut Criterion, label: &str, language: &Arc<Language>, text
     group.finish();
 }
 
+/// About `bytes` of minified JavaScript on one line.
+fn minified_source(bytes: usize) -> String {
+    let mut text = String::with_capacity(bytes + 64);
+    let mut index = 0;
+    while text.len() < bytes {
+        write!(
+            text,
+            "function f{index}(a,b){{var c=a+{index};for(var d=0;d<b;d++){{c+=d*{index}}}return c}}"
+        )
+        .expect("a string takes writes");
+        index += 1;
+    }
+    text
+}
+
+/// What it costs to colour a file that is one very long line. The editor
+/// colours only the start of such a line, so it asks for the colours of that
+/// start alone: the first 4 KiB, against the whole line.
+fn bench_long_line(c: &mut Criterion) {
+    const COLORED: usize = 4 * 1024;
+    let registry = LanguageRegistry::new();
+    let javascript = registry
+        .by_name("javascript")
+        .expect("javascript is bundled");
+    javascript.warm_up().expect("queries compile");
+    let buffer = Buffer::new(&minified_source(3 << 20));
+    let cancel = AtomicBool::new(false);
+    let syntax = Syntax::parse(javascript, buffer.rope(), None, &cancel).expect("parses");
+    let rope = buffer.rope();
+    let mut group = c.benchmark_group("minified javascript, one line of 3 MB");
+    group.bench_function("highlights of the colored start", |b| {
+        b.iter(|| black_box(syntax.highlights(rope, 0..COLORED)));
+    });
+    group.bench_function("highlights of the whole line", |b| {
+        b.iter(|| black_box(syntax.highlights(rope, 0..rope.len_bytes())));
+    });
+    group.finish();
+}
+
 fn highlight(c: &mut Criterion) {
+    bench_long_line(c);
     let registry = LanguageRegistry::new();
     let rust = registry.by_name("rust").expect("rust is bundled");
     let json = registry.by_name("json").expect("json is bundled");

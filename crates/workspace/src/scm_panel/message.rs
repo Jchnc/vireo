@@ -1,6 +1,9 @@
 //! What the commit message and the changes say about whether and how to commit: the length of the
 //! subject line against the usual limits, why the button is disabled, and what it is called.
 
+use std::collections::HashSet;
+use std::path::Path;
+
 use vireo_git::{Change, FileChange};
 
 /// The length up to which a subject line reads well in a list of commits.
@@ -100,10 +103,14 @@ pub(super) struct Counts {
 
 impl Counts {
     pub(super) fn of(staged: &[Change], unstaged: &[Change], untracked: &[Change]) -> Self {
-        // A file changed in the index and on disk is in both lists.
+        // A file changed in the index and on disk is in both lists. Thousands
+        // of changes make a scan of the staged ones for each of the others
+        // take longer than a frame.
+        let staged_paths: HashSet<&Path> =
+            staged.iter().map(|change| change.path.as_path()).collect();
         let also_unstaged = unstaged
             .iter()
-            .filter(|change| staged.iter().any(|other| other.path == change.path))
+            .filter(|change| staged_paths.contains(change.path.as_path()))
             .count();
         Self {
             staged: staged.len(),
@@ -232,6 +239,27 @@ mod tests {
             }
         );
         assert_eq!(Counts::of(&[], &[], &[]), Counts::default());
+    }
+
+    #[test]
+    fn thousands_of_changes_are_counted_at_once() {
+        let named = |prefix: &str, count: usize, kind: &FileChange| -> Vec<Change> {
+            (0..count)
+                .map(|index| change(&format!("{prefix}{index}"), kind.clone()))
+                .collect()
+        };
+        // 3,000 staged files, and 3,000 unstaged ones of which 1,000 are staged too.
+        let staged = named("f", 3000, &FileChange::Modified);
+        let mut unstaged = named("g", 2000, &FileChange::Modified);
+        unstaged.extend(named("f", 1000, &FileChange::Modified));
+        let counts = Counts::of(&staged, &unstaged, &[]);
+        assert_eq!(
+            counts,
+            Counts {
+                staged: 3000,
+                total: 3000 + 2000
+            }
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@ use vireo_editor_core::{Buffer, TextChange};
 use vireo_language::{HighlightSpan, Language, LanguageRegistry, Runnable, Syntax, scan};
 use vireo_ui::gpui::{App, AppContext as _, Context, Global, Task};
 
+use crate::geometry::MAX_COLORED_BYTES;
 use crate::view::EditorView;
 
 // Up to this size an edit is reparsed synchronously, within a frame.
@@ -115,6 +116,51 @@ impl SyntaxState {
         self.cancel = Arc::new(AtomicBool::new(false));
         self.task = None;
     }
+}
+
+/// Frees a tree that nothing uses any more off the UI thread: that of a large
+/// file takes tens of milliseconds to free, which a frame cannot spare each
+/// time the tree is replaced after a keystroke.
+fn retire(old: Option<Parsed>, cx: &mut App) {
+    if let Some(old) = old {
+        cx.background_spawn(async move { drop(old) }).detach();
+    }
+}
+
+/// Where the highlights of the line at `start..end` stop: a line is colored
+/// only up to [`MAX_COLORED_BYTES`] characters, and asking for the colors of
+/// the rest of a minified file's one line would cost more than the whole
+/// frame.
+pub(crate) fn colored_end(rope: &Rope, start: usize, end: usize) -> usize {
+    let first = rope.byte_to_char(start);
+    let stop = (first + MAX_COLORED_BYTES).min(rope.len_chars());
+    rope.char_to_byte(stop).min(end)
+}
+
+/// What to ask for the highlights of `lines`, as the lines and the byte range
+/// of each question: the ordinary lines in one, and a long line, which gets
+/// one of its own, only as far as it is colored.
+pub(crate) fn highlight_batches(
+    rope: &Rope,
+    lines: Range<usize>,
+) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut batches: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    let mut ordinary = false;
+    for line in lines {
+        let start = rope.line_to_byte(line);
+        let end = rope.line_to_byte(line + 1);
+        if end - start > MAX_COLORED_BYTES {
+            batches.push((line..line + 1, start..colored_end(rope, start, end)));
+            ordinary = false;
+        } else if let (true, Some((rows, bytes))) = (ordinary, batches.last_mut()) {
+            rows.end = line + 1;
+            bytes.end = end;
+        } else {
+            batches.push((line..line + 1, start..end));
+            ordinary = true;
+        }
+    }
+    batches
 }
 
 /// Where an offset of the old text ends up in the new one. Offsets inside
@@ -320,23 +366,25 @@ impl EditorView {
             let (syntax, rope, runnables) = (syntax.clone(), rope.clone(), runnables.clone());
             move |peer, cx| {
                 peer.set_runnables(runnables.clone(), version);
-                peer.syntax.parsed = Some(Parsed {
+                let old = peer.syntax.parsed.replace(Parsed {
                     syntax: syntax.clone(),
                     rope: rope.clone(),
                     version,
                 });
+                retire(old, cx);
                 peer.syntax.generation += 1;
                 cx.notify();
             }
         });
         self.set_runnables(runnables, version);
         let state = &mut self.syntax;
-        state.parsed = Some(Parsed {
+        let old = state.parsed.replace(Parsed {
             syntax,
             rope,
             version,
         });
         state.generation += 1;
+        retire(old, cx);
         self.schedule_fold_ranges(cx);
     }
 
@@ -403,6 +451,39 @@ mod tests {
             old_end_point: Point::default(),
             new_end_point: Point::default(),
         }
+    }
+
+    #[test]
+    fn a_long_line_is_highlighted_only_as_far_as_it_is_colored() {
+        let long = "a".repeat(MAX_COLORED_BYTES * 3);
+        let rope = Rope::from_str(&format!("one\ntwo\n{long}\nlast\n"));
+        let long_start = 8;
+        let long_end = long_start + long.len() + 1;
+        assert_eq!(
+            highlight_batches(&rope, 0..4),
+            [
+                (0..2, 0..long_start),
+                (2..3, long_start..long_start + MAX_COLORED_BYTES),
+                (3..4, long_end..rope.len_bytes()),
+            ]
+        );
+        // Without the long line the lines are one question.
+        assert_eq!(highlight_batches(&rope, 0..2), [(0..2, 0..long_start)]);
+        assert_eq!(
+            highlight_batches(&rope, 3..4),
+            [(3..4, long_end..rope.len_bytes())]
+        );
+    }
+
+    #[test]
+    fn the_cut_of_a_long_line_falls_on_a_character() {
+        // Two bytes to a character: the cut is MAX_COLORED_BYTES characters in.
+        let rope = Rope::from_str(&"é".repeat(MAX_COLORED_BYTES * 2));
+        let end = colored_end(&rope, 0, rope.len_bytes());
+        assert_eq!(end, MAX_COLORED_BYTES * 2);
+        assert_eq!(rope.char_to_byte(rope.byte_to_char(end)), end);
+        // A line that is shorter keeps its own end.
+        assert_eq!(colored_end(&rope, 0, 10), 10);
     }
 
     #[test]
