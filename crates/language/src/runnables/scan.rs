@@ -2,8 +2,9 @@
 //! here.
 //!
 //! A grammar is a parser of several megabytes for each language, and what
-//! the gutter needs of Java, C#, PHP, Ruby, Elixir, Dart and Swift is only
-//! where their tests start. What a language calls a test is a convention, a
+//! the gutter needs of Kotlin, C#, PHP, Ruby, Elixir, Dart and Swift is only
+//! where their tests start. Java, whose parser is small, is read as the
+//! languages that are parsed are. What a language calls a test is a convention, a
 //! name or an attribute, so each language has a small rule over the lines
 //! of the file, the way the rules of the languages that are parsed look at
 //! the syntax tree. They give the same [`Runnable`]s: the names of the
@@ -16,8 +17,9 @@ use regex::Regex;
 
 use super::{Runnable, RunnableKind};
 
-/// The language the file `path` is written in, when it is one of those
-/// whose tests are found by [`find`].
+/// The language the file `path` is written in, when its tests are run by the
+/// tool of the language, which the Test Explorer lists, rather than by a
+/// task of ours. Java has a grammar, and still is one of them.
 pub fn language_of(path: &Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match extension.as_str() {
@@ -37,7 +39,6 @@ pub fn language_of(path: &Path) -> Option<&'static str> {
 /// A language without a rule has none.
 pub fn find(language: &str, text: &str) -> Vec<Runnable> {
     match language {
-        "Java" => attributed(text, &JAVA),
         "Kotlin" => attributed(text, &KOTLIN),
         "C#" => attributed(text, &CSHARP),
         "PHP" => php(text),
@@ -61,23 +62,6 @@ struct Rules {
     /// Whether the mark and the method may be on one line.
     same_line: bool,
 }
-
-static JAVA: Rules = Rules {
-    mark: LazyLock::new(|| {
-        Regex::new(
-            r"@(?:[\w.]+\.)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b",
-        )
-        .expect("a valid pattern")
-    }),
-    class: LazyLock::new(|| {
-        Regex::new(r"\b(?:class|interface|enum|record)\s+(\w+)").expect("a valid pattern")
-    }),
-    method: LazyLock::new(|| {
-        Regex::new(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|protected|private|static|final|synchronized|abstract)\s+)*[\w<>\[\],.? ]+?\s+(\w+)\s*\(")
-            .expect("a valid pattern")
-    }),
-    same_line: true,
-};
 
 static KOTLIN: Rules = Rules {
     mark: LazyLock::new(|| {
@@ -118,7 +102,7 @@ static SWIFT: Rules = Rules {
 };
 
 /// Test declarations that are an attribute or an annotation before a
-/// method, as in Java, Kotlin, C# and Swift. Swift's XCTest methods are
+/// method, as in Kotlin, C# and Swift. Swift's XCTest methods are
 /// found by their `test` prefix too.
 fn attributed(text: &str, rules: &Rules) -> Vec<Runnable> {
     let mut out = Vec::new();
@@ -384,19 +368,20 @@ mod tests {
     }
 
     #[test]
-    fn java_methods_after_an_annotation_are_tests() {
-        let source = "package demo;\n\nimport org.junit.jupiter.api.Test;\n\nclass MathTest {\n    @Test\n    void adds() {}\n\n    @Test void subtracts() {}\n\n    @org.junit.Test(expected = Exception.class)\n    public void fails() throws Exception {}\n\n    @ParameterizedTest\n    @ValueSource(ints = {1, 2})\n    void positive(int n) {}\n\n    void helper() {}\n}\n";
+    fn a_package_qualifies_the_classes_of_a_file() {
+        let source = "package demo;
 
-        assert_eq!(
-            found("Java", source),
-            [
-                (6, "MathTest/adds".to_owned()),
-                (8, "MathTest/subtracts".to_owned()),
-                (11, "MathTest/fails".to_owned()),
-                (15, "MathTest/positive".to_owned()),
-            ]
-        );
+class MathTest {}
+";
+
         assert_eq!(package_of(source).as_deref(), Some("demo"));
+        assert_eq!(
+            package_of(
+                "class MathTest {}
+"
+            ),
+            None
+        );
     }
 
     #[test]

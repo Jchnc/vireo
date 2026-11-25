@@ -223,6 +223,9 @@ fn python() -> tree_sitter::Language {
 fn go() -> tree_sitter::Language {
     tree_sitter_go::LANGUAGE.into()
 }
+fn java() -> tree_sitter::Language {
+    tree_sitter_java::LANGUAGE.into()
+}
 fn c() -> tree_sitter::Language {
     tree_sitter_c::LANGUAGE.into()
 }
@@ -403,6 +406,22 @@ pub(crate) static DEFS: &[Def] = &[
         highlights: &[
             tree_sitter_go::HIGHLIGHTS_QUERY,
             include_str!("../queries/go.scm"),
+        ],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "Java",
+        aliases: &[],
+        extensions: &["java"],
+        file_names: &[],
+        interpreters: &[],
+        line_comment: SLASH_LINE,
+        block_comment: C_BLOCK,
+        grammar: java,
+        highlights: &[
+            tree_sitter_java::HIGHLIGHTS_QUERY,
+            include_str!("../queries/java.scm"),
         ],
         injections: None,
         hidden: false,

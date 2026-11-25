@@ -223,6 +223,14 @@ const SAMPLES: &[(&str, &str)] = &[
         "package main\nimport \"fmt\"\nfunc main() { x := 1; fmt.Println(\"a😀\", x) } // é\n",
     ),
     (
+        "java",
+        "package demo;
+/** dóc */
+@Test
+class A<T> { int n = 1; void f(String s) { n += 2; var t = \"é😀\"; } } // c
+",
+    ),
+    (
         "c",
         "#include <stdio.h>\nint main(void) { char *s = \"é\"; return 0; } // c\n",
     ),
@@ -461,4 +469,26 @@ fn jsonc_reads_comments() {
     assert_has(&found, "// c", Highlight::Comment);
     assert_has(&found, "/* n */", Highlight::Comment);
     assert_has(&found, "\"a\"", Highlight::Property);
+}
+
+#[test]
+fn java_declarations_annotations_and_literals() {
+    let text = "@Test
+class MathTest {
+    private int count = 42;
+    void adds(String label) { call(label, \"x\", null); } // note
+}
+";
+    let found = highlighted("java", text);
+    assert_has(&found, "class", Highlight::Keyword);
+    assert_has(&found, "Test", Highlight::Attribute);
+    assert_has(&found, "MathTest", Highlight::Type);
+    assert_has(&found, "count", Highlight::Property);
+    assert_has(&found, "42", Highlight::Number);
+    assert_has(&found, "adds", Highlight::Function);
+    assert_has(&found, "label", Highlight::Variable);
+    assert_has(&found, "\"x\"", Highlight::String);
+    assert_has(&found, "null", Highlight::Constant);
+    assert_has(&found, "// note", Highlight::Comment);
+    assert_has(&found, "{", Highlight::Punctuation);
 }

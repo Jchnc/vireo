@@ -195,6 +195,37 @@ fn go_comment_runs_document_declarations() {
 }
 
 #[test]
+fn javadoc_documents_methods_classes_and_constructors() {
+    let source = "class Calc {
+    /**
+     * Adds two numbers.
+     * @param a the first
+     */
+    @Override
+    public int ad|d(int a, int b) {
+        return a + b;
+    }
+}
+";
+    let found = at("Java", source).expect("documentation");
+    assert!(found.markdown.starts_with("Adds two numbers."), "{found:?}");
+    assert!(
+        found.signature.contains("int add(int a, int b)"),
+        "{found:?}"
+    );
+    let source = "/** A calculator. */
+public class Ca|lc {}
+";
+    assert_eq!(markdown("Java", source), "A calculator.");
+    let source = "class Calc {
+    /** Makes one. */
+    Ca|lc() {}
+}
+";
+    assert_eq!(markdown("Java", source), "Makes one.");
+}
+
+#[test]
 fn c_and_cpp_comments_document_functions_and_types() {
     let source = "/**\n * Adds two numbers.\n * @param a the first\n */\nint ad|d(int a, int b) {\n    return a + b;\n}\n";
     assert_eq!(

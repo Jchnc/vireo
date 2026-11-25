@@ -7,6 +7,7 @@
 //! and then stays until one is pressed or it is closed.
 
 use std::fmt;
+use std::path::{MAIN_SEPARATOR, Path};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -38,6 +39,13 @@ const TINT: f32 = 0.16;
 
 /// How much of its color the ring around the badge shows.
 const RING: f32 = 0.34;
+
+/// How far a small ghost button sets its text in from its edge.
+const GHOST_INSET: f32 = 10.0;
+
+/// The most characters of the folder of a file a toast shows, which a card
+/// of the usual width holds on one line.
+const FOLDER_CHARS: usize = 40;
 
 /// What a toast reports, which decides its icon and color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +100,12 @@ pub struct Toast {
     kind: ToastKind,
     title: Option<SharedString>,
     message: SharedString,
+    /// What is said under the message, in the lighter tone of a path. A toast
+    /// with one keeps its lines whole instead of wrapping them.
+    detail: Option<SharedString>,
     actions: Vec<ToastAction>,
+    /// Whether the toast fades even though it has buttons.
+    fading: bool,
     /// Gives the notification the identity its pusher chose, so that a toast
     /// pushed again replaces the earlier one.
     name: Option<fn(Notification) -> Notification>,
@@ -104,6 +117,7 @@ impl fmt::Debug for Toast {
             .field("kind", &self.kind)
             .field("title", &self.title)
             .field("message", &self.message)
+            .field("detail", &self.detail)
             .field(
                 "actions",
                 &self.actions.iter().map(|a| &a.label).collect::<Vec<_>>(),
@@ -118,7 +132,9 @@ impl Toast {
             kind,
             title: None,
             message: message.into(),
+            detail: None,
             actions: Vec::new(),
+            fading: false,
             name: None,
         }
     }
@@ -143,6 +159,30 @@ impl Toast {
         Self::new(ToastKind::Error, message)
     }
 
+    /// A toast for an action that wrote the file `path`: the name of the file,
+    /// the folder it is in cut short in the middle to fit on a line, and a
+    /// button that shows it in the file manager. It fades like any toast.
+    pub fn file(path: &Path) -> Self {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let folder = path
+            .parent()
+            .map(|folder| shorten_folder(&folder.display().to_string(), FOLDER_CHARS))
+            .filter(|folder| !folder.is_empty());
+        let shown = path.to_path_buf();
+        let mut toast = Self::success(name).fading().action(
+            "Show in folder",
+            ButtonKind::Ghost,
+            move |_, cx| {
+                cx.reveal_path(&shown);
+            },
+        );
+        toast.detail = folder.map(SharedString::from);
+        toast
+    }
+
     /// Sets the title shown above the message.
     #[must_use]
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
@@ -164,6 +204,14 @@ impl Toast {
             kind,
             run: Rc::new(run),
         });
+        self
+    }
+
+    /// Lets a toast with buttons fade like one without, for buttons that are
+    /// a shortcut rather than something to decide.
+    #[must_use]
+    pub fn fading(mut self) -> Self {
+        self.fading = true;
         self
     }
 
@@ -196,14 +244,30 @@ impl Toast {
             .into_any_element()
     }
 
-    /// The title over the message, or the message alone.
+    /// The title over the message and what is said under it, or the message
+    /// alone.
     fn text(&self, cx: &App) -> AnyElement {
         let theme = cx.theme();
+        // A file's lines are cut where they end rather than wrapped, which
+        // would break a name or a path in the middle of a word.
+        let whole = self.detail.is_some();
         let message = div()
-            .text_size(zoomed(12.5))
-            .line_height(zoomed(18.0))
-            .text_color(theme.muted_foreground)
+            .min_w_0()
+            .when(whole, |line| {
+                line.overflow_hidden().text_ellipsis().whitespace_nowrap()
+            })
             .child(self.message.clone());
+        let detail = self.detail.clone().map(|detail| {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(zoomed(11.5))
+                .line_height(zoomed(16.0))
+                .text_color(theme.muted_foreground.opacity(0.8))
+                .child(detail)
+        });
         match &self.title {
             Some(title) => v_flex()
                 .min_w_0()
@@ -216,23 +280,40 @@ impl Toast {
                         .text_color(theme.foreground)
                         .child(title.clone()),
                 )
-                .child(message)
+                .child(
+                    message
+                        .text_size(zoomed(12.5))
+                        .line_height(zoomed(18.0))
+                        .text_color(theme.muted_foreground),
+                )
+                .children(detail)
                 .into_any_element(),
-            None => div()
+            None => v_flex()
                 .min_w_0()
-                .text_size(zoomed(13.0))
-                .line_height(zoomed(LINE))
-                .text_color(theme.foreground)
-                .child(self.message.clone())
+                .child(
+                    message
+                        .text_size(zoomed(13.0))
+                        .line_height(zoomed(LINE))
+                        .text_color(theme.foreground),
+                )
+                .children(detail)
                 .into_any_element(),
         }
     }
 
     /// The buttons under the text, which close the toast `notification`.
     fn buttons(&self, notification: &gpui_kit::WeakEntity<Notification>) -> AnyElement {
+        // A ghost button shows only its text, which is set in from the edge
+        // of the button; the first one is pulled back to line up with the
+        // text above it.
+        let flush = self
+            .actions
+            .first()
+            .is_some_and(|action| action.kind == ButtonKind::Ghost);
         h_flex()
             .gap_2()
             .pt_2p5()
+            .when(flush, |row| row.ml(zoomed(-GHOST_INSET)))
             .children(self.actions.iter().enumerate().map(|(index, action)| {
                 let (run, notification) = (action.run.clone(), notification.clone());
                 Button::new(("toast-action", index), action.label.clone())
@@ -264,12 +345,63 @@ impl Toast {
     }
 }
 
+/// `folder` cut to `max` characters by leaving out folders in the middle: its
+/// first one, then an ellipsis, then as many of the last ones as fit, as in
+/// `C:\Users\…\Work\Vireo`. A folder with no room for even its last name is
+/// cut in the middle of that name.
+fn shorten_folder(folder: &str, max: usize) -> String {
+    if folder.chars().count() <= max {
+        return folder.to_owned();
+    }
+    let separators = ['\\', '/'];
+    let parts: Vec<&str> = folder
+        .split(separators)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
+        return cut_middle(folder, max);
+    };
+    let lead = if folder.starts_with(separators) {
+        MAIN_SEPARATOR.to_string()
+    } else {
+        String::new()
+    };
+    // What the first folder, the ellipsis and their separators take.
+    let mut used = lead.chars().count() + first.chars().count() + 3;
+    let mut kept = 0;
+    for part in parts[1..].iter().rev() {
+        used += part.chars().count() + 1;
+        if used > max {
+            break;
+        }
+        kept += 1;
+    }
+    if kept == 0 {
+        return cut_middle(last, max);
+    }
+    let tail = parts[parts.len() - kept..].join(&String::from(MAIN_SEPARATOR));
+    format!("{lead}{first}{MAIN_SEPARATOR}…{MAIN_SEPARATOR}{tail}")
+}
+
+/// `text` cut to `max` characters with an ellipsis where its middle was.
+fn cut_middle(text: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        return text.to_owned();
+    }
+    let keep = max.saturating_sub(1);
+    let (head, tail) = (keep.div_ceil(2), keep / 2);
+    let start: String = chars[..head].iter().collect();
+    let end: String = chars[chars.len() - tail..].iter().collect();
+    format!("{start}…{end}")
+}
+
 impl From<Toast> for Notification {
     fn from(toast: Toast) -> Self {
         let (vertical, horizontal) = PADDING;
         // The library's own icon and text columns stay empty, so the card is
         // all content; its surface, border and corners follow the theme.
-        let sticky = !toast.actions.is_empty();
+        let sticky = !toast.actions.is_empty() && !toast.fading;
         let name = toast.name;
         let notification = Notification::new()
             .content(move |_, _, cx| toast.content(cx))
@@ -312,6 +444,40 @@ mod tests {
         struct Same;
         assert!(Toast::info("a").name.is_none());
         assert!(Toast::info("a").replacing::<Same>().name.is_some());
+    }
+
+    #[test]
+    fn a_short_folder_is_shown_whole() {
+        assert_eq!(shorten_folder("C:\\Users\\jean", 40), "C:\\Users\\jean");
+    }
+
+    #[test]
+    fn a_long_folder_loses_its_middle_and_keeps_its_ends() {
+        let shortened = shorten_folder("C:\\Users\\jean\\Documents\\Work\\Vireo\\exports", 28);
+        assert!(shortened.chars().count() <= 28, "{shortened}");
+        assert!(shortened.starts_with("C:"));
+        assert!(shortened.contains('…'));
+        assert!(shortened.ends_with("exports"));
+    }
+
+    #[test]
+    fn a_folder_with_one_long_name_is_cut_in_the_middle() {
+        let shortened = shorten_folder("C:\\a-very-long-folder-name-with-no-end", 16);
+        assert_eq!(shortened.chars().count(), 16);
+        assert!(shortened.contains('…'));
+    }
+
+    #[test]
+    fn a_file_toast_names_the_file_and_shows_its_folder() {
+        let toast = Toast::file(Path::new("settings.json"));
+        assert_eq!(toast.message, "settings.json");
+        assert_eq!(toast.detail, None);
+        assert_eq!(toast.actions.len(), 1);
+        assert!(toast.fading);
+
+        let path = Path::new("exports").join("settings.json");
+        let toast = Toast::file(&path);
+        assert_eq!(toast.detail.as_deref(), Some("exports"));
     }
 
     #[test]

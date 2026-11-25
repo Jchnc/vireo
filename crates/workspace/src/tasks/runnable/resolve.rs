@@ -43,6 +43,9 @@ pub(crate) fn resolve(
             file: relative(&file, &root).to_owned(),
         }),
         "Go" => Ok(go(&file, &root, |path| Path::new(path).is_file())),
+        "Java" => Ok(Setup::Java {
+            file: relative(&file, &root).to_owned(),
+        }),
         other => Err(format!("{other} files have nothing to run here.")),
     };
     Resolved { setup, targets }

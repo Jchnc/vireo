@@ -3,7 +3,7 @@
 //! The controls in the rows are the shared form controls, set in a column of
 //! one width so the controls of a page line up whatever their kind.
 
-use vireo_ui::form::FieldSize;
+use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName as Lucide;
 
 use vireo_ui::gpui::component::{Icon, Theme, h_flex, v_flex};
@@ -21,6 +21,40 @@ pub(super) const CONTROL_WIDTH: f32 = 208.0;
 
 /// Room kept beside a control for the reset button.
 const RESET_SLOT: f32 = 24.0;
+
+/// The width, before the zoom, under which the pages are a rail of icons
+/// rather than a list: the list and a page with a column of controls beside
+/// their text no longer fit together.
+const RAIL_BELOW: f32 = 720.0;
+
+/// The width, before the zoom, under which a row puts its control under its
+/// text, for the control and the text no longer fit side by side.
+const STACKED_BELOW: f32 = 600.0;
+
+/// Width of the rail of pages.
+pub(super) const RAIL_WIDTH: f32 = 52.0;
+
+/// What the tab gives up when the group it is in is narrow, from the width it
+/// is drawn at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Fit {
+    /// The pages are icons in a narrow rail, named by their tips.
+    pub rail: bool,
+    /// Rows, and the bar above them, put their parts one under the other.
+    pub stacked: bool,
+}
+
+impl Fit {
+    /// The fit for a tab `width` wide, before the zoom. One that has not
+    /// been measured yet, of width 0, has all its room.
+    pub(super) fn of(width: f32) -> Self {
+        let measured = width > 0.0;
+        Self {
+            rail: measured && width < RAIL_BELOW,
+            stacked: measured && width < STACKED_BELOW,
+        }
+    }
+}
 
 /// Text size of rows and controls.
 const TEXT: f32 = 13.0;
@@ -195,8 +229,23 @@ pub(crate) fn nav_item(
         .when(selected, |row| row.font_weight(FontWeight::MEDIUM))
 }
 
+/// An entry of the rail of pages, which is its icon, named by a tip.
+pub(crate) fn rail_item(
+    id: impl Into<ElementId>,
+    icon: Lucide,
+    title: &'static str,
+    selected: bool,
+) -> IconButton {
+    IconButton::new(id, icon)
+        .size(FieldSize::Large)
+        .toggled(selected)
+        .tooltip(title)
+        .focusable(true)
+}
+
 /// One row: what the setting is called and does on the left, its control in
-/// the shared column on the right.
+/// the shared column on the right. Where there is little room the control
+/// goes under the text instead.
 pub(super) struct SettingRow {
     id: &'static str,
     title: &'static str,
@@ -208,8 +257,9 @@ pub(super) struct SettingRow {
     error: Option<String>,
     control: AnyElement,
     reset: Option<AnyElement>,
-    first: bool,
-    last: bool,
+    /// Whether the row is the first and the last of its card.
+    edges: (bool, bool),
+    stacked: bool,
 }
 
 impl SettingRow {
@@ -230,16 +280,21 @@ impl SettingRow {
             error: None,
             control,
             reset: None,
-            first: true,
-            last: true,
+            edges: (true, true),
+            stacked: false,
         }
+    }
+
+    /// Puts the control under the text, which fits where side by side does not.
+    pub(super) fn stacked(mut self, stacked: bool) -> Self {
+        self.stacked = stacked;
+        self
     }
 
     /// Tells whether the row is the first or last of its card, so the hover
     /// color follows the card's corners.
     pub(super) fn edges(mut self, first: bool, last: bool) -> Self {
-        self.first = first;
-        self.last = last;
+        self.edges = (first, last);
         self
     }
 
@@ -279,21 +334,27 @@ impl SettingRow {
         self
     }
 
-    pub(super) fn render(self, theme: &Theme) -> AnyElement {
-        let hover = theme.list_hover.opacity(0.5);
+    /// The title with its badge and key, over the description.
+    fn text(&mut self, theme: &Theme) -> Div {
         let id = self.id;
+        // Where the rows are stacked there is no room for the key that is
+        // shown on hover: it would only leave a gap under the title.
+        let key = self.key.filter(|_| !self.stacked);
         let title = h_flex()
+            .min_w_0()
             .gap_2()
             .items_center()
             .child(
                 div()
+                    // A long title wraps rather than runs out of the card.
+                    .min_w_0()
                     .font_weight(FontWeight::MEDIUM)
                     .line_height(zoomed(18.0))
                     .text_color(theme.foreground)
                     .child(self.title),
             )
-            .children(self.badge)
-            .when_some(self.key, |el, key| {
+            .children(self.badge.take())
+            .when_some(key, |el, key| {
                 el.child(
                     div()
                         .invisible()
@@ -309,10 +370,47 @@ impl SettingRow {
             .line_height(zoomed(17.0))
             .text_color(theme.muted_foreground)
             .child(self.description);
-        let control = v_flex()
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_0p5()
+            .child(title)
+            .child(description)
+    }
+
+    /// The control with its reset button and, under them, what is wrong with
+    /// the value.
+    fn control_column(self, theme: &Theme) -> Div {
+        let stacked = self.stacked;
+        let error = self.error.map(|error| {
+            div()
+                .when(!stacked, |el| el.w(zoomed(CONTROL_WIDTH)))
+                .text_size(zoomed(12.0))
+                .line_height(zoomed(16.0))
+                .text_color(theme.danger)
+                .child(error)
+        });
+        if stacked {
+            // The control takes the width there is, with the reset button
+            // after it.
+            return v_flex()
+                .w_full()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_1()
+                        .child(div().flex_1().min_w_0().child(self.control))
+                        .children(self.reset),
+                )
+                .children(error);
+        }
+        v_flex()
             .flex_none()
             .items_end()
             .gap_1()
+            .pt(zoomed(4.0))
             .child(
                 h_flex()
                     .items_center()
@@ -325,40 +423,32 @@ impl SettingRow {
                             .child(self.control),
                     ),
             )
-            .when_some(self.error, |el, error| {
-                el.child(
-                    div()
-                        .w(zoomed(CONTROL_WIDTH))
-                        .text_size(zoomed(12.0))
-                        .line_height(zoomed(16.0))
-                        .text_color(theme.danger)
-                        .child(error),
-                )
-            });
-        h_flex()
-            .id(ElementId::from(id))
+            .children(error)
+    }
+
+    pub(super) fn render(mut self, theme: &Theme) -> AnyElement {
+        let hover = theme.list_hover.opacity(0.5);
+        let id = self.id;
+        let (first, last) = self.edges;
+        let (modified, modified_tip) = (self.modified, self.modified_tip);
+        let text = self.text(theme);
+        let row = if self.stacked {
+            v_flex().gap_2().px_3().py_3()
+        } else {
+            h_flex().items_start().gap_6().px_4().py_3()
+        };
+        row.id(ElementId::from(id))
             .group(id)
             .relative()
-            .items_start()
-            .gap_6()
-            .px_4()
-            .py_3()
             .text_size(zoomed(TEXT))
-            .when(self.first, |el| el.rounded_t(card_radius() - px(1.0)))
-            .when(self.last, |el| el.rounded_b(card_radius() - px(1.0)))
+            .when(first, |el| el.rounded_t(card_radius() - px(1.0)))
+            .when(last, |el| el.rounded_b(card_radius() - px(1.0)))
             .hover(move |style| style.bg(hover))
-            .when(self.modified, |el| {
-                el.child(modified_dot(id, self.modified_tip, theme))
+            .when(modified, |el| {
+                el.child(modified_dot(id, modified_tip, theme))
             })
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(title)
-                    .child(description),
-            )
-            .child(div().flex_none().pt(zoomed(4.0)).child(control))
+            .child(text)
+            .child(self.control_column(theme))
             .into_any_element()
     }
 }
@@ -375,4 +465,34 @@ fn modified_dot(id: &'static str, tip: &'static str, theme: &Theme) -> impl Into
         .rounded_full()
         .bg(theme.primary);
     Tipped::new(id, tip, dot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tab_that_has_not_been_measured_has_all_its_room() {
+        assert_eq!(Fit::of(0.0), Fit::default());
+        assert!(!Fit::default().rail && !Fit::default().stacked);
+    }
+
+    #[test]
+    fn a_narrow_tab_gives_up_its_list_of_pages_before_its_side_by_side_rows() {
+        assert_eq!(Fit::of(1200.0), Fit::default());
+        assert_eq!(
+            Fit::of(680.0),
+            Fit {
+                rail: true,
+                stacked: false
+            }
+        );
+        assert_eq!(
+            Fit::of(245.0),
+            Fit {
+                rail: true,
+                stacked: true
+            }
+        );
+    }
 }

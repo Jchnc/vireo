@@ -226,9 +226,7 @@ impl Workspace {
             };
             let _ = this.update_in(cx, |_, window, cx| {
                 let toast = match std::fs::write(&path, text) {
-                    Ok(()) => {
-                        Toast::success(path.display().to_string()).title("Shortcuts exported")
-                    }
+                    Ok(()) => Toast::file(&path).title("Shortcuts exported"),
                     Err(err) => {
                         Toast::error(err.to_string()).title("The shortcuts were not exported")
                     }

@@ -13,7 +13,7 @@ pub const SYMBOL_LINK: &str = "symbol:";
 pub(crate) enum Style {
     /// `///` and `/** */`, in Markdown.
     Rust,
-    /// `/** */` with `@tags` and `{@link}`.
+    /// `/** */` with `@tags` and `{@link}`, as `JSDoc` and Javadoc write them.
     JsDoc,
     /// Runs of `#` lines, and docstrings in Python.
     Hash,
@@ -27,7 +27,7 @@ impl Style {
     pub(crate) fn of(language: &str) -> Option<Self> {
         match language {
             "Rust" => Some(Self::Rust),
-            "JavaScript" | "TypeScript" | "TSX" => Some(Self::JsDoc),
+            "JavaScript" | "TypeScript" | "TSX" | "Java" => Some(Self::JsDoc),
             "Python" | "Bash" => Some(Self::Hash),
             "Go" | "C" | "C++" => Some(Self::Slashes),
             "Lua" => Some(Self::Dashes),
