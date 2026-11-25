@@ -6,55 +6,212 @@
 //! - `VIREO_TEST_DEBUGPY`: a folder that has `debugpy`, put on the `PYTHONPATH`; not needed
 //!   when `python` imports it already.
 //! - `VIREO_TEST_CODELLDB`: the `codelldb` executable.
+//! - `VIREO_TEST_JSDEBUG`: js-debug's `dapDebugServer.js`, or the folder of a js-debug-dap
+//!   release that holds it; Node has to be on the `PATH`.
 //! - `VIREO_TEST_RECORD`: a folder that receives the transcript of each session as
-//!   `<name>.jsonl`, which `tests/fixtures/transcripts` keeps in a trimmed form that
-//!   `tests/transcripts.rs` replays.
+//!   `<name>.jsonl`, and of each child session as `<name>.child<n>.jsonl`, which
+//!   `tests/fixtures/transcripts` keeps in a trimmed form that `tests/transcripts.rs` replays.
+//!   Keeping them takes `tests/fixtures/scrub.py`, which leaves no path of the machine in them.
 //!
 //! A session whose adapter is not named is skipped, and says so.
 
 mod support;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::{Value, json};
-use support::{Run, SCENARIOS, Scenario, attach_and_pause};
-use vireo_dap::{AdapterCommand, Client, Connection, Direction, LogSink};
+use support::{
+    INSPECTOR_PORT, Options, Run, SCENARIOS, Scenario, attach_and_pause, node_attach_and_pause,
+};
+use vireo_dap::adapter;
+use vireo_dap::{AdapterCommand, AdapterKind, Client, Connection, Direction, LogSink};
 
 const APP: &str = include_str!("fixtures/app.py");
 const SPIN: &str = include_str!("fixtures/spin.py");
 const DEMO: &str = include_str!("fixtures/demo.rs");
+const APP_JS: &str = include_str!("fixtures/app.js");
+const SPIN_JS: &str = include_str!("fixtures/spin.js");
 
-/// A log that writes the traffic to the folder `VIREO_TEST_RECORD` names, if it does.
-fn recorder(name: &str) -> LogSink {
-    let file = std::env::var_os("VIREO_TEST_RECORD").map(|folder| {
-        let folder = PathBuf::from(folder);
-        fs::create_dir_all(&folder).expect("a folder for transcripts");
-        folder.join(format!("{name}.jsonl"))
-    });
-    if let Some(file) = &file {
-        fs::write(file, "").expect("an empty transcript");
+/// What a recording keeps of the traffic, and how it keeps the machine out of it: the folder
+/// of the sample programs becomes `${WORK}`, the folders the adapters are installed in become
+/// folders of `C:\Users\dev`, and every other folder of a user's becomes that. Module lists, the
+/// sources the adapter loaded, sockets, telemetry and what an adapter says of itself on its
+/// error output are left out.
+struct Scrub {
+    /// What stands in the place of each folder, in the order they are replaced.
+    folders: Vec<(Regex, String)>,
+}
+
+/// The folder of the person recording, as the environment and the temporary folder spell it:
+/// the long name, and the short one that Windows gives a name with a space in it.
+fn user_folders() -> Vec<String> {
+    let mut folders: Vec<String> = ["USERPROFILE", "HOME"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .collect();
+    let mut home = PathBuf::new();
+    for part in std::env::temp_dir().components() {
+        home.push(part);
+        let user_folder = home
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name.eq_ignore_ascii_case("users"));
+        if user_folder {
+            folders.push(home.display().to_string());
+            break;
+        }
     }
-    let lines = Arc::new(Mutex::new(String::new()));
-    Arc::new(move |direction, text| {
-        let Some(file) = &file else {
-            return;
-        };
-        let from = match direction {
-            Direction::Sent => "sent",
-            Direction::Received => "received",
-            Direction::AdapterError => "stderr",
-        };
-        let message = serde_json::from_str::<Value>(text).unwrap_or_else(|_| json!(text));
-        let line = json!({"from": from, "message": message}).to_string();
-        let mut written = lines.lock().expect("the transcript");
-        written.push_str(&line);
-        written.push('\n');
-        let _ = fs::write(file, written.as_bytes());
-    })
+    // The longest first, so that a folder is replaced whole.
+    folders.sort_by_key(|folder| std::cmp::Reverse(folder.len()));
+    folders
+}
+
+/// A pattern for the folder `path`, in either kind of slash and any case, as the adapters
+/// that spell it their own way write it.
+fn folder_pattern(path: &str) -> Regex {
+    let parts: Vec<String> = path
+        .split(['\\', '/'])
+        .filter(|part| !part.is_empty())
+        .map(regex::escape)
+        .collect();
+    Regex::new(&format!("(?i){}", parts.join(r"[\\/]+"))).expect("a pattern")
+}
+
+impl Scrub {
+    fn new(work: &Path) -> Self {
+        const HOME: &str = r"C:\Users\dev";
+        let mut folders = vec![(
+            folder_pattern(&work.display().to_string()),
+            "${WORK}".to_owned(),
+        )];
+        for (variable, name) in [
+            ("VIREO_TEST_JSDEBUG", "js-debug"),
+            ("VIREO_TEST_DEBUGPY", "debugpy"),
+        ] {
+            if let Ok(folder) = std::env::var(variable) {
+                folders.push((folder_pattern(&folder), format!(r"{HOME}\{name}")));
+            }
+        }
+        for folder in user_folders() {
+            folders.push((folder_pattern(&folder), HOME.to_owned()));
+        }
+        // Any other user's folder.
+        let any = Regex::new(r#"(?i)[a-z]:[\\/]+users[\\/]+[^\\/"\s;]+"#).expect("a pattern");
+        folders.push((any, HOME.to_owned()));
+        Self { folders }
+    }
+
+    fn text(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        for (folder, replacement) in &self.folders {
+            text = folder
+                .replace_all(&text, regex::NoExpand(replacement))
+                .into_owned();
+        }
+        text
+    }
+
+    fn value(&self, value: &Value) -> Value {
+        match value {
+            Value::String(text) => json!(self.text(text)),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| self.value(item)).collect())
+            }
+            Value::Object(fields) => Value::Object(
+                fields
+                    .iter()
+                    .map(|(name, field)| (name.clone(), self.value(field)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    /// Whether the message is worth keeping.
+    fn keeps(message: &Value) -> bool {
+        let event = message["event"].as_str().unwrap_or_default();
+        let telemetry = event == "output" && message["body"]["category"] == "telemetry";
+        !matches!(event, "loadedSource" | "module" | "debugpySockets") && !telemetry
+    }
+}
+
+/// The recording of a session, which is kept in the folder `VIREO_TEST_RECORD` names, if there
+/// is one: a transcript for the connection it began with, and one for each child. Each message
+/// is numbered by the order the connections said them in, which the replay keeps.
+struct Recording {
+    name: String,
+    scrub: Arc<Scrub>,
+    order: Arc<AtomicU64>,
+}
+
+impl Recording {
+    fn new(name: &str, work: &Path) -> Self {
+        Self {
+            name: name.to_owned(),
+            scrub: Arc::new(Scrub::new(work)),
+            order: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// The log of the connection the session began with.
+    fn log(&self) -> LogSink {
+        self.log_of(&self.name)
+    }
+
+    /// How the session is run: its children are recorded, and the programs it asks the editor
+    /// to run are run.
+    fn options(&self) -> Options {
+        let (name, scrub, order) = (self.name.clone(), self.scrub.clone(), self.order.clone());
+        let children = Self { name, scrub, order };
+        Options {
+            logs: Box::new(move |child| {
+                Some(children.log_of(&format!("{}.child{child}", children.name)))
+            }),
+            run_programs: true,
+        }
+    }
+
+    /// A log that writes the traffic to the transcript `file`.
+    fn log_of(&self, file: &str) -> LogSink {
+        let file = std::env::var_os("VIREO_TEST_RECORD").map(|folder| {
+            let folder = PathBuf::from(folder);
+            fs::create_dir_all(&folder).expect("a folder for transcripts");
+            folder.join(format!("{file}.jsonl"))
+        });
+        if let Some(file) = &file {
+            fs::write(file, "").expect("an empty transcript");
+        }
+        let (scrub, order) = (self.scrub.clone(), self.order.clone());
+        let lines = Arc::new(Mutex::new(String::new()));
+        Arc::new(move |direction, text| {
+            let Some(file) = &file else {
+                return;
+            };
+            let from = match direction {
+                Direction::Sent => "sent",
+                Direction::Received => "received",
+                Direction::AdapterError => return,
+            };
+            let Ok(message) = serde_json::from_str::<Value>(text) else {
+                return;
+            };
+            if !Scrub::keeps(&message) {
+                return;
+            }
+            let mut written = lines.lock().expect("the transcript");
+            let n = order.fetch_add(1, Ordering::SeqCst);
+            let line = json!({"n": n, "from": from, "message": scrub.value(&message)});
+            written.push_str(&line.to_string());
+            written.push('\n');
+            let _ = fs::write(file, written.as_bytes());
+        })
+    }
 }
 
 fn debugpy() -> Option<AdapterCommand> {
@@ -88,11 +245,25 @@ fn codelldb() -> Option<AdapterCommand> {
     })
 }
 
+fn js_debug() -> Option<AdapterCommand> {
+    let script = PathBuf::from(std::env::var_os("VIREO_TEST_JSDEBUG")?);
+    adapter::find(AdapterKind::JsDebug, Some(&script))
+        .ok()
+        .map(|found| found.command)
+}
+
 /// A folder with the sample programs, the Rust one built.
 fn workspace(with_rust: bool) -> tempfile::TempDir {
-    let folder = tempfile::tempdir().expect("a folder");
+    // Under the long spelling of the temporary folder: some adapters complain of the short one
+    // that Windows gives a name with a space in it.
+    let temp = fs::canonicalize(std::env::temp_dir()).expect("the temporary folder");
+    let temp = temp.to_string_lossy();
+    let temp = PathBuf::from(temp.strip_prefix(r"\\?\").unwrap_or(&temp));
+    let folder = tempfile::tempdir_in(temp).expect("a folder");
     fs::write(folder.path().join("app.py"), APP).expect("app.py");
     fs::write(folder.path().join("spin.py"), SPIN).expect("spin.py");
+    fs::write(folder.path().join("app.js"), APP_JS).expect("app.js");
+    fs::write(folder.path().join("spin.js"), SPIN_JS).expect("spin.js");
     if with_rust {
         let source = folder.path().join("main.rs");
         fs::write(&source, DEMO).expect("main.rs");
@@ -119,8 +290,13 @@ fn run_scenarios(adapter: &str, command: Option<AdapterCommand>) {
             continue;
         }
         eprintln!("running {name}");
-        let connected = Client::spawn(&command, Some(recorder(name)));
-        let run = Run::begin(connected.expect("the adapter starts"), plan(folder.path()));
+        let recording = Recording::new(name, folder.path());
+        let connected = Client::spawn(&command, Some(recording.log()));
+        let run = Run::begin_with(
+            connected.expect("the adapter starts"),
+            plan(folder.path()),
+            recording.options(),
+        );
         drive(run, folder.path());
     }
 }
@@ -129,6 +305,12 @@ fn run_scenarios(adapter: &str, command: Option<AdapterCommand>) {
 #[ignore = "needs debugpy"]
 fn python_sessions_with_debugpy() {
     run_scenarios("debugpy", debugpy());
+}
+
+#[test]
+#[ignore = "needs js-debug and Node"]
+fn node_sessions_with_js_debug() {
+    run_scenarios("jsdebug", js_debug());
 }
 
 #[test]
@@ -169,11 +351,44 @@ fn python_attach_to_a_waiting_program_and_leave_it_running() {
             .expect("the program starts"),
     );
     std::thread::sleep(Duration::from_secs(5));
-    let connected = Client::connect_tcp("127.0.0.1", 5691, Some(recorder("debugpy-attach")));
+    let connected = Client::connect_tcp(
+        "127.0.0.1",
+        5691,
+        Some(Recording::new("debugpy-attach", folder.path()).log()),
+    );
     let mut run = attach_and_pause(connected.expect("a connection"), folder.path());
     // Leaving an attached session does not end the program.
-    run.client.close(false);
+    run.root.close(false);
     let _ = run.until(|event| matches!(event, vireo_dap::Event::AdapterExited { .. }));
     std::thread::sleep(Duration::from_millis(500));
+    assert!(program.0.try_wait().expect("a status").is_none());
+}
+
+#[test]
+#[ignore = "needs js-debug and Node"]
+fn node_attach_to_a_program_with_an_inspector_and_leave_it_running() {
+    let Some(command) = js_debug() else {
+        eprintln!("skipped: js-debug is not available");
+        return;
+    };
+    let folder = workspace(false);
+    let mut program = Kill(
+        Command::new("node")
+            .arg(format!("--inspect=127.0.0.1:{INSPECTOR_PORT}"))
+            .arg(folder.path().join("spin.js"))
+            .spawn()
+            .expect("the program starts"),
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let recording = Recording::new("jsdebug-attach", folder.path());
+    let connected = Client::spawn(&command, Some(recording.log()));
+    let run = node_attach_and_pause(
+        connected.expect("the adapter starts"),
+        folder.path(),
+        recording.options(),
+    );
+    // Leaving an attached session does not end the program.
+    run.root.close(false);
+    std::thread::sleep(Duration::from_secs(1));
     assert!(program.0.try_wait().expect("a status").is_none());
 }

@@ -11,6 +11,8 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::client::Reverse;
+
 /// A request the editor can make of an adapter.
 pub trait Request {
     /// The name of the command on the wire.
@@ -89,6 +91,8 @@ pub struct Capabilities {
     pub supports_evaluate_for_hovers: bool,
     /// Whether the adapter can restart the session by itself.
     pub supports_restart_request: bool,
+    /// Whether the value of a variable can be changed.
+    pub supports_set_variable: bool,
     /// Whether the adapter can say what an exception is, when the program stops on one.
     pub supports_exception_info_request: bool,
     /// The kinds of exceptions the program can be made to stop on.
@@ -149,6 +153,10 @@ pub struct InitializeArguments {
     pub supports_variable_type: bool,
     /// The editor does not page long lists of variables.
     pub supports_variable_paging: bool,
+    /// The editor opens the sessions an adapter asks for with `startDebugging`.
+    pub supports_start_debugging_request: bool,
+    /// The editor runs the programs an adapter asks for with `runInTerminal`.
+    pub supports_run_in_terminal_request: bool,
 }
 
 impl InitializeArguments {
@@ -163,6 +171,8 @@ impl InitializeArguments {
             path_format: "path".to_owned(),
             supports_variable_type: true,
             supports_variable_paging: false,
+            supports_start_debugging_request: true,
+            supports_run_in_terminal_request: true,
         }
     }
 }
@@ -557,6 +567,40 @@ request!(
     EvaluateBody
 );
 
+/// The arguments of `setVariable`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetVariableArguments {
+    /// The scope or variable that holds the one to change.
+    pub variables_reference: i64,
+    /// Its name.
+    pub name: String,
+    /// What it becomes, as an expression the program evaluates.
+    pub value: String,
+}
+
+/// The variable as it is after it was set.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetVariableBody {
+    /// The new value, as text.
+    pub value: String,
+    /// Its type.
+    #[serde(default, rename = "type")]
+    pub type_name: Option<String>,
+    /// Positive when it has children, which are not the ones it had.
+    #[serde(default)]
+    pub variables_reference: i64,
+}
+
+request!(
+    /// Changes the value of a variable.
+    SetVariable,
+    "setVariable",
+    SetVariableArguments,
+    SetVariableBody
+);
+
 /// The arguments of `disconnect`.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -578,6 +622,21 @@ request!(
     Terminate,
     "terminate",
     Option<Value>,
+    NoBody
+);
+/// The arguments of `restart`.
+#[derive(Debug, Clone, Serialize)]
+pub struct RestartArguments {
+    /// The `launch` or `attach` arguments the session began with, which some adapters need to
+    /// start the program again.
+    pub arguments: Value,
+}
+
+request!(
+    /// Starts the program again, in the same session.
+    Restart,
+    "restart",
+    RestartArguments,
     NoBody
 );
 
@@ -671,6 +730,51 @@ pub struct ThreadEvent {
     pub thread_id: i64,
 }
 
+/// What an adapter asks for when `startDebugging` says another session has to begin: a
+/// program it started has children of its own, or a debug target of its own, each of which is
+/// debugged through a connection of its own.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StartDebuggingArguments {
+    /// `launch` or `attach`: which request the new session begins with.
+    pub request: String,
+    /// The arguments of that request, as the adapter wants them.
+    #[serde(default)]
+    pub configuration: Value,
+}
+
+impl StartDebuggingArguments {
+    /// Whether the new session attaches rather than launches.
+    pub fn attach(&self) -> bool {
+        self.request == "attach"
+    }
+
+    /// What the session is called, when the configuration says.
+    pub fn name(&self) -> Option<&str> {
+        self.configuration.get("name").and_then(Value::as_str)
+    }
+}
+
+/// What an adapter asks for when `runInTerminal` says the program is for the editor to run.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunInTerminalArguments {
+    /// `integrated` or `external`: where the editor is asked to run it.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// What the terminal is called.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// The folder it runs in.
+    #[serde(default)]
+    pub cwd: String,
+    /// The program and its arguments, one word each.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment variables to set, or with `null` to take away.
+    #[serde(default)]
+    pub env: Option<serde_json::Map<String, Value>>,
+}
+
 /// What the adapter reports on its own initiative.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -692,6 +796,10 @@ pub enum Event {
     Thread(ThreadEvent),
     /// The adapter can do more, or less, than it said: only what changed is in the update.
     Capabilities(Value),
+    /// The adapter asks for another session, which the editor answers.
+    StartDebugging(Reverse<StartDebuggingArguments>),
+    /// The adapter asks for a program to be run in a terminal, which the editor answers.
+    RunInTerminal(Reverse<RunInTerminalArguments>),
     /// The adapter process is gone; nothing more comes.
     AdapterExited {
         /// Its exit code, when it ended by itself.
@@ -826,5 +934,48 @@ mod tests {
         assert_eq!(value["clientID"], "vireo");
         assert_eq!(value["adapterID"], "lldb");
         assert_eq!(value["linesStartAt1"], true);
+        // The editor opens the sessions an adapter asks for, and runs the programs it names.
+        assert_eq!(value["supportsStartDebuggingRequest"], true);
+        assert_eq!(value["supportsRunInTerminalRequest"], true);
+    }
+
+    #[test]
+    fn what_an_adapter_asks_the_editor_to_start_is_read_with_what_it_leaves_out() {
+        let session: StartDebuggingArguments = serde_json::from_value(json!({
+            "request": "attach",
+            "configuration": {"name": "app.js [42]", "__pendingTargetId": "x"},
+        }))
+        .expect("a session");
+        assert!(session.attach());
+        assert_eq!(session.name(), Some("app.js [42]"));
+
+        let terminal: RunInTerminalArguments = serde_json::from_value(json!({
+            "cwd": "/work", "args": ["node", "app.js"], "title": "app",
+            "env": {"NODE_OPTIONS": "--require boot.js", "GONE": null},
+        }))
+        .expect("a terminal");
+        assert_eq!(terminal.args, ["node", "app.js"]);
+        assert_eq!(terminal.kind, None);
+        let env = terminal.env.expect("an environment");
+        assert_eq!(env["NODE_OPTIONS"], "--require boot.js");
+        // A variable that is null is one to take away.
+        assert!(env["GONE"].is_null());
+    }
+
+    #[test]
+    fn a_variable_is_set_by_its_parent_and_name() {
+        let arguments = SetVariableArguments {
+            variables_reference: 4,
+            name: "x".to_owned(),
+            value: "1 + 1".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_value(&arguments).unwrap_or_default(),
+            json!({"variablesReference": 4, "name": "x", "value": "1 + 1"})
+        );
+        let body: SetVariableBody =
+            serde_json::from_value(json!({"value": "2", "type": "int"})).expect("a body");
+        assert_eq!(body.type_name.as_deref(), Some("int"));
+        assert_eq!(body.variables_reference, 0);
     }
 }

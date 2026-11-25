@@ -37,6 +37,10 @@ pub(crate) struct Script {
     /// Offers exceptions to stop on, the uncaught ones by default, and says more is possible
     /// while the program is launched.
     pub exceptions: bool,
+    /// Can end the program with `terminate`.
+    pub terminate: bool,
+    /// Asks something of the editor once the program runs: the command and its arguments.
+    pub asks: Option<(&'static str, Value)>,
 }
 
 /// What the fake adapter was sent, as `command` names and `arguments`.
@@ -102,6 +106,13 @@ impl Peer {
         }));
     }
 
+    /// Asks the editor for something, as the adapter's own request.
+    fn ask(&mut self, command: &str, arguments: &Value) {
+        self.send(json!({
+            "type": "request", "command": command, "arguments": arguments,
+        }));
+    }
+
     fn event(&mut self, name: &str, body: Value) {
         let mut message = json!({"type": "event", "event": name});
         message["body"] = body;
@@ -147,6 +158,7 @@ fn capabilities_of(script: &Script) -> Value {
         "supportsConfigurationDoneRequest": true,
         "supportsConditionalBreakpoints": true,
         "supportsCancelRequest": !script.no_cancel,
+        "supportsTerminateRequest": script.terminate,
         "exceptionBreakpointFilters": if script.exceptions {
             json!([
                 {"filter": "raised", "label": "Raised Exceptions", "default": false},
@@ -164,6 +176,10 @@ fn run(script: &Script, peer: &mut Peer, seen: &Mutex<Vec<Value>>) {
     while let Some(request) = peer.recv() {
         if let Ok(mut seen) = seen.lock() {
             seen.push(request.clone());
+        }
+        if request["type"] == "response" {
+            // What the editor said to a request of the adapter.
+            continue;
         }
         match request["command"].as_str().unwrap_or_default() {
             "initialize" => peer.respond(&request, capabilities_of(script)),
@@ -205,6 +221,9 @@ fn run(script: &Script, peer: &mut Peer, seen: &Mutex<Vec<Value>>) {
                 if let Some(launch) = held_launch.take() {
                     peer.respond(&launch, Value::Null);
                 }
+                if let Some((command, arguments)) = &script.asks {
+                    peer.ask(command, arguments);
+                }
                 if script.stop_on_entry {
                     peer.event(
                         "stopped",
@@ -238,7 +257,7 @@ fn run(script: &Script, peer: &mut Peer, seen: &Mutex<Vec<Value>>) {
                 peer.respond(&request, json!({"allThreadsContinued": true}));
                 peer.event("terminated", Value::Null);
             }
-            "cancel" => peer.respond(&request, Value::Null),
+            "cancel" | "terminate" => peer.respond(&request, Value::Null),
             "disconnect" => {
                 peer.respond(&request, Value::Null);
                 return;
@@ -533,4 +552,163 @@ fn an_adapter_that_is_not_installed_is_reported_by_name() {
         error,
         Some(DapError::NotFound("vireo-no-such-adapter".to_owned()))
     );
+}
+
+/// The messages the fake got, of the type `kind`, that are about `command`.
+fn received_of(fake: &Fake, kind: &str, command: &str) -> Vec<Value> {
+    let received = fake.received.lock().expect("lock").clone();
+    received
+        .into_iter()
+        .filter(|message| message["type"] == kind && message["command"] == command)
+        .collect()
+}
+
+/// The answers the editor gave to the requests of `command` that the fake made; waits for the
+/// first, which a thread of the editor sends.
+fn answers_to(fake: &Fake, command: &str) -> Vec<Value> {
+    for _ in 0..200 {
+        let answers = received_of(fake, "response", command);
+        if !answers.is_empty() {
+            return answers;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the editor never answered {command}");
+}
+
+/// Waits until the fake has been sent `command`, which takes a moment where a thread does it.
+fn wait_for(fake: &Fake, command: &str) {
+    for _ in 0..200 {
+        if fake.commands().iter().any(|known| known == command) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the fake adapter was never sent {command}");
+}
+
+#[test]
+fn the_program_is_asked_to_end_before_the_session_is() {
+    let (client, _events, fake, _) = connect(Script {
+        terminate: true,
+        ..Script::default()
+    });
+    block_on(session::start(&client, plan(Breakpoints::default()))).expect("started");
+
+    client.close(true);
+    wait_for(&fake, "disconnect");
+
+    let commands = fake.commands();
+    let at = |command: &str| commands.iter().position(|known| known == command);
+    assert!(at("terminate") < at("disconnect"), "{commands:?}");
+    assert!(at("terminate").is_some());
+}
+
+#[test]
+fn only_a_program_that_is_ended_with_the_session_is_asked_to_end() {
+    let (attached, _events, fake, _) = connect(Script {
+        terminate: true,
+        ..Script::default()
+    });
+    block_on(session::start(&attached, plan(Breakpoints::default()))).expect("started");
+    attached.close(false);
+    wait_for(&fake, "disconnect");
+    assert!(!fake.commands().contains(&"terminate".to_owned()));
+
+    let (client, _events, fake, _) = connect(Script::default());
+    block_on(session::start(&client, plan(Breakpoints::default()))).expect("started");
+    client.close(true);
+    wait_for(&fake, "disconnect");
+    // An adapter that cannot terminate is not asked to.
+    assert!(!fake.commands().contains(&"terminate".to_owned()));
+}
+
+/// The next event of `events` that is not about the handshake.
+fn next_request(events: &mut Events) -> Event {
+    loop {
+        let event = block_on(events.next()).expect("an event");
+        if !matches!(event, Event::Initialized | Event::Capabilities(_)) {
+            return event;
+        }
+    }
+}
+
+#[test]
+fn a_request_for_another_session_reaches_the_editor_and_is_answered() {
+    let (client, mut events, fake, _) = connect(Script {
+        asks: Some((
+            "startDebugging",
+            json!({"request": "launch", "configuration": {"name": "child", "type": "pwa-node"}}),
+        )),
+        ..Script::default()
+    });
+    block_on(session::start(&client, plan(Breakpoints::default()))).expect("started");
+
+    let Event::StartDebugging(request) = next_request(&mut events) else {
+        panic!("a request for a session");
+    };
+    assert!(!request.arguments.attach());
+    assert_eq!(request.arguments.name(), Some("child"));
+    request.succeed(json!({"ok": true}));
+
+    let answers = answers_to(&fake, "startDebugging");
+    assert_eq!(answers[0]["success"], true);
+    assert_eq!(answers[0]["body"], json!({"ok": true}));
+    client.close(true);
+}
+
+#[test]
+fn what_the_editor_does_not_do_is_refused_and_so_is_a_request_nobody_answered() {
+    let (client, mut events, fake, _) = connect(Script {
+        asks: Some((
+            "runInTerminal",
+            json!({"cwd": "/work", "args": ["node", "app.js"]}),
+        )),
+        ..Script::default()
+    });
+    block_on(session::start(&client, plan(Breakpoints::default()))).expect("started");
+    let Event::RunInTerminal(request) = next_request(&mut events) else {
+        panic!("a request for a terminal");
+    };
+    assert_eq!(request.arguments.args, ["node", "app.js"]);
+
+    // Dropped without an answer: the adapter does not wait for ever.
+    drop(request);
+
+    let answers = answers_to(&fake, "runInTerminal");
+    assert_eq!(answers[0]["success"], false);
+    client.close(true);
+
+    let (client, _events, fake, _) = connect(Script {
+        asks: Some(("startTheMoon", json!({}))),
+        ..Script::default()
+    });
+    block_on(session::start(&client, plan(Breakpoints::default()))).expect("started");
+    let answers = answers_to(&fake, "startTheMoon");
+    assert_eq!(answers[0]["success"], false);
+    assert!(
+        answers[0]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("not supported"))
+    );
+    client.close(true);
+}
+
+#[test]
+fn another_session_is_opened_the_way_the_adapter_was_connected() {
+    let (client, _events, _fake, _) = connect(Script::default());
+    assert!(client.open_session(None).is_err());
+    let opened = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&opened);
+    client.set_opener(Arc::new(move |_| {
+        *counted.lock().expect("lock") += 1;
+        let (client, events, _, _) = connect(Script::default());
+        Ok((client, events))
+    }));
+
+    let (second, _events) = client.open_session(None).expect("a second session");
+
+    assert_eq!(*opened.lock().expect("lock"), 1);
+    second.close(true);
+    client.close(true);
 }

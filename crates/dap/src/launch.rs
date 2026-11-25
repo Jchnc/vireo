@@ -33,14 +33,14 @@ pub enum RequestKind {
 pub struct LaunchConfig {
     /// What the list of configurations shows.
     pub name: String,
-    /// The adapter to use: `codelldb`, `lldb-dap` or `debugpy`; the one that suits the
-    /// program when absent.
+    /// The adapter to use: `codelldb`, `lldb-dap`, `debugpy` or `js-debug`; the one that suits
+    /// the program when absent.
     #[serde(default, alias = "type")]
     pub adapter: Option<String>,
     /// Whether to start the program or to attach to one.
     #[serde(default)]
     pub request: RequestKind,
-    /// The program to run: an executable, or for Python the script.
+    /// The program to run: an executable, or for Python and Node the script.
     #[serde(default)]
     pub program: Option<String>,
     /// Its arguments.
@@ -61,13 +61,14 @@ pub struct LaunchConfig {
     /// The adapter's executable, when it is not on the `PATH`.
     #[serde(default)]
     pub adapter_path: Option<String>,
-    /// The process to attach to, for the LLDB adapters.
+    /// The process to attach to, for the LLDB adapters and for js-debug.
     #[serde(default)]
     pub pid: Option<u32>,
-    /// The host of the program to attach to, for `debugpy`; this machine by default.
+    /// The host of the program to attach to, for `debugpy` and js-debug; this machine by default.
     #[serde(default)]
     pub host: Option<String>,
-    /// The port of the program to attach to, for `debugpy`.
+    /// The port of the program to attach to: the one `debugpy` listens on, or the inspector's
+    /// of Node (`node --inspect`).
     #[serde(default)]
     pub port: Option<u16>,
     /// What the adapter is given besides.
@@ -78,14 +79,25 @@ pub struct LaunchConfig {
 impl LaunchConfig {
     /// The adapter that debugs `program`, going by its extension.
     pub fn guess_adapter(program: &str) -> AdapterKind {
-        let python = Path::new(program)
+        let extension = Path::new(program)
             .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("py"));
-        if python {
-            AdapterKind::DebugPy
-        } else {
-            AdapterKind::CodeLldb
+            .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        match extension.as_str() {
+            "py" => AdapterKind::DebugPy,
+            "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" => AdapterKind::JsDebug,
+            _ => AdapterKind::CodeLldb,
         }
+    }
+
+    /// Where the program's own input and output are: `internalConsole` for the debug console,
+    /// `integratedTerminal` for a terminal of the window, where the program can be typed to,
+    /// and `externalTerminal`, which is the same here.
+    pub fn console(&self) -> &str {
+        self.extra
+            .get("console")
+            .and_then(Value::as_str)
+            .unwrap_or("internalConsole")
     }
 
     /// The adapters to try, in order: the one named, or the ones that suit the program.
@@ -95,16 +107,18 @@ impl LaunchConfig {
                 .map(|kind| vec![kind])
                 .ok_or_else(|| {
                     DapError::Config(format!(
-                        "\"{}\": the adapter \"{name}\" is not one of codelldb, lldb-dap \
-                         and debugpy.",
+                        "\"{}\": the adapter \"{name}\" is not one of codelldb, lldb-dap, \
+                         debugpy and js-debug.",
                         self.name
                     ))
                 });
         }
         let first = Self::guess_adapter(self.program.as_deref().unwrap_or_default());
         Ok(match first {
-            AdapterKind::DebugPy => vec![AdapterKind::DebugPy],
-            _ => vec![AdapterKind::CodeLldb, AdapterKind::LldbDap],
+            AdapterKind::CodeLldb | AdapterKind::LldbDap => {
+                vec![AdapterKind::CodeLldb, AdapterKind::LldbDap]
+            }
+            only => vec![only],
         })
     }
 
@@ -181,8 +195,13 @@ impl LaunchConfig {
                         set("type", json!("python"));
                         set("request", json!("launch"));
                         set("env", json!(self.env));
-                        // The program's output comes as events, shown in the debug console.
-                        set("console", json!("internalConsole"));
+                        set("console", json!(self.console()));
+                    }
+                    AdapterKind::JsDebug => {
+                        set("type", json!("pwa-node"));
+                        set("request", json!("launch"));
+                        set("env", json!(self.env));
+                        set("console", json!(self.console()));
                     }
                 }
             }
@@ -193,6 +212,24 @@ impl LaunchConfig {
                 }
                 set("type", json!("python"));
                 set("request", json!("attach"));
+            }
+            (AdapterKind::JsDebug, RequestKind::Attach) => {
+                if self.port.is_none() && self.pid.is_none() {
+                    return missing("port or pid");
+                }
+                set("type", json!("pwa-node"));
+                set("request", json!("attach"));
+                set("cwd", json!(self.cwd));
+                if let Some(port) = self.port {
+                    set("port", json!(port));
+                    set(
+                        "address",
+                        json!(self.host.as_deref().unwrap_or("127.0.0.1")),
+                    );
+                }
+                if let Some(pid) = self.pid {
+                    set("processId", json!(pid.to_string()));
+                }
             }
             (_, RequestKind::Attach) => {
                 let Some(pid) = self.pid else {
@@ -296,6 +333,63 @@ mod tests {
                 .arguments(AdapterKind::CodeLldb)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn node_programs_go_to_js_debug_with_the_options_it_reads() {
+        let config = config(
+            r#"{"name": "Run", "program": "src/app.ts", "args": ["-v"], "env": {"A": "1"},
+                "runtimeArgs": ["--import", "tsx"], "outFiles": ["dist/**/*.js"]}"#,
+        );
+
+        assert_eq!(config.adapters().expect("adapters"), [AdapterKind::JsDebug]);
+        let arguments = config.arguments(AdapterKind::JsDebug).expect("arguments");
+        assert_eq!(arguments["type"], "pwa-node");
+        assert_eq!(arguments["request"], "launch");
+        assert_eq!(arguments["env"], json!({"A": "1"}));
+        assert_eq!(arguments["console"], "internalConsole");
+        assert_eq!(arguments["runtimeArgs"], json!(["--import", "tsx"]));
+        assert_eq!(arguments["outFiles"], json!(["dist/**/*.js"]));
+        for program in ["a.js", "a.mjs", "a.tsx", "A.TS"] {
+            assert_eq!(LaunchConfig::guess_adapter(program), AdapterKind::JsDebug);
+        }
+    }
+
+    #[test]
+    fn the_program_may_ask_for_a_terminal_of_the_window() {
+        let config =
+            config(r#"{"name": "Run", "program": "a.js", "console": "integratedTerminal"}"#);
+
+        let node = config.arguments(AdapterKind::JsDebug).expect("arguments");
+        let python = config.arguments(AdapterKind::DebugPy).expect("arguments");
+
+        assert_eq!(node["console"], "integratedTerminal");
+        assert_eq!(python["console"], "integratedTerminal");
+    }
+
+    #[test]
+    fn node_is_attached_to_by_its_inspector_port_or_a_process() {
+        let by_port =
+            config(r#"{"name": "A", "adapter": "node", "request": "attach", "port": 9229}"#);
+        let by_pid = config(r#"{"name": "A", "adapter": "node", "request": "attach", "pid": 7}"#);
+
+        let arguments = by_port.arguments(AdapterKind::JsDebug).expect("arguments");
+        assert_eq!(arguments["request"], "attach");
+        assert_eq!(
+            (arguments["port"].clone(), arguments["address"].clone()),
+            (json!(9229), json!("127.0.0.1"))
+        );
+        assert_eq!(
+            by_pid.arguments(AdapterKind::JsDebug).expect("arguments")["processId"],
+            "7"
+        );
+        assert!(
+            config(r#"{"name": "A", "adapter": "node", "request": "attach"}"#)
+                .arguments(AdapterKind::JsDebug)
+                .is_err()
+        );
+        // A Node program is reached through js-debug, not through a port of its own.
+        assert_eq!(by_port.server_address(), None);
     }
 
     #[test]

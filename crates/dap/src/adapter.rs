@@ -16,11 +16,14 @@ pub enum AdapterKind {
     LldbDap,
     /// `debugpy`, for Python, started through the interpreter that has it.
     DebugPy,
+    /// `js-debug` (`vscode-js-debug`), for Node and TypeScript, run by Node as a server that
+    /// takes one connection for each session it opens.
+    JsDebug,
 }
 
 impl AdapterKind {
     /// Every adapter, in the order they are preferred for the languages they share.
-    pub const ALL: [Self; 3] = [Self::CodeLldb, Self::LldbDap, Self::DebugPy];
+    pub const ALL: [Self; 4] = [Self::CodeLldb, Self::LldbDap, Self::DebugPy, Self::JsDebug];
 
     /// The name launch configurations call it by.
     pub fn id(self) -> &'static str {
@@ -28,6 +31,7 @@ impl AdapterKind {
             Self::CodeLldb => "codelldb",
             Self::LldbDap => "lldb-dap",
             Self::DebugPy => "debugpy",
+            Self::JsDebug => "js-debug",
         }
     }
 
@@ -37,6 +41,7 @@ impl AdapterKind {
             Self::CodeLldb => "CodeLLDB",
             Self::LldbDap => "LLDB DAP",
             Self::DebugPy => "debugpy",
+            Self::JsDebug => "js-debug",
         }
     }
 
@@ -45,6 +50,7 @@ impl AdapterKind {
         match self {
             Self::CodeLldb | Self::LldbDap => "Rust, C and C++",
             Self::DebugPy => "Python",
+            Self::JsDebug => "JavaScript and TypeScript",
         }
     }
 
@@ -54,6 +60,11 @@ impl AdapterKind {
             Self::CodeLldb => "Install CodeLLDB and put `codelldb` on the PATH.",
             Self::LldbDap => "Install LLVM and put `lldb-dap` on the PATH.",
             Self::DebugPy => "Install it with `python -m pip install debugpy`.",
+            Self::JsDebug => {
+                "It needs Node.js on the PATH and js-debug: unpack js-debug-dap from the \
+                 releases of microsoft/vscode-js-debug, and name its src/dapDebugServer.js as \
+                 the \"adapterPath\". The copy that VS Code carries is found by itself."
+            }
         }
     }
 
@@ -63,6 +74,7 @@ impl AdapterKind {
             "codelldb" | "lldb" => Some(Self::CodeLldb),
             "lldb-dap" | "lldb-vscode" => Some(Self::LldbDap),
             "debugpy" | "python" => Some(Self::DebugPy),
+            "js-debug" | "pwa-node" | "node" | "node2" => Some(Self::JsDebug),
             _ => None,
         }
     }
@@ -73,6 +85,7 @@ impl AdapterKind {
             Self::CodeLldb => &["codelldb"],
             Self::LldbDap => &["lldb-dap", "lldb-vscode"],
             Self::DebugPy => &["python", "python3", "py"],
+            Self::JsDebug => &["node"],
         }
     }
 
@@ -88,6 +101,11 @@ impl AdapterKind {
                 vec!["-m".to_owned(), "debugpy.adapter".to_owned()],
                 Connection::Stdio,
             ),
+            // The script goes in front of these, where it is known: `Adapter::js_debug`.
+            Self::JsDebug => (
+                vec!["{port}".to_owned(), JS_DEBUG_HOST.to_owned()],
+                Connection::Server,
+            ),
         };
         AdapterCommand {
             program,
@@ -98,6 +116,13 @@ impl AdapterKind {
         }
     }
 }
+
+/// Where js-debug listens: an address, because "localhost" may be the IPv6 one, which the client
+/// does not connect to.
+const JS_DEBUG_HOST: &str = "127.0.0.1";
+
+/// The script that is js-debug's server, in the folder it is unpacked to or one that holds it.
+const JS_DEBUG_SCRIPT: &str = "dapDebugServer.js";
 
 /// An adapter that is installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +141,17 @@ impl Adapter {
             command: kind.command(program),
         }
     }
+
+    /// js-debug, run by the Node at `node`, from the server script `script`.
+    pub fn js_debug(node: PathBuf, script: &Path) -> Self {
+        let mut command = AdapterKind::JsDebug.command(node);
+        command.args.insert(0, script.display().to_string());
+        command.cwd = script.parent().map(Path::to_path_buf);
+        Self {
+            kind: AdapterKind::JsDebug,
+            command,
+        }
+    }
 }
 
 /// Finds the adapter of `kind`: the executable at `configured` when there is one, otherwise
@@ -123,6 +159,9 @@ impl Adapter {
 /// [`AdapterKind::install_hint`] says how to get it. Looks at the disk and may run `python`, so it belongs in the
 /// background.
 pub fn find(kind: AdapterKind, configured: Option<&Path>) -> Result<Adapter, DapError> {
+    if kind == AdapterKind::JsDebug {
+        return find_js_debug(configured);
+    }
     if let Some(path) = configured {
         let program =
             which::which(path).map_err(|_| DapError::NotFound(path.display().to_string()))?;
@@ -136,6 +175,69 @@ pub fn find(kind: AdapterKind, configured: Option<&Path>) -> Result<Adapter, Dap
     program
         .map(|program| Adapter::at(kind, program))
         .ok_or_else(|| DapError::NotFound(kind.label().to_owned()))
+}
+
+/// Finds js-debug: the server script that `configured` is or holds, or else the one a VS Code
+/// that is installed carries.
+fn find_js_debug(configured: Option<&Path>) -> Result<Adapter, DapError> {
+    let node = which::which("node").map_err(|_| DapError::NotFound("node".to_owned()))?;
+    let script = match configured {
+        Some(path) => {
+            js_debug_script(path).ok_or_else(|| DapError::NotFound(path.display().to_string()))?
+        }
+        None => js_debug_places()
+            .iter()
+            .find_map(|place| js_debug_script(place))
+            .ok_or_else(|| DapError::NotFound(AdapterKind::JsDebug.label().to_owned()))?,
+    };
+    Ok(Adapter::js_debug(node, &script))
+}
+
+/// The server script of js-debug that `path` is, or that is in the folder `path`: a release
+/// of it unpacked (`js-debug/src`), the extension of VS Code (`src`), or the folder of the
+/// script itself.
+fn js_debug_script(path: &Path) -> Option<PathBuf> {
+    if path.is_file() {
+        return Some(path.to_path_buf());
+    }
+    ["src", "js-debug/src", ""]
+        .iter()
+        .map(|inside| path.join(inside).join(JS_DEBUG_SCRIPT))
+        .find(|script| script.is_file())
+}
+
+/// Where a copy of js-debug is likely to be: inside the VS Code that is installed, which has
+/// it as a built-in extension, and among the extensions of the user's VS Code.
+fn js_debug_places() -> Vec<PathBuf> {
+    let from = |variable: &str| std::env::var_os(variable).map(PathBuf::from);
+    let installed = [
+        from("LOCALAPPDATA").map(|root| root.join("Programs")),
+        from("ProgramFiles"),
+    ];
+    let mut places: Vec<PathBuf> = installed
+        .into_iter()
+        .flatten()
+        .map(|root| root.join("Microsoft VS Code/resources/app/extensions/ms-vscode.js-debug"))
+        .collect();
+    let extensions = from("USERPROFILE")
+        .or_else(|| from("HOME"))
+        .map(|home| home.join(".vscode/extensions"));
+    if let Some(extensions) = extensions {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(extensions)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("ms-vscode.js-debug-"))
+            })
+            .collect();
+        // The newest is tried first.
+        found.sort();
+        places.extend(found.into_iter().rev());
+    }
+    places
 }
 
 /// Every adapter that is installed. Runs `python`, so it belongs in the background.
@@ -192,6 +294,43 @@ mod tests {
         let python = Adapter::at(AdapterKind::DebugPy, PathBuf::from("python"));
         assert_eq!(python.command.connection, Connection::Stdio);
         assert_eq!(python.command.args, ["-m", "debugpy.adapter"]);
+    }
+
+    #[test]
+    fn js_debug_listens_on_a_port_and_has_its_own_output() {
+        let adapter = Adapter::js_debug(
+            PathBuf::from("node"),
+            Path::new("/js/src/dapDebugServer.js"),
+        );
+
+        assert_eq!(adapter.command.connection, Connection::Server);
+        assert_eq!(
+            adapter.command.args,
+            ["/js/src/dapDebugServer.js", "{port}", "127.0.0.1"]
+        );
+        for name in ["js-debug", "pwa-node", "node"] {
+            assert_eq!(AdapterKind::from_name(name), Some(AdapterKind::JsDebug));
+        }
+    }
+
+    #[test]
+    fn the_server_script_is_found_where_a_release_or_an_extension_keeps_it() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let release = folder.path().join("js-debug-dap");
+        let script = release.join("js-debug/src").join(JS_DEBUG_SCRIPT);
+        std::fs::create_dir_all(script.parent().expect("a parent")).expect("folders");
+        std::fs::write(&script, "").expect("a script");
+        let extension = folder.path().join("extension/src");
+        std::fs::create_dir_all(&extension).expect("folders");
+        std::fs::write(extension.join(JS_DEBUG_SCRIPT), "").expect("a script");
+
+        assert_eq!(js_debug_script(&release), Some(script.clone()));
+        assert_eq!(js_debug_script(&script), Some(script));
+        assert_eq!(
+            js_debug_script(&folder.path().join("extension")),
+            Some(extension.join(JS_DEBUG_SCRIPT))
+        );
+        assert_eq!(js_debug_script(&folder.path().join("none")), None);
     }
 
     #[test]

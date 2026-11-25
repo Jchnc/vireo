@@ -257,6 +257,10 @@ impl Workspace {
                 self.debug_adapter_exited(status, stderr, window, cx);
             }
             Event::Capabilities(_) => self.sync_exception_rows(cx),
+            Event::StartDebugging(request) => {
+                request.fail("sessions inside sessions are not supported yet");
+            }
+            Event::RunInTerminal(request) => request.fail("terminals are not supported yet"),
             Event::Initialized | Event::Thread(_) => {}
         }
     }
