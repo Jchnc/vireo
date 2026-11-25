@@ -41,6 +41,7 @@ impl Workspace {
         self.sync_settings_guard(cx);
         self.sync_diff(window, cx);
         self.focus_active(window, cx);
+        self.request_nav_sync(cx);
         // A search field that has never been drawn does not take focus, so
         // it is focused again once the tab is on screen.
         window.on_next_frame(move |window, cx| {
@@ -61,9 +62,11 @@ impl Workspace {
         let events = cx.subscribe_in(
             &view,
             window,
-            |this, _, event: &SettingsEvent, window, cx| {
-                let SettingsEvent::Written { target, text } = event;
-                this.settings_written(*target, text, window, cx);
+            |this, _, event: &SettingsEvent, window, cx| match event {
+                SettingsEvent::Written { target, text } => {
+                    this.settings_written(*target, text, window, cx);
+                }
+                SettingsEvent::Moved => this.request_nav_sync(cx),
             },
         );
         self.settings = Some(SettingsTab {

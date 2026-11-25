@@ -1,9 +1,12 @@
 //! Where the user has been in the window, for Back and Forward.
 //!
 //! The history is a list of places with the one the user is at marked, as in a browser: moving
-//! to a new place cuts what lay ahead, and Back and Forward move the mark. A place is a file with
-//! the line of the cursor, a comparison, or the Commits tab with its selected commit, so that going
-//! back from a commit's diff lands on the commit, in the list where it was left.
+//! to a new place cuts what lay ahead, and Back and Forward move the mark. A place is anything
+//! that fills the editor area: a file with the line of the cursor, a comparison, the Commits tab
+//! with its selected commit (so that going back from a commit's diff lands on the commit, in the
+//! list where it was left), a file that has no name yet, the settings with the page they show,
+//! the keyboard shortcuts, or the welcome page. Every view the user can be in is a place, so that
+//! Forward can always come back to where Back came from.
 //!
 //! The model knows nothing of the window: [`crate::workspace`] says where the user is after
 //! each change, and the history decides whether that is a new place or the same one moved a little.
@@ -12,8 +15,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use vireo_git::FileCommit;
+use vireo_ui::gpui::EntityId;
 
 use crate::diff_view::{DiffBase, DiffTarget};
+use crate::settings_view::Page as SettingsPage;
 use crate::view_state::{CommitPlace, same_path};
 
 /// How far the cursor of a file may move, in lines, before it counts as another place. Smaller
@@ -49,6 +54,19 @@ pub(crate) enum Location {
     /// The Commits tab: the commit that was selected, how far the list was scrolled and what
     /// the filter box said.
     Commits { place: CommitPlace, filter: String },
+    /// A file that has no name yet, as the tab of the editor with this id. It lives and dies with
+    /// that tab, unless nothing was typed in it: a new empty file can stand in for that one.
+    Untitled {
+        id: EntityId,
+        /// Whether nothing was typed in it.
+        empty: bool,
+    },
+    /// The settings, on a page, with what was typed in the search field.
+    Settings { page: SettingsPage, search: String },
+    /// The keyboard shortcuts.
+    Shortcuts,
+    /// The welcome page, which the window shows when no tab is open.
+    Welcome,
 }
 
 impl Location {
@@ -69,9 +87,23 @@ impl Location {
                     && spot.revision.as_ref().map(|commit| &commit.id)
                         == other.revision.as_ref().map(|commit| &commit.id)
             }
+            // Typing in a file that has no name moves the place; another such file is another one.
+            (Self::Untitled { id, .. }, Self::Untitled { id: other, .. }) => id == other,
+            // The search moves the place on a page; another page is another place.
+            (Self::Settings { page, .. }, Self::Settings { page: other, .. }) => page == other,
             // However the list was scrolled and whichever commit it has selected, it is the
-            // one tab.
-            (Self::Commits { .. }, Self::Commits { .. }) => true,
+            // one tab. The shortcuts and the welcome page have no more than one place each.
+            (Self::Commits { .. }, Self::Commits { .. })
+            | (Self::Shortcuts, Self::Shortcuts)
+            | (Self::Welcome, Self::Welcome) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether both are places in the same file, however far apart.
+    fn is_same_file(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::File { path, .. }, Self::File { path: other, .. }) => path == other,
             _ => false,
         }
     }
@@ -89,6 +121,13 @@ impl Location {
                 Some(id) => format!("Commit {}", short(id)),
                 None => "Commits".to_owned(),
             },
+            Self::Untitled { .. } => "Untitled".to_owned(),
+            Self::Settings { page, search } => match search.trim() {
+                "" => format!("Settings \u{b7} {}", page.title()),
+                search => format!("Settings \u{b7} \u{201c}{search}\u{201d}"),
+            },
+            Self::Shortcuts => "Keyboard Shortcuts".to_owned(),
+            Self::Welcome => "Welcome".to_owned(),
         }
     }
 }
@@ -128,10 +167,17 @@ impl NavHistory {
 
     /// Notes that the user is `here` now. A place near the current one moves it, anything else
     /// is a new place after it, and what lay ahead is forgotten. Returns whether it is new.
+    ///
+    /// A far move inside the file the user is in, while places lie ahead, only moves the place:
+    /// after going back, a click further down the file is the user looking around, not leaving,
+    /// and must not cost them the way forward. Moving to another file, tab or view still does.
     pub(crate) fn visit(&mut self, here: Location) -> bool {
+        let looking_around = self.can_go_forward();
         match self.places.get_mut(self.at) {
             None => self.places.push(here),
-            Some(current) if current.is_near(&here) => {
+            Some(current)
+                if current.is_near(&here) || (looking_around && current.is_same_file(&here)) =>
+            {
                 *current = here;
                 return false;
             }
@@ -155,6 +201,25 @@ impl NavHistory {
         match self.places.get_mut(self.at) {
             Some(current) => *current = here,
             None => self.places.push(here),
+        }
+    }
+
+    /// Notes that the user is `here` because a tab was closed and another one showed: nothing is
+    /// cut, as closing is no move to a new place. When the history knows the place the user is at
+    /// now, the mark goes there, the nearest such place first; otherwise the place takes the
+    /// spot of the one that was closed.
+    pub(crate) fn adopt(&mut self, here: Location) {
+        let known = |place: &Location| place.is_near(&here) || place.is_same_file(&here);
+        let found = (0..self.places.len())
+            .flat_map(|distance| [self.at.checked_sub(distance), Some(self.at + distance)])
+            .flatten()
+            .find(|&index| self.places.get(index).is_some_and(known));
+        match found {
+            Some(index) => {
+                self.places[index] = here;
+                self.at = index;
+            }
+            None => self.settle(here),
         }
     }
 
@@ -261,7 +326,8 @@ impl NavHistory {
 }
 
 /// A place as it is written to the state file. Comparisons are not written: they are views of
-/// what git or the local history can say, which may be gone by the next run.
+/// what git or the local history can say, which may be gone by the next run. Neither are files
+/// that have no name, nor the welcome page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum SavedPlace {
@@ -278,6 +344,12 @@ enum SavedPlace {
         #[serde(default)]
         filter: String,
     },
+    /// The page only: a search typed there is not worth bringing back.
+    Settings {
+        #[serde(default)]
+        page: String,
+    },
+    Shortcuts,
 }
 
 impl SavedPlace {
@@ -294,7 +366,13 @@ impl SavedPlace {
                 top: place.top,
                 filter: filter.clone(),
             }),
-            Location::Diff(_) => None,
+            Location::Settings { page, .. } => Some(Self::Settings {
+                page: page.key().to_owned(),
+            }),
+            Location::Shortcuts => Some(Self::Shortcuts),
+            // Comparisons may be gone by the next run, a file that has no name is gone with its
+            // tab, and the welcome page is where a window starts, not a place to return to.
+            Location::Diff(_) | Location::Untitled { .. } | Location::Welcome => None,
         }
     }
 
@@ -316,6 +394,11 @@ impl SavedPlace {
                 },
                 filter: filter.clone(),
             },
+            Self::Settings { page } => Location::Settings {
+                page: SettingsPage::from_key(page).unwrap_or_default(),
+                search: String::new(),
+            },
+            Self::Shortcuts => Location::Shortcuts,
         }
     }
 }
@@ -439,6 +522,20 @@ mod tests {
                 previous_path: path.to_owned(),
             }),
         })
+    }
+
+    fn untitled(id: u64, empty: bool) -> Location {
+        Location::Untitled {
+            id: EntityId::from(id),
+            empty,
+        }
+    }
+
+    fn settings(page: SettingsPage, search: &str) -> Location {
+        Location::Settings {
+            page,
+            search: search.to_owned(),
+        }
     }
 
     fn always(_: &Location) -> bool {
@@ -737,6 +834,183 @@ mod tests {
         assert!(
             serde_json::from_str::<NavHistories>(r#"[{"folder":"/w","places":[{"kind":"x"}]}]"#)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn forward_comes_back_from_a_view_that_is_no_file() {
+        // file -> view -> back -> forward, for each view the editor area can show.
+        for view in [
+            settings(SettingsPage::default(), ""),
+            Location::Shortcuts,
+            Location::Welcome,
+            untitled(7, false),
+        ] {
+            let mut history = NavHistory::default();
+            history.visit(file("a.rs", 4));
+            history.visit(view.clone());
+            assert!(history.can_go_back() && !history.can_go_forward());
+            assert_eq!(history.step(false, true, always), Some(file("a.rs", 4)));
+            assert!(history.can_go_forward());
+            assert_eq!(history.step(true, true, always), Some(view));
+            assert!(!history.can_go_forward());
+        }
+    }
+
+    #[test]
+    fn a_view_the_user_starts_in_is_a_place_to_go_back_to() {
+        for start in [Location::Welcome, untitled(3, true), Location::Shortcuts] {
+            let mut history = NavHistory::default();
+            history.visit(start.clone());
+            history.visit(file("a.rs", 0));
+            assert_eq!(history.step(false, true, always), Some(start));
+            assert_eq!(history.step(true, true, always), Some(file("a.rs", 0)));
+        }
+    }
+
+    #[test]
+    fn a_file_without_a_name_is_told_by_its_tab() {
+        assert!(untitled(1, true).is_near(&untitled(1, false)));
+        assert!(!untitled(1, true).is_near(&untitled(2, true)));
+        assert!(!untitled(1, true).is_near(&file("a.rs", 0)));
+        let mut history = NavHistory::default();
+        assert!(history.visit(untitled(1, true)));
+        // Typing in it moves the place along.
+        assert!(!history.visit(untitled(1, false)));
+        assert_eq!(history.current(), Some(&untitled(1, false)));
+        assert!(history.visit(untitled(2, true)));
+        assert_eq!(labels(history.behind()), ["Untitled"]);
+    }
+
+    #[test]
+    fn the_settings_are_a_place_per_page_and_the_search_moves_it() {
+        let appearance = SettingsPage::Appearance;
+        let keyboard = SettingsPage::Keyboard;
+        assert!(settings(appearance, "").is_near(&settings(appearance, "wrap")));
+        assert!(!settings(appearance, "").is_near(&settings(keyboard, "")));
+        let mut history = NavHistory::default();
+        history.visit(file("a.rs", 0));
+        assert!(history.visit(settings(appearance, "")));
+        assert!(!history.visit(settings(appearance, "theme")));
+        assert!(history.visit(settings(keyboard, "")));
+        assert_eq!(
+            labels(history.behind()),
+            ["Settings \u{b7} \u{201c}theme\u{201d}", "a.rs:1"]
+        );
+        assert_eq!(settings(keyboard, "  ").label(), "Settings \u{b7} Keyboard");
+    }
+
+    #[test]
+    fn every_view_has_a_name_for_the_menus() {
+        assert_eq!(untitled(1, true).label(), "Untitled");
+        assert_eq!(Location::Shortcuts.label(), "Keyboard Shortcuts");
+        assert_eq!(Location::Welcome.label(), "Welcome");
+        assert_eq!(
+            settings(SettingsPage::default(), "").label(),
+            "Settings \u{b7} Editor"
+        );
+    }
+
+    #[test]
+    fn a_far_click_after_going_back_moves_the_place_and_keeps_the_way_forward() {
+        let mut history = NavHistory::default();
+        history.visit(file("a.rs", 1));
+        history.visit(file("b.rs", 1));
+        history.step(false, true, always);
+        assert!(!history.visit(file("a.rs", 300)));
+        assert_eq!(history.current(), Some(&file("a.rs", 300)));
+        assert_eq!(labels(history.ahead()), ["b.rs:2"]);
+        // Another file is a deliberate move, which still cuts what lay ahead.
+        assert!(history.visit(file("c.rs", 0)));
+        assert!(!history.can_go_forward());
+    }
+
+    #[test]
+    fn a_far_move_at_the_end_of_the_history_is_still_a_new_place() {
+        let mut history = NavHistory::default();
+        history.visit(file("a.rs", 1));
+        assert!(history.visit(file("a.rs", 300)));
+        assert_eq!(labels(history.behind()), ["a.rs:2"]);
+    }
+
+    #[test]
+    fn closing_the_tab_the_user_was_at_cuts_nothing() {
+        let mut history = NavHistory::default();
+        for name in ["a.rs", "b.rs", "c.rs"] {
+            history.visit(file(name, 1));
+        }
+        history.step(false, true, always);
+        // b.rs closes and a.rs, which the history knows, shows underneath.
+        history.adopt(file("a.rs", 1));
+        assert_eq!(history.current(), Some(&file("a.rs", 1)));
+        assert!(!history.can_go_back());
+        assert_eq!(labels(history.ahead()), ["b.rs:2", "c.rs:2"]);
+        // A tab the history does not know takes the place of the closed one.
+        let mut history = NavHistory::default();
+        for name in ["a.rs", "b.rs", "c.rs"] {
+            history.visit(file(name, 1));
+        }
+        history.step(false, true, always);
+        history.adopt(file("z.rs", 5));
+        assert_eq!(labels(history.behind()), ["a.rs:2"]);
+        assert_eq!(labels(history.ahead()), ["c.rs:2"]);
+        assert_eq!(history.current(), Some(&file("z.rs", 5)));
+    }
+
+    #[test]
+    fn closing_leads_to_the_nearest_place_the_history_knows() {
+        let mut history = NavHistory::default();
+        for place in [
+            file("a.rs", 1),
+            file("b.rs", 1),
+            file("a.rs", 99),
+            file("c.rs", 1),
+        ] {
+            history.visit(place);
+        }
+        // At c.rs, which closes while a.rs shows: the mark goes to the nearer a.rs.
+        history.adopt(file("a.rs", 99));
+        assert_eq!(labels(history.behind()), ["b.rs:2", "a.rs:2"]);
+        assert_eq!(labels(history.ahead()), ["c.rs:2"]);
+        assert_eq!(history.current(), Some(&file("a.rs", 99)));
+    }
+
+    #[test]
+    fn untitled_files_and_the_welcome_page_are_not_kept_but_the_settings_are() {
+        let mut history = NavHistory::default();
+        history.visit(file("a.rs", 1));
+        history.visit(Location::Welcome);
+        history.visit(untitled(5, false));
+        history.visit(settings(SettingsPage::Keyboard, "keys"));
+        history.visit(Location::Shortcuts);
+        history.visit(untitled(6, true));
+        let mut kept = NavHistories::default();
+        kept.record(Path::new("/work"), &history);
+        let back = kept.get(Path::new("/work"));
+        // The mark was on a file without a name: it stays on the place kept before it.
+        assert_eq!(back.current(), Some(&Location::Shortcuts));
+        assert_eq!(
+            labels(back.behind()),
+            ["Settings \u{b7} Keyboard", "a.rs:2"],
+            "the search is not kept, the page is"
+        );
+        assert!(!back.can_go_forward());
+    }
+
+    #[test]
+    fn a_settings_page_that_is_unknown_opens_on_the_first() {
+        let json = r#"[{"folder":"/w","at":1,"places":[{"kind":"settings","page":"appearance"},
+            {"kind":"settings","page":"gone"},{"kind":"shortcuts"},{"kind":"settings"}]}]"#;
+        let kept: NavHistories = serde_json::from_str(json).expect("readable");
+        let back = kept.get(Path::new("/w"));
+        assert_eq!(
+            back.current().map(Location::label).as_deref(),
+            Some("Settings \u{b7} Editor")
+        );
+        assert_eq!(labels(back.behind()), ["Settings \u{b7} Appearance"]);
+        assert_eq!(
+            labels(back.ahead()),
+            ["Keyboard Shortcuts", "Settings \u{b7} Editor"]
         );
     }
 }

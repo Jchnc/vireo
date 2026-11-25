@@ -51,6 +51,7 @@ impl Workspace {
         self.reveal_editor_area(cx);
         self.sync_diff(window, cx);
         self.focus_active(window, cx);
+        self.request_nav_sync(cx);
         // A search field that has never been drawn does not take focus, so
         // it is focused again once the tab is on screen.
         window.on_next_frame(move |window, cx| {

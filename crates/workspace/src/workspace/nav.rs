@@ -21,12 +21,13 @@ use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 use vireo_ui::title_bar::TitleBarControl as _;
 
 use super::Workspace;
-use crate::actions::{NavigateBack, NavigateForward};
+use crate::actions::{NavigateBack, NavigateForward, NewFile};
 use crate::go_to::query::Jump;
 use crate::keybindings::with_shortcut;
 use crate::nav_history::{Location, NavHistory};
 
-use super::is_large;
+use super::groups::TabKey;
+use super::{is_dirty, is_large, is_pristine};
 
 /// How many places the menu of a button lists.
 const MENU_PLACES: usize = 14;
@@ -42,6 +43,11 @@ pub(super) struct NavState {
     settling: bool,
     /// The file that Back or Forward asked for while it is read in the background.
     arrival: Option<Arrival>,
+    /// How many tabs were open at the last note, to tell that one was closed since.
+    tabs: usize,
+    /// Whether a tab was closed since the last note: where the user is then is what the tab
+    /// underneath shows, not a place they went to.
+    closed: bool,
 }
 
 /// A file that a navigation opens in the background, and where to land in it once it is open.
@@ -96,6 +102,14 @@ impl Workspace {
     fn sync_nav(&mut self, cx: &mut Context<Self>) {
         // A picker moves the cursor to show what it would go to: the user is still where they
         // were. The session being reopened is not the user going anywhere either.
+        let tabs = self
+            .area
+            .groups
+            .groups()
+            .iter()
+            .map(|group| group.tabs.len())
+            .sum();
+        self.nav.closed |= tabs < std::mem::replace(&mut self.nav.tabs, tabs);
         if self.restoring || self.go_to_preview.is_some() || self.nav.awaits_file() {
             return;
         }
@@ -113,8 +127,12 @@ impl Workspace {
             (*place, *filter) = live;
         }
         let settling = std::mem::take(&mut self.nav.settling);
+        let closed = std::mem::take(&mut self.nav.closed);
         let changed = if settling {
             self.nav.history.settle(here);
+            true
+        } else if closed {
+            self.nav.history.adopt(here);
             true
         } else {
             self.nav.history.visit(here)
@@ -134,6 +152,8 @@ impl Workspace {
         self.nav.history = next.map_or_else(NavHistory::default, |folder| {
             self.remembered_state().navs.get(folder)
         });
+        // The window may show nothing but the welcome page, which is a place too.
+        self.request_nav_sync(cx);
     }
 
     /// Takes the history of the open folder into what is remembered.
@@ -167,7 +187,8 @@ impl Workspace {
         self.request_nav_sync(cx);
     }
 
-    /// Where the user is, when the window shows a place the history keeps.
+    /// Where the user is, when the window shows a place the history keeps: whatever fills the
+    /// editor area.
     fn current_location(&self, cx: &App) -> Option<Location> {
         if self.commit_graph_active() {
             let view = self.commit_graph_view()?.read(cx);
@@ -176,14 +197,23 @@ impl Workspace {
                 filter: view.filter_text().to_owned(),
             });
         }
-        let editor = self.active_editor()?;
+        if let Some(settings) = self.active_settings() {
+            let (page, search) = settings.read(cx).place(cx);
+            return Some(Location::Settings { page, search });
+        }
+        if self.active_shortcuts().is_some() {
+            return Some(Location::Shortcuts);
+        }
+        let Some(editor) = self.active_editor() else {
+            return self.shows_welcome().then_some(Location::Welcome);
+        };
         if let Some(spot) = self
             .diff_of(editor, cx)
             .and_then(|diff| diff.read(cx).spot())
         {
             return Some(Location::Diff(spot));
         }
-        file_location(editor, cx)
+        Some(editor_location(editor, cx))
     }
 
     /// Whether the user can be taken to `location`: the file is still there or open, and the
@@ -195,6 +225,48 @@ impl Workspace {
             Location::Diff(spot) if spot.revision.is_some() => self.git_root(cx).is_some(),
             Location::File { path, .. } => self.file_is_there(path, cx),
             Location::Diff(spot) => self.file_is_there(&spot.path, cx),
+            // A file that has no name is its tab. Closed, it is gone for good, unless there was
+            // nothing in it: a new one is as good.
+            Location::Untitled { id, empty } => {
+                *empty || self.editor_for(TabKey::Editor(*id)).is_some()
+            }
+            Location::Settings { .. } | Location::Shortcuts => true,
+            Location::Welcome => self.can_show_welcome(cx),
+        }
+    }
+
+    /// Whether the welcome page can be shown without losing anything: it shows already, or the
+    /// one tab that hides it can be closed, as it holds no unsaved changes and is not pinned.
+    fn can_show_welcome(&self, cx: &App) -> bool {
+        if self.group_count() != 1 {
+            return false;
+        }
+        match self.area.groups.focused_group().tabs.as_slice() {
+            [] => true,
+            [key] => {
+                !self.area.groups.is_locked(key)
+                    && !self
+                        .editor_for(*key)
+                        .is_some_and(|editor| is_dirty(editor, cx))
+            }
+            _ => false,
+        }
+    }
+
+    /// Shows the welcome page by closing the one tab that hides it, which Forward opens again.
+    fn show_welcome_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&key) = self.area.groups.focused_group().tabs.first() else {
+            return;
+        };
+        match key {
+            TabKey::Settings => self.close_settings(window, cx),
+            TabKey::Commits => self.close_commit_graph(window, cx),
+            TabKey::Shortcuts => self.close_shortcuts(window, cx),
+            TabKey::Editor(_) => {
+                if let Some(editor) = self.editor_for(key).cloned() {
+                    self.close_item(&editor, window, cx);
+                }
+            }
         }
     }
 
@@ -249,6 +321,18 @@ impl Workspace {
                 self.close_diff(None, window, cx);
                 self.show_commits_at(&place, &filter, window, cx);
             }
+            Location::Untitled { id, .. } => match self.editor_for(TabKey::Editor(id)).cloned() {
+                Some(editor) => self.activate_editor(&editor, window, cx),
+                None => self.new_file(&NewFile, window, cx),
+            },
+            Location::Settings { page, search } => {
+                self.show_settings(window, cx);
+                if let Some(view) = self.settings_view().cloned() {
+                    view.update(cx, |view, cx| view.show_page(page, &search, window, cx));
+                }
+            }
+            Location::Shortcuts => self.show_shortcuts(window, cx),
+            Location::Welcome => self.show_welcome_page(window, cx),
         }
         self.request_nav_sync(cx);
     }
@@ -354,22 +438,31 @@ fn menu_places<'a>(
                 Location::File { .. } => IconName::FileText,
                 Location::Diff(_) => IconName::GitCompare,
                 Location::Commits { .. } => IconName::GitGraph,
+                Location::Untitled { .. } => IconName::FilePlus,
+                Location::Settings { .. } => IconName::Settings,
+                Location::Shortcuts => IconName::Keyboard,
+                Location::Welcome => IconName::Compass,
             };
             (index, place.label().into(), icon)
         })
         .collect()
 }
 
-/// The file `editor` shows, with its cursor.
-fn file_location(editor: &Entity<EditorView>, cx: &App) -> Option<Location> {
+/// The file `editor` shows, with its cursor; a file that has no name yet is told by its editor.
+fn editor_location(editor: &Entity<EditorView>, cx: &App) -> Location {
     let view = editor.read(cx);
-    let path = view.path()?.to_path_buf();
+    let Some(path) = view.path() else {
+        return Location::Untitled {
+            id: editor.entity_id(),
+            empty: is_pristine(editor, cx),
+        };
+    };
     let point = view.editor().cursor_point();
-    Some(Location::File {
-        path,
+    Location::File {
+        path: path.to_path_buf(),
         line: u32::try_from(point.row).unwrap_or(u32::MAX),
         column: u32::try_from(point.column).unwrap_or(u32::MAX),
-    })
+    }
 }
 
 #[cfg(test)]

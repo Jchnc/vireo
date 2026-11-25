@@ -30,7 +30,6 @@ pub enum Section {
 
 impl Section {
     /// The key of the section in the settings file.
-    #[cfg(test)]
     pub fn key(self) -> &'static str {
         match self {
             Self::Editor => "editor",
