@@ -16,6 +16,8 @@ use vireo_extensions::{
 };
 use vireo_ui::gpui::{App, Global};
 
+use crate::Workspace;
+
 /// Everything loaded from the extension folder.
 pub(crate) struct Extensions {
     host: Arc<Host>,
@@ -126,6 +128,15 @@ pub fn load_extensions(cx: &mut App) {
         }
     })
     .detach();
+
+    // Files opened before this finished, such as the ones of the last
+    // session, found no server an extension contributes. Windows cannot be
+    // updated while one of them runs the frame that called this.
+    cx.defer(|cx| {
+        for target in crate::windows::all(cx) {
+            target.update(cx, Workspace::extension_servers_loaded);
+        }
+    });
 }
 
 pub(crate) fn run_command(id: &str, context: CommandContext, cx: &App) -> Result<(), String> {

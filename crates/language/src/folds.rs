@@ -171,8 +171,13 @@ fn is_import(kind: &str) -> bool {
 }
 
 fn is_comment(kind: &str) -> bool {
-    kind.contains("comment")
+    kind.contains("comment") || kind == "Comment"
 }
+
+/// Kinds of nodes that span lines without being a scope. In XML the start
+/// tag wraps its attributes onto lines of its own, and the text between tags
+/// runs over the line breaks, but a person folds the element they belong to.
+const NOT_SCOPES: &[&str] = &["STag", "content", "CharData"];
 
 /// Ranges from the nodes of `tree` that span lines, and from runs of comment
 /// or import lines. `rope` is the text the tree was parsed from.
@@ -184,7 +189,10 @@ pub(crate) fn from_tree(tree: &ts::Tree, rope: &Rope) -> Vec<FoldRange> {
         let children: Vec<ts::Node<'_>> = node.children(&mut cursor).collect();
         runs(&children, rope, &mut found);
         let (start, end) = rows(node);
-        if node.parent().is_some() && !is_body(node, start, rope) {
+        if node.parent().is_some()
+            && !NOT_SCOPES.contains(&node.kind())
+            && !is_body(node, start, rope)
+        {
             // A node stops where its first `else`, `catch` or the like
             // begins, which opens a range of its own.
             let end = children
@@ -538,6 +546,24 @@ snapshots:
     fn json_objects_and_arrays_fold() {
         let text = "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": {\n    \"c\": 1\n  }\n}\n";
         assert_eq!(tree_ranges("JSON", text), [(0, 8), (1, 4), (5, 7)]);
+    }
+
+    #[test]
+    fn xml_elements_comments_and_cdata_fold_from_their_opening_line() {
+        let text = "<Project Sdk=\"X\">
+  <!-- a
+       b -->
+  <PropertyGroup
+      Condition=\"c\">
+    <A>1</A>
+  </PropertyGroup>
+  <![CDATA[
+    raw
+  ]]>
+</Project>
+";
+        // The wrapped start tag does not fold apart from its element.
+        assert_eq!(tree_ranges("XML", text), [(0, 10), (1, 2), (3, 6), (7, 9)]);
     }
 
     #[test]

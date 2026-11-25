@@ -2,11 +2,14 @@
 
 use std::path::{Component, Path};
 
+use serde::{Deserialize, Serialize};
+
 /// The name of the folder of a scope, inside the configuration folder or a project's `.vireo`.
 pub(crate) const FOLDER: &str = "scratchpad";
 
 /// Who an item belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Scope {
     /// The user's: every window sees it, whatever folder it has open.
     Global,
@@ -25,7 +28,8 @@ impl Scope {
 }
 
 /// What an item is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// A Markdown note.
     Note,
@@ -86,7 +90,7 @@ impl Kind {
 }
 
 /// One item: where it lives, what it is and the name of its file.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ItemRef {
     /// Whose it is.
     pub scope: Scope,

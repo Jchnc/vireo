@@ -1,6 +1,7 @@
 //! The scratchpad in the window: its list in the sidebar, its todo lists and drawings in tabs,
 //! and the commands that make an item, jot down an idea and save a drawing as a picture.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use vireo_scratchpad::{
@@ -20,7 +21,7 @@ use super::{TabKey, Workspace};
 use crate::actions::{
     CaptureIdea, NewScratchDrawing, NewScratchNote, NewScratchTodoList, ShowScratchpad,
 };
-use crate::group::Batch;
+use crate::group::{Batch, GroupId};
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::scratchpad::{
     DrawEvent, DrawView, Library, ScratchEvent, ScratchpadPanel, TodoEvent, TodoView, global_dir,
@@ -32,7 +33,18 @@ pub(super) struct ScratchState {
     pub(super) panel: Entity<ScratchpadPanel>,
     /// The todo lists and drawings that are open in tabs.
     tabs: Vec<ScratchTab>,
+    /// Where the items that a session is opening again go once they are read.
+    places: HashMap<ItemRef, Waiting>,
     _events: Subscription,
+}
+
+/// The place of a tab that a session reopens: the item takes a moment to read.
+#[derive(Clone, Copy)]
+pub(super) struct Waiting {
+    group: GroupId,
+    index: usize,
+    /// Whether the group showed it.
+    active: bool,
 }
 
 /// A todo list or a drawing in a tab.
@@ -132,6 +144,7 @@ impl Workspace {
             library,
             panel,
             tabs: Vec::new(),
+            places: HashMap::new(),
             _events: events,
         }
     }
@@ -436,7 +449,7 @@ impl Workspace {
         if fresh {
             let body = body.clone();
             window.on_next_frame(move |window, cx| match &body {
-                Body::Todo(view) => view.update(cx, |view, cx| view.focus_title(window, cx)),
+                Body::Todo(view) => view.update(cx, |view, cx| view.focus_new_item(window, cx)),
                 Body::Draw(view) => view.update(cx, |view, cx| view.focus_title(window, cx)),
             });
         }
@@ -445,10 +458,77 @@ impl Workspace {
             body,
             _events: events,
         });
-        self.area
-            .groups
-            .append(self.area.groups.focused(), TabKey::Scratch(id));
-        self.show_scratch_tab(id, window, cx);
+        let key = TabKey::Scratch(id);
+        let waiting = self
+            .scratch
+            .tabs
+            .last()
+            .and_then(|tab| self.scratch.places.remove(&tab.item))
+            .filter(|waiting| self.group(waiting.group).is_some());
+        let Some(waiting) = waiting else {
+            self.area.groups.append(self.area.groups.focused(), key);
+            self.show_scratch_tab(id, window, cx);
+            return;
+        };
+        self.area.groups.append(waiting.group, key);
+        let shown = self
+            .group(waiting.group)
+            .and_then(|group| group.tabs.get(group.active).copied());
+        let index = waiting.index.min(
+            self.group(waiting.group)
+                .map_or(0, |group| group.tabs.len()),
+        );
+        self.place_tab(key, waiting.group, index, None, window, cx);
+        if waiting.active {
+            self.show_scratch_tab(id, window, cx);
+            return;
+        }
+        // The group keeps showing what it showed.
+        let back = shown.and_then(|shown| self.area.groups.locate(&shown));
+        if let Some((group, at)) = back
+            && let Some(group) = self.area.groups.get_mut(group)
+        {
+            group.activate(at);
+        }
+        self.groups_changed(window, cx);
+    }
+
+    /// The item of the todo list or drawing in the tab `key`.
+    pub(super) fn scratch_item(&self, key: TabKey) -> Option<&ItemRef> {
+        let TabKey::Scratch(id) = key else {
+            return None;
+        };
+        self.scratch
+            .tabs
+            .iter()
+            .find(|tab| tab.body.id() == id)
+            .map(|tab| &tab.item)
+    }
+
+    /// Opens the todo list or drawing `item` again in `group`, at tab `index`, for a session: it
+    /// is read first, and takes its place when it is there. An item that is gone leaves no tab.
+    pub(super) fn reopen_scratch(
+        &mut self,
+        item: &ItemRef,
+        place: (GroupId, usize, bool),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (group, index, active) = place;
+        self.sync_scratch_project(cx);
+        let store = self.scratch.library.read(cx).store().clone();
+        if store.path(item).is_none_or(|path| !path.is_file()) {
+            return;
+        }
+        self.scratch.places.insert(
+            item.clone(),
+            Waiting {
+                group,
+                index,
+                active,
+            },
+        );
+        self.open_scratch(item.clone(), false, window, cx);
     }
 
     fn scratch_tab_of(&self, item: &ItemRef) -> Option<EntityId> {
@@ -487,6 +567,7 @@ impl Workspace {
         self.focus_active(window, cx);
         self.request_nav_sync(cx);
         self.sync_window_title(window, cx);
+        self.save_session(cx);
         cx.notify();
     }
 

@@ -91,6 +91,8 @@ pub(crate) enum BrowserEvent {
     NewTab(String),
     /// The page closed itself.
     Close,
+    /// The page is somewhere else now, which a session keeps.
+    Navigated,
 }
 
 /// How far the web view is.
@@ -283,6 +285,7 @@ impl BrowserView {
                 if !self.address.focus_handle(cx).is_focused(window) {
                     self.show_address(window, cx);
                 }
+                cx.emit(BrowserEvent::Navigated);
             }
             Event::Title(title) => self.title = title,
             Event::Favicon(png) => {
@@ -338,7 +341,16 @@ impl BrowserView {
                 let typed = self.address.read(cx).value().to_string();
                 self.go(&typed, window, cx);
             }
-            InputEvent::Focus => self.webview.release_focus(),
+            InputEvent::Focus => {
+                self.webview.release_focus();
+                // As in other browsers, a click or Tab into the address takes all of it, so that
+                // typing replaces it. That waits for the click that focused the field to place
+                // its cursor, which the selection would otherwise be undone by.
+                cx.defer_in(window, |this, window, cx| {
+                    this.address
+                        .update(cx, |state, cx| state.select_all(window, cx));
+                });
+            }
             InputEvent::Blur => self.show_address(window, cx),
             InputEvent::Change => {}
         }

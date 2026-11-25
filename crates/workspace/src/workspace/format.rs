@@ -328,3 +328,35 @@ impl Workspace {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use vireo_format::XML_EXTENSIONS;
+    use vireo_language::LanguageRegistry;
+
+    use super::Language;
+
+    /// The editor and the built-in formatter must agree on which files are
+    /// XML, or highlighting and formatting would each skip some of them.
+    #[test]
+    fn every_file_the_formatter_takes_as_xml_is_xml_to_the_editor() {
+        let registry = LanguageRegistry::new();
+        for extension in XML_EXTENSIONS {
+            // A DTD is not XML to the grammar.
+            if *extension == "dtd" {
+                continue;
+            }
+            let path = PathBuf::from(format!("file.{extension}"));
+            let language = registry
+                .for_path(&path, None)
+                .unwrap_or_else(|| panic!(".{extension} has no language"));
+            assert_eq!(language.name(), "XML", ".{extension}");
+            assert_eq!(
+                Language::detect(Some(&path), Some(language.name())),
+                Some(Language::Xml)
+            );
+        }
+    }
+}

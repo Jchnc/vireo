@@ -269,6 +269,9 @@ fn dockerfile() -> tree_sitter::Language {
 fn make() -> tree_sitter::Language {
     tree_sitter_make::LANGUAGE.into()
 }
+fn xml() -> tree_sitter::Language {
+    tree_sitter_xml::LANGUAGE_XML.into()
+}
 
 /// Name of the language of `.env` files.
 const DOTENV: &str = "Dotenv";
@@ -735,6 +738,66 @@ pub(crate) static DEFS: &[Def] = &[
         highlights: &[
             tree_sitter_make::HIGHLIGHTS_QUERY,
             include_str!("../queries/make.scm"),
+        ],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "XML",
+        aliases: &["svg", "xaml", "plist"],
+        // The kinds of file that are XML though no one calls them that:
+        // project files, XAML, SVG, property lists and Android layouts. The
+        // built-in formatter takes the same ones, which a test keeps true.
+        extensions: &[
+            "xml",
+            "csproj",
+            "vbproj",
+            "fsproj",
+            "vcxproj",
+            "props",
+            "targets",
+            "nuspec",
+            "resx",
+            "xaml",
+            "axaml",
+            "svg",
+            "plist",
+            "xsd",
+            "xsl",
+            "xslt",
+            "wsdl",
+            "config",
+            "manifest",
+            "storyboard",
+            "xib",
+            "rss",
+            "atom",
+            "gpx",
+            "kml",
+            "ui",
+            "glade",
+            "iml",
+            "launch",
+            "xliff",
+            "ruleset",
+            "appxmanifest",
+            "pubxml",
+            "slnx",
+            "csl",
+            "mm",
+            "rdf",
+            "xhtml",
+            "fxml",
+            "mxml",
+        ],
+        file_names: &[],
+        interpreters: &[],
+        line_comment: None,
+        block_comment: Some(("<!-- ", " -->")),
+        grammar: xml,
+        highlights: &[
+            tree_sitter_xml::XML_HIGHLIGHT_QUERY,
+            include_str!("../queries/xml.scm"),
         ],
         injections: None,
         hidden: false,

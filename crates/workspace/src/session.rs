@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use vireo_scratchpad::ItemRef;
 
 use crate::group::Shape;
 use crate::persist;
@@ -12,10 +13,35 @@ use crate::view_state::Layout;
 
 const SESSION_FILE: &str = "session.json";
 
+/// A tab that shows no file, which the next start opens again where it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "page", rename_all = "snake_case")]
+pub(crate) enum Page {
+    /// A web page, by its address.
+    Browser { url: String },
+    /// A todo list or a drawing of the scratchpad.
+    Scratch(ItemRef),
+}
+
+/// What starts the name a page has among the files of the groups.
+const PAGE_PREFIX: &str = "vireo-page:";
+
+/// The name that stands for the page number `index` of a session among the files of its groups,
+/// so that the groups keep the place of the tab, and an empty group is not lost.
+pub(crate) fn page_marker(index: usize) -> PathBuf {
+    PathBuf::from(format!("{PAGE_PREFIX}{index}"))
+}
+
+/// Which page `path` stands for, when it is the name of one.
+pub(crate) fn page_index(path: &Path) -> Option<usize> {
+    path.to_str()?.strip_prefix(PAGE_PREFIX)?.parse().ok()
+}
+
 /// What a window had open.
 ///
 /// `files` and `active` list the files as one group, as older versions
-/// wrote them and still read them; `groups` says how they were split.
+/// wrote them and still read them; `groups` says how they were split, with
+/// the tabs that are not files named by [`page_marker`] and listed in `pages`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Session {
@@ -30,6 +56,9 @@ pub(crate) struct Session {
     pub files: Vec<PathBuf>,
     pub active: usize,
     pub groups: Option<Shape<PathBuf>>,
+    /// The tabs that are not files, as the markers in `groups` number them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<Page>,
     /// How the window was laid out, when it was recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<Layout>,
@@ -45,7 +74,7 @@ impl Session {
         let files: Vec<PathBuf> = groups
             .iter()
             .flat_map(Shape::groups)
-            .flat_map(|(tabs, _)| tabs.iter().cloned())
+            .flat_map(|(tabs, _)| tabs.iter().filter(|tab| page_index(tab).is_none()).cloned())
             .collect();
         let active = groups
             .as_ref()
@@ -59,6 +88,7 @@ impl Session {
             files,
             active,
             groups,
+            pages: Vec::new(),
             layout: None,
         }
     }
@@ -92,6 +122,11 @@ impl Session {
             && self.workspace.is_none()
     }
 
+    /// The session with the tabs that are not files, which the markers in its groups number.
+    pub(crate) fn with_pages(self, pages: Vec<Page>) -> Self {
+        Self { pages, ..self }
+    }
+
     /// The session with the window laid out as `layout`.
     pub(crate) fn with_layout(self, layout: Layout) -> Self {
         Self {
@@ -102,7 +137,10 @@ impl Session {
 
     /// Whether the window had nothing open, so there is nothing to bring back.
     pub(crate) fn is_empty(&self) -> bool {
-        self.folder.is_none() && self.workspace.is_none() && self.files.is_empty()
+        self.folder.is_none()
+            && self.workspace.is_none()
+            && self.files.is_empty()
+            && self.pages.is_empty()
     }
 
     /// How the files are split in groups: as written, or all in one.
@@ -119,15 +157,16 @@ impl Session {
         is_dir: impl Fn(&Path) -> bool,
         is_file: impl Fn(&Path) -> bool,
     ) -> Option<Self> {
-        let groups = self
-            .shape()
-            .filter_map(&mut |file: PathBuf| is_file(&file).then_some(file));
+        let groups = self.shape().filter_map(&mut |file: PathBuf| {
+            (page_index(&file).is_some() || is_file(&file)).then_some(file)
+        });
         let mut folders = self.folder.into_iter().chain(self.more_folders);
         let first = folders.by_ref().find(|folder| is_dir(folder));
         let more_folders: Vec<PathBuf> = folders.filter(|folder| is_dir(folder)).collect();
         let workspace = self.workspace.filter(|file| is_file(file));
         (first.is_some() || workspace.is_some() || groups.is_some()).then(|| Self {
             layout: self.layout,
+            pages: self.pages,
             more_folders,
             workspace,
             ..Self::new(first, groups)
@@ -149,6 +188,7 @@ impl Session {
                 .cloned()
                 .collect(),
             workspace: self.workspace.clone().filter(|file| local(file)),
+            pages: self.pages.clone(),
             ..Self::new(self.folder.clone().filter(|folder| local(folder)), groups)
         }
     }
@@ -428,6 +468,88 @@ mod tests {
         )
         .expect("an older session");
         assert_eq!(session.shape().tab_groups(), [&[][..]]);
+    }
+
+    /// A group of a file, a web page and a todo list, the page showing.
+    fn with_pages() -> Session {
+        let markers = [page_marker(0), page_marker(1)];
+        let shape = Shape::Group {
+            tabs: vec![
+                PathBuf::from("a.rs"),
+                markers[0].clone(),
+                markers[1].clone(),
+            ],
+            active: 1,
+            focused: true,
+            tab_groups: Vec::new(),
+        };
+        Session::new(Some(PathBuf::from("/p")), Some(shape)).with_pages(vec![
+            Page::Browser {
+                url: "https://example.com/".to_owned(),
+            },
+            Page::Scratch(ItemRef {
+                scope: vireo_scratchpad::Scope::Global,
+                kind: vireo_scratchpad::Kind::Todo,
+                file: "groceries.json".to_owned(),
+            }),
+        ])
+    }
+
+    #[test]
+    fn web_pages_and_scratchpad_tabs_are_written_with_the_session() {
+        let session = with_pages();
+        // The flat list that older versions read has the files only.
+        assert_eq!(session.files, files(&["a.rs"]));
+        let text = serde_json::to_string(&session).expect("serializes");
+        assert!(text.contains(r#""page":"browser""#), "{text}");
+        assert!(text.contains(r#""kind":"todo""#), "{text}");
+        let back = parse_one(&text).expect("parses");
+        assert_eq!(back, session);
+        assert_eq!(back.pages.len(), 2);
+    }
+
+    #[test]
+    fn a_session_written_before_pages_has_none() {
+        let session = parse_one(r#"{ "folder": "/p", "files": ["a.rs"], "active": 0 }"#)
+            .expect("an older session");
+        assert_eq!(session.pages, []);
+        let text = serde_json::to_string(&session).expect("serializes");
+        assert!(!text.contains("pages"), "{text}");
+    }
+
+    #[test]
+    fn a_marker_stands_for_a_page_and_a_file_for_itself() {
+        assert_eq!(page_index(&page_marker(3)), Some(3));
+        assert_eq!(page_index(Path::new("a.rs")), None);
+        assert_eq!(page_index(Path::new("vireo-page:x")), None);
+    }
+
+    #[test]
+    fn pages_stay_when_the_files_around_them_are_gone() {
+        let kept = with_pages()
+            .existing(|_| true, |_| false)
+            .expect("the pages remain");
+        assert_eq!(kept.pages.len(), 2);
+        let shape = kept.shape();
+        assert_eq!(
+            shape.groups()[0].0,
+            [page_marker(0), page_marker(1)].as_slice()
+        );
+        // The page that was showing still is.
+        assert_eq!(shape.groups()[0].1, 0);
+    }
+
+    #[test]
+    fn a_window_with_only_a_page_is_not_empty() {
+        let only =
+            Session::new(None, Some(Shape::single(vec![page_marker(0)], 0))).with_pages(vec![
+                Page::Browser {
+                    url: "https://example.com/".to_owned(),
+                },
+            ]);
+        assert!(!only.is_empty());
+        assert_eq!(only.local().pages.len(), 1);
+        assert!(Session::default().is_empty());
     }
 
     #[test]

@@ -506,9 +506,28 @@ impl Workspace {
         self.lsp_restart(window, cx);
     }
 
-    /// Applies servers contributed by extensions again, after a reload.
-    pub(super) fn lsp_reset_extension_servers(&mut self) {
+    /// Puts the servers contributed by extensions to use after they were
+    /// loaded, or loaded again: the documents already open are offered to
+    /// them, as the extensions were not there when those were opened.
+    pub(crate) fn extension_servers_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lsp.extensions_applied = false;
+        let contributes = cx
+            .try_global::<crate::extensions::Extensions>()
+            .is_some_and(|extensions| !extensions.servers.is_empty());
+        if !contributes {
+            return;
+        }
+        self.apply_extension_servers(cx);
+        if self.lsp.servers.is_empty() && self.lsp.remote.is_empty() {
+            // Nothing runs that would need replacing; files whose language
+            // had no server are the ones that wait for one.
+            let editors: Vec<_> = self.hosts().cloned().collect();
+            for editor in &editors {
+                self.lsp_open(editor, window, cx);
+            }
+        } else {
+            self.lsp_restart(window, cx);
+        }
     }
 
     /// Puts servers contributed by extensions ahead of the built-in
@@ -529,24 +548,9 @@ impl Workspace {
                 .iter()
                 .find(|entry| entry.language.eq_ignore_ascii_case(&contribution.language))
                 .cloned();
-            let mut servers = vec![vireo_lsp::ServerConfig {
-                name: contribution.name.clone(),
-                command: contribution.command.clone().into(),
-                args: contribution.args.clone(),
-                language_ids: Vec::new(),
-            }];
-            let language_id = existing.as_ref().map_or_else(
-                || contribution.language.to_lowercase(),
-                |entry| entry.language_id.clone(),
-            );
-            if let Some(entry) = existing {
-                servers.extend(entry.servers);
-            }
-            self.lsp.registry.set(vireo_lsp::LanguageEntry {
-                language: contribution.language.clone(),
-                language_id,
-                servers,
-            });
+            self.lsp
+                .registry
+                .set(with_contribution(existing, contribution));
         }
     }
 
@@ -1449,6 +1453,77 @@ fn go_to_local_definition(
     editor.update(cx, |view, cx| {
         view.go_to_local_definition(offset, window, cx);
     });
+}
+
+/// The entry of the language of `contribution` with its server first, ahead of the candidates
+/// `existing` has. Contributing the same server again, as after a reload, leaves it listed once.
+fn with_contribution(
+    existing: Option<vireo_lsp::LanguageEntry>,
+    contribution: &vireo_extensions::ServerContribution,
+) -> vireo_lsp::LanguageEntry {
+    let mut servers = vec![vireo_lsp::ServerConfig {
+        name: contribution.name.clone(),
+        command: contribution.command.clone().into(),
+        args: contribution.args.clone(),
+        language_ids: Vec::new(),
+    }];
+    let language_id = existing.as_ref().map_or_else(
+        || contribution.language.to_lowercase(),
+        |entry| entry.language_id.clone(),
+    );
+    if let Some(entry) = existing {
+        servers.extend(
+            entry
+                .servers
+                .into_iter()
+                .filter(|server| server.name != contribution.name),
+        );
+    }
+    vireo_lsp::LanguageEntry {
+        language: contribution.language.clone(),
+        language_id,
+        servers,
+    }
+}
+
+#[cfg(test)]
+mod contribution_tests {
+    use vireo_extensions::ServerContribution;
+    use vireo_lsp::ServerRegistry;
+
+    use super::with_contribution;
+
+    fn contribution(language: &str) -> ServerContribution {
+        ServerContribution {
+            language: language.to_owned(),
+            name: "my-ls".to_owned(),
+            command: "my-ls".to_owned(),
+            args: vec!["--stdio".to_owned()],
+        }
+    }
+
+    #[test]
+    fn a_contributed_server_goes_ahead_of_the_built_in_ones() {
+        let registry = ServerRegistry::builtin();
+        let existing = registry
+            .entries()
+            .iter()
+            .find(|e| e.language == "Rust")
+            .cloned();
+        let built_in = existing.as_ref().map_or(0, |entry| entry.servers.len());
+        let entry = with_contribution(existing, &contribution("Rust"));
+        assert_eq!(entry.servers[0].name, "my-ls");
+        assert_eq!(entry.servers.len(), built_in + 1);
+        assert_eq!(entry.language_id, "rust");
+    }
+
+    #[test]
+    fn contributing_again_does_not_list_the_server_twice() {
+        let once = with_contribution(None, &contribution("Zig"));
+        assert_eq!(once.language_id, "zig");
+        let twice = with_contribution(Some(once.clone()), &contribution("Zig"));
+        assert_eq!(twice, once);
+    }
 }
 
 #[cfg(test)]

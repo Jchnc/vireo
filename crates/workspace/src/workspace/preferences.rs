@@ -8,14 +8,14 @@ use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{App, Context, Entity, Window};
 use vireo_ui::toast::Toast;
 
-use super::Workspace;
 use super::save_conflict::Saving;
+use super::{TabKey, Workspace};
 use crate::actions::{
     OpenKeybindingsFile, OpenSettingsJson, ToggleBreadcrumbs, ToggleInlayHints, ToggleWordWrap,
 };
 use crate::keybindings::{self, keybindings_path};
 use crate::keymap;
-use crate::session::Session;
+use crate::session::{Page, Session, page_marker};
 use crate::settings::comment_tags;
 use crate::settings::layers::{self, Resolved};
 use crate::settings::{
@@ -379,12 +379,28 @@ impl Workspace {
         if self.restoring {
             return;
         }
+        // The tabs that are not files, which the groups name by a marker.
+        let mut pages = Vec::new();
         let groups = self.area.groups.shape().filter_map(&mut |key| {
+            let page = match key {
+                TabKey::Browser(_) => self
+                    .browser_for(key)
+                    .map(|view| view.read(cx).url().to_owned())
+                    .filter(|url| !url.is_empty())
+                    .map(|url| Page::Browser { url }),
+                TabKey::Scratch(_) => self.scratch_item(key).cloned().map(Page::Scratch),
+                _ => None,
+            };
+            if let Some(page) = page {
+                pages.push(page);
+                return Some(page_marker(pages.len() - 1));
+            }
             let path = self.editor_for(key)?.read(cx).path()?;
             Some(path.to_path_buf())
         });
         let mut roots = self.projects.iter().map(|project| project.root.clone());
         let session = Session::new(roots.next(), groups)
+            .with_pages(pages)
             .with_more_folders(roots.collect())
             .with_workspace(self.saved_as.as_ref().map(|saved| saved.file.clone()))
             .with_layout(self.layout(cx));
@@ -424,7 +440,7 @@ impl Workspace {
             .cloned()
             .collect();
         self.reopen_folders(session.workspace.as_deref(), &folders, window, cx);
-        self.reopen_groups(&session.shape(), window, cx);
+        self.reopen_groups(&session.shape(), &session.pages, window, cx);
         self.restoring = false;
         self.groups_changed(window, cx);
         self.reopen_preview(window, cx);

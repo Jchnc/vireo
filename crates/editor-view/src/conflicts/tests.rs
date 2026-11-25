@@ -50,6 +50,18 @@ fn moving_between_conflicts_wraps_around_the_text() {
 }
 
 #[test]
+fn only_the_opening_line_of_a_conflict_holds_the_links() {
+    let blocks = blocks();
+    for row in [1, 8] {
+        assert!(opens_conflict(&blocks, row), "{row}");
+    }
+    for row in [0, 2, 3, 5, 9, 10, 14, 15] {
+        assert!(!opens_conflict(&blocks, row), "{row}");
+    }
+    assert!(!opens_conflict(&[], 1));
+}
+
+#[test]
 fn marker_lines_are_told_from_the_lines_between_them() {
     let blocks = blocks();
     for row in [1, 3, 5, 8, 10, 12, 14] {

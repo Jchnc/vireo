@@ -303,9 +303,11 @@ impl SearchPanel {
         } else {
             IconName::ChevronRight
         };
+        // As tall as the query field, so that it stays beside that field when the replace and
+        // filter fields open under it.
         IconButton::new("toggle-replace", chevron)
             .w(zoomed(18.0))
-            .h_auto()
+            .h(zoomed(FieldSize::Medium.height()))
             .tooltip("Toggle Replace")
             .shortcut("Ctrl+Shift+H")
             .on_click(cx.listener(|this, _, _, cx| this.toggle_replace(cx)))

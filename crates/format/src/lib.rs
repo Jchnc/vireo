@@ -36,7 +36,7 @@ mod xml;
 pub use diff::{Change, Edit, apply, changes_in, diff, edits};
 pub use error::Error;
 pub use job::{Engine, Job, run};
-pub use language::Language;
+pub use language::{Language, XML_EXTENSIONS};
 pub use options::{ArrowParens, Indent, Options, Quotes, Semicolons, TrailingCommas};
 
 /// Formats `text`, a file of `language`, following `options`.

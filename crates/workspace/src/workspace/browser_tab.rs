@@ -38,6 +38,7 @@ impl Workspace {
                     this.open_browser(Some(url.clone()), window, cx);
                 }
                 BrowserEvent::Close => this.close_browser(view.entity_id(), window, cx),
+                BrowserEvent::Navigated => this.save_session(cx),
             },
         );
         // The title, the icon and the loading mark are in the tab strip.
