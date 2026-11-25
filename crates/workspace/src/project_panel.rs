@@ -61,8 +61,9 @@ use crate::file_icons;
 use crate::keybindings::shortcut;
 
 use self::expand::Opened;
+pub(crate) use self::names::rebase;
 use self::names::{
-    NameProblem, Rules, check_name, differs_only_by_case, duplicate_name, rebase, relative_path,
+    NameProblem, Rules, check_name, differs_only_by_case, duplicate_name, relative_path,
     rename_selection, target_dir, top_level,
 };
 use self::paste::{Clipboard, Landing, Mode, Resolution, Source};

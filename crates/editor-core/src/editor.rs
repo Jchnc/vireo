@@ -19,6 +19,7 @@ use crate::reindent::{IndentStyle, Landing, reindent};
 use crate::search::{self, FindError, FindQuery};
 use crate::selection::{Motion, Selection, Selections};
 use crate::shared::{EditorId, Shared, next_editor_id};
+use crate::stamp::{DiskFacts, DiskLook};
 
 mod expand;
 mod transform;
@@ -204,9 +205,19 @@ impl Editor {
         Buffer::open(path).map(Self::new)
     }
 
-    /// Decodes `bytes` into a new editor; `path` only labels errors.
-    pub fn from_bytes(bytes: &[u8], path: &Path) -> Result<Self, LoadError> {
-        io::decode(bytes, path).map(|loaded| Self::new(Buffer::from(loaded)))
+    /// Decodes `bytes` into a new editor; `path` only labels errors. `disk` is
+    /// what the file system said of the file before it was read, for telling
+    /// later whether another program changed it; see [`Editor::note_disk`].
+    pub fn from_bytes(
+        bytes: &[u8],
+        path: &Path,
+        disk: Option<DiskFacts>,
+    ) -> Result<Self, LoadError> {
+        let mut buffer = Buffer::from(io::decode(bytes, path)?);
+        if disk.is_some() {
+            buffer.note_disk(path, disk);
+        }
+        Ok(Self::new(buffer))
     }
 
     /// Reloads the text from `path`, keeping the cursors where they were as
@@ -219,10 +230,18 @@ impl Editor {
     }
 
     /// Like [`Editor::reload`], for content already read; `path` only labels
-    /// errors.
-    pub fn reload_from_bytes(&mut self, bytes: &[u8], path: &Path) -> Result<bool, LoadError> {
-        let loaded = io::decode(bytes, path)?;
-        Ok(self.replace_buffer(Buffer::from(loaded)))
+    /// errors, and `disk` is as for [`Editor::from_bytes`].
+    pub fn reload_from_bytes(
+        &mut self,
+        bytes: &[u8],
+        path: &Path,
+        disk: Option<DiskFacts>,
+    ) -> Result<bool, LoadError> {
+        let mut buffer = Buffer::from(io::decode(bytes, path)?);
+        if disk.is_some() {
+            buffer.note_disk(path, disk);
+        }
+        Ok(self.replace_buffer(buffer))
     }
 
     fn replace_buffer(&mut self, loaded: Buffer) -> bool {
@@ -245,6 +264,26 @@ impl Editor {
     /// read or wrote it; see [`Buffer::changed_on_disk`].
     pub fn changed_on_disk(&mut self, path: &Path) -> bool {
         self.shared.buffer_mut().changed_on_disk(path)
+    }
+
+    /// See [`Buffer::note_disk`].
+    pub fn note_disk(&mut self, path: &Path, facts: Option<DiskFacts>) {
+        self.shared.buffer_mut().note_disk(path, facts);
+    }
+
+    /// See [`Buffer::follow_rename`].
+    pub fn follow_rename(&mut self, path: &Path) {
+        self.shared.buffer_mut().follow_rename(path);
+    }
+
+    /// See [`Buffer::disk_look`].
+    pub fn disk_look(&self, path: &Path, facts: Option<DiskFacts>) -> DiskLook {
+        self.shared.buffer().disk_look(path, facts)
+    }
+
+    /// See [`Buffer::disk_judge`].
+    pub fn disk_judge(&mut self, path: &Path, facts: DiskFacts, bytes: &[u8]) -> bool {
+        self.shared.buffer_mut().disk_judge(path, facts, bytes)
     }
 
     /// The file content as [`Editor::save`] would write it.
@@ -1880,22 +1919,22 @@ mod tests {
     #[test]
     fn from_bytes_and_reload_from_bytes_mirror_the_disk_paths() {
         let path = Path::new("remote/f.txt");
-        let mut e = Editor::from_bytes(b"hello world\r\n", path).unwrap();
+        let mut e = Editor::from_bytes(b"hello world\r\n", path, None).unwrap();
         assert_eq!(e.buffer().rope().to_string(), "hello world\n");
         assert!(!e.is_dirty());
         assert_eq!(e.encode(), b"hello world\r\n");
         e.set_cursor(11, false);
         let version = e.buffer().version();
 
-        assert!(!e.reload_from_bytes(b"hello world\r\n", path).unwrap());
+        assert!(!e.reload_from_bytes(b"hello world\r\n", path, None).unwrap());
         assert_eq!(e.buffer().version(), version);
 
-        assert!(e.reload_from_bytes(b"hello\r\n", path).unwrap());
+        assert!(e.reload_from_bytes(b"hello\r\n", path, None).unwrap());
         assert_eq!(e.buffer().rope().to_string(), "hello\n");
         assert_eq!(e.selections().newest().head, 6, "cursor is clamped");
         assert!(!e.is_dirty());
 
-        let error = e.reload_from_bytes(b"\xFF", path).unwrap_err();
+        let error = e.reload_from_bytes(b"\xFF", path, None).unwrap_err();
         assert!(error.to_string().contains("f.txt"));
         assert_eq!(
             e.buffer().rope().to_string(),
@@ -1906,7 +1945,7 @@ mod tests {
 
     #[test]
     fn mark_saved_and_unsaved_follow_an_external_save() {
-        let mut e = Editor::from_bytes(b"a", Path::new("f")).unwrap();
+        let mut e = Editor::from_bytes(b"a", Path::new("f"), None).unwrap();
         e.set_cursor(1, false);
         e.insert("b");
         assert!(e.is_dirty());
