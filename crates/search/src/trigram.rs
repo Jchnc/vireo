@@ -256,7 +256,7 @@ mod tests {
     #[test]
     fn trigrams_do_not_cross_lines() {
         let found = text(Extractor::new().extract(b"ab\ncd"));
-        assert_eq!(found, Vec::new());
+        assert_eq!(found.len(), 0);
     }
 
     #[test]

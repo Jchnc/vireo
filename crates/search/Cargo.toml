@@ -19,6 +19,7 @@ thiserror.workspace = true
 tracing.workspace = true
 vireo-editor-core.workspace = true
 vireo-fs.workspace = true
+vireo-platform.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

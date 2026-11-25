@@ -32,6 +32,10 @@ const RACY_WINDOW: Duration = Duration::from_secs(2);
 const MAX_LISTS: usize = 16;
 /// Files read ahead of the thread that files them into the index.
 const QUEUE: usize = 256;
+/// The most threads that read files for the index at once. Reading is limited by the disk
+/// and the thread that files the text into the index is a single one, so more only take
+/// processor time from the window.
+const MAX_READERS: usize = 3;
 
 /// How much of a project is indexed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -585,11 +589,15 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     /// Passes the outcome for each file of `walk` to `consume`, which runs on
-    /// the calling thread while the files are read around it.
+    /// another thread while the files are read around it. The threads that do
+    /// the work are in the background, behind those of the interface.
     fn read(&self, walk: &WalkBuilder, mut consume: impl FnMut(Visit) + Send) {
         let (sender, receiver) = mpsc::sync_channel::<Visit>(QUEUE);
+        let mut walk = walk.clone();
+        walk.threads(readers());
         thread::scope(|scope| {
             scope.spawn(move || {
+                vireo_platform::priority::lower_current_thread();
                 for visit in receiver {
                     consume(visit);
                 }
@@ -598,6 +606,11 @@ impl Reader<'_> {
                 let sender = sender.clone();
                 let mut extractor: Option<Extractor> = None;
                 Box::new(move |entry| {
+                    // Done once for each thread of the walk, on the thread, which is where
+                    // the visitor first runs.
+                    if extractor.is_none() {
+                        vireo_platform::priority::lower_current_thread();
+                    }
                     if (self.stop)() {
                         return WalkState::Quit;
                     }
@@ -672,6 +685,14 @@ impl Reader<'_> {
             trigrams,
         }))
     }
+}
+
+/// How many threads read the files: a quarter of the processors, at most [`MAX_READERS`]
+/// and at least one.
+fn readers() -> usize {
+    thread::available_parallelism()
+        .map_or(1, |cores| cores.get() / 4)
+        .clamp(1, MAX_READERS)
 }
 
 /// What an index says about one query.
@@ -864,7 +885,7 @@ mod tests {
     #[test]
     fn sorted_lists_intersect() {
         assert_eq!(intersect(&[1, 3, 5, 7], &[3, 4, 5, 8]), [3, 5]);
-        assert_eq!(intersect(&[1, 2], &[]), Vec::new());
+        assert_eq!(intersect(&[1, 2], &[]), Vec::<u32>::new());
     }
 
     #[test]
