@@ -8,7 +8,7 @@ use vireo_ui::gpui::StatefulInteractiveElement as _;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex};
 use vireo_ui::gpui::{
-    AnyElement, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Styled as _, div, px,
+    AnyElement, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Styled as _, div,
     uniform_list,
 };
 use vireo_ui::list::{Disclosure, ListRow};
@@ -218,7 +218,7 @@ fn group_tally(counts: &Counts, theme: &Theme) -> impl IntoElement + use<> {
             .child(
                 div()
                     .px_1p5()
-                    .rounded(px(8.0))
+                    .rounded(zoomed(8.0))
                     .bg(theme.danger.opacity(0.16))
                     .child(text(theme.danger, format!("{} failed", counts.failed))),
             )

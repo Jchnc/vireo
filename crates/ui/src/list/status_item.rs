@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
     ParentElement, RenderOnce, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
-    div, px,
+    div,
 };
 
 use crate::focus::FocusRing as _;
@@ -125,7 +125,7 @@ impl RenderOnce for StatusItem {
         let (hover, active, foreground) = (theme.list_hover, theme.list_active, theme.foreground);
         let ring = theme.ring;
         let color = self.icon_color.unwrap_or(theme.muted_foreground);
-        let radius = (theme.radius - px(2.0)).max(px(2.0));
+        let radius = (theme.radius - zoomed(2.0)).max(zoomed(2.0));
         let clickable = self.on_click.is_some();
         let item = div()
             .id(self.id.clone())
@@ -146,7 +146,7 @@ impl RenderOnce for StatusItem {
             })
             .when(self.focusable, |el| el.tab_index(0).focus_ring(ring))
             .when_some(self.icon, |el, icon| {
-                el.child(icon.with_size(px(ICON)).flex_none().text_color(color))
+                el.child(icon.with_size(zoomed(ICON)).flex_none().text_color(color))
             })
             .children(self.children);
         let item = match self.tooltip {

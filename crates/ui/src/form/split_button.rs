@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window,
-    div, px,
+    div,
 };
 use gpui_kit::{StyleRefinement, assets::IconName};
 
@@ -155,8 +155,8 @@ impl RenderOnce for SplitButton {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(size.gap()))
-            .px(px(size.inset() + 4.0))
+            .gap(zoomed(size.gap()))
+            .px(zoomed(size.inset() + 4.0))
             .rounded_l(radius)
             .whitespace_nowrap()
             .when(!inert, |el| {

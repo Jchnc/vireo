@@ -1,7 +1,5 @@
 //! The size of the terminal's text and of the cells it is laid out in.
 
-use vireo_ui::ActiveVireoTheme as _;
-use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{App, SharedString, Window, font, px};
 
 /// Line height per point of text; 13 points on 18 pixels is how the
@@ -20,15 +18,16 @@ pub(super) struct Metrics {
 }
 
 impl Metrics {
-    /// The font and size the theme and the terminal's `configured` font
-    /// size, 0 for the editor's, ask for right now.
-    pub(super) fn wanted(configured: f32, cx: &App) -> (SharedString, f32) {
+    /// The font and size the editors of `window` and the terminal's `configured`
+    /// font size, 0 for the editor's, ask for right now.
+    pub(super) fn wanted(configured: f32, window: &Window, cx: &App) -> (SharedString, f32) {
+        let editor_font = vireo_ui::editor_font(window, cx);
         let size = if configured > 0.0 {
             configured.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
         } else {
-            cx.vireo_theme().fonts.editor_size
+            editor_font.size
         };
-        (cx.theme().mono_font_family.clone(), size)
+        (editor_font.family, size)
     }
 
     /// Measures cells of `family` at `font_size`.

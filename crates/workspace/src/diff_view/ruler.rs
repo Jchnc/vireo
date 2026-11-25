@@ -9,6 +9,7 @@ use vireo_ui::gpui::{
     App, Bounds, CursorStyle, DispatchPhase, HitboxBehavior, Hsla, IntoElement, MouseButton,
     MouseDownEvent, Pixels, Styled as _, canvas, fill, point, px, size,
 };
+use vireo_ui::zoom::zoomed;
 
 use super::Display;
 
@@ -122,7 +123,7 @@ pub(super) fn overlay(
                 let at = strip.origin.y + strip.size.height * top;
                 let tall = (strip.size.height * height).max(px(MIN_HEIGHT));
                 let bounds = Bounds::new(point(strip.origin.x, at), size(strip.size.width, tall));
-                window.paint_quad(fill(bounds, color).corner_radii(px(1.5)));
+                window.paint_quad(fill(bounds, color).corner_radii(zoomed(1.5)));
             }
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
             let jump = Rc::clone(&jump);

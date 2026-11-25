@@ -84,8 +84,8 @@ fn palette(theme: &Theme) -> Div {
                 .bg(color(ui.elevated_surface))
                 .shadow(vec![BoxShadow {
                     color: vireo_ui::gpui::black().opacity(0.28),
-                    offset: point(px(0.0), px(4.0)),
-                    blur_radius: px(10.0),
+                    offset: point(px(0.0), zoomed(4.0)),
+                    blur_radius: zoomed(10.0),
                     spread_radius: px(0.0),
                     inset: false,
                 }])

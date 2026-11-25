@@ -221,7 +221,7 @@ impl Render for PerfOverlay {
             .px_3()
             .pt_1p5()
             .pb_2p5()
-            .rounded(px(10.0))
+            .rounded(zoomed(10.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover.opacity(0.94))

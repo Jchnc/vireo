@@ -12,11 +12,12 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px, relative, uniform_list,
+    relative, uniform_list,
 };
 use vireo_ui::list::{CountBadge, ListRow, TabItem, TabShape};
 use vireo_ui::loading::{Loading, Skeleton, SkeletonRows};
 use vireo_ui::tip::{Tip, Tipped};
+use vireo_ui::zoom::zoomed;
 
 use super::resize::MAX_SHARE;
 use super::{Base, CommitGraph, Details, Ready};
@@ -47,8 +48,8 @@ impl CommitGraph {
         v_flex()
             .relative()
             .flex_none()
-            .h(px(self.details_height))
-            .min_h(px(*COMMIT_DETAILS_HEIGHT.start()))
+            .h(zoomed(self.details_height))
+            .min_h(zoomed(*COMMIT_DETAILS_HEIGHT.start()))
             .max_h(relative(MAX_SHARE))
             .border_t_1()
             .border_color(border)
@@ -83,7 +84,7 @@ impl CommitGraph {
         };
         h_flex()
             .flex_none()
-            .h(px(32.0))
+            .h(zoomed(32.0))
             .px_3()
             .gap_2()
             .items_center()
@@ -99,7 +100,7 @@ impl CommitGraph {
                         div()
                             .flex_none()
                             .font_family(mono)
-                            .text_size(px(12.0))
+                            .text_size(zoomed(12.0))
                             .text_color(muted)
                             .child(id),
                     )
@@ -109,7 +110,7 @@ impl CommitGraph {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_size(px(13.0))
+                            .text_size(zoomed(13.0))
                             .font_weight(FontWeight::MEDIUM)
                             .child(subject),
                     )
@@ -178,14 +179,14 @@ impl CommitGraph {
             .id("commit-facts")
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(zoomed(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(subject.to_owned()),
             )
             .when(!body.is_empty(), |el| {
                 el.child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(zoomed(12.5))
                         .text_color(foreground.opacity(0.85))
                         .child(body.to_owned()),
                 )
@@ -219,7 +220,7 @@ impl CommitGraph {
                     .id("commit-full-id")
                     .cursor_pointer()
                     .font_family(mono.clone())
-                    .text_size(px(12.0))
+                    .text_size(zoomed(12.0))
                     .child(info.id.clone())
                     .on_click(cx.listener(move |_, _, _, cx| Self::copy_hash(&id, cx))),
             ),
@@ -232,7 +233,7 @@ impl CommitGraph {
                     .id(("commit-parent", at))
                     .cursor_pointer()
                     .font_family(mono.clone())
-                    .text_size(px(12.0))
+                    .text_size(zoomed(12.0))
                     .text_color(link)
                     .hover(vireo_ui::gpui::Styled::underline)
                     .child(parent.chars().take(8).collect::<String>())
@@ -268,7 +269,7 @@ impl CommitGraph {
         };
         h_flex()
             .flex_none()
-            .h(px(32.0))
+            .h(zoomed(32.0))
             .px_3()
             .gap_2()
             .items_center()
@@ -276,7 +277,7 @@ impl CommitGraph {
             .border_color(border.opacity(0.6))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(zoomed(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(muted)
                     .child("CHANGED FILES"),
@@ -367,8 +368,8 @@ impl CommitGraph {
             .detail(dir)
             .trailing(
                 div()
-                    .w(px(12.0))
-                    .text_size(px(11.0))
+                    .w(zoomed(12.0))
+                    .text_size(zoomed(11.0))
                     .text_color(tone)
                     .child(letter),
             )
@@ -400,7 +401,7 @@ fn person_fact(label: &'static str, who: &Person, now: u64, muted: Hsla) -> AnyE
         div().child(format!("{} <{}>", who.name, who.email)).child(
             div()
                 .text_color(muted)
-                .text_size(px(12.0))
+                .text_size(zoomed(12.0))
                 .child(format!("{} · {age}", who.date)),
         ),
         muted,
@@ -412,11 +413,11 @@ fn fact(label: &'static str, content: impl IntoElement, muted: Hsla) -> AnyEleme
     h_flex()
         .items_start()
         .gap_3()
-        .text_size(px(12.5))
+        .text_size(zoomed(12.5))
         .child(
             div()
                 .flex_none()
-                .w(px(LABEL_WIDTH))
+                .w(zoomed(LABEL_WIDTH))
                 .text_color(muted)
                 .child(label),
         )
@@ -455,7 +456,7 @@ fn note(text: impl Into<SharedString>, failure: bool, cx: &Context<CommitGraph>)
         .items_center()
         .justify_center()
         .p_4()
-        .text_size(px(12.5))
+        .text_size(zoomed(12.5))
         .text_color(color)
         .child(text.into())
         .into_any_element()

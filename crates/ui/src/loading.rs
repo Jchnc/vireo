@@ -211,7 +211,7 @@ impl RenderOnce for Skeleton {
             .overflow_hidden()
             .w_full()
             .h(zoomed(10.0))
-            .rounded(px(4.0))
+            .rounded(zoomed(4.0))
             .bg(base)
             .refine_style(&self.style)
             .child(highlight)
@@ -316,7 +316,7 @@ impl RenderOnce for SkeletonRows {
                     .h(zoomed(height))
                     .px(zoomed(12.0))
                     .when(lead == Lead::Icon, |row| {
-                        row.child(Skeleton::new().size(zoomed(side)).rounded(px(4.0)))
+                        row.child(Skeleton::new().size(zoomed(side)).rounded(zoomed(4.0)))
                     })
                     .when(lead == Lead::Dot, |row| {
                         row.child(Skeleton::circle(side * 0.7))

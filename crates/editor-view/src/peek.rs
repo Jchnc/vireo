@@ -18,7 +18,7 @@ use crate::changes::{Hunk, hunk_at};
 use crate::features::LineChangeKind;
 use crate::geometry::count_f32;
 use crate::view::{BAR_THICKNESS, EditorEvent, EditorView};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{scale, zoomed};
 
 /// Lines of the body that show before it scrolls.
 const MAX_BODY_LINES: usize = 12;
@@ -142,7 +142,7 @@ impl EditorView {
     /// The pixel height of a peek with `lines` lines in its body, border included.
     fn peek_height(&self, lines: usize) -> f32 {
         let line_height = self.layout.map_or(20.0, |layout| layout.line_height);
-        TOOLBAR_HEIGHT + count_f32(lines.clamp(1, MAX_BODY_LINES)) * line_height + 2.0
+        scale(TOOLBAR_HEIGHT) + count_f32(lines.clamp(1, MAX_BODY_LINES)) * line_height + 2.0
     }
 
     /// Where the top of a peek of `height` pixels over `hunk` goes: under the last line of the
@@ -153,8 +153,9 @@ impl EditorView {
         let top_of = |row: u32| {
             count_f32(self.rows.start_of(row as usize)) * layout.line_height - self.scroll_top
         };
-        let below = top_of(hunk.rows.end) + GAP;
-        let above = top_of(hunk.rows.start) - GAP - height;
+        let gap = scale(GAP);
+        let below = top_of(hunk.rows.end) + gap;
+        let above = top_of(hunk.rows.start) - gap - height;
         let room = layout.height();
         let top = if below + height <= room {
             below
@@ -196,7 +197,7 @@ impl EditorView {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .font_family(theme.mono_font_family.clone())
+            .font_family(style.font.family.clone())
             .text_size(font_size)
             .child(side("\u{2212}", tones.removed, removed, line_height))
             .child(side("+", tones.added, added, line_height));
@@ -212,7 +213,7 @@ impl EditorView {
                 .right(px(BAR_THICKNESS + 2.0))
                 .h(px(height))
                 .overflow_hidden()
-                .rounded(px(6.0))
+                .rounded(zoomed(6.0))
                 .border_1()
                 .border_color(tones.kind.opacity(0.55))
                 .bg(theme.popover)
@@ -234,7 +235,7 @@ impl EditorView {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         h_flex()
-            .h(px(TOOLBAR_HEIGHT))
+            .h(zoomed(TOOLBAR_HEIGHT))
             .flex_none()
             .px_2()
             .gap_1()
@@ -243,7 +244,7 @@ impl EditorView {
             .border_color(theme.border)
             .child(
                 div()
-                    .size(px(8.0))
+                    .size(zoomed(8.0))
                     .rounded_full()
                     .flex_none()
                     .mr_1()
@@ -344,7 +345,7 @@ fn side(sign: &'static str, tint: Hsla, texts: Vec<SharedString>, line_height: f
             .bg(tint.opacity(TINT))
             .child(
                 div()
-                    .w(px(SIGN_WIDTH))
+                    .w(zoomed(SIGN_WIDTH))
                     .flex_none()
                     .text_center()
                     .text_color(tint)

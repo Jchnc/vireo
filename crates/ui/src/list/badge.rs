@@ -3,7 +3,7 @@
 use crate::zoom::zoomed;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, px};
+use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
 
 /// A count in a pill, as at the end of a file's row in the problems list or
 /// of a section header in source control.
@@ -40,7 +40,7 @@ impl RenderOnce for CountBadge {
         div()
             .flex_none()
             .px_1p5()
-            .rounded(px(8.0))
+            .rounded(zoomed(8.0))
             .when(!self.quiet, |el| el.bg(theme.secondary))
             .text_size(zoomed(11.0))
             .text_color(theme.muted_foreground)

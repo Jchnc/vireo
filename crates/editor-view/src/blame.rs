@@ -15,8 +15,9 @@ use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::{
     Anchor, AnyElement, Bounds, ClipboardItem, Context, Div, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, Point, ScrollHandle, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, anchored, canvas, deferred, div, point, px,
+    ParentElement as _, Pixels, Point, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, anchored, canvas, deferred, div,
+    point, px,
 };
 
 use crate::actions::{CollapseSelections, Copy as CopyAction};
@@ -422,26 +423,34 @@ impl EditorView {
             .focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        let content = Self::card_content(&commit, details.as_ref(), copied, &self.blame.scroll, cx);
+        let code_font = self.code_font(cx);
+        let content = Self::card_content(
+            &commit,
+            details.as_ref(),
+            copied,
+            &self.blame.scroll,
+            code_font,
+            cx,
+        );
         Some(
             deferred(
                 anchored()
                     .attach(text, Anchor::BottomLeft)
                     .anchor(Anchor::TopLeft)
-                    .offset(point(px(0.0), px(2.0)))
-                    .snap_to_window_with_margin(px(8.0))
+                    .offset(point(px(0.0), zoomed(2.0)))
+                    .snap_to_window_with_margin(zoomed(8.0))
                     .child(
                         div()
                             .id("blame-card")
                             .track_focus(&focus)
                             .relative()
                             .occlude()
-                            .w(px(CARD_WIDTH))
+                            .w(zoomed(CARD_WIDTH))
                             .bg(theme.popover)
                             .text_color(theme.popover_foreground)
                             .border_1()
                             .border_color(theme.border)
-                            .rounded(px(8.0))
+                            .rounded(zoomed(8.0))
                             .shadow_lg()
                             .text_size(zoomed(13.0))
                             // The editor no longer sees the pointer over the card, so nothing
@@ -482,6 +491,7 @@ impl EditorView {
         details: Option<&CommitDetails>,
         copied: bool,
         scroll: &ScrollHandle,
+        code_font: SharedString,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
@@ -503,7 +513,7 @@ impl EditorView {
         } else {
             details.map_or_else(|| commit.summary.clone(), |details| details.message.clone())
         };
-        let painter = Painter::new("blame-text", Rc::new(|_, _, _| {}), cx);
+        let painter = Painter::new("blame-text", code_font, Rc::new(|_, _, _| {}), cx);
         let header = h_flex()
             .gap_2()
             .items_center()
@@ -524,7 +534,7 @@ impl EditorView {
             .child(
                 div()
                     .id("blame-message")
-                    .max_h(px(CARD_MAX_MESSAGE_HEIGHT))
+                    .max_h(zoomed(CARD_MAX_MESSAGE_HEIGHT))
                     .overflow_y_scroll()
                     .track_scroll(scroll)
                     .whitespace_normal()
@@ -539,7 +549,7 @@ impl EditorView {
                     div()
                         .px_1p5()
                         .py_0p5()
-                        .rounded(px(4.0))
+                        .rounded(zoomed(4.0))
                         .bg(muted.opacity(0.14))
                         .text_size(zoomed(12.0))
                         .cursor_text()

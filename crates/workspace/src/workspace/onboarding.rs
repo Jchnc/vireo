@@ -513,8 +513,8 @@ impl Onboarding {
             )
         }));
         v_flex()
-            .px(px(INSET))
-            .pt(px(INSET - 8.0))
+            .px(zoomed(INSET))
+            .pt(zoomed(INSET - 8.0))
             .gap_1()
             .child(
                 h_flex()
@@ -557,9 +557,9 @@ impl Onboarding {
         h_flex()
             .items_center()
             .justify_between()
-            .px(px(INSET))
+            .px(zoomed(INSET))
             .pt_6()
-            .pb(px(INSET - 8.0))
+            .pb(zoomed(INSET - 8.0))
             .child(div().when(step.previous().is_some(), |el| {
                 el.child(
                     Button::new("onboarding-back", "Back")
@@ -621,7 +621,7 @@ impl Render for Onboarding {
                     .track_scroll(&self.scroll)
                     .overflow_y_scroll()
                     .max_h(zoomed(room))
-                    .mx(px(INSET))
+                    .mx(zoomed(INSET))
                     .mt(zoomed(24.0))
                     .child(body),
             )

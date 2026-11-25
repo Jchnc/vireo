@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use vireo_editor_core::Buffer;
 use vireo_language::{Highlight, HighlightSpan};
-use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     App, Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, SharedString, TextRun,
     UnderlineStyle, Window, font, px,
@@ -50,19 +49,15 @@ pub(crate) struct SyntaxRun {
 
 impl TextStyle {
     pub(crate) fn resolve(tab_width: usize, window: &Window, cx: &App) -> Self {
-        let fonts = &cx.vireo_theme().fonts;
-        let size = px(fonts.editor_size);
-        // Whole-pixel line heights keep rows aligned to device pixels, which
-        // avoids shimmering text while scrolling.
-        let line_height = px((fonts.editor_size * fonts.editor_line_height)
-            .round()
-            .max(fonts.editor_size));
-        let font = font(cx.theme().mono_font_family.clone());
+        let editor_font = vireo_ui::editor_font(window, cx);
+        let size = px(editor_font.size);
+        let line_height = px(editor_font.row_height());
+        let font = font(editor_font.family);
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);
         let digit_width = text_system
             .advance(font_id, size, '0')
-            .map_or(fonts.editor_size * 0.6, |advance| advance.width.as_f32());
+            .map_or(editor_font.size * 0.6, |advance| advance.width.as_f32());
         let theme = cx.vireo_theme();
         let syntax = Highlight::ALL.map(|highlight| {
             theme

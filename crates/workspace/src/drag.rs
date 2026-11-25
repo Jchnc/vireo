@@ -176,7 +176,7 @@ impl Render for TabChip {
             .text_color(theme.tab_active_foreground)
             .text_size(zoomed(if pills { 12.0 } else { 12.5 }))
             .shadow_lg()
-            .child(icon.glyph().with_size(px(13.0)).text_color(icon_color))
+            .child(icon.glyph().with_size(zoomed(13.0)).text_color(icon_color))
             .child(
                 div()
                     .min_w_0()
@@ -238,7 +238,7 @@ impl Render for GroupChip {
             .items_center()
             .when(!pills, |el| {
                 el.h(zoomed(metrics.bar))
-                    .px(px(5.0))
+                    .px(zoomed(5.0))
                     .when_some(group.width, Styled::w)
             })
             .opacity(PREVIEW_OPACITY)

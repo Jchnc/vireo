@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use vireo_editor_view::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Whitespace};
 use vireo_theme::IconThemeRegistry;
-use vireo_ui::gpui::{App, Global};
+use vireo_ui::gpui::{App, Global, Window};
 
 pub(crate) mod catalogue;
 pub(crate) mod document;
@@ -730,29 +730,42 @@ impl Settings {
     /// Makes these the user's settings, which every window starts from, and
     /// applies what takes effect application-wide.
     pub fn apply(&self, cx: &mut App) {
-        vireo_ui::zoom::set(self.window.zoom);
-        self.apply_fonts(cx);
+        let before = vireo_ui::zoom::factor();
+        if (vireo_ui::zoom::set(self.window.zoom) - before).abs() > f32::EPSILON {
+            // The interface shows at the new size.
+            vireo_ui::set_zoom(self.window.zoom, cx);
+        }
+        let overrides = self.font_overrides();
+        if cx.try_global::<vireo_ui::FontOverrides>() != Some(&overrides) {
+            vireo_ui::set_font_overrides(overrides, cx);
+        }
         crate::file_icons::choose_theme(&self.workbench.icon_theme, cx);
         cx.set_reduce_motion(self.workbench.reduce_motion);
         cx.set_global(self.clone());
     }
 
-    /// Applies the editor's fonts, which belong to the theme that every
-    /// window shares: a window applies its own when it is the one in use.
-    pub fn apply_fonts(&self, cx: &mut App) {
+    /// The fonts these settings ask for, on top of the theme's. Zooming the text with the wheel
+    /// is not among them: it belongs to a window and outlasts a change of the settings.
+    pub fn font_overrides(&self) -> vireo_ui::FontOverrides {
         let editor = &self.editor;
-        let overrides = vireo_ui::FontOverrides {
-            // Zooming the text with the wheel outlasts a change of the settings.
-            editor_size_offset: vireo_ui::editor_font_offset(cx),
+        vireo_ui::FontOverrides {
             editor_family: (!editor.font_family.trim().is_empty())
                 .then(|| editor.font_family.trim().to_owned()),
             editor_size: (editor.font_size > 0.0).then_some(editor.font_size),
             editor_line_height: (editor.line_height > 0.0).then_some(editor.line_height),
             ui_size: None,
-        };
-        if cx.try_global::<vireo_ui::FontOverrides>() != Some(&overrides) {
-            vireo_ui::set_font_overrides(overrides, cx);
+            editor_size_offset: 0.0,
         }
+    }
+
+    /// Has the editors of `window` draw their text in the fonts these settings ask for. The
+    /// theme is not touched, so another window keeps the fonts of its own settings.
+    pub fn apply_fonts(&self, window: &mut Window, cx: &mut App) {
+        let overrides = vireo_ui::FontOverrides {
+            editor_size_offset: vireo_ui::editor_font_offset(window, cx),
+            ..self.font_overrides()
+        };
+        vireo_ui::set_window_fonts(overrides, window, cx);
     }
 }
 

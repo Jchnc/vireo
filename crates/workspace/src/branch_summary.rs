@@ -4,9 +4,10 @@
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::{
-    AnyElement, Hsla, IntoElement as _, ParentElement as _, Pixels, SharedString, Styled as _, px,
+    AnyElement, Hsla, IntoElement as _, ParentElement as _, Pixels, SharedString, Styled as _,
 };
 use vireo_ui::loading::Spinner;
+use vireo_ui::zoom::zoomed;
 
 /// The checked out branch and where it stands against its upstream.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,7 +98,7 @@ pub(crate) fn counts(summary: &BranchSummary, color: Hsla) -> Option<AnyElement>
         (count > 0).then(|| {
             h_flex()
                 .gap_0p5()
-                .child(Icon::new(icon).with_size(px(11.0)).text_color(color))
+                .child(Icon::new(icon).with_size(zoomed(11.0)).text_color(color))
                 .child(count.to_string())
         })
     };

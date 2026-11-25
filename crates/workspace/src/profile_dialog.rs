@@ -36,6 +36,9 @@ const INSET: f32 = 22.0;
 /// Height from which the body of the card scrolls.
 const BODY_MAX_HEIGHT: f32 = 440.0;
 
+/// What the card takes besides its body: the heading, the buttons and the room above and below.
+const CHROME_HEIGHT: f32 = 230.0;
+
 /// Differences listed before the rest is counted.
 const ITEMS_SHOWN: usize = 150;
 
@@ -263,8 +266,8 @@ impl Body {
         h_flex()
             .items_start()
             .gap_4()
-            .px(px(INSET))
-            .pt(px(INSET))
+            .px(zoomed(INSET))
+            .pt(zoomed(INSET))
             .pb_3()
             .child(kind.badge(cx))
             .child(
@@ -524,18 +527,20 @@ impl Body {
             .into_any_element()
     }
 
-    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The body, which scrolls from `BODY_MAX_HEIGHT` or from what `window` has room for, as a
+    /// zoomed card is taller than a small window.
+    fn body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let importing = self.dialog.purpose != Purpose::Export;
         let diff = self.diff();
         let nothing = importing && diff.is_empty();
         let content = v_flex()
             .id("profile-body")
-            .max_h(zoomed(BODY_MAX_HEIGHT))
+            .max_h(zoomed(BODY_MAX_HEIGHT).min(window.viewport_size().height - zoomed(CHROME_HEIGHT)))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .gap_3()
-            .px(px(INSET))
+            .px(zoomed(INSET))
             .pb_4()
             .when(self.dialog.purpose == Purpose::Import, |el| {
                 el.child(self.mode_control(cx))
@@ -591,7 +596,7 @@ impl Body {
             }
         };
         h_flex()
-            .px(px(INSET))
+            .px(zoomed(INSET))
             .py_3p5()
             .gap_3()
             .justify_between()
@@ -677,11 +682,11 @@ fn change_row(item: &crate::profile::Item, theme: &Theme) -> impl IntoElement {
 }
 
 impl Render for Body {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .w_full()
             .child(self.header(cx))
-            .child(self.body(cx))
+            .child(self.body(window, cx))
             .child(self.footer(cx))
     }
 }

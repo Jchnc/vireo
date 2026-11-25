@@ -8,7 +8,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, CursorStyle, DragMoveEvent, Entity, ExternalPaths, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, SharedString, Styled, Window, canvas, div, px, relative,
+    ParentElement as _, SharedString, Styled, Window, canvas, div, relative,
 };
 
 use super::dnd::Payload;
@@ -183,14 +183,14 @@ fn render_divider(
         .when(horizontal, |el| {
             el.top_0()
                 .bottom_0()
-                .left(px(-3.0))
+                .left(zoomed(-3.0))
                 .w(zoomed(6.0))
                 .cursor(CursorStyle::ResizeLeftRight)
         })
         .when(!horizontal, |el| {
             el.left_0()
                 .right_0()
-                .top(px(-3.0))
+                .top(zoomed(-3.0))
                 .h(zoomed(6.0))
                 .cursor(CursorStyle::ResizeUpDown)
         })
@@ -525,11 +525,11 @@ fn render_drop_zone(drop: DropTarget, theme: &Theme) -> AnyElement {
         .child(
             div()
                 .absolute()
-                .inset(px(ZONE_INSET))
+                .inset(zoomed(ZONE_INSET))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(ZONE_INSET))
+                .rounded(zoomed(ZONE_INSET))
                 .bg(accent.opacity(0.14))
                 .border_1()
                 .border_color(accent.opacity(0.85))

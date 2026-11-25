@@ -10,11 +10,12 @@ use vireo_editor_core::{
     SelectionHistory, Selections,
 };
 use vireo_language::{HighlightSpan, Runnable};
+use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     App, Bounds, ClipboardItem, Context, Div, EntityId, EventEmitter, FocusHandle, Focusable,
     HitboxId, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Stateful, Styled as _,
-    Subscription, Task, Window, div, point, px, size,
+    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Stateful,
+    Styled as _, Subscription, Task, Window, div, point, px, size,
 };
 use vireo_ui::menu::ContextMenuExt as _;
 
@@ -381,6 +382,15 @@ impl Focusable for EditorView {
 }
 
 impl EditorView {
+    /// The family the text of this editor is drawn in, which the popups over it share: the font
+    /// of the window it is in, as of the last time it was drawn.
+    pub(crate) fn code_font(&self, cx: &App) -> SharedString {
+        self.style.as_ref().map_or_else(
+            || cx.theme().mono_font_family.clone(),
+            |style| style.font.family.clone(),
+        )
+    }
+
     /// Creates a view that edits `editor`.
     pub fn new(editor: Editor, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();

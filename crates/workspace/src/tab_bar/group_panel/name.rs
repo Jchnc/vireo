@@ -4,9 +4,10 @@ use vireo_ui::form::{FieldSize, TextField};
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 use vireo_ui::menu::Closer;
+use vireo_ui::zoom::zoomed;
 
 use super::grid::{NAME_CONTEXT, RevertName};
 use crate::group::TabGroupId;
@@ -79,7 +80,7 @@ impl Render for NameField {
             .key_context(NAME_CONTEXT)
             .on_action(cx.listener(|this, _: &RevertName, window, cx| this.revert(window, cx)))
             .w_full()
-            .py(px(4.0))
+            .py(zoomed(4.0))
             .child(
                 TextField::new(("tab-group-name", self.id.get() as usize), &self.input)
                     .size(FieldSize::Medium),

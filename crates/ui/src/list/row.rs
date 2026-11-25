@@ -7,7 +7,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, RenderOnce, Stateful, StatefulInteractiveElement as _, Styled, Window, div, px,
+    ParentElement, RenderOnce, Stateful, StatefulInteractiveElement as _, Styled, Window, div,
     relative,
 };
 
@@ -389,7 +389,7 @@ impl RenderOnce for ListRow {
             .or_else(|| self.file_icon.as_ref().and_then(|icon| icon.color(cx)))
             .unwrap_or(muted)
             .opacity(self.icon_opacity);
-        let icon_side = px(size.icon());
+        let icon_side = zoomed(size.icon());
         let blank_icon = self.icon_room == IconRoom::Reserved && self.icon.is_none();
         let has_detail = self.detail.is_some();
         let detail_first = has_detail && self.priority == Priority::Detail;
@@ -407,9 +407,9 @@ impl RenderOnce for ListRow {
             .flex()
             .items_center()
             .h(zoomed(size.height()))
-            .pl(px(size.inset() + self.indent))
-            .pr(px(size.inset()))
-            .gap(px(gap(size)))
+            .pl(zoomed(size.inset() + self.indent))
+            .pr(zoomed(size.inset()))
+            .gap(zoomed(gap(size)))
             .rounded(radius)
             .border_1()
             .border_color(look.border)

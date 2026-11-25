@@ -1387,6 +1387,37 @@ mod tests {
     }
 
     #[test]
+    fn each_window_asks_for_the_fonts_of_its_own_folder() {
+        let (a, b) = (PathBuf::from("alpha"), PathBuf::from("beta"));
+        let mut layers = Layers {
+            user: user(r#"{ "editor": { "font_size": 14, "font_family": "Cascadia Code" } }"#),
+            ..Layers::default()
+        };
+        open(
+            &mut layers,
+            &a,
+            folder(r#"{ "editor": { "font_size": 20, "font_family": "Fira Code" } }"#),
+        );
+        open(
+            &mut layers,
+            &b,
+            folder(r#"{ "editor": { "font_size": 11 } }"#),
+        );
+        let layers = layers.refreshed();
+        let fonts = |root: Option<&Path>| layers.window_settings(root).font_overrides();
+        let (in_a, in_b, apart) = (fonts(Some(&a)), fonts(Some(&b)), fonts(None));
+        assert_eq!(in_a.editor_size, Some(20.0));
+        assert_eq!(in_a.editor_family.as_deref(), Some("Fira Code"));
+        assert_eq!(in_b.editor_size, Some(11.0));
+        // A folder that names no family leaves the user's.
+        assert_eq!(in_b.editor_family.as_deref(), Some("Cascadia Code"));
+        assert_eq!(apart.editor_size, Some(14.0));
+        // What the application applies is the user's alone, whatever folders are open.
+        assert_eq!(layers.user_settings().font_overrides(), apart);
+        assert_ne!(in_a, in_b);
+    }
+
+    #[test]
     fn each_window_sees_the_settings_of_its_own_folder() {
         let (layers, a, b) = two_folders();
         let (in_a, in_b) = (

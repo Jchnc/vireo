@@ -480,7 +480,7 @@ impl EditorView {
             h_flex()
                 .gap_1()
                 // Lines the field up with the find field, past the chevron.
-                .pl(px(BUTTON + 4.0))
+                .pl(zoomed(BUTTON + 4.0))
                 .child(
                     TextField::new("replace-field", &replacement)
                         .size(FieldSize::Small)
@@ -503,7 +503,7 @@ impl EditorView {
                         })),
                 )
                 // Keeps both fields the same width.
-                .child(div().flex_none().w(px(REPLACE_SPACER)))
+                .child(div().flex_none().w(zoomed(REPLACE_SPACER)))
         });
 
         Some(
@@ -520,12 +520,12 @@ impl EditorView {
                 // Hides the editor beneath from clicks, hovers and the wheel.
                 .occlude()
                 .absolute()
-                .top(px(6.0))
+                .top(zoomed(6.0))
                 .right(px(18.0))
-                .w(px(WIDTH))
+                .w(zoomed(WIDTH))
                 .p_1()
                 .gap_1()
-                .rounded(px(6.0))
+                .rounded(zoomed(6.0))
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.popover)
@@ -605,7 +605,7 @@ impl EditorView {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .w(px(74.0))
+                        .w(zoomed(74.0))
                         .px_1()
                         .overflow_hidden()
                         .text_ellipsis()

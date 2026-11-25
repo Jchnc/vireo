@@ -219,7 +219,7 @@ impl Workspace {
                 .child("The folders you open will be listed here.")
                 .into_any_element()
         } else {
-            v_flex().mx(px(-12.0)).children(rows).into_any_element()
+            v_flex().mx(zoomed(-12.0)).children(rows).into_any_element()
         };
         v_flex().gap_3().child(heading("Recent", cx)).child(body)
     }

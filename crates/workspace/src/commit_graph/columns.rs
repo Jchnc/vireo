@@ -10,12 +10,13 @@ use vireo_ui::gpui::component::{ActiveTheme as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled,
-    TextRun, Window, canvas, div, font, px,
+    TextRun, Window, canvas, div, font,
 };
 use vireo_ui::menu::{Menu, MenuItem};
+use vireo_ui::zoom::{self, zoomed};
 use vireo_ui::{Press, follow_pointer};
 
-use super::rows::ROW_INSET;
+use super::rows::row_inset;
 use super::{CommitGraph, CommitGraphEvent};
 use crate::local_history::ago;
 use crate::view_state::{CommitColumn, CommitColumns};
@@ -85,7 +86,7 @@ fn strip(lead: f32, available: f32) -> Strip {
 impl CommitGraph {
     /// The width the rows' content has, as the header was last drawn; zero before that.
     fn content_width(&self) -> f32 {
-        (self.header_width.get() - 2.0 * ROW_INSET).max(0.0)
+        zoom::unscale((self.header_width.get() - 2.0 * row_inset()).max(0.0))
     }
 
     /// The columns drawn after the message, with their widths.
@@ -136,7 +137,7 @@ impl CommitGraph {
             .id(("commit-column", at))
             .relative()
             .flex_none()
-            .w(px(width))
+            .w(zoomed(width))
             .h_full()
             .items_center()
             .hover(|cell| cell.text_color(hover))
@@ -162,7 +163,7 @@ impl CommitGraph {
     ) {
         match press {
             Press::Drag => {
-                let from = window.mouse_position().x.as_f32();
+                let from = zoom::unscale(window.mouse_position().x.as_f32());
                 self.grab = Some((column, Grab::new(from, self.columns.width(column))));
             }
             Press::Reset => {
@@ -209,7 +210,7 @@ impl CommitGraph {
             cx.entity().downgrade(),
             |this: &mut Self, pointer, _, cx| {
                 if let Some((column, grab)) = this.grab {
-                    let width = grab.width_at(pointer.x.as_f32(), &column.limits());
+                    let width = grab.width_at(zoom::unscale(pointer.x.as_f32()), &column.limits());
                     this.set_column_width(column, width, cx);
                 }
             },
@@ -281,7 +282,7 @@ impl CommitGraph {
     }
 }
 
-/// The width `label` takes at `size` pixels in `family`, as shaped.
+/// The width `label` takes at `size` pixels in `family`, as shaped, before the zoom.
 fn text_width(window: &Window, label: &str, size: f32, family: &SharedString) -> f32 {
     let run = TextRun {
         len: label.len(),
@@ -293,9 +294,10 @@ fn text_width(window: &Window, label: &str, size: f32, family: &SharedString) ->
     };
     window
         .text_system()
-        .shape_line(label.to_owned().into(), px(size), &[run], None)
+        .shape_line(label.to_owned().into(), zoomed(size), &[run], None)
         .width
         .as_f32()
+        / zoom::factor()
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled, div, px, relative,
+    ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled, div, relative,
 };
 use vireo_ui::loading::Spinner;
 use vireo_ui::zoom::zoomed;
@@ -128,7 +128,7 @@ impl Workspace {
                     .partition(|(index, _)| *index < STARTERS);
                 let group = |entries: Vec<(usize, AnyElement)>| {
                     v_flex()
-                        .mx(px(-8.0))
+                        .mx(zoomed(-8.0))
                         .children(entries.into_iter().map(|(_, entry)| entry))
                 };
                 v_flex()
@@ -141,7 +141,7 @@ impl Workspace {
                 .flex_wrap()
                 .gap_x_1()
                 .gap_y_0p5()
-                .mx(px(-8.0))
+                .mx(zoomed(-8.0))
                 .children(entries.into_iter().map(|(_, entry)| entry))
                 .into_any_element(),
         }
@@ -155,9 +155,9 @@ impl Workspace {
         let (name, status, percent) = self.clone_status().unwrap_or_default();
         let bar = div()
             .absolute()
-            .left(px(8.0))
-            .right(px(8.0))
-            .bottom(px(3.0))
+            .left(zoomed(8.0))
+            .right(zoomed(8.0))
+            .bottom(zoomed(3.0))
             .h(zoomed(2.0))
             .rounded_full()
             .bg(theme.foreground.opacity(0.08))
@@ -176,7 +176,7 @@ impl Workspace {
             .items_center()
             .gap_3()
             .h(zoomed(ENTRY_HEIGHT + 14.0))
-            .px(px(8.0))
+            .px(zoomed(8.0))
             .rounded(theme.radius)
             .bg(primary.opacity(0.07))
             .child(
@@ -233,7 +233,7 @@ fn entry(
         .items_center()
         .gap_3()
         .h(zoomed(ENTRY_HEIGHT))
-        .px(px(8.0))
+        .px(zoomed(8.0))
         .rounded(theme.radius)
         .cursor_pointer()
         .tab_index(0)

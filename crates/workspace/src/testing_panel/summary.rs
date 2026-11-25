@@ -7,7 +7,7 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_f
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _, div, px, relative,
+    ParentElement as _, Styled as _, div, relative,
 };
 use vireo_ui::loading::Spinner;
 use vireo_ui::tip::Tipped;
@@ -26,7 +26,7 @@ impl TestPanel {
             .mt_2()
             .p_1p5()
             .gap_1p5()
-            .rounded(theme.radius + px(2.0))
+            .rounded(theme.radius + zoomed(2.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.secondary.opacity(0.5))

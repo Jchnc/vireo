@@ -20,7 +20,7 @@ use super::{Completion, CompletionDocs, CompletionKind};
 use crate::hover::{Content, Painter};
 use crate::popup::card;
 use crate::view::EditorView;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{self, zoomed};
 
 /// Height of the row above the panel's text, with the kind and the copy button.
 const HEADER_HEIGHT: f32 = 30.0;
@@ -170,26 +170,30 @@ impl EditorView {
         let on_link: OnLink = Rc::new(move |target, window, cx| {
             let _ = view.update(cx, |this, cx| this.open_link(target, window, cx));
         });
-        let sections = Painter::new("completion-panel", on_link, cx).sections(&[], &content, cx);
+        let sections = Painter::new("completion-panel", self.code_font(cx), on_link, cx).sections(
+            &[],
+            &content,
+            cx,
+        );
 
         let header = div()
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
-            .h(px(HEADER_HEIGHT))
-            .pl(px(12.0))
-            .pr(px(6.0))
+            .gap(zoomed(8.0))
+            .h(zoomed(HEADER_HEIGHT))
+            .pl(zoomed(12.0))
+            .pr(zoomed(6.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(zoomed(6.0))
                     .text_size(zoomed(11.5))
                     .text_color(muted)
                     .child(
                         Icon::new(kind.icon())
-                            .with_size(px(13.0))
+                            .with_size(zoomed(13.0))
                             .text_color(tint.unwrap_or(muted)),
                     )
                     .child(kind.label()),
@@ -207,17 +211,17 @@ impl EditorView {
                     }),
             );
         // The card's border takes a pixel on each side.
-        let body_height = place.max_height - HEADER_HEIGHT - 2.0;
+        let body_height = place.max_height - zoom::scale(HEADER_HEIGHT) - 2.0;
         let body = div()
             .id("completion-panel-scroll")
             .track_scroll(&scroll)
             .overflow_y_scroll()
             .max_h(px(body_height))
-            .px(px(12.0))
-            .pb(px(10.0))
+            .px(zoomed(12.0))
+            .pb(zoomed(10.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(zoomed(8.0))
             .children(sections);
         let anchor = if place.grows_up {
             Anchor::BottomLeft
@@ -229,7 +233,7 @@ impl EditorView {
                 anchored()
                     .position(point(px(place.x), px(place.y)))
                     .anchor(anchor)
-                    .snap_to_window_with_margin(px(8.0))
+                    .snap_to_window_with_margin(zoomed(8.0))
                     .child(
                         card(card_id, cx)
                             .w(px(place.width))

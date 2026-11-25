@@ -112,8 +112,8 @@ pub fn update_themes(cx: &mut App, update: impl FnOnce(&mut ThemeRegistry)) -> O
     theme
 }
 
-/// Replaces the font overrides from the user's settings and shows the
-/// active theme with them.
+/// Replaces the font overrides from the user's settings, which every window starts from, and shows
+/// the active theme with them.
 pub fn set_font_overrides(overrides: crate::theme::FontOverrides, cx: &mut App) {
     cx.set_global(overrides);
     if let Some(name) = active_theme_name(cx) {
@@ -129,29 +129,6 @@ pub fn set_zoom(factor: f32, cx: &mut App) -> f32 {
         select_theme(&name, cx);
     }
     factor
-}
-
-/// The points the text of the editors is larger than the fonts say, or smaller when negative.
-pub fn editor_font_offset(cx: &App) -> f32 {
-    cx.try_global::<crate::theme::FontOverrides>()
-        .map_or(0.0, |overrides| overrides.editor_size_offset)
-}
-
-/// Makes the text of the editors `offset` points larger than the fonts say, within limits, and
-/// shows the active theme again at that size; returns the offset that was set.
-pub fn set_editor_font_offset(offset: f32, cx: &mut App) -> f32 {
-    let offset = if offset.is_finite() {
-        offset.clamp(-12.0, 40.0)
-    } else {
-        0.0
-    };
-    let mut overrides = cx
-        .try_global::<crate::theme::FontOverrides>()
-        .cloned()
-        .unwrap_or_default();
-    overrides.editor_size_offset = offset;
-    set_font_overrides(overrides, cx);
-    offset
 }
 
 /// The theme chosen last time, saved in `config_dir`.

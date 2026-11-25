@@ -652,18 +652,19 @@ struct Style {
 }
 
 impl Style {
-    fn resolve(lines: usize, cx: &App) -> Self {
+    fn resolve(lines: usize, window: &Window, cx: &App) -> Self {
         let theme = cx.vireo_theme();
+        let editor_font = vireo_ui::editor_font(window, cx);
         let colors = &theme.colors;
         let hsla = |value| Hsla::from(color(value));
-        let size = theme.fonts.editor_size;
-        let row_height = (size * theme.fonts.editor_line_height).round().max(size);
+        let size = editor_font.size;
+        let row_height = editor_font.row_height();
         let digits = f32::from(u8::try_from(lines.max(1).ilog10() + 1).unwrap_or(9));
         let tint = |base: Hsla| (base.opacity(0.13), base.opacity(0.32), base);
         Self {
             scroll_x: 0.0,
             share: DIFF_SHARE_DEFAULT,
-            font: font(cx.theme().mono_font_family.clone()),
+            font: font(editor_font.family),
             size,
             row_height,
             gutter: digits.max(3.0) * size * 0.62 + 16.0,
@@ -720,9 +721,14 @@ enum Side {
 }
 
 impl DiffView {
-    fn render_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(
+        &self,
+        range: Range<usize>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let snapshot = self.snapshot.clone();
-        let mut style = Style::resolve(snapshot.base.len().max(snapshot.current.len()), cx);
+        let mut style = Style::resolve(snapshot.base.len().max(snapshot.current.len()), window, cx);
         style.scroll_x = self.scroll_x;
         style.share = self.share;
         range
@@ -782,7 +788,7 @@ impl DiffView {
             .text_color(style.muted)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .child(Icon::new(IconName::UnfoldVertical).with_size(px(13.0)))
+            .child(Icon::new(IconName::UnfoldVertical).with_size(zoomed(13.0)))
             .child(format!("{} unchanged lines", rows.len()))
             .on_click(cx.listener(move |this, _, _, cx| this.expand(start, cx)))
             .into_any_element()
@@ -1058,7 +1064,7 @@ impl DiffView {
                     }
                     let width = bounds.size.width.as_f32();
                     let _ = this.update(cx, |this, cx| {
-                        this.scroll_sideways(sideways.as_f32(), width, cx);
+                        this.scroll_sideways(sideways.as_f32(), width, window, cx);
                     });
                     if event.modifiers.shift || delta.y == px(0.0) {
                         cx.stop_propagation();
@@ -1070,8 +1076,14 @@ impl DiffView {
         .inset_0()
     }
 
-    fn scroll_sideways(&mut self, delta: f32, view_width: f32, cx: &mut Context<Self>) {
-        let style = Style::resolve(self.snapshot.base.len(), cx);
+    fn scroll_sideways(
+        &mut self,
+        delta: f32,
+        view_width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let style = Style::resolve(self.snapshot.base.len(), window, cx);
         // Both sides scroll together, so the narrower one sets the reach.
         let visible = view_width * self.share.min(1.0 - self.share) - style.gutter - 14.0;
         #[expect(clippy::cast_precision_loss, reason = "line lengths are small")]
@@ -1170,9 +1182,9 @@ fn share_at(pointer: f32, left: f32, width: f32) -> f32 {
 }
 
 impl Render for DiffView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot = self.snapshot.clone();
-        let mut style = Style::resolve(snapshot.base.len().max(snapshot.current.len()), cx);
+        let mut style = Style::resolve(snapshot.base.len().max(snapshot.current.len()), window, cx);
         style.share = self.share;
         let unchanged =
             self.base_text.is_some() && snapshot.rows.iter().all(|row| row.kind == RowKind::Same);
@@ -1190,7 +1202,7 @@ impl Render for DiffView {
             uniform_list(
                 "diff-rows",
                 self.display.len(),
-                cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+                cx.processor(|this, range, window, cx| this.render_rows(range, window, cx)),
             )
             .track_scroll(&self.scroll)
             .size_full()

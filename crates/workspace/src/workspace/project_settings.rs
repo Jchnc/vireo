@@ -228,12 +228,10 @@ impl Workspace {
         }
     }
 
-    /// Has the theme use this window's editor fonts when it is the window in
-    /// use, as the theme is shared by all.
-    pub(super) fn apply_window_fonts(&self, window: &Window, cx: &mut App) {
-        if window.is_window_active() {
-            self.window_settings.apply_fonts(cx);
-        }
+    /// Has the editors of this window draw their text in the fonts of its settings, which a
+    /// folder may have changed. Other windows keep the fonts of theirs.
+    pub(super) fn apply_window_fonts(&self, window: &mut Window, cx: &mut App) {
+        self.window_settings.apply_fonts(window, cx);
     }
 
     /// Applies what changed in the settings files, which every window

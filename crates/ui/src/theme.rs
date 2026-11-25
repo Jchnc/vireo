@@ -1,9 +1,11 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::{Theme as ComponentTheme, ThemeConfig, ThemeConfigColors, ThemeMode};
+use gpui_kit::component::{
+    TITLE_BAR_HEIGHT, Theme as ComponentTheme, ThemeConfig, ThemeConfigColors, ThemeMode,
+};
 use gpui_kit::{App, Global, Rgba, SharedString, WindowBackgroundAppearance, rgba};
-use vireo_theme::{Appearance, Backdrop, Color, Theme};
+use vireo_theme::{Appearance, Backdrop, Color, Fonts, Theme};
 
 /// How far the outline of a control is moved from the theme's border toward
 /// its muted text color.
@@ -11,7 +13,7 @@ const INPUT_BORDER_STRENGTH: f32 = 0.4;
 use crate::zoom;
 
 const SYSTEM_UI_FONT: &str = "system-ui";
-const MONOSPACE_FONT: &str = "monospace";
+pub(crate) const MONOSPACE_FONT: &str = "monospace";
 
 // The Windows 11 shell and terminal fonts; elsewhere the defaults already fit.
 const PLATFORM_UI_FONT: Option<&str> = if cfg!(windows) {
@@ -19,7 +21,7 @@ const PLATFORM_UI_FONT: Option<&str> = if cfg!(windows) {
 } else {
     None
 };
-const PLATFORM_MONOSPACE_FONT: Option<&str> = if cfg!(windows) {
+pub(crate) const PLATFORM_MONOSPACE_FONT: Option<&str> = if cfg!(windows) {
     Some("Cascadia Mono")
 } else {
     None
@@ -53,13 +55,19 @@ pub fn apply_theme(theme: Arc<Theme>, cx: &mut App) {
         .cloned()
         .unwrap_or_default();
     let zoom = zoom::factor();
+    cx.set_global(BaseFonts(theme.fonts.clone()));
     let theme = if overrides.is_empty() && (zoom - 1.0).abs() < f32::EPSILON {
         theme
     } else {
-        Arc::new(overrides.apply((*theme).clone(), zoom))
+        let mut themed = (*theme).clone();
+        themed.fonts = overrides.apply(themed.fonts, zoom);
+        Arc::new(themed)
     };
     let config = Rc::new(component_config(&theme));
-    ComponentTheme::update(cx, |component| component.apply_config(&config));
+    ComponentTheme::update(cx, |component| {
+        component.apply_config(&config);
+        zoom_notifications(component);
+    });
 
     let background = window_background(&theme);
     for window in cx.windows() {
@@ -71,7 +79,30 @@ pub fn apply_theme(theme: Arc<Theme>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Font choices from the user's settings, overriding the theme's.
+/// The fonts of the theme showing, as the theme gives them: before the settings and the zoom.
+/// Each window resolves its own editor font from them.
+pub(crate) struct BaseFonts(pub(crate) Fonts);
+
+impl Global for BaseFonts {}
+
+/// The width of a notification, before the zoom, and the room around the stack of them.
+const NOTIFICATION_WIDTH: f32 = 382.0;
+const NOTIFICATION_MARGIN: f32 = 16.0;
+
+/// Lays the notifications out at the zoom now: the component library gives them a width and
+/// margins in pixels. The title bar they stay clear of does not zoom.
+fn zoom_notifications(component: &mut ComponentTheme) {
+    let settings = &mut component.notification;
+    settings.width = zoom::zoomed(NOTIFICATION_WIDTH);
+    let margin = zoom::zoomed(NOTIFICATION_MARGIN);
+    settings.margins.top = TITLE_BAR_HEIGHT + margin;
+    settings.margins.right = margin;
+    settings.margins.bottom = margin;
+    settings.margins.left = margin;
+}
+
+/// Font choices from the settings, overriding the theme's. The user's apply to the whole
+/// application; those of a window, which a folder may change, apply to the editors in it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FontOverrides {
     /// Editor font family.
@@ -82,7 +113,7 @@ pub struct FontOverrides {
     pub editor_line_height: Option<f32>,
     /// Interface font size in logical pixels.
     pub ui_size: Option<f32>,
-    /// Points added to the editor font size, for zooming the text of the editor alone.
+    /// Points added to the editor font size, for zooming the text of the editors of a window alone.
     pub editor_size_offset: f32,
 }
 
@@ -93,27 +124,26 @@ impl FontOverrides {
         *self == Self::default()
     }
 
-    /// `theme` with these fonts, at `zoom` times their size.
-    fn apply(&self, mut theme: Theme, zoom: f32) -> Theme {
+    /// `fonts` with these choices, at `zoom` times their size.
+    pub(crate) fn apply(&self, mut fonts: Fonts, zoom: f32) -> Fonts {
         if let Some(family) = &self.editor_family {
-            theme.fonts.editor_family.clone_from(family);
+            fonts.editor_family.clone_from(family);
         }
         if let Some(size) = self.editor_size {
-            theme.fonts.editor_size = size.clamp(6.0, 72.0);
+            fonts.editor_size = size.clamp(6.0, 72.0);
         }
         if let Some(height) = self.editor_line_height {
-            theme.fonts.editor_line_height = height.clamp(1.0, 3.0);
+            fonts.editor_line_height = height.clamp(1.0, 3.0);
         }
         if let Some(size) = self.ui_size {
-            theme.fonts.ui_size = size.clamp(8.0, 32.0);
+            fonts.ui_size = size.clamp(8.0, 32.0);
         }
         if self.editor_size_offset.abs() > f32::EPSILON {
-            theme.fonts.editor_size =
-                (theme.fonts.editor_size + self.editor_size_offset).clamp(6.0, 72.0);
+            fonts.editor_size = (fonts.editor_size + self.editor_size_offset).clamp(6.0, 72.0);
         }
-        theme.fonts.editor_size *= zoom;
-        theme.fonts.ui_size *= zoom;
-        theme
+        fonts.editor_size *= zoom;
+        fonts.ui_size *= zoom;
+        fonts
     }
 }
 
@@ -196,8 +226,9 @@ fn component_config(theme: &Theme) -> ThemeConfig {
         PLATFORM_MONOSPACE_FONT,
     );
     config.mono_font_size = Some(theme.fonts.editor_size);
-    config.radius = Some(whole_pixels(theme.radius.medium));
-    config.radius_lg = Some(whole_pixels(theme.radius.large));
+    // Corners follow the zoom, so everything rounded with the theme's radius stays in proportion.
+    config.radius = Some(whole_pixels(theme.radius.medium * zoom::factor()));
+    config.radius_lg = Some(whole_pixels(theme.radius.large * zoom::factor()));
     config.colors = colors;
     config
 }
@@ -205,7 +236,11 @@ fn component_config(theme: &Theme) -> ThemeConfig {
 // Generic names resolve to the platform's preferred family, or else to the
 // component library's defaults. Missing families fall back safely in GPUI,
 // so older systems without these fonts still render.
-fn font_family(family: &str, generic: &str, platform: Option<&str>) -> Option<SharedString> {
+pub(crate) fn font_family(
+    family: &str,
+    generic: &str,
+    platform: Option<&str>,
+) -> Option<SharedString> {
     if family == generic {
         platform.map(|name| SharedString::from(name.to_owned()))
     } else {

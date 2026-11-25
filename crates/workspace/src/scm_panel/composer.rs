@@ -7,7 +7,7 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_f
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, div, px,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, div,
 };
 use vireo_ui::menu::{Menu, MenuItem};
 use vireo_ui::tip::{Tip, Tipped};
@@ -86,14 +86,14 @@ impl ScmPanel {
                 .pr_1()
                 .gap_1()
                 .items_center()
-                .rounded(px(9.0))
+                .rounded(zoomed(9.0))
                 .bg(warning.opacity(0.14))
                 .text_color(warning)
                 .cursor_pointer()
                 .hover(move |style| style.bg(warning.opacity(0.24)))
-                .child(Icon::new(IconName::Pencil).with_size(px(11.0)))
+                .child(Icon::new(IconName::Pencil).with_size(zoomed(11.0)))
                 .child("Amending")
-                .child(Icon::new(IconName::X).with_size(px(11.0)))
+                .child(Icon::new(IconName::X).with_size(zoomed(11.0)))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_amend(window, cx))),
         )
         .into_any_element()
@@ -144,9 +144,9 @@ impl ScmPanel {
                 .rounded(theme.radius)
                 .bg(danger.opacity(0.1))
                 .child(
-                    div().flex_none().pt(px(2.0)).child(
+                    div().flex_none().pt(zoomed(2.0)).child(
                         Icon::new(IconName::TriangleAlert)
-                            .with_size(px(14.0))
+                            .with_size(zoomed(14.0))
                             .text_color(danger),
                     ),
                 )

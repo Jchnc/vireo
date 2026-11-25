@@ -32,7 +32,6 @@ use vireo_ui::gpui::{
     Action, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
-    px,
 };
 use vireo_ui::tip::{Tip, Tipped};
 
@@ -953,7 +952,7 @@ impl SettingsView {
                 .py_2()
                 .gap_3()
                 .items_center()
-                .rounded(px(8.0))
+                .rounded(zoomed(8.0))
                 .border_1()
                 .border_color(theme.warning.opacity(0.5))
                 .bg(theme.warning.opacity(0.12))

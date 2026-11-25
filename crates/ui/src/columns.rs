@@ -7,7 +7,7 @@
 
 use std::ops::RangeInclusive;
 
-use gpui_kit::{App, Div, ParentElement as _, Styled as _, Window, div, px};
+use gpui_kit::{App, Div, ParentElement as _, Styled as _, Window, div};
 
 use crate::zoom::zoomed;
 use crate::{Edge, Press, ResizeHandle};
@@ -97,7 +97,7 @@ pub fn divider(
         .absolute()
         .top_0()
         .bottom_0()
-        .left(px(-gap / 2.0))
+        .left(zoomed(-gap / 2.0))
         .w(zoomed(0.0))
         .child(
             ResizeHandle::new(id, Edge::Left)

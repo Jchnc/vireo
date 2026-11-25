@@ -15,6 +15,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::ListRow;
 use vireo_ui::menu::ContextMenuExt as _;
 use vireo_ui::tip::{Tip, Tipped};
+use vireo_ui::zoom::{self, zoomed};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::CommitGraph;
@@ -23,8 +24,25 @@ use super::menu;
 use crate::local_history::{ago, now_seconds};
 use crate::view_state::CommitColumn;
 
-/// Where the content of a row starts: the padding of a list row and its border.
-pub(super) const ROW_INSET: f32 = FieldSize::Medium.inset() + 1.0;
+/// Where the content of a row starts on screen: the padding of a list row, at the zoom, and its
+/// border, which does not zoom.
+pub(super) fn row_inset() -> f32 {
+    zoom::scale(FieldSize::Medium.inset()) + 1.0
+}
+
+/// The least width of the lanes' column that holds the word over it, in the sizes the interface is
+/// written in.
+const GRAPH_TITLE_WIDTH: f32 = 40.0;
+
+/// What heads the column of the lanes: the word, once the column is wide enough to show it whole
+/// rather than cut off, and nothing over a column of a lane or two.
+fn graph_title(width: f32) -> &'static str {
+    if width >= GRAPH_TITLE_WIDTH {
+        "Graph"
+    } else {
+        ""
+    }
+}
 
 /// The most branches and tags drawn before a commit's message; the rest are counted.
 const MAX_BADGES: usize = 3;
@@ -63,23 +81,23 @@ impl CommitGraph {
             .id("commit-columns")
             .relative()
             .flex_none()
-            .h(px(24.0))
-            .px(px(ROW_INSET))
-            .gap(px(COLUMN_GAP))
+            .h(zoomed(24.0))
+            .px(px(row_inset()))
+            .gap(zoomed(COLUMN_GAP))
             .items_center()
             .border_b_1()
             .border_color(border.opacity(0.6))
-            .text_size(px(TITLE_SIZE))
+            .text_size(zoomed(TITLE_SIZE))
             .font_weight(FontWeight::MEDIUM)
             .text_color(muted)
             .child(self.measure_header(cx))
             .child(
                 div()
                     .flex_none()
-                    .w(px(graph))
+                    .w(zoomed(graph))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child("Graph"),
+                    .child(graph_title(graph)),
             )
             .child(
                 div()
@@ -185,7 +203,7 @@ fn row_content(row: &Row<'_>, cx: &Context<CommitGraph>) -> AnyElement {
     let cells = row.columns.iter().map(|&(column, width)| {
         let cell = div()
             .flex_none()
-            .w(px(width))
+            .w(zoomed(width))
             .overflow_hidden()
             .text_ellipsis()
             .whitespace_nowrap()
@@ -193,7 +211,7 @@ fn row_content(row: &Row<'_>, cx: &Context<CommitGraph>) -> AnyElement {
             .when(right_aligned(column), Styled::text_right)
             .child(text(column, row.commit, row.now));
         if column == CommitColumn::Id {
-            cell.font_family(mono.clone()).text_size(px(12.0))
+            cell.font_family(mono.clone()).text_size(zoomed(12.0))
         } else {
             cell
         }
@@ -201,10 +219,10 @@ fn row_content(row: &Row<'_>, cx: &Context<CommitGraph>) -> AnyElement {
     h_flex()
         .w_full()
         .min_w_0()
-        .gap(px(COLUMN_GAP))
+        .gap(zoomed(COLUMN_GAP))
         .items_center()
-        .text_size(px(12.5))
-        .child(div().flex_none().w(px(row.graph)))
+        .text_size(zoomed(12.5))
+        .child(div().flex_none().w(zoomed(row.graph)))
         .child(message_cell(row, &age, cx))
         .children(cells)
         .into_any_element()
@@ -224,7 +242,7 @@ fn message_cell(row: &Row<'_>, age: &str, cx: &Context<CommitGraph>) -> AnyEleme
         (hidden > 0).then(|| overflow_badge(row.index, hidden, &commit.refs[MAX_BADGES..], cx));
     // The badges are squeezed before the message is, but never take more than their share.
     let chips = h_flex()
-        .gap(px(6.0))
+        .gap(zoomed(6.0))
         .items_center()
         .min_w_0()
         .flex_shrink(1.0)
@@ -244,7 +262,7 @@ fn message_cell(row: &Row<'_>, age: &str, cx: &Context<CommitGraph>) -> AnyEleme
         .flex_1()
         .min_w_0()
         .overflow_hidden()
-        .gap(px(6.0))
+        .gap(zoomed(6.0))
         .items_center()
         .child(chips)
         .child(message);
@@ -276,21 +294,21 @@ pub(super) fn badge(reference: &GraphRef, lane: Hsla, cx: &Context<CommitGraph>)
     };
     h_flex()
         .flex_shrink(1.0)
-        .min_w(px(BADGE_MIN_WIDTH))
-        .max_w(px(BADGE_MAX_WIDTH))
+        .min_w(zoomed(BADGE_MIN_WIDTH))
+        .max_w(zoomed(BADGE_MAX_WIDTH))
         .overflow_hidden()
-        .h(px(18.0))
-        .px(px(6.0))
-        .gap(px(3.0))
+        .h(zoomed(18.0))
+        .px(zoomed(6.0))
+        .gap(zoomed(3.0))
         .items_center()
         .rounded_full()
         .border_1()
         .border_color(edge)
         .bg(background)
         .text_color(ink)
-        .text_size(px(11.0))
+        .text_size(zoomed(11.0))
         .font_weight(FontWeight::MEDIUM)
-        .child(Icon::new(icon).with_size(px(10.0)).flex_none())
+        .child(Icon::new(icon).with_size(zoomed(10.0)).flex_none())
         .child(
             div()
                 .min_w_0()
@@ -318,15 +336,29 @@ fn overflow_badge(
     let pill = div()
         .id(("commit-more-refs", index))
         .flex_none()
-        .h(px(18.0))
-        .px(px(6.0))
+        .h(zoomed(18.0))
+        .px(zoomed(6.0))
         .flex()
         .items_center()
         .rounded_full()
         .border_1()
         .border_color(theme.border)
         .text_color(theme.muted_foreground)
-        .text_size(px(11.0))
+        .text_size(zoomed(11.0))
         .child(format!("+{count}"));
     Tipped::new(("commit-more-tip", index), Tip::new(names), pill).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::lanes::column_width;
+    use super::*;
+
+    #[test]
+    fn the_word_over_the_lanes_shows_only_where_it_fits() {
+        // A history of one or two lanes has less room than the word needs.
+        assert_eq!(graph_title(column_width(1)), "");
+        assert_eq!(graph_title(column_width(2)), "");
+        assert_eq!(graph_title(column_width(4)), "Graph");
+    }
 }

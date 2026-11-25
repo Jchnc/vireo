@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnimationExt as _, App, ElementId, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, SpringAnimation,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Toggled, Window, div, px,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Toggled, Window, div,
 };
 use std::rc::Rc;
 
@@ -267,7 +267,7 @@ impl RenderOnce for Switch {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.0))
+            .gap(zoomed(8.0))
             .when(disabled, |el| el.opacity(DISABLED_OPACITY))
             .child(track);
         if let Some(label) = self.label {

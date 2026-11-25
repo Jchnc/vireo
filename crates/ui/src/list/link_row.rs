@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, Window, div, px,
+    Styled, Window, div,
 };
 
 use crate::form::FieldSize;
@@ -103,7 +103,7 @@ impl RenderOnce for LinkRow {
             .items_center()
             .justify_between()
             .h(zoomed(FieldSize::Medium.height()))
-            .px(px(FieldSize::Medium.inset()))
+            .px(zoomed(FieldSize::Medium.inset()))
             .gap_4()
             .rounded(theme.radius)
             .cursor_pointer()

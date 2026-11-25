@@ -502,10 +502,10 @@ impl MenuView {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(ROW_PADDING))
+            .gap(zoomed(ROW_PADDING))
             .h(zoomed(ROW_HEIGHT))
-            .px(px(ROW_PADDING))
-            .rounded(px(ROW_RADIUS))
+            .px(zoomed(ROW_PADDING))
+            .rounded(zoomed(ROW_RADIUS))
             .cursor_default()
             .text_color(tone)
             .when(item.disabled, |row| row.opacity(0.45))
@@ -542,7 +542,7 @@ impl MenuView {
                 )
             })
             .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
-            .children(keys.map(|keys| div().ml(px(16.0)).child(Shortcut::new(&keys).subtle())))
+            .children(keys.map(|keys| div().ml(zoomed(16.0)).child(Shortcut::new(&keys).subtle())))
             .when(opens, |row| {
                 row.child(
                     Icon::new(IconName::ChevronRight)
@@ -568,8 +568,8 @@ impl MenuView {
             Entry::Separator => div()
                 .flex_none()
                 .h(zoomed(1.0))
-                .mx(px(4.0))
-                .my(px(4.0))
+                .mx(zoomed(4.0))
+                .my(zoomed(4.0))
                 .bg(theme.border)
                 .into_any_element(),
             Entry::Header(text) => header(text, ix == 0, theme.muted_foreground).into_any_element(),
@@ -621,7 +621,7 @@ impl MenuView {
                     .items_center()
                     .justify_center()
                     .h(zoomed(QUICK_HEIGHT))
-                    .rounded(px(ROW_RADIUS))
+                    .rounded(zoomed(ROW_RADIUS))
                     .cursor_default()
                     .text_color(tone)
                     .bg(if selected { highlight } else { rest })
@@ -649,7 +649,7 @@ impl MenuView {
                 tip::attach(face, &id, tip, window, cx)
             })
             .collect();
-        div().flex().flex_none().gap(px(3.0)).children(buttons)
+        div().flex().flex_none().gap(zoomed(3.0)).children(buttons)
     }
 }
 
@@ -684,15 +684,15 @@ fn shadow(dark: bool) -> Vec<BoxShadow> {
         BoxShadow {
             color: hsla(0.0, 0.0, 0.0, edge),
             offset: point(px(0.0), px(1.0)),
-            blur_radius: px(3.0),
+            blur_radius: zoomed(3.0),
             spread_radius: px(0.0),
             inset: false,
         },
         BoxShadow {
             color: hsla(0.0, 0.0, 0.0, spread),
-            offset: point(px(0.0), px(10.0)),
-            blur_radius: px(28.0),
-            spread_radius: px(-6.0),
+            offset: point(px(0.0), zoomed(10.0)),
+            blur_radius: zoomed(28.0),
+            spread_radius: zoomed(-6.0),
             inset: false,
         },
     ]
@@ -721,9 +721,9 @@ fn swatch_row(
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.0))
+        .gap(zoomed(6.0))
         .h(zoomed(ROW_HEIGHT + 4.0))
-        .px(px(ROW_PADDING))
+        .px(zoomed(ROW_PADDING))
         .children(swatches.iter().enumerate().map(|(at, swatch)| {
             let (color, mark) = (swatch.color, swatch.mark);
             let id = gpui_kit::ElementId::from(("menu-swatch", ix * 64 + at));
@@ -760,9 +760,9 @@ fn swatch_row(
 fn header(text: &SharedString, first: bool, muted: Hsla) -> impl IntoElement + use<> {
     div()
         .flex_none()
-        .px(px(ROW_PADDING))
-        .pt(px(if first { 4.0 } else { 9.0 }))
-        .pb(px(3.0))
+        .px(zoomed(ROW_PADDING))
+        .pt(zoomed(if first { 4.0 } else { 9.0 }))
+        .pb(zoomed(3.0))
         .text_size(zoomed(10.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(muted)
@@ -774,13 +774,13 @@ fn header(text: &SharedString, first: bool, muted: Hsla) -> impl IntoElement + u
 fn submenu(child: &Child, row: Bounds<Pixels>) -> impl IntoElement + use<> {
     // The row sits inside the padding and border of its menu; the submenu starts at the edge of
     // that menu instead, a little over it.
-    let inset = PADDING + BORDER;
+    let inset = zoomed(PADDING) + px(BORDER);
     deferred(
         anchored()
             .attach(row, Anchor::TopRight)
             .anchor(Anchor::TopLeft)
-            .offset(point(px(inset - SUBMENU_OVERLAP), px(-inset)))
-            .snap_to_window_with_margin(px(WINDOW_MARGIN))
+            .offset(point(inset - zoomed(SUBMENU_OVERLAP), -inset))
+            .snap_to_window_with_margin(zoomed(WINDOW_MARGIN))
             .child(child.view.clone()),
     )
     .with_priority(gpui_kit::base::POPUP_PRIORITY)
@@ -800,6 +800,8 @@ impl Render for MenuView {
             .child
             .as_ref()
             .map(|child| submenu(child, self.rows[child.ix].get()));
+        // A menu taller than the window, as every menu is at a large zoom, scrolls its rows.
+        let tallest = window.viewport_size().height - zoomed(2.0 * WINDOW_MARGIN);
         div()
             .id("menu")
             .key_context(CONTEXT)
@@ -854,16 +856,17 @@ impl Render for MenuView {
             .gap(px(1.0))
             .min_w(zoomed(MIN_WIDTH))
             .max_w(zoomed(MAX_WIDTH))
+            .max_h(tallest)
             .when_some(self.width, |menu, width| {
                 menu.w(zoomed(width)).min_w(zoomed(width)).max_w(zoomed(width))
             })
-            .p(px(PADDING))
+            .p(zoomed(PADDING))
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
             .text_size(zoomed(TEXT_SIZE))
             .border_1()
             .border_color(theme.border)
-            .rounded(px(8.0))
+            .rounded(zoomed(8.0))
             .shadow(shadow(theme.is_dark()))
             // Measures the menu, which the pointer logic of its parent needs.
             .child(
@@ -871,7 +874,17 @@ impl Render for MenuView {
                     .absolute()
                     .size_full(),
             )
-            .children(rows)
+            .child(
+                div()
+                    .id("menu-rows")
+                    .flex()
+                    .flex_col()
+                    .flex_shrink(1.0)
+                    .min_h_0()
+                    .gap(px(1.0))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
             .children(open)
     }
 }

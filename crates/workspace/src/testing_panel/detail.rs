@@ -5,7 +5,7 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, div,
 };
 
 use super::{TestEvent, TestPanel};
@@ -96,7 +96,7 @@ impl TestPanel {
                 .m_2()
                 .p_2()
                 .gap_1p5()
-                .rounded(theme.radius + px(2.0))
+                .rounded(theme.radius + zoomed(2.0))
                 .border_1()
                 .border_color(theme.danger.opacity(0.4))
                 .bg(theme.danger.opacity(0.08))

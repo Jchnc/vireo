@@ -447,7 +447,7 @@ impl MenuBar {
         };
         tones
             .wear(button(("menu-bar-title", index), cx), lit)
-            .px(px(PADDING))
+            .px(zoomed(PADDING))
             .text_size(zoomed(TEXT_SIZE))
             .child(measure(frame))
             .child(label)
@@ -461,7 +461,7 @@ impl MenuBar {
             .w(zoomed(HEIGHT + 4.0))
             .justify_center()
             .child(measure(Rc::clone(&self.button)))
-            .child(Icon::new(IconName::Menu).with_size(px(ICON_SIZE)))
+            .child(Icon::new(IconName::Menu).with_size(zoomed(ICON_SIZE)))
     }
 
     /// The titles, or the one button, as the layout asks.
@@ -527,7 +527,7 @@ fn button(id: impl Into<ElementId>, cx: &mut Context<MenuBar>) -> Stateful<Div> 
         .flex_none()
         .items_center()
         .h(zoomed(HEIGHT))
-        .rounded(px(RADIUS))
+        .rounded(zoomed(RADIUS))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .whitespace_nowrap()
@@ -573,7 +573,7 @@ impl Render for MenuBar {
         let overlay = self.open.as_ref().map(|open| {
             let (view, index) = (open.view.clone(), open.index);
             let frame = index.map_or_else(|| self.button.get(), |index| self.frames[index].get());
-            let at = point(frame.left(), frame.bottom() + px(GAP));
+            let at = point(frame.left(), frame.bottom() + zoomed(GAP));
             overlay_of(&view, at, window, |backdrop| {
                 backdrop.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                     this.pointer_moved(event.position, window, cx);

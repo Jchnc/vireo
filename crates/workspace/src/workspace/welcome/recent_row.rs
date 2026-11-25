@@ -12,7 +12,7 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled, div,
 };
 
 use crate::workspace::Workspace;
@@ -165,7 +165,7 @@ fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoE
     v_flex()
         .flex_1()
         .min_w_0()
-        .gap(px(2.0))
+        .gap(zoomed(2.0))
         .child(
             h_flex()
                 .items_center()

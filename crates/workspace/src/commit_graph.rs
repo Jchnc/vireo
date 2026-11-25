@@ -35,10 +35,11 @@ use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    UniformListScrollHandle, Window, actions, div, px, relative, uniform_list,
+    UniformListScrollHandle, Window, actions, div, relative, uniform_list,
 };
 use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::loading::{Lead, SkeletonRows, Spinner};
+use vireo_ui::zoom::{self, zoomed};
 use vireo_ui::{Edge, ResizeHandle};
 
 use self::lanes::{Lanes, SharedLanes};
@@ -579,7 +580,7 @@ impl CommitGraph {
     fn top_row(&self) -> usize {
         let state = self.scroll.0.borrow();
         state.deferred_scroll_to_item.as_ref().map_or_else(
-            || lanes::row_at(-state.base_handle.offset().y.as_f32()),
+            || lanes::row_at(zoom::unscale(-state.base_handle.offset().y.as_f32())),
             |scroll| scroll.item_index,
         )
     }
@@ -858,7 +859,7 @@ impl CommitGraph {
         };
         h_flex()
             .flex_none()
-            .h(px(44.0))
+            .h(zoomed(44.0))
             .px_3()
             .gap_2()
             .items_center()
@@ -866,7 +867,7 @@ impl CommitGraph {
             .border_color(border)
             .bg(background)
             .child(
-                div().flex_1().max_w(px(420.0)).child(
+                div().flex_1().max_w(zoomed(420.0)).child(
                     SearchField::new("commit-filter", &self.filter)
                         .size(FieldSize::Small)
                         .w_full(),
@@ -890,7 +891,7 @@ impl CommitGraph {
             .child(
                 h_flex()
                     .gap_1p5()
-                    .text_size(px(12.0))
+                    .text_size(zoomed(12.0))
                     .text_color(muted)
                     .when(self.load == Load::Reading, |el| {
                         el.child(Spinner::new().size(12.0).color(muted))
@@ -960,7 +961,7 @@ impl CommitGraph {
                 .items_center()
                 .justify_center()
                 .p_4()
-                .text_size(px(13.0))
+                .text_size(zoomed(13.0))
                 .text_color(color)
                 .child(text)
                 .into_any_element(),
@@ -1052,7 +1053,7 @@ impl CommitGraph {
                 self.lanes.clone(),
                 self.scroll.clone(),
                 colors,
-                rows::ROW_INSET,
+                rows::row_inset(),
                 width,
             ))
             .vertical_scrollbar(&self.scroll)

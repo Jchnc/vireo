@@ -16,8 +16,7 @@ use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyBinding,
     ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled, StyledText, Subscription, UniformListScrollHandle, Window, actions, div, px,
-    uniform_list,
+    Styled, StyledText, Subscription, UniformListScrollHandle, Window, actions, div, uniform_list,
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::tip::{Tip, Tipped};
@@ -560,7 +559,7 @@ impl QuickInput {
             (has_list && !self.text(cx).trim().is_empty()).then(|| {
                 div()
                     .h(zoomed(ROW_HEIGHT))
-                    .px(px(10.0 + LIST_INSET))
+                    .px(zoomed(10.0 + LIST_INSET))
                     .flex()
                     .items_center()
                     .text_size(zoomed(12.5))
@@ -580,7 +579,7 @@ impl QuickInput {
             Some(
                 div()
                     .w_full()
-                    .p(px(LIST_INSET))
+                    .p(zoomed(LIST_INSET))
                     .child(
                         uniform_list(
                             "quick-input-rows",
@@ -668,7 +667,7 @@ impl Render for QuickInput {
             .occlude()
             .w(zoomed(WIDTH))
             .overflow_hidden()
-            .rounded(px(8.0))
+            .rounded(zoomed(8.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)

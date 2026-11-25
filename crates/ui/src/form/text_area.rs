@@ -4,7 +4,7 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{Sizable as _, Size, StyledExt as _};
 use gpui_kit::{
     App, ElementId, Entity, IntoElement, ParentElement as _, RenderOnce, StyleRefinement, Styled,
-    Window, div, px,
+    Window, div,
 };
 
 use super::frame::FieldFrame;
@@ -100,6 +100,6 @@ impl RenderOnce for TextArea {
             .auto_height(true)
             .items_start()
             .refine_style(&self.style)
-            .child(div().w_full().min_w_0().py(px(3.0)).child(text))
+            .child(div().w_full().min_w_0().py(zoomed(3.0)).child(text))
     }
 }

@@ -19,8 +19,10 @@ use super::{Filter, ShortcutsView};
 use crate::settings_view::controls::{group_title, page_header};
 use crate::shortcuts::{Binding, Category, Source};
 
-/// Corner radius of the cards.
-const CARD_RADIUS: Pixels = px(8.0);
+/// Corner radius of the cards, at the zoom now.
+fn card_radius() -> Pixels {
+    zoomed(8.0)
+}
 
 /// Widest the list grows.
 const WIDTH: f32 = 816.0;
@@ -114,7 +116,7 @@ impl ShortcutsView {
                 .py_3()
                 .gap_3()
                 .items_center()
-                .rounded(CARD_RADIUS)
+                .rounded(card_radius())
                 .border_1()
                 .border_color(theme.primary.opacity(0.4))
                 .bg(theme.primary.opacity(0.07))
@@ -219,17 +221,17 @@ impl ShortcutsView {
             .py_2p5()
             .min_h(zoomed(54.0))
             .cursor_pointer()
-            .when(first, |el| el.rounded_t(CARD_RADIUS - px(1.0)))
-            .when(last, |el| el.rounded_b(CARD_RADIUS - px(1.0)))
+            .when(first, |el| el.rounded_t(card_radius() - px(1.0)))
+            .when(last, |el| el.rounded_b(card_radius() - px(1.0)))
             .hover(move |style| style.bg(hover))
             .when(selected, |el| {
                 el.bg(theme.primary.opacity(0.1)).child(
                     div()
                         .absolute()
                         .left_0()
-                        .top(px(10.0))
-                        .bottom(px(10.0))
-                        .w(px(2.0))
+                        .top(zoomed(10.0))
+                        .bottom(zoomed(10.0))
+                        .w(zoomed(2.0))
                         .rounded_full()
                         .bg(theme.primary),
                 )
@@ -247,8 +249,8 @@ impl ShortcutsView {
             .bg(theme.secondary)
             .border_x_1()
             .border_color(theme.border)
-            .when(first, |el| el.border_t_1().rounded_t(CARD_RADIUS))
-            .when(last, |el| el.border_b_1().rounded_b(CARD_RADIUS))
+            .when(first, |el| el.border_t_1().rounded_t(card_radius()))
+            .when(last, |el| el.border_b_1().rounded_b(card_radius()))
             .when(!first, |el| {
                 el.child(div().h(zoomed(1.0)).mx_4().bg(theme.border.opacity(0.6)))
             })
@@ -414,7 +416,7 @@ impl ShortcutsView {
             .items_center()
             .px_1p5()
             .py_0p5()
-            .rounded(px(6.0))
+            .rounded(zoomed(6.0))
             .border_1()
             .border_color(if conflict {
                 theme.warning.opacity(0.7)
@@ -496,7 +498,7 @@ fn badge(text: &'static str, tone: vireo_ui::gpui::Hsla) -> impl IntoElement {
 fn chip(text: &str, theme: &Theme) -> impl IntoElement {
     div()
         .px_1p5()
-        .rounded(px(4.0))
+        .rounded(zoomed(4.0))
         .border_1()
         .border_color(theme.border)
         .text_size(zoomed(10.5))

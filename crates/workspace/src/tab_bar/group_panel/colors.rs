@@ -6,7 +6,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    Subscription, Window, div,
 };
 use vireo_ui::tip;
 
@@ -127,7 +127,7 @@ impl Render for ColorRow {
                             .when(selected, |swatch| {
                                 swatch.child(
                                     Icon::new(Lucide::Check)
-                                        .with_size(px(12.0))
+                                        .with_size(zoomed(12.0))
                                         .text_color(palette::ink_on(fill)),
                                 )
                             }),
@@ -142,7 +142,7 @@ impl Render for ColorRow {
         div()
             .id("tab-group-colors")
             .w_full()
-            .py(px(4.0))
+            .py(zoomed(4.0))
             .key_context(CHOICES_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &MoveLeft, _, cx| this.move_cursor(Step::Left, cx)))
@@ -152,7 +152,7 @@ impl Render for ColorRow {
             .on_action(cx.listener(|this, _: &Pick, _, cx| this.choose(this.cursor, cx)))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(zoomed(4.0))
             .child(caption(
                 "Color",
                 current.map(TabGroupColor::label),

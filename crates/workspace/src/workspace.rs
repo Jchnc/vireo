@@ -363,6 +363,7 @@ impl Workspace {
         if Self::is_first_run() && crate::windows::count(cx) == 1 {
             Self::show_onboarding_soon(window, cx);
         }
+        this.apply_window_fonts(window, cx);
         this.open_start(start, window, cx);
         this.sync_window_title(window, cx);
         this.save_session(cx);
@@ -403,7 +404,6 @@ impl Workspace {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 crate::windows::activated(window.window_handle(), cx);
-                this.apply_window_fonts(window, cx);
                 // Another window may have opened folders meanwhile.
                 Self::load_recent_folders(cx);
             } else {
@@ -460,7 +460,7 @@ impl Workspace {
                 cx.notify();
             }
             EditorEvent::Revealed => self.reveal_editor_area(cx),
-            EditorEvent::FontZoomRequested { inward } => Self::zoom_editor_font(inward, cx),
+            EditorEvent::FontZoomRequested { inward } => Self::zoom_editor_font(inward, window, cx),
             EditorEvent::Scrolled => {
                 self.remember_soon(cx);
                 self.inlay_viewport_moved(editor, window, cx);
@@ -1487,7 +1487,7 @@ impl Workspace {
                 .h_full()
                 .min_w_0()
                 .items_center()
-                .gap(px(6.0))
+                .gap(zoomed(6.0))
                 .child(Self::render_logo(cx))
                 .child(self.menu_bar.clone())
                 .child(nav)

@@ -19,7 +19,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
@@ -415,7 +415,7 @@ impl DebugPanel {
             .mt_2()
             .p_1p5()
             .gap_1p5()
-            .rounded(theme.radius + px(2.0))
+            .rounded(theme.radius + zoomed(2.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.secondary.opacity(0.5))
@@ -452,7 +452,7 @@ impl DebugPanel {
             .text_size(zoomed(12.0))
             .child(
                 div()
-                    .size(px(8.0))
+                    .size(zoomed(8.0))
                     .flex_none()
                     .rounded_full()
                     .bg(color)

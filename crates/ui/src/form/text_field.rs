@@ -158,7 +158,7 @@ pub(super) fn bare_input(
 impl RenderOnce for TextField {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.size;
-        let (inset, gap) = (px(size.inset()), px(size.gap()));
+        let (inset, gap) = (zoomed(size.inset()), zoomed(size.gap()));
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let handle = self.input.focus_handle(cx);
@@ -206,7 +206,7 @@ impl RenderOnce for TextField {
                         .flex_none()
                         .items_center()
                         .gap_0p5()
-                        .pr(px(2.0))
+                        .pr(zoomed(2.0))
                         .children(self.trailing),
                 )
             });

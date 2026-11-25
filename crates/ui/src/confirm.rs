@@ -40,7 +40,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div,
 };
 use vireo_theme::Color;
 
@@ -491,7 +491,7 @@ impl Body {
             },
         );
         h_flex()
-            .px(px(INSET))
+            .px(zoomed(INSET))
             .py_3p5()
             .gap_3()
             .justify_between()
@@ -522,9 +522,9 @@ impl Render for Body {
                 h_flex()
                     .items_start()
                     .gap_4()
-                    .px(px(INSET))
-                    .pt(px(INSET))
-                    .pb(px(INSET - 2.0))
+                    .px(zoomed(INSET))
+                    .pt(zoomed(INSET))
+                    .pb(zoomed(INSET - 2.0))
                     .child(self.request.kind.badge(cx))
                     .child(self.text(cx)),
             )
