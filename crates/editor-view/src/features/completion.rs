@@ -422,6 +422,7 @@ impl EditorView {
                         let label_color = colors(item.kind).unwrap_or(theme.foreground);
                         let tint = colors(item.kind);
                         let element = ListRow::new(("completion", row))
+                            .w_full()
                             .selected(selected)
                             .icon(Icon::new(item.kind.icon()))
                             .when_some(tint, ListRow::icon_color)
