@@ -584,13 +584,15 @@ fn frames_per_second(time: Duration) -> u32 {
     rate.min(9_999)
 }
 
-/// `1,234 files \u{00b7} 51 MB`.
+/// `1,234 files \u{00b7} 51 MB`, or `< 1 MB` for an index that small.
 fn describe_index(stats: &IndexStats) -> String {
-    format!(
-        "{} files \u{00b7} {} MB",
-        with_thousands(stats.files),
-        stats.memory >> 20
-    )
+    let megabytes = stats.memory >> 20;
+    let size = if megabytes == 0 {
+        "< 1 MB".to_owned()
+    } else {
+        format!("{megabytes} MB")
+    };
+    format!("{} files \u{00b7} {size}", with_thousands(stats.files))
 }
 
 fn with_thousands(number: usize) -> String {
@@ -680,5 +682,15 @@ mod tests {
             ..IndexStats::default()
         };
         assert_eq!(describe_index(&stats), "50,001 files \u{00b7} 51 MB");
+    }
+
+    #[test]
+    fn a_small_index_is_not_zero_megabytes() {
+        let stats = IndexStats {
+            files: 8,
+            memory: 300 << 10,
+            ..IndexStats::default()
+        };
+        assert_eq!(describe_index(&stats), "8 files \u{00b7} < 1 MB");
     }
 }
