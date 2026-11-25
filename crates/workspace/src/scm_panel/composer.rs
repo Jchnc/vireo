@@ -32,11 +32,7 @@ impl ScmPanel {
     /// The message box, the line under it and the last error.
     pub(super) fn render_commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let message = self.message.read(cx).value().to_string();
-        let counts = Counts::of(
-            &self.changes.staged,
-            &self.changes.unstaged,
-            &self.untracked,
-        );
+        let counts = self.counts;
         let blocker = message::blocker(self.busy, self.amend, self.has_changes(), &message);
         v_flex()
             .flex_none()

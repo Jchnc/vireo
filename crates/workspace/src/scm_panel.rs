@@ -39,6 +39,7 @@ mod message;
 mod stashes;
 mod states;
 
+use message::Counts;
 pub(crate) use stashes::StashRequest;
 use stashes::{StashRow, Stashes};
 pub(crate) use states::state_card;
@@ -132,6 +133,8 @@ pub(crate) struct ScmPanel {
     /// The changes to tracked files; the untracked ones are in [`Self::untracked`].
     changes: Changes,
     untracked: Vec<Change>,
+    /// How many files stand against the next commit, worked out when the changes were read.
+    counts: Counts,
     load: Load,
     /// The conflicts left in each conflicted file, as saved.
     markers: HashMap<PathBuf, usize>,
@@ -202,6 +205,7 @@ impl ScmPanel {
             history: local_history::limits(&settings::settings(cx).local_history),
             changes: Changes::default(),
             untracked: Vec::new(),
+            counts: Counts::default(),
             load: Load::Pending,
             markers: HashMap::new(),
             message,
@@ -318,6 +322,11 @@ impl ScmPanel {
     }
 
     fn rebuild_rows(&mut self) {
+        self.counts = Counts::of(
+            &self.changes.staged,
+            &self.changes.unstaged,
+            &self.untracked,
+        );
         let mut rows = change_rows(
             SECTIONS.map(|section| (section, self.list(section).len())),
             &self.collapsed,
