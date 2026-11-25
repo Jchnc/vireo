@@ -11,6 +11,7 @@ mod bottom_tabs;
 mod branch_summary;
 mod breadcrumbs;
 mod browser;
+mod chirp;
 mod commit_graph;
 mod config_problems;
 mod debug;
@@ -101,6 +102,7 @@ pub fn init(cx: &mut App) {
     commit_graph::init(cx);
     markdown_preview::init(cx);
     browser::init(cx);
+    chirp::init(cx);
     explain_panel::init(cx);
     scratchpad::init(cx);
     quick_input::init(cx);

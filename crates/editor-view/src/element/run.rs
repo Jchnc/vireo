@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use vireo_language::RunnableKind;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::{
     App, Bounds, Context, Hsla, Pixels, SharedString, TransformationMatrix, Window, fill, point,
@@ -94,18 +95,26 @@ fn spin(bounds: Bounds<Pixels>, window: &Window) -> TransformationMatrix {
 
 /// The icon and color that show how a run went; a button that has not
 /// run is a play icon.
-fn look(state: Option<RunState>, lit: bool, cx: &Context<EditorView>) -> (IconName, Hsla) {
+fn look(
+    kind: RunnableKind,
+    state: Option<RunState>,
+    lit: bool,
+    cx: &Context<EditorView>,
+) -> (IconName, Hsla) {
     let colors = &cx.vireo_theme().colors;
     let hsla = |value| Hsla::from(color(value));
+    // A request is sent rather than run.
+    let idle = if kind == RunnableKind::Request {
+        IconName::SendHorizontal
+    } else {
+        IconName::Play
+    };
     match state {
-        _ if lit => (IconName::Play, hsla(colors.accent)),
+        _ if lit => (idle, hsla(colors.accent)),
         Some(RunState::Running) => (IconName::LoaderCircle, hsla(colors.accent)),
         Some(RunState::Passed) => (IconName::CircleCheck, hsla(colors.success)),
         Some(RunState::Failed) => (IconName::CircleX, hsla(colors.error)),
-        None => (
-            IconName::Play,
-            hsla(colors.text_muted).opacity(IDLE_OPACITY),
-        ),
+        None => (idle, hsla(colors.text_muted).opacity(IDLE_OPACITY)),
     }
 }
 
@@ -136,7 +145,7 @@ impl EditorView {
                 continue;
             };
             let lit = hovered == Some(item.index);
-            let (icon, tint) = look(item.state, lit, cx);
+            let (icon, tint) = look(runnable.kind, item.state, lit, cx);
             let slot = Bounds::new(
                 point(grid.bounds.left(), grid.row_top(item.line)),
                 size(px(SLOT), px(grid.line_height)),

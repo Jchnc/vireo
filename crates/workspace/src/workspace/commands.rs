@@ -17,28 +17,28 @@ use crate::actions::{
     CaptureIdea, CheckForUpdates, CheckoutBranch, ChooseAccent, CloneRepository, CloseAllTabs,
     CloseBottomPanel, CloseFolder, CloseOtherTabs, CloseTab, CloseTabsToRight, CloseWindow,
     CollapseAllFolders, CommandPalette, CompareActiveFileWith, ConfigureLaunch, ConfigureSnippets,
-    ConfigureTasks, ConnectToHost, Exit, ExplainError, FocusActiveEditor, FocusBreadcrumbs,
-    FocusNextPart, FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull,
-    GitPush, GitStash, GitStashApply, GitStashBranch, GitStashDrop, GitStashIncludeUntracked,
-    GitStashKeepIndex, GitStashPop, GitStashShowChanges, GitStashStaged, GitSync, GoToFile,
-    GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, InsertSnippet, NavigateBack,
-    NavigateForward, NewBrowserTab, NewFile, NewScratchDrawing, NewScratchNote, NewScratchTodoList,
-    NewTerminal, NewWindow, NextProblem, NextTab, Open, OpenChanges, OpenExtensionsFolder,
-    OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson, OpenInBrowser, OpenKeybindingsFile,
-    OpenSettings, OpenSettingsJson, OpenWorkspaceFile, PauseDebugging, PreviousProblem,
-    PreviousTab, RandomAccent, RefreshExplorer, RefreshTests, ReloadExtensions,
-    RemoveAllBreakpoints, RemoveFolderFromWorkspace, ResetAccent, ResetZoom, RestartDebugging,
-    RestartLanguageServers, RestartTask, RestartToUpdate, RevealActiveFile, RunAllTests,
-    RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SaveWorkspaceAs,
-    SelectIconTheme, SelectIndentation, SelectLanguage, SelectLaunchConfiguration,
-    SelectLineEnding, SelectTheme, ShowAbout, ShowCommitGraph, ShowDebug, ShowExplorer,
-    ShowKeybindings, ShowLocalHistory, ShowOnboarding, ShowReplace, ShowScratchpad, ShowSearch,
-    ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver,
-    StopDebugging, StopTests, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs,
-    ToggleBreakpoint, ToggleDebugConsole, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel,
-    ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar,
-    ToggleStickyScroll, ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn,
-    ZoomOut,
+    ConfigureTasks, ConnectToHost, CopyRequestAsCurl, Exit, ExplainError, FocusActiveEditor,
+    FocusBreadcrumbs, FocusNextPart, FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch,
+    GitPublish, GitPull, GitPush, GitStash, GitStashApply, GitStashBranch, GitStashDrop,
+    GitStashIncludeUntracked, GitStashKeepIndex, GitStashPop, GitStashShowChanges, GitStashStaged,
+    GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, ImportRequestFromCurl,
+    InsertSnippet, NavigateBack, NavigateForward, NewBrowserTab, NewFile, NewRequestTab,
+    NewScratchDrawing, NewScratchNote, NewScratchTodoList, NewTerminal, NewWindow, NextProblem,
+    NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow,
+    OpenFolderSettingsJson, OpenInBrowser, OpenKeybindingsFile, OpenSettings, OpenSettingsJson,
+    OpenWorkspaceFile, PauseDebugging, PreviousProblem, PreviousTab, RandomAccent, RefreshExplorer,
+    RefreshTests, ReloadExtensions, RemoveAllBreakpoints, RemoveFolderFromWorkspace, ResetAccent,
+    ResetZoom, RestartDebugging, RestartLanguageServers, RestartTask, RestartToUpdate,
+    RevealActiveFile, RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save,
+    SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme, SelectIndentation, SelectLanguage,
+    SelectLaunchConfiguration, SelectLineEnding, SelectTheme, SendRequest, ShowAbout,
+    ShowCommitGraph, ShowDebug, ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowOnboarding,
+    ShowReplace, ShowScratchpad, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting,
+    StartDebugging, StepInto, StepOut, StepOver, StopDebugging, StopTests, SwitchWindow,
+    TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole,
+    ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
+    ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
 use crate::actions::{
     ClearAllBookmarks, ClearFileBookmarks, EditBookmarkLabel, GoToBookmark, NextBookmark,
@@ -94,6 +94,7 @@ fn commands() -> Vec<Command> {
         debug_commands(),
         bookmark_commands(),
         scratchpad_commands(),
+        request_commands(),
         snippet_commands(),
         editor_commands(),
     ]
@@ -166,6 +167,16 @@ fn code_commands() -> Vec<Command> {
         command!("Quick Fix…", editor::CodeActions),
         command!("Find…", editor::Find),
         command!("Replace…", editor::FindReplace),
+    ]
+}
+
+/// The HTTP client: a request tab, sending, and cURL.
+fn request_commands() -> Vec<Command> {
+    vec![
+        command!("Request: New Request", NewRequestTab),
+        command!("Request: Send", SendRequest),
+        command!("Request: Copy as cURL", CopyRequestAsCurl),
+        command!("Request: Import cURL from Clipboard", ImportRequestFromCurl),
     ]
 }
 
@@ -829,6 +840,12 @@ impl Workspace {
             .filter(|key| !self.area.groups.is_locked(key))
             .collect();
         self.close_scratch_tabs(batch, &scratch, window, cx);
+        let requests: Vec<TabKey> = self
+            .request_tab_keys()
+            .into_iter()
+            .filter(|key| !self.area.groups.is_locked(key))
+            .collect();
+        self.close_request_tabs(batch, &requests, window, cx);
         let browsers: Vec<_> = self
             .browsers
             .iter()

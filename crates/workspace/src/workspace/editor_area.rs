@@ -281,6 +281,7 @@ fn render_body(
             .shortcuts_view()
             .map(|view| view.clone().into_any_element()),
         Some(key @ TabKey::Scratch(_)) => workspace.scratch_body(*key),
+        Some(key @ TabKey::Request(_)) => workspace.request_body(*key),
         Some(key @ TabKey::Browser(_)) => workspace
             .browser_for(*key)
             .map(|view| view.clone().into_any_element()),

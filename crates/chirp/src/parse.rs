@@ -44,12 +44,20 @@ pub struct Entry {
     pub request: Request,
     /// The line its request line is on, counted from 0.
     pub line: usize,
+    /// The request line as it is written, without the space around it.
+    pub source: String,
     /// The lines of the whole block: from the `###` line, or the first line of the file, to the
     /// line before the next `###`.
     pub block: Range<usize>,
 }
 
 impl Entry {
+    /// What names the request across edits, which the button of its line in the editor goes by:
+    /// its title, or else its request line as written.
+    pub fn key(&self) -> String {
+        format!("request:{}", self.title.as_deref().unwrap_or(&self.source))
+    }
+
     /// The name to show for the request: its title, its `@name`, or its method and address.
     pub fn label(&self) -> String {
         self.title
@@ -175,6 +183,7 @@ fn block(lines: &[&str], range: Range<usize>, document: &mut Document) {
             settings,
         },
         line,
+        source: lines[line].trim().to_owned(),
         block: range,
     });
 }
@@ -372,6 +381,20 @@ https://example.test/plain
         assert_eq!(document.entries[0].line, 6);
         assert_eq!(document.entries[0].block, 4..10);
         assert_eq!(document.variables_above(6).count(), 2);
+    }
+
+    #[test]
+    fn a_request_is_named_for_its_button_by_its_title_or_its_line() {
+        let document = parse(SAMPLE);
+        assert_eq!(document.entries[0].key(), "request:List");
+        assert_eq!(
+            document.entries[2].key(),
+            "request:https://example.test/plain"
+        );
+        assert_eq!(
+            document.entries[0].source,
+            "GET {{host}}/users?page=1 HTTP/1.1"
+        );
     }
 
     #[test]

@@ -60,6 +60,8 @@ pub(crate) enum TabKey {
     Scratch(EntityId),
     /// A web page; there may be any number of them.
     Browser(EntityId),
+    /// A request being composed, with its answer; there may be any number of them.
+    Request(EntityId),
 }
 
 /// A place in the editor area whose size is measured as it is drawn.
@@ -231,6 +233,7 @@ impl Workspace {
             TabKey::Shortcuts => self.show_shortcuts(window, cx),
             TabKey::Scratch(id) => self.show_scratch_tab(id, window, cx),
             TabKey::Browser(_) => self.show_browser(group, window, cx),
+            TabKey::Request(id) => self.show_request_tab(id, window, cx),
             TabKey::Editor(_) => self.focus_group(group, window, cx),
         }
     }
@@ -605,6 +608,11 @@ impl Workspace {
             self.close_shortcuts_in(batch, window, cx);
         }
         self.close_scratch_tabs(batch, &scratch, window, cx);
+        let requests = self
+            .group(id)
+            .map(|group| group.tabs.clone())
+            .unwrap_or_default();
+        self.close_request_tabs(batch, &requests, window, cx);
         let browsers = self
             .group(id)
             .map(|group| group.tabs.clone())

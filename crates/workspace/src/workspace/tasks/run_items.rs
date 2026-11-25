@@ -49,6 +49,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if runnable.kind == RunnableKind::Request {
+            self.http_run_requested(editor, &runnable, action, window, cx);
+            return;
+        }
         let view = editor.read(cx);
         let (Some(file), Some(language)) = (
             view.path().map(Path::to_path_buf),
@@ -311,6 +315,7 @@ impl Workspace {
             };
             states.insert(origin.item.clone(), state);
         }
+        states.extend(self.http_states(path));
         states
     }
 

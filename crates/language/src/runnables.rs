@@ -7,6 +7,7 @@
 //! so the cost follows the number of items rather than the size of the file.
 
 mod go;
+mod http;
 mod java;
 mod javascript;
 mod jvm;
@@ -29,6 +30,8 @@ pub enum RunnableKind {
     /// Tests that share a name and run together: a module, a class, a
     /// `describe` block.
     Group,
+    /// A request of a `.http` file, which is sent rather than run.
+    Request,
 }
 
 /// An item that can be run, and where its button goes.
@@ -53,6 +56,7 @@ impl Runnable {
             RunnableKind::Main => "main",
             RunnableKind::Test => "test",
             RunnableKind::Group => "group",
+            RunnableKind::Request => "request",
         };
         format!("{kind}:{}", self.path.join("::"))
     }
@@ -68,6 +72,7 @@ pub(crate) fn find(language: &str, root: ts::Node<'_>, rope: &Rope) -> Vec<Runna
         "Go" => go::find(root, rope),
         "Java" => java::find(root, rope),
         "Kotlin" => kotlin::find(root, rope),
+        "HTTP" => http::find(root, rope),
         _ => Vec::new(),
     }
 }

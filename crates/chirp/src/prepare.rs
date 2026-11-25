@@ -67,9 +67,41 @@ pub struct Context<'a> {
 /// # Errors
 /// When the address is not one, or a file the body names cannot be read.
 pub fn prepare(request: &Request, context: &mut Context<'_>) -> Result<Prepared, PrepareError> {
+    let (filled, unresolved) = fill(request, context.variables, context.dynamic);
+    let url = web_address(&filled.url)?;
+    let headers: Vec<Header> = filled
+        .headers
+        .iter()
+        .map(|header| Header {
+            name: header.name.clone(),
+            value: write_out_basic(&header.value, &header.name),
+        })
+        .collect();
+    let content_type = filled
+        .header("content-type")
+        .map(|value| media_type(value).to_ascii_lowercase());
+    let body = body_bytes(&filled.body, content_type.as_deref(), context)?;
+    Ok(Prepared {
+        method: filled.method,
+        url,
+        headers,
+        body,
+        settings: filled.settings,
+        unresolved,
+    })
+}
+
+/// `request` with the variables of its address, headers and body filled in, and the names that
+/// were not known, each once, which stay as they were written. Files are not read: this is what
+/// a request says, as the text of a command or of a log would.
+pub fn fill(
+    request: &Request,
+    variables: &Variables,
+    dynamic: &mut Dynamic,
+) -> (Request, Vec<String>) {
     let mut unresolved = Vec::new();
-    let mut fill = |text: &str, context: &mut Context<'_>| {
-        let expanded = expand(text, context.variables, context.dynamic);
+    let mut text = |text: &str| {
+        let expanded = expand(text, variables, dynamic);
         for name in expanded.unresolved {
             if !unresolved.contains(&name) {
                 unresolved.push(name);
@@ -77,30 +109,19 @@ pub fn prepare(request: &Request, context: &mut Context<'_>) -> Result<Prepared,
         }
         expanded.text
     };
-    let url = web_address(&fill(request.url.trim(), context))?;
-    let mut headers: Vec<Header> = request
-        .headers
-        .iter()
-        .map(|header| Header {
-            name: fill(&header.name, context),
-            value: write_out_basic(&fill(&header.value, context), &header.name),
-        })
-        .collect();
-    headers.retain(|header| !header.name.is_empty());
-    let text = fill(&request.body, context);
-    let content_type = headers
-        .iter()
-        .find(|header| header.name.eq_ignore_ascii_case("content-type"))
-        .map(|header| media_type(&header.value).to_ascii_lowercase());
-    let body = body_bytes(&text, content_type.as_deref(), context)?;
-    Ok(Prepared {
-        method: request.method.to_ascii_uppercase(),
-        url,
-        headers,
-        body,
+    let filled = Request {
+        method: request.method.trim().to_ascii_uppercase(),
+        url: text(request.url.trim()),
+        headers: request
+            .headers
+            .iter()
+            .map(|header| Header::new(text(&header.name), text(&header.value)))
+            .filter(|header| !header.name.is_empty())
+            .collect(),
+        body: text(&request.body),
         settings: request.settings.clone(),
-        unresolved,
-    })
+    };
+    (filled, unresolved)
 }
 
 /// `localhost:3000/x` is `http://localhost:3000/x`; what is no address is an error.

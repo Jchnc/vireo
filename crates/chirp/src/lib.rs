@@ -28,5 +28,5 @@ pub use engine::{
 pub use env::Environments;
 pub use model::{Header, Request, Settings};
 pub use parse::{Document, Entry, parse};
-pub use prepare::{Context, PrepareError, Prepared, prepare};
+pub use prepare::{Context, PrepareError, Prepared, fill, prepare};
 pub use vars::{Answer, Expanded, Variables, expand};

@@ -24,6 +24,12 @@ pub struct Saved {
     pub title: Option<String>,
     /// The line its request line is on, counted from 0.
     pub line: usize,
+    /// What names it for the button of its line in the editor, see [`crate::Entry::key`].
+    pub key: String,
+    /// The name `# @name` gives it.
+    pub name: Option<String>,
+    /// The variables its file declares above it.
+    pub variables: Vec<(String, String)>,
     /// The request.
     pub request: Request,
 }
@@ -62,14 +68,21 @@ pub fn list(root: &Path) -> Vec<Collection> {
         let name = path
             .file_stem()
             .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-        let requests = parse(&text)
+        let document = parse(&text);
+        let requests = document
             .entries
-            .into_iter()
+            .iter()
             .map(|entry| Saved {
                 label: entry.label(),
                 title: entry.title.clone(),
                 line: entry.line,
-                request: entry.request,
+                key: entry.key(),
+                name: entry.name.clone(),
+                variables: document
+                    .variables_above(entry.line)
+                    .map(|variable| (variable.name.clone(), variable.value.clone()))
+                    .collect(),
+                request: entry.request.clone(),
             })
             .collect();
         found.push(Collection {

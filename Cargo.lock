@@ -11126,6 +11126,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+ "vireo-chirp",
  "vireo-dap",
  "vireo-editor-core",
  "vireo-editor-view",

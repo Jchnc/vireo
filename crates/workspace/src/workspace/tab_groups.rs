@@ -584,6 +584,7 @@ impl Workspace {
             self.close_shortcuts_in(batch, window, cx);
         }
         self.close_scratch_tabs(batch, &keys, window, cx);
+        self.close_request_tabs(batch, &keys, window, cx);
         self.close_browsers_in(batch, &keys, window, cx);
         let editors: Vec<_> = keys
             .iter()

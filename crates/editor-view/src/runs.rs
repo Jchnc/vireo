@@ -190,11 +190,15 @@ pub(crate) fn describe(item: &Runnable, state: Option<RunState>) -> (String, Opt
         RunnableKind::Main => "Run the program".to_owned(),
         RunnableKind::Test => format!("Run test {}", leaf(item)),
         RunnableKind::Group => format!("Run the tests of {name}"),
+        RunnableKind::Request => format!("Send {name}"),
     };
-    let detail = state.map(|state| match state {
-        RunState::Running => "Running now",
-        RunState::Passed => "Passed the last time",
-        RunState::Failed => "Failed the last time",
+    let detail = state.map(|state| match (state, item.kind) {
+        (RunState::Running, RunnableKind::Request) => "Sending now",
+        (RunState::Running, _) => "Running now",
+        (RunState::Passed, RunnableKind::Request) => "Answered well the last time",
+        (RunState::Passed, _) => "Passed the last time",
+        (RunState::Failed, RunnableKind::Request) => "Had no good answer the last time",
+        (RunState::Failed, _) => "Failed the last time",
     });
     (label, detail)
 }
