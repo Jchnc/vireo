@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use super::{Appearance, Profile, Section, join_icon_theme, split_icon_theme};
 use crate::settings::document::default_of;
 use crate::settings::layers::{self, Origin};
+use crate::settings::leaves::{self, insert_at};
 use crate::{jsonc, keymap};
 
 /// Name of the folder of the configuration that holds the backups.
@@ -23,6 +24,9 @@ const THEME_FILE: &str = "theme.json";
 
 /// The name of the file the window layout is saved in.
 const STATE_FILE: &str = "state.json";
+
+/// What a settings file that holds nothing is.
+const SETTINGS_BLANK: &str = "{}\n";
 
 /// The folder snippets are kept in.
 const SNIPPETS: &str = "snippets";
@@ -77,7 +81,7 @@ impl Disk {
     /// extensions, which are not kept in files of their own.
     pub(crate) fn capture(&self) -> Result<Profile, String> {
         let mut settings = match read(&self.settings_file())? {
-            Some(text) => lenient_object(&text, layers::FILE_NAME)?,
+            Some(text) => settings_in(&text)?,
             None => Map::new(),
         };
         let icon_theme = split_icon_theme(&mut settings);
@@ -145,9 +149,7 @@ impl Disk {
                 .as_ref()
                 .and_then(|appearance| appearance.icon_theme.as_deref());
             join_icon_theme(&mut settings, icon_theme);
-            let text = serde_json::to_string_pretty(&Value::Object(settings))
-                .map_err(|err| err.to_string())?;
-            write_file(&self.settings_file(), &(text + "\n"))?;
+            self.write_settings(&settings)?;
         }
         if wants(Section::Keybindings) {
             let entries = profile.keybindings.clone().unwrap_or_default();
@@ -173,6 +175,26 @@ impl Disk {
             self.write_layout(layout)?;
         }
         Ok(())
+    }
+
+    /// Makes the settings file hold `settings` by changing the text of the file
+    /// where it differs, so that its comments, its order and its way of writing
+    /// settings stay. The file is made when there is none, and not written when
+    /// it holds the settings already.
+    fn write_settings(&self, settings: &Map<String, Value>) -> Result<(), String> {
+        let path = self.settings_file();
+        let old = read(&path)?;
+        let text = old.as_deref().unwrap_or_default();
+        // What is not JSON is not edited: the person fixes it first.
+        settings_in(text)?;
+        let mut new = leaves::apply(text, settings);
+        if new.trim().is_empty() {
+            SETTINGS_BLANK.clone_into(&mut new);
+        }
+        if old.as_deref() == Some(new.as_str()) {
+            return Ok(());
+        }
+        write_file(&path, &new)
     }
 
     fn write_snippets(&self, files: &BTreeMap<String, String>) -> Result<(), String> {
@@ -334,14 +356,16 @@ fn copy_if_there(from: &Path, to: &Path) -> Result<(), String> {
         .map_err(|err| format!("Cannot copy {}: {err}", from.display()))
 }
 
-/// A settings file as an object, comments and trailing commas allowed.
-fn lenient_object(text: &str, name: &str) -> Result<Map<String, Value>, String> {
+/// The settings of a settings file, comments and trailing commas allowed, as
+/// one nested object whichever way each is written.
+fn settings_in(text: &str) -> Result<Map<String, Value>, String> {
+    let name = layers::FILE_NAME;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.trim().is_empty() {
         return Ok(Map::new());
     }
     match serde_json::from_str(&jsonc::lenient_json(text)) {
-        Ok(Value::Object(object)) => Ok(object),
+        Ok(Value::Object(_)) => Ok(leaves::read(text)),
         Ok(_) => Err(format!("{name} does not hold an object.")),
         Err(err) => Err(format!("{name} is not valid JSON: {err}.")),
     }
@@ -432,23 +456,6 @@ fn refusal(path: &[String], value: &Value) -> Option<String> {
         .into_iter()
         .next()
         .map(|problem| problem.message)
-}
-
-/// Puts `value` at `path` in `object`, making the objects on the way.
-fn insert_at(object: &mut Map<String, Value>, path: &[String], value: Value) {
-    let Some((first, rest)) = path.split_first() else {
-        return;
-    };
-    if rest.is_empty() {
-        object.insert(first.clone(), value);
-        return;
-    }
-    let inner = object
-        .entry(first.clone())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Value::Object(inner) = inner {
-        insert_at(inner, rest, value);
-    }
 }
 
 /// `seconds` since the Unix epoch as `2026-11-24T14:30:05Z`.
@@ -632,6 +639,85 @@ mod tests {
         assert_eq!(
             fs::read_to_string(disk.dir().join("keybindings.json")).expect("a file"),
             "[]"
+        );
+    }
+
+    /// What `disk` becomes when `incoming`'s settings are imported the way `mode` says.
+    fn import_settings(disk: &Disk, settings: &Value, mode: crate::profile::Mode) -> String {
+        let current = disk.capture().expect("readable");
+        let mut incoming = Profile::defaults();
+        incoming.settings = settings.as_object().cloned();
+        let merged = crate::profile::merge(&current, &incoming, mode, &[Section::Settings]);
+        disk.write(&merged, &[Section::Settings]).expect("written");
+        fs::read_to_string(disk.dir().join("settings.json")).expect("a file")
+    }
+
+    #[test]
+    fn an_import_keeps_the_comments_and_the_spelling_of_the_file() {
+        let (_dir, disk) = disk();
+        put(
+            &disk,
+            "settings.json",
+            "// my settings\n{\n  \"editor.tab_size\": 8, // eight\n  \"git\": { \"autofetch\": false },\n}\n",
+        );
+        let written = import_settings(
+            &disk,
+            &json!({ "editor": { "tab_size": 2, "minimap": false } }),
+            crate::profile::Mode::Merge,
+        );
+        assert_eq!(
+            written,
+            "// my settings\n{\n  \"editor.tab_size\": 2, // eight\n  \"git\": { \"autofetch\": false },\n  \"editor.minimap\": false,\n}\n"
+        );
+        // Nothing is written twice, whichever way it was written before.
+        assert_eq!(written.matches("tab_size").count(), 1);
+    }
+
+    #[test]
+    fn a_replacing_import_removes_what_the_profile_lacks_and_nothing_else() {
+        let (_dir, disk) = disk();
+        put(
+            &disk,
+            "settings.json",
+            "{\n  // mine\n  \"editor\": {\n    \"tab_size\": 8, // eight\n    \"minimap\": true\n  },\n  \"window\": { \"zoom\": 1.5 }\n}\n",
+        );
+        let written = import_settings(
+            &disk,
+            &json!({ "editor": { "minimap": true }, "git": { "autofetch": true } }),
+            crate::profile::Mode::Replace,
+        );
+        assert_eq!(
+            written,
+            "{\n  // mine\n  \"editor\": {\n    \"minimap\": true\n  },\n  \"git\": {\n    \"autofetch\": true\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn an_import_that_changes_nothing_leaves_the_file_alone() {
+        let (_dir, disk) = disk();
+        let text = "// keep\n{ \"editor.tab_size\": 2 }\n";
+        put(&disk, "settings.json", text);
+        let written = import_settings(
+            &disk,
+            &json!({ "editor": { "tab_size": 2 } }),
+            crate::profile::Mode::Merge,
+        );
+        assert_eq!(written, text);
+    }
+
+    #[test]
+    fn a_settings_file_that_is_not_json_is_not_written_over() {
+        let (_dir, disk) = disk();
+        put(&disk, "settings.json", "{ nope");
+        let mut profile = Profile::defaults();
+        profile.settings = json!({ "editor": { "tab_size": 4 } }).as_object().cloned();
+        let error = disk
+            .write(&profile, &[Section::Settings])
+            .expect_err("not JSON");
+        assert!(error.contains("not valid JSON"), "{error}");
+        assert_eq!(
+            fs::read_to_string(disk.dir().join("settings.json")).expect("a file"),
+            "{ nope"
         );
     }
 

@@ -15,6 +15,7 @@ pub(crate) mod document;
 mod edit;
 pub(crate) mod editorconfig;
 pub(crate) mod layers;
+pub(crate) mod leaves;
 mod scan;
 
 const SETTINGS_FILE: &str = layers::FILE_NAME;

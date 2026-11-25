@@ -63,6 +63,14 @@ type Make<'a> = &'a dyn Fn(Option<&str>) -> String;
 /// sets it already, as that member says; else beside the settings of its
 /// section, or in a new member written the way the file writes its others.
 pub(super) fn set(text: &str, key: &str, value: &Value) -> String {
+    let parts: Vec<&str> = key.split('.').collect();
+    set_at(text, &parts, value)
+}
+
+/// [`set`] for a setting named by its parts, which may hold a dot: a language
+/// block, `"[c.sharp]"`, is one part.
+pub(super) fn set_at(text: &str, parts: &[&str], value: &Value) -> String {
+    let key = parts.join(".");
     let mut text = if text.trim().is_empty() {
         BLANK.to_owned()
     } else {
@@ -73,15 +81,14 @@ pub(super) fn set(text: &str, key: &str, value: &Value) -> String {
     if !clean[found.root.clone()].starts_with('{') {
         return text;
     }
-    let parts: Vec<&str> = key.split('.').collect();
-    if let Some(index) = found.last_named(&parts) {
+    if let Some(index) = found.last_named(parts) {
         text.replace_range(found.members[index].value.clone(), &render(value));
         return text;
     }
     let style = Style::of(&text, &found);
     let (leaf, section) = parts
         .split_last()
-        .map_or((key, &[][..]), |(leaf, rest)| (*leaf, rest));
+        .map_or((key.as_str(), &[][..]), |(leaf, rest)| (*leaf, rest));
     let host = (!section.is_empty())
         .then(|| {
             found.members.iter().rposition(|member| {
@@ -103,7 +110,7 @@ pub(super) fn set(text: &str, key: &str, value: &Value) -> String {
         }),
         None if section.is_empty() || dotted => {
             insert(&mut text, &clean, &found, None, &style, &|_| {
-                format!("{}: {}", quoted(key), render(value))
+                format!("{}: {}", quoted(&key), render(value))
             });
         }
         None => insert(&mut text, &clean, &found, None, &style, &|indent| {
@@ -226,11 +233,16 @@ fn insert_into_empty(
 /// `text` without the setting at the dotted `key`, wherever the file sets it,
 /// and without the objects that leaves empty.
 pub(super) fn remove(text: &str, key: &str) -> String {
-    let mut text = text.to_owned();
     let parts: Vec<&str> = key.split('.').collect();
+    remove_at(text, &parts)
+}
+
+/// [`remove`] for a setting named by its parts.
+pub(super) fn remove_at(text: &str, parts: &[&str]) -> String {
+    let mut text = text.to_owned();
     loop {
         let found = scan(&lenient_json(&text));
-        let Some(index) = found.last_named(&parts) else {
+        let Some(index) = found.last_named(parts) else {
             break;
         };
         let mut parent = found.members[index]
