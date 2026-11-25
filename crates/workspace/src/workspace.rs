@@ -1,3 +1,4 @@
+mod accent;
 mod blame;
 mod bottom;
 mod branches;
@@ -120,7 +121,7 @@ use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::session::Session;
 use crate::settings::layers::Layers;
-use crate::settings::{self, Settings};
+use crate::settings::{self, AccentIntensity, Settings};
 use crate::status_bar;
 use crate::terminal_panel::TerminalPanel;
 use crate::view_state::{
@@ -132,6 +133,10 @@ use vireo_ui::zoom::zoomed;
 const UNTITLED: &str = "Untitled";
 // Where the quick-open panel hangs from: just below the title bar.
 const TITLE_BAR_HEIGHT: f32 = 34.0;
+/// The width of the accent dot beside the folder's name in the title bar, at a zoom of one.
+const TITLE_DOT: f32 = 7.0;
+/// The height of the line the bold accent draws along the top edge of the window.
+const ACCENT_LINE: f32 = 2.0;
 
 // Continuation run once a save or a confirmation completes. Boxed so that
 // chained confirmations (saving several files in turn) have a nameable type.
@@ -242,6 +247,10 @@ pub struct Workspace {
     /// The settings of this window: the user's with those of its folder over
     /// them, and what a menu or a button changed since.
     window_settings: Settings,
+    /// The color that tells this window from the others, which its settings give it.
+    accent: Option<crate::accent::Accent>,
+    /// What a picker of the accent shows in its place while it is open.
+    accent_preview: accent::Preview,
     /// What the settings files make of this window's settings, to tell when
     /// they change for it.
     files_settings: Settings,
@@ -342,6 +351,8 @@ impl Workspace {
             settings: None,
             shortcuts: None,
             window_settings: settings::settings(cx),
+            accent: None,
+            accent_preview: accent::Preview::default(),
             files_settings: settings::settings(cx),
             settings_folders: Vec::new(),
             held_workspace_file: None,
@@ -1509,6 +1520,7 @@ impl Workspace {
         self.menu_bar.update(cx, |bar, cx| {
             bar.set_layout(settings::menu_bar_style(cx).layout(), cx);
         });
+        let accent = self.accent_color(cx);
         let theme = cx.theme();
         let title = h_flex()
             .flex_1()
@@ -1519,7 +1531,14 @@ impl Workspace {
             .whitespace_nowrap()
             .text_size(zoomed(12.0))
             .when_some(folder, |el, folder| {
-                el.child(div().text_color(theme.foreground).child(folder))
+                el.child(
+                    h_flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(zoomed(6.0))
+                        .children(accent.map(|color| vireo_ui::swatch::dot(TITLE_DOT, color)))
+                        .child(div().text_color(theme.foreground).child(folder)),
+                )
             })
             .when_some(file, |el, file| {
                 el.child(div().text_color(theme.muted_foreground).child(file))
@@ -1602,6 +1621,10 @@ impl Workspace {
             .on_action(cx.listener(Self::new_window))
             .on_action(cx.listener(Self::close_window))
             .on_action(cx.listener(Self::switch_window))
+            .on_action(cx.listener(Self::choose_accent))
+            .on_action(cx.listener(Self::random_accent))
+            .on_action(cx.listener(Self::auto_accent))
+            .on_action(cx.listener(Self::reset_accent))
             .on_action(cx.listener(Self::clone_repository))
             .on_action(cx.listener(Self::cancel_clone_action))
             .on_action(cx.listener(Self::show_onboarding))
@@ -1729,6 +1752,9 @@ impl Render for Workspace {
             ),
             cx,
         );
+        let accent_line = self
+            .accent_color(cx)
+            .filter(|_| self.window_settings.workbench.accent_intensity == AccentIntensity::Bold);
         let theme = cx.theme();
         root.key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -1761,6 +1787,17 @@ impl Render for Workspace {
                     ),
             )
             .child(status)
+            .when_some(accent_line, |el, color| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(ACCENT_LINE))
+                        .bg(color),
+                )
+            })
             .when_some(dragging, |el, edge| el.child(ResizeHandle::overlay(edge)))
             .children(self.render_debug_toolbar(cx))
             .when_some(self.quick_input.as_ref(), |el, (input, _)| {

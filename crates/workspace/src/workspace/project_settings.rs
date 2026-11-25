@@ -422,6 +422,7 @@ impl Workspace {
     /// settings now in effect, but not the settings tab.
     fn apply_settings_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_window_fonts(window, cx);
+        self.refresh_accent();
         self.sync_outlines(window, cx);
         self.apply_view_settings(window, cx);
         self.apply_indentation_settings(cx);

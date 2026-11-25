@@ -171,19 +171,33 @@ impl Workspace {
         let current = window.window_handle().window_id();
         let items = open
             .iter()
-            .map(|(target, label, folder)| QuickItem {
-                icon: Some(IconName::AppWindow),
-                label: label.clone().into(),
-                detail: if target.window.window_id() == current {
-                    "This window".into()
+            .map(|(target, label, folder)| {
+                let this_window = target.window.window_id() == current;
+                // The color the window wears, which tells the rows apart as the windows are.
+                let accent = if this_window {
+                    self.accent_color(cx)
                 } else {
-                    folder
-                        .as_ref()
-                        .map(|folder| display_path(folder, home.as_deref(), DETAIL_WIDTH))
-                        .unwrap_or_default()
-                        .into()
-                },
-                ..QuickItem::default()
+                    target
+                        .workspace
+                        .read_with(cx, Workspace::accent_color)
+                        .ok()
+                        .flatten()
+                };
+                QuickItem {
+                    icon: accent.is_none().then_some(IconName::AppWindow),
+                    swatch: accent,
+                    label: label.clone().into(),
+                    detail: if this_window {
+                        "This window".into()
+                    } else {
+                        folder
+                            .as_ref()
+                            .map(|folder| display_path(folder, home.as_deref(), DETAIL_WIDTH))
+                            .unwrap_or_default()
+                            .into()
+                    },
+                    ..QuickItem::default()
+                }
             })
             .collect();
         let options = QuickInputOptions {

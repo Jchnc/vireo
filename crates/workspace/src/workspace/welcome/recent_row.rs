@@ -15,6 +15,7 @@ use vireo_ui::gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, div,
 };
 
+use crate::accent::is_dark;
 use crate::workspace::Workspace;
 use crate::workspace::recent::Folder;
 use vireo_ui::zoom::zoomed;
@@ -154,6 +155,10 @@ fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoE
             .child(Icon::new(icon).with_size(zoomed(11.0)))
             .child(div().truncate().child(text))
     };
+    // The color the folder's window wears, as a dot after its name.
+    let dot = folder
+        .accent
+        .map(|accent| vireo_ui::swatch::dot(7.0, accent.color(is_dark(cx))));
     let hint = if folder.is_workspace() {
         Some(pill(IconName::Layers, "Workspace".to_owned()))
     } else {
@@ -179,6 +184,7 @@ fn labels(folder: &Folder, words: &Words, cx: &Context<Workspace>) -> impl IntoE
                         .truncate()
                         .child(name_of(folder)),
                 )
+                .children(dot)
                 .children(hint),
         )
         .child(
