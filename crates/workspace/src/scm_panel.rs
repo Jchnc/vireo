@@ -24,6 +24,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
 use vireo_ui::loading::SkeletonRows;
+use vireo_ui::scrolled;
 use vireo_ui::tool_strip::Tool;
 
 use crate::actions::{GitPush, GitSync};
@@ -766,12 +767,17 @@ impl Render for ScmPanel {
         if matches!(self.load, Load::NoRepository) {
             return self.render_no_repository(cx);
         }
-        let list = uniform_list(
-            "scm-rows",
-            self.rows.len(),
-            cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+        let list = scrolled(
+            uniform_list(
+                "scm-rows",
+                self.rows.len(),
+                cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+            )
+            .track_scroll(&self.scroll)
+            .size_full()
+            .px_1(),
+            &self.scroll,
         )
-        .track_scroll(&self.scroll)
         .flex_1();
         v_flex()
             .track_focus(&self.focus_handle)
@@ -786,10 +792,9 @@ impl Render for ScmPanel {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .px_1()
                     .when(matches!(self.load, Load::Pending), |el| {
                         // The first read of the repository: the files are coming.
-                        el.child(SkeletonRows::new(7).row_height(22.0))
+                        el.child(SkeletonRows::new(7).row_height(22.0).px_1())
                     })
                     .child(list),
             )

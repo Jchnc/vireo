@@ -23,6 +23,7 @@ use vireo_ui::gpui::{
     relative,
 };
 use vireo_ui::loading::{Loading, Skeleton};
+use vireo_ui::scrolled;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::actions::{CloseExplain, ExplainError, KEY_CONTEXT as WORKSPACE_CONTEXT};
@@ -293,25 +294,28 @@ impl Render for ExplainPanel {
             .bg(editor_background)
             .child(self.render_header(&ctx, cx))
             .child(
-                div()
-                    .id("explain-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px_4()
-                    .py_4()
-                    .child(
-                        v_flex()
-                            .gap_4()
-                            .text_color(theme.foreground)
-                            .font_family(theme.font_family.clone())
-                            .text_size(zoomed(BODY_SIZE))
-                            .line_height(zoomed(BODY_SIZE * 1.6))
-                            .child(self.render_card(&ctx, cx))
-                            .child(self.render_actions(cx))
-                            .child(body),
-                    ),
+                scrolled(
+                    div()
+                        .id("explain-body")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .px_4()
+                        .py_4()
+                        .child(
+                            v_flex()
+                                .gap_4()
+                                .text_color(theme.foreground)
+                                .font_family(theme.font_family.clone())
+                                .text_size(zoomed(BODY_SIZE))
+                                .line_height(zoomed(BODY_SIZE * 1.6))
+                                .child(self.render_card(&ctx, cx))
+                                .child(self.render_actions(cx))
+                                .child(body),
+                        ),
+                    &self.scroll,
+                )
+                .flex_1(),
             )
     }
 }

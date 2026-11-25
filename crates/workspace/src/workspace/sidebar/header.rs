@@ -1,23 +1,25 @@
 //! The header every view of the left sidebar shares.
 //!
-//! Two rows, which keeps what switches views apart from what the view
-//! offers: a track of icons to change views, level with the tab bar, and
-//! under it the view's own title with its tools. The tools thin out into a
-//! "…" menu as the sidebar narrows, so the title is never pushed out.
+//! One row, level with the tab bar: the view's title on the left and the
+//! view's own tools on the right. The tools thin out into a "…" menu as the
+//! sidebar narrows, so the title is never pushed out. Views are switched
+//! from the view rail; with `workbench.view_rail` off the row also carries
+//! a compact switcher of plain icons in place of the title.
 
-use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
+use vireo_ui::form::FieldSize;
+use vireo_ui::gpui::component::{ActiveTheme as _, h_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action, Context, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _, div,
+    AnyElement, Context, Div, FontWeight, IntoElement, ParentElement as _, SharedString,
+    Styled as _, div, px,
 };
 
-use vireo_ui::form::{FieldSize, Segment, SegmentedControl};
 use vireo_ui::tool_strip::{Tool, ToolStrip};
 use vireo_ui::zoom::zoomed;
 
-use super::{SidebarView, Workspace};
-use crate::actions::{ShowDebug, ShowExplorer, ShowSearch, ShowSourceControl, ShowTesting};
-use crate::keybindings::with_shortcut;
+use super::Workspace;
+use super::switch::SWITCHES;
+use crate::settings;
 use crate::tab_bar;
 
 /// How many tools are drawn as buttons before the rest go to the menu.
@@ -26,53 +28,18 @@ const INLINE_TOOLS: usize = 3;
 const TITLE_ROOM: f32 = 76.0;
 /// What the row's padding and the gap before the tools take, at a zoom of one.
 const ROW_MARGIN: f32 = 22.0;
-/// The height of the title row, at a zoom of one.
-const TITLE_ROW: f32 = 30.0;
-
-/// A view the track switches to.
-struct Switch {
-    icon: Lucide,
-    target: SidebarView,
-    tip: &'static str,
-    action: fn() -> Box<dyn Action>,
-}
-
-/// The views, in the order of the track.
-const SWITCHES: [Switch; 5] = [
-    Switch {
-        icon: Lucide::FolderClosed,
-        target: SidebarView::Explorer,
-        tip: "Explorer",
-        action: || Box::new(ShowExplorer),
-    },
-    Switch {
-        icon: Lucide::Search,
-        target: SidebarView::Search,
-        tip: "Search",
-        action: || Box::new(ShowSearch),
-    },
-    Switch {
-        icon: Lucide::GitBranch,
-        target: SidebarView::SourceControl,
-        tip: "Source Control",
-        action: || Box::new(ShowSourceControl),
-    },
-    Switch {
-        icon: Lucide::FlaskConical,
-        target: SidebarView::Testing,
-        tip: "Testing",
-        action: || Box::new(ShowTesting),
-    },
-    Switch {
-        icon: Lucide::Bug,
-        target: SidebarView::Debug,
-        tip: "Run and Debug",
-        action: || Box::new(ShowDebug),
-    },
-];
+/// The width of the compact switcher: five small buttons and the gaps between.
+const SWITCHER_WIDTH: f32 = 5.0 * 24.0 + 4.0 * SWITCHER_GAP;
+/// The gap between the buttons of the compact switcher.
+const SWITCHER_GAP: f32 = 2.0;
+/// The width of the accent mark under the view showing, in the compact switcher.
+const MARK_WIDTH: f32 = 14.0;
+/// The height of that mark.
+const MARK_HEIGHT: f32 = 2.0;
 
 impl Workspace {
-    /// The header over the view shown: the track of views, then `title` with `tools`.
+    /// The header over the view shown: `title`, or the compact switcher when
+    /// there is no rail, and `tools`.
     pub(super) fn render_sidebar_header(
         &self,
         title: SharedString,
@@ -80,67 +47,73 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let current = SWITCHES
-            .iter()
-            .position(|switch| switch.target == self.sidebar.view)
-            .unwrap_or_default();
-        let views = SegmentedControl::new(
-            "sidebar-views",
-            SWITCHES.iter().map(|switch| {
-                Segment::icon_only(
-                    switch.icon,
-                    with_shortcut(switch.tip, &*(switch.action)(), cx),
-                )
-            }),
-        )
-        .size(FieldSize::Small)
-        .fill()
-        .selected(current)
-        .on_select(cx.listener(|this, index: &usize, window, cx| {
-            if let Some(switch) = SWITCHES.get(*index) {
-                this.show_view(switch.target, window, cx);
-            }
-        }));
+        let railed = settings::view_rail(cx);
+        let leading: AnyElement = if railed {
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(zoomed(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(title)
+                .into_any_element()
+        } else {
+            self.compact_switcher(cx).into_any_element()
+        };
+        let taken = if railed { TITLE_ROOM } else { SWITCHER_WIDTH };
+        let room = self.sidebar.width.as_f32() - taken - ROW_MARGIN;
 
-        let room = self.sidebar.width.as_f32() - TITLE_ROOM - ROW_MARGIN;
-        v_flex()
+        h_flex()
+            .h(zoomed(tab_bar::height(cx)))
             .flex_none()
+            .items_center()
+            .gap_1()
+            .pl(zoomed(if railed { 12.0 } else { 6.0 }))
+            .pr_1p5()
+            .border_b_1()
+            .border_color(theme.sidebar_border)
+            .child(leading)
+            .when(!railed, |row| row.child(div().flex_1()))
             .child(
-                div()
-                    .h(zoomed(tab_bar::height(cx)))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .px_2()
-                    .border_b_1()
-                    .border_color(theme.sidebar_border)
-                    .child(views),
+                ToolStrip::new("sidebar-tools", tools)
+                    .inline(INLINE_TOOLS)
+                    .room(room),
             )
-            .child(
-                h_flex()
-                    .h(zoomed(TITLE_ROW))
-                    .flex_none()
-                    .items_center()
-                    .pl_3()
-                    .pr_1p5()
-                    .gap_1()
-                    .child(
+    }
+
+    /// The five views as plain small icons, for the header of a sidebar
+    /// without a rail. The view showing has an accent mark along the foot of
+    /// the row, as the tabs of the strip have.
+    fn compact_switcher(&self, cx: &mut Context<Self>) -> Div {
+        let accent = cx.theme().primary;
+        let views = SWITCHES.iter().map(|switch| {
+            let shows = self.sidebar.view == switch.target;
+            div()
+                .relative()
+                .flex_none()
+                .h(zoomed(tab_bar::height(cx)))
+                .flex()
+                .items_center()
+                .child(switch.button(FieldSize::Small, shows, cx))
+                .when(shows, |slot| {
+                    slot.child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(zoomed(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .child(title),
+                            .absolute()
+                            .bottom_0()
+                            .left(zoomed((24.0 - MARK_WIDTH) / 2.0))
+                            .w(zoomed(MARK_WIDTH))
+                            .h(zoomed(MARK_HEIGHT))
+                            .rounded_t(px(MARK_HEIGHT))
+                            .bg(accent),
                     )
-                    .child(
-                        ToolStrip::new("sidebar-tools", tools)
-                            .inline(INLINE_TOOLS)
-                            .room(room),
-                    ),
-            )
+                })
+        });
+        h_flex()
+            .flex_none()
+            .gap(zoomed(SWITCHER_GAP))
+            .children(views)
     }
 }

@@ -33,6 +33,7 @@ use vireo_ui::gpui::{
     Subscription, Task, TextRun, UnderlineStyle, Window, actions, div, font, img, point, px,
     relative,
 };
+use vireo_ui::scrolled;
 use vireo_ui::{ActiveVireoTheme as _, LinkHover, OnLink, OnLinkHover, SelectableText, color};
 
 use crate::actions::TogglePreview;
@@ -542,7 +543,7 @@ impl Render for MarkdownPreview {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(body)
+                    .child(scrolled(body, &self.scroll))
                     .children(self.hovered_link.as_ref().map(|url| link_chip(url, &ctx))),
             )
     }

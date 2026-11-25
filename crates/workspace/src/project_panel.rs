@@ -51,6 +51,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::loading::SkeletonRows;
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
+use vireo_ui::scrolled;
 use vireo_ui::toast::Toast;
 use vireo_ui::tool_strip::Tool;
 
@@ -1912,15 +1913,18 @@ impl Render for ProjectPanel {
                     .py_1()
                     .into_any_element()
             } else {
-                uniform_list(
-                    "project-rows",
-                    self.item_count(),
-                    cx.processor(Self::render_rows),
+                scrolled(
+                    uniform_list(
+                        "project-rows",
+                        self.item_count(),
+                        cx.processor(Self::render_rows),
+                    )
+                    .size_full()
+                    .px_1()
+                    .py_1()
+                    .track_scroll(&self.scroll),
+                    &self.scroll,
                 )
-                .size_full()
-                .px_1()
-                .py_1()
-                .track_scroll(&self.scroll)
                 .into_any_element()
             })
             // Rows have menus of their own; this one answers for the empty

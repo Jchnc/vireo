@@ -1502,6 +1502,7 @@ impl Workspace {
     /// the empty state without one.
     fn render_main(&mut self, width: Pixels, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
         let editor_area = width.as_f32()
+            - sidebar::rail::scaled_width(cx)
             - if self.sidebar.visible {
                 vireo_ui::zoom::scale(self.sidebar.width.as_f32())
             } else {
@@ -1651,6 +1652,7 @@ impl Render for Workspace {
         self.crumbs.measure_with(window);
         self.watch_layout(cx);
         let title = self.render_title(cx);
+        let rail = settings::view_rail(cx).then(|| self.render_view_rail(cx));
         let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
 
         let (main, status) = self.render_main(window.viewport_size().width, cx);
@@ -1700,6 +1702,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
+                    .children(rail)
                     .children(sidebar)
                     .child(
                         v_flex()
