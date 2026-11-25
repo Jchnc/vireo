@@ -14,7 +14,7 @@ use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyBinding,
+    FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
     Styled, StyledText, Subscription, UniformListScrollHandle, Window, actions, div, uniform_list,
 };
@@ -51,6 +51,8 @@ pub(crate) struct QuickItem {
     pub icon: Option<IconName>,
     /// The icon of a file, in its hue, drawn in place of [`Self::icon`].
     pub file_icon: Option<FileIcon>,
+    /// A filled dot of this color, drawn in place of the icons, which marks the choice with it.
+    pub swatch: Option<Hsla>,
     /// Main text, matched against what is typed. A `Category: ` prefix is
     /// drawn muted.
     pub label: SharedString,
@@ -449,6 +451,7 @@ impl QuickInput {
                 let QuickItem {
                     icon,
                     file_icon,
+                    swatch,
                     detail,
                     keys,
                     columns,
@@ -467,6 +470,7 @@ impl QuickInput {
                     .selected(index == self.selected)
                     .when_some(icon, ListRow::icon)
                     .when_some(file_icon, ListRow::file_icon)
+                    .when_some(swatch, ListRow::swatch)
                     .label(label_text(&label, &ranges, cx))
                     .when(!detail.is_empty(), |row| row.detail(detail).keep_detail())
                     .when_some(keys, |row, keys| {

@@ -6,9 +6,11 @@
 //! mark on the edge of the window, and the settings gear sits at the foot.
 
 use vireo_ui::form::FieldSize;
-use vireo_ui::gpui::component::{ActiveTheme as _, Theme, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
-use vireo_ui::gpui::{App, Context, Div, IntoElement, ParentElement as _, Styled as _, div, px};
+use vireo_ui::gpui::{
+    App, Context, Div, Hsla, IntoElement, ParentElement as _, Styled as _, div, px,
+};
 use vireo_ui::zoom::{scale, zoomed};
 
 use super::Workspace;
@@ -42,11 +44,13 @@ impl Workspace {
     /// The rail for the window's left edge.
     pub(crate) fn render_view_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
+        // The window's accent marks the view showing, which is the accent of the theme without one.
+        let mark = self.accent_color(cx).unwrap_or(theme.primary);
         let views: Vec<_> = SWITCHES
             .iter()
             .map(|switch| {
                 let shows = self.sidebar.visible && self.sidebar.view == switch.target;
-                slot(shows, &theme).child(switch.button(FieldSize::Large, shows, cx))
+                slot(shows, mark).child(switch.button(FieldSize::Large, shows, cx))
             })
             .collect();
 
@@ -72,13 +76,13 @@ impl Workspace {
                     .mb_1p5()
                     .bg(theme.sidebar_border),
             )
-            .child(slot(false, &theme).child(gear))
+            .child(slot(false, mark).child(gear))
     }
 }
 
 /// The slot of one icon: the button centered in the rail, with the accent
-/// mark on the window's edge while `shown`.
-fn slot(shown: bool, theme: &Theme) -> Div {
+/// mark in `mark` on the window's edge while `shown`.
+fn slot(shown: bool, mark: Hsla) -> Div {
     div()
         .relative()
         .flex()
@@ -96,7 +100,7 @@ fn slot(shown: bool, theme: &Theme) -> Div {
                     .w(zoomed(MARK_WIDTH))
                     .h(zoomed(MARK_HEIGHT))
                     .rounded_r(px(MARK_WIDTH))
-                    .bg(theme.primary),
+                    .bg(mark),
             )
         })
 }

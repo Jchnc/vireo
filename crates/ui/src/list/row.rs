@@ -16,6 +16,7 @@ use crate::FileIcon;
 use crate::focus::FocusRing as _;
 use crate::form::{FieldSize, IconButton};
 use crate::loading::Spinner;
+use crate::swatch;
 use crate::zoom::{self, zoomed};
 
 /// Name of the group the actions of a row appear with.
@@ -123,6 +124,9 @@ const DETAIL_SHARE: f32 = 0.5;
 /// The narrowest a label is cut down to before the detail starts to give way.
 const LABEL_MIN_WIDTH: f32 = 96.0;
 
+/// The width of the dot of a row marked with a swatch, at a zoom of one.
+const SWATCH_SIDE: f32 = 9.0;
+
 /// Gap between the parts of a row.
 const fn gap(size: FieldSize) -> f32 {
     size.gap() + 2.0
@@ -161,6 +165,7 @@ pub struct ListRow {
     on_disclose: Option<DiscloseHandler>,
     icon: Option<Icon>,
     icon_color: Option<Hsla>,
+    swatch: Option<Hsla>,
     file_icon: Option<FileIcon>,
     icon_opacity: f32,
     icon_room: IconRoom,
@@ -190,6 +195,7 @@ impl ListRow {
             on_disclose: None,
             icon: None,
             icon_color: None,
+            swatch: None,
             file_icon: None,
             icon_opacity: 1.0,
             icon_room: IconRoom::Fitted,
@@ -287,6 +293,13 @@ impl ListRow {
     #[must_use]
     pub fn icon_color(mut self, color: Hsla) -> Self {
         self.icon_color = Some(color);
+        self
+    }
+
+    /// A filled dot of `color` in place of the icon, which marks the row with it.
+    #[must_use]
+    pub fn swatch(mut self, color: Hsla) -> Self {
+        self.swatch = Some(color);
         self
     }
 
@@ -430,6 +443,9 @@ impl RenderOnce for ListRow {
             })
             .when_some(self.icon, |el, icon| {
                 el.child(icon.with_size(icon_side).flex_none().text_color(icon_color))
+            })
+            .when_some(self.swatch, |el, color| {
+                el.child(swatch::dot_in(size.icon(), SWATCH_SIDE, color))
             })
             .when(blank_icon, |el| el.child(div().flex_none().size(icon_side)))
             .when_some(self.field, ParentElement::child)

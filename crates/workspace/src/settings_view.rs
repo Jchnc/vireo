@@ -1496,7 +1496,6 @@ mod tests {
         // The window's own settings and the links have no page there.
         for page in [
             Page::Section(Section::Window),
-            Page::Section(Section::Workbench),
             Page::Appearance,
             Page::Keyboard,
             Page::Profile,
@@ -1505,6 +1504,10 @@ mod tests {
             assert!(!page.is_listed_in(Target::Folder));
             assert!(page.is_listed_in(Target::User));
         }
+        // Of the workbench's, only the accent color goes with the folder.
+        let workbench = folder(Page::Section(Section::Workbench));
+        assert_eq!(keys(&workbench), ["workbench.accent_color"]);
+        assert!(Page::Section(Section::Workbench).is_listed_in(Target::Folder));
         // The terminal's shell is left to the user, the rest is not.
         let terminal = folder(Page::Section(Section::Terminal));
         let listed = keys(&terminal);

@@ -64,7 +64,7 @@ pub use diff::{ChangeKind, Hunk, LineChange, hunks, line_changes};
 pub use error::GitError;
 pub use graph::{GraphCommit, GraphPage, GraphQuery, GraphRef, GraphScope, RefKind};
 pub use graph_walk::GraphWalk;
-pub use head::current_branch;
+pub use head::{current_branch, remote_url};
 pub use history::FileCommit;
 pub use lanes::{Edge, GraphRow, LaneLayout, PALETTE};
 pub use ops::HeadCommit;

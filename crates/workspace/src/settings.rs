@@ -495,6 +495,12 @@ pub struct WorkbenchSettings {
     /// Hold still instead of animating: switches jump to their new state and
     /// loading indicators stop moving.
     pub reduce_motion: bool,
+    /// The color that tells the window apart from the others: a hex code such as `#5b8def`,
+    /// `auto` to derive one from the repository's remote or the folder's name, or empty for
+    /// none. A folder's own settings file sets it, which shares the color with the folder.
+    pub accent_color: String,
+    /// `subtle` or `bold`: how much of the window the accent color marks.
+    pub accent_intensity: AccentIntensity,
 }
 
 impl Default for WorkbenchSettings {
@@ -507,8 +513,21 @@ impl Default for WorkbenchSettings {
             file_icons: true,
             icon_theme: IconThemeRegistry::DEFAULT.to_owned(),
             reduce_motion: false,
+            accent_color: String::new(),
+            accent_intensity: AccentIntensity::default(),
         }
     }
+}
+
+/// How much of the window the accent color marks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentIntensity {
+    /// A dot beside the folder's name and the mark of the view showing.
+    #[default]
+    Subtle,
+    /// Those, and a thin line along the top edge of the window.
+    Bold,
 }
 
 /// How the tabs of the editors are drawn.
@@ -1192,6 +1211,23 @@ mod tests {
             Settings::parse(r#"{ "workbench": { "reduce_motion": true } }"#).expect("valid");
         assert!(still.workbench.reduce_motion);
         assert!(rejected(r#"{ "workbench": { "reduce_motion": "yes" } }"#));
+    }
+
+    #[test]
+    fn the_window_has_no_accent_unless_one_is_set() {
+        let workbench = Settings::default().workbench;
+        assert_eq!(workbench.accent_color, "");
+        assert_eq!(workbench.accent_intensity, AccentIntensity::Subtle);
+        let set = Settings::parse(
+            r##"{ "workbench": { "accent_color": "#5b8def", "accent_intensity": "bold" } }"##,
+        )
+        .expect("valid");
+        assert_eq!(set.workbench.accent_color, "#5b8def");
+        assert_eq!(set.workbench.accent_intensity, AccentIntensity::Bold);
+        assert!(rejected(r#"{ "workbench": { "accent_color": 3 } }"#));
+        assert!(rejected(
+            r#"{ "workbench": { "accent_intensity": "loud" } }"#
+        ));
     }
 
     #[test]

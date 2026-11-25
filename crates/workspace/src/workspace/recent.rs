@@ -14,6 +14,7 @@ use vireo_ui::gpui::Context;
 
 use super::Workspace;
 use super::project::strip_verbatim;
+use crate::accent::{self, Accent};
 use crate::persist;
 use crate::workspace_file::is_workspace_file;
 
@@ -47,6 +48,8 @@ pub(crate) struct Folder {
     pub pinned: bool,
     /// The branch it is on when it is a repository, found in the background.
     pub branch: Option<String>,
+    /// The accent color the folder's settings give it, found in the background.
+    pub accent: Option<Accent>,
 }
 
 impl Folder {
@@ -153,11 +156,14 @@ impl Workspace {
     /// that they still exist and which branch they are on, so drawing the
     /// start screen does none of it.
     pub(super) fn load_recent_folders(cx: &mut Context<Self>) {
-        let reading = cx.background_executor().spawn(async {
+        // What the folders that say nothing of it have: the user's setting.
+        let fallback = crate::settings::settings(cx).workbench.accent_color;
+        let reading = cx.background_executor().spawn(async move {
             let mut folders = recent_folders();
             for folder in &mut folders {
                 if !folder.is_workspace() {
                     folder.branch = vireo_git::current_branch(&folder.path);
+                    folder.accent = accent::of_folder(&folder.path, &fallback);
                 }
             }
             folders
@@ -279,6 +285,7 @@ fn recent_folders() -> Vec<Folder> {
                 opened: stored.opened,
                 pinned: stored.pinned,
                 branch: None,
+                accent: None,
             });
         }
     }
@@ -295,6 +302,7 @@ mod tests {
             opened: Some(opened),
             pinned,
             branch: None,
+            accent: None,
         }
     }
 

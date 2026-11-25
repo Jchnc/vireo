@@ -699,6 +699,26 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "workbench.accent_color",
+        section: Section::Workbench,
+        scope: Scope::Folder,
+        group: "Window Accent",
+        title: "Accent Color",
+        description: "A color that tells this window from the others: a hex code such as #5b8def, or auto to derive one from the repository's remote or the folder's name. Kept in the folder's own settings, it goes with the folder. Use Window Accent: Choose Color to pick one.",
+        kind: Kind::Text {
+            placeholder: "None",
+        },
+    },
+    SettingSpec {
+        key: "workbench.accent_intensity",
+        section: Section::Workbench,
+        scope: Scope::User,
+        group: "Window Accent",
+        title: "Accent Intensity",
+        description: "Subtle marks the window with a dot beside the folder's name and the mark of the view showing; bold adds a thin line along the top edge of the window.",
+        kind: Kind::Enum(&[("subtle", "Subtle"), ("bold", "Bold")]),
+    },
+    SettingSpec {
         key: "local_history.enabled",
         section: Section::LocalHistory,
         scope: Scope::Folder,
