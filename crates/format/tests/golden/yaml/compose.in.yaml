@@ -1,0 +1,19 @@
+version:   "3.8"
+services:
+    web:
+        image: "nginx:latest"
+        ports: [ "80:80",   "443:443" ]
+        environment:
+            - KEY=value
+            - OTHER="quoted"
+        depends_on: [db]
+        command: ["npm",   "run", "start"]
+    db:
+      image: postgres:15   # the database
+      volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+
+
+volumes:
+    db-data: {}

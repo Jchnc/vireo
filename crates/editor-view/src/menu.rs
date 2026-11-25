@@ -15,8 +15,8 @@ use crate::actions::{
     AcceptBoth, AcceptCurrent, AcceptIncoming, CodeActions, CompareConflict, Copy, Cut,
     DuplicateLines, FindReferences, Fold, FoldAll, FoldAllBlockComments, FoldAllExceptCursor,
     FoldLevel1, FoldLevel2, FoldLevel3, FoldLevel4, FoldLevel5, FoldLevel6, FoldLevel7,
-    FormatDocument, GoToDefinition, Paste, RenameSymbol, RevertHunk, SelectAll, ShowHunk,
-    StageHunk, ToggleComment, Unfold, UnfoldAll,
+    FormatDocument, FormatSelection, GoToDefinition, Paste, RenameSymbol, RevertHunk, SelectAll,
+    ShowHunk, StageHunk, ToggleComment, Unfold, UnfoldAll,
 };
 use crate::changes::hunk_at;
 use crate::debug::{BreakpointChange, BreakpointState};
@@ -29,6 +29,8 @@ use crate::view::{EditorEvent, EditorView};
 pub struct MenuContext {
     /// Whether a language server answers for the document.
     pub language_server: bool,
+    /// Whether anything can format the document: a language server, or a formatter of Vireo's.
+    pub formatter: bool,
     /// Whether the file is in a repository, so that it can be compared with the last commit.
     pub git: bool,
     /// The path of the file relative to the open folder, with `/` separators.
@@ -44,6 +46,7 @@ pub(crate) type MenuSource = Rc<dyn Fn(&App) -> MenuContext>;
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Facts {
     pub language_server: bool,
+    pub formatter: bool,
     /// The name at the cursor is defined in this file.
     pub local_definition: bool,
     pub git: bool,
@@ -67,6 +70,10 @@ pub(crate) struct Facts {
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Enabled {
     pub server: bool,
+    /// Format Document.
+    pub format: bool,
+    /// Format Selection.
+    pub format_selection: bool,
     /// Go to Definition: a server, or a definition in this file.
     pub definition: bool,
     pub paste: bool,
@@ -88,6 +95,8 @@ impl Enabled {
     pub(crate) fn of(facts: &Facts) -> Self {
         Self {
             server: facts.language_server,
+            format: facts.formatter,
+            format_selection: facts.formatter && facts.selection,
             definition: facts.language_server || facts.local_definition,
             paste: facts.clipboard,
             git: facts.git,
@@ -217,6 +226,7 @@ impl EditorView {
         let row = self.cursor_row();
         Facts {
             language_server: context.language_server,
+            formatter: context.formatter,
             local_definition: self
                 .local_definition(self.editor.selections().newest().head)
                 .is_some(),
@@ -459,7 +469,12 @@ fn build(view: &Entity<EditorView>, cx: &App) -> Menu {
         .item(
             MenuItem::action("Format Document", FormatDocument)
                 .icon(Lucide::WandSparkles)
-                .disabled(!enabled.server),
+                .disabled(!enabled.format),
+        )
+        .item(
+            MenuItem::action("Format Selection", FormatSelection)
+                .icon(Lucide::Wand)
+                .disabled(!enabled.format_selection),
         )
         .separator()
         .item(git_menu(&weak, enabled))

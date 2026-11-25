@@ -28,6 +28,8 @@ pub struct Settings {
     pub editor: EditorSettings,
     /// What happens when files are saved.
     pub files: FileSettings,
+    /// Which formatter formats files, and how.
+    pub format: FormatSettings,
     /// How the window starts.
     pub window: WindowSettings,
     /// The integrated terminal.
@@ -68,7 +70,7 @@ pub struct EditorSettings {
     pub detect_indentation: bool,
     /// Move pasted code to the indentation of the cursor, in the style of the file.
     pub smart_paste: bool,
-    /// Format pasted text with the language server, when it can format a range.
+    /// Format pasted text, as part of the paste's undo step.
     pub format_on_paste: bool,
     /// Type closing brackets and quotes along with opening ones.
     pub auto_close_brackets: bool,
@@ -246,10 +248,144 @@ pub struct FileSettings {
     pub trim_trailing_whitespace: bool,
     /// End the file with a line break on save.
     pub insert_final_newline: bool,
-    /// Format the file with its language server before saving.
+    /// Format the file before saving it.
     pub format_on_save: bool,
     /// Draw the values in `.env` files as bullets until they are shown.
     pub env_censor: bool,
+}
+
+/// Which formatter formats files, and how.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FormatSettings {
+    /// Who formats: `auto` (Vireo's own formatter for the kinds of file it has one for, else the
+    /// language server), `builtin`, `language_server`, `prettier` or `biome` (the one the
+    /// project has installed), or `off`. Set it for a language with a `"[language]"` block.
+    pub formatter: Formatter,
+    /// Let `auto` run the `prettier` or `biome` the project has installed, when it has one,
+    /// instead of Vireo's own formatter.
+    pub prefer_project_tool: bool,
+    /// Format as a `.prettierrc`, `biome.json` or `dprint.json` of the project asks, when it has
+    /// one, instead of by these settings.
+    pub project_config: bool,
+    /// The width lines are kept within, where they can be broken.
+    pub print_width: usize,
+    /// `double` or `single` quotes in JavaScript, TypeScript and CSS.
+    pub quote_style: FormatQuotes,
+    /// `always` ends JavaScript and TypeScript statements with a semicolon; `as_needed` leaves
+    /// out the ones that can be.
+    pub semicolons: FormatSemicolons,
+    /// `auto` (JavaScript and TypeScript take them everywhere, JSON with comments keeps the ones
+    /// it has), `all`, `es5` (not after parameters) or `none`.
+    pub trailing_commas: FormatCommas,
+}
+
+impl Default for FormatSettings {
+    fn default() -> Self {
+        Self {
+            formatter: Formatter::Auto,
+            prefer_project_tool: false,
+            project_config: true,
+            print_width: 80,
+            quote_style: FormatQuotes::Double,
+            semicolons: FormatSemicolons::Always,
+            trailing_commas: FormatCommas::Auto,
+        }
+    }
+}
+
+/// Who formats a file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Formatter {
+    /// Vireo's own formatter where it has one, else the language server.
+    #[default]
+    Auto,
+    /// Vireo's own formatter.
+    Builtin,
+    /// The language server of the file.
+    LanguageServer,
+    /// The `prettier` the project has installed.
+    Prettier,
+    /// The `biome` the project has installed.
+    Biome,
+    /// No one.
+    Off,
+}
+
+/// The quotes of strings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormatQuotes {
+    /// `"double"`.
+    #[default]
+    Double,
+    /// `'single'`.
+    Single,
+}
+
+/// Whether statements end with a semicolon.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormatSemicolons {
+    /// Always.
+    #[default]
+    Always,
+    /// Only where they are needed.
+    AsNeeded,
+}
+
+/// Trailing commas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormatCommas {
+    /// What the language does.
+    #[default]
+    Auto,
+    /// Everywhere that allows one.
+    All,
+    /// Where ES5 allows one.
+    Es5,
+    /// Nowhere.
+    None,
+}
+
+impl FormatSettings {
+    /// The options of the formatters for a file indented with spaces or tabs, whose tab stops
+    /// are `tab_width` columns wide, in a project whose `.editorconfig` allows lines of
+    /// `max_line_length`.
+    pub fn options(
+        &self,
+        insert_spaces: bool,
+        tab_width: usize,
+        max_line_length: Option<usize>,
+    ) -> vireo_format::Options {
+        use vireo_format::{Indent, Quotes, Semicolons, TrailingCommas};
+        vireo_format::Options {
+            print_width: max_line_length.unwrap_or(self.print_width),
+            indent: if insert_spaces {
+                Indent::Spaces(u8::try_from(tab_width.clamp(1, 16)).unwrap_or(4))
+            } else {
+                Indent::Tabs
+            },
+            tab_width,
+            quotes: match self.quote_style {
+                FormatQuotes::Double => Quotes::Double,
+                FormatQuotes::Single => Quotes::Single,
+            },
+            semicolons: match self.semicolons {
+                FormatSemicolons::Always => Semicolons::Always,
+                FormatSemicolons::AsNeeded => Semicolons::AsNeeded,
+            },
+            trailing_commas: match self.trailing_commas {
+                FormatCommas::Auto => TrailingCommas::Auto,
+                FormatCommas::All => TrailingCommas::All,
+                FormatCommas::Es5 => TrailingCommas::Es5,
+                FormatCommas::None => TrailingCommas::None,
+            },
+            ..vireo_format::Options::default()
+        }
+    }
 }
 
 /// When files save themselves.
@@ -842,6 +978,30 @@ pub fn detect_indentation(text: &str) -> Option<(bool, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_format_settings_become_the_options_of_the_formatters() {
+        use vireo_format::{Indent, Quotes, Semicolons, TrailingCommas};
+        let settings = Settings::parse(
+            r#"{ "format": { "print_width": 100, "quote_style": "single",
+                "semicolons": "as_needed", "trailing_commas": "es5" } }"#,
+        )
+        .expect("valid");
+        let options = settings.format.options(true, 2, None);
+        assert_eq!(options.print_width, 100);
+        assert_eq!(options.indent, Indent::Spaces(2));
+        assert_eq!(options.quotes, Quotes::Single);
+        assert_eq!(options.semicolons, Semicolons::AsNeeded);
+        assert_eq!(options.trailing_commas, TrailingCommas::Es5);
+        // Tabs indent when the file does, and `.editorconfig` sets the width.
+        let options = settings.format.options(false, 8, Some(72));
+        assert_eq!(options.indent, Indent::Tabs);
+        assert_eq!(options.tab_width, 8);
+        assert_eq!(options.print_width, 72);
+        let defaults = Settings::default().format;
+        assert_eq!(defaults.formatter, Formatter::Auto);
+        assert!(defaults.project_config && !defaults.prefer_project_tool);
+    }
 
     #[test]
     fn partial_files_keep_defaults() {

@@ -1,0 +1,29 @@
+// file header
+/* block
+   header */
+{
+  // above a
+  "a": 1, // beside a
+  /* before value */
+  "b": 2,
+  /* own line block */
+  "c": [1, 2, /* inline */ 3],
+  "d": [ // after bracket
+    1,
+    2 // after last
+    // dangling at the end
+  ],
+  "e": {}, /* trailing block */
+  "f": { /* only a comment */ },
+  "g": [
+    // only a line comment
+  ],
+  /*
+   * doc comment
+   * of h
+   */
+  "h": "x", /* before the comma */
+  "i": null
+  // the last thing
+} // after the document
+// the very end

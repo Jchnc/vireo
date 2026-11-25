@@ -241,6 +241,8 @@ pub struct Properties {
     pub trim_trailing_whitespace: Option<bool>,
     /// `insert_final_newline`.
     pub insert_final_newline: Option<bool>,
+    /// `max_line_length`; `off` is none.
+    pub max_line_length: Option<usize>,
 }
 
 fn flag(value: &str) -> Option<bool> {
@@ -284,6 +286,7 @@ impl Properties {
             trim_trailing_whitespace: get("trim_trailing_whitespace")
                 .and_then(|value| flag(&value)),
             insert_final_newline: get("insert_final_newline").and_then(|value| flag(&value)),
+            max_line_length: number("max_line_length"),
         }
     }
 

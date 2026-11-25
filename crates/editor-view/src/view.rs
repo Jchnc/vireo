@@ -23,12 +23,12 @@ use crate::actions::{
     AddCursorAbove, AddCursorBelow, Backspace, CodeActions, CollapseSelections, ColumnSelectDown,
     ColumnSelectLeft, ColumnSelectRight, ColumnSelectUp, Copy, Cut, Delete, DeleteLines,
     DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReferences, FindReplace,
-    FormatDocument, GoToDefinition, Home, JumpToBracket, MoveDown, MoveLeft, MoveLinesDown,
-    MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft, MoveWordRight, Newline,
-    Outdent, PageDown, PageUp, Paste, PastePlain, Redo, RenameSymbol, SelectAll, SelectDown,
-    SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown, SelectPageUp,
-    SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft, SelectWordRight,
-    ShowCompletions, Tab, Undo,
+    FormatDocument, FormatSelection, GoToDefinition, Home, JumpToBracket, MoveDown, MoveLeft,
+    MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
+    MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, PastePlain, Redo, RenameSymbol,
+    SelectAll, SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
+    SelectPageUp, SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft,
+    SelectWordRight, ShowCompletions, Tab, Undo,
 };
 use crate::appearance::Appearance;
 use crate::blame::{BlameCommit, InlineBlame, blame_keys};
@@ -150,6 +150,13 @@ pub enum EditorEvent {
     },
     /// The user asked to format the document.
     FormatRequested,
+    /// The user asked to format the lines `start..end` of the text touches.
+    FormatSelectionRequested {
+        /// Byte offset of the start of the selection.
+        start: usize,
+        /// Byte offset of the end of the selection.
+        end: usize,
+    },
     /// Text was pasted, other than as copied, at the one cursor there was: `range` is where it
     /// ended up in the text at buffer `version`. The surrounding UI may format it, with
     /// [`EditorView::apply_edits_joined`].
@@ -1788,6 +1795,13 @@ fn find_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div>
     }))
     .on_action(cx.listener(|_, _: &FormatDocument, _, cx| {
         cx.emit(EditorEvent::FormatRequested);
+    }))
+    .on_action(cx.listener(|this, _: &FormatSelection, _, cx| {
+        let range = this.editor().selections().newest().range();
+        cx.emit(EditorEvent::FormatSelectionRequested {
+            start: range.start,
+            end: range.end,
+        });
     }))
     .on_action(cx.listener(|this, _: &CodeActions, _, cx| {
         let range = this.editor().selections().newest().range();

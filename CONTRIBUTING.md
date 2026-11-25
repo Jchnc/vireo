@@ -128,7 +128,7 @@ cargo xtask bench language     # one crate, named without its vireo- prefix
 cargo bench -p vireo-editor-core --bench io   # a gigabyte file; VIREO_BENCH_LARGE_MB lowers it
 ```
 
-- Criterion benchmarks (`benches/`) cover the public API of `editor-core`, `language`, `project`, `search`, `git` and the startup steps of `app`.
+- Criterion benchmarks (`benches/`) cover the public API of `editor-core`, `language`, `format`, `project`, `search`, `git` and the startup steps of `app`.
 - Code that is private to a crate, such as the frame logic of `editor-view`, has `#[ignore]` tests named `timing_*` that print their timings; `xtask bench` runs them in release mode, and `cargo test --release -p vireo-editor-view -- --ignored --nocapture timing` runs one crate's. They never run in `cargo test`.
 - Files written between runs (the session, the recent folders, the view state) go through the one writer of `vireo-workspace`, never straight from the UI thread.
 - `VIREO_LOG=debug` logs how long each startup step took and `VIREO_LOG=info` the time to the first frame.

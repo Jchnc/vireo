@@ -202,6 +202,7 @@ icon_assets!(
         User,
         Users,
         Variable,
+        Wand,
         WandSparkles,
         WholeWord,
         Wrench,

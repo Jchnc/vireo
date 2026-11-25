@@ -36,6 +36,11 @@ const SUITES: &[Suite] = &[
         timing: true,
     },
     Suite {
+        package: "vireo-format",
+        benches: &["format"],
+        timing: false,
+    },
+    Suite {
         package: "vireo-editor-view",
         benches: &[],
         timing: true,

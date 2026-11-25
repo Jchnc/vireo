@@ -21,6 +21,7 @@ mod extension_requests;
 mod focus;
 mod folders;
 mod folds;
+mod format;
 mod git;
 mod graph_ops;
 mod graph_tab;
@@ -508,12 +509,9 @@ impl Workspace {
             EditorEvent::ReferencesRequested { offset } => {
                 self.lsp_references(editor, offset, window, cx);
             }
-            EditorEvent::FormatRequested => self.lsp_format(editor, window, cx, None),
-            EditorEvent::Pasted { range, version } => {
-                if self.window_settings.editor.format_on_paste {
-                    self.lsp_format_pasted(editor, range, version, window, cx);
-                }
-            }
+            event @ (EditorEvent::FormatRequested
+            | EditorEvent::FormatSelectionRequested { .. }
+            | EditorEvent::Pasted { .. }) => self.formatting_event(editor, event, window, cx),
             EditorEvent::CodeActionsRequested { start, end } => {
                 self.lsp_code_actions(editor, start..end, window, cx);
             }
@@ -1165,7 +1163,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: Then,
     ) {
-        // Formatting first, when asked for and a server can, then the save.
+        // Formatting first, when asked for and something can, then the save.
         let format_on_save = self
             .editor_settings(editor, cx)
             .settings
@@ -1173,7 +1171,7 @@ impl Workspace {
             .format_on_save;
         if format_on_save && editor.read(cx).path().is_some() {
             let target = editor.clone();
-            self.lsp_format(
+            self.format_document(
                 editor,
                 window,
                 cx,

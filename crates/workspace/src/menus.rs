@@ -251,6 +251,7 @@ const EDIT: &[Node] = &[
     Node::Item(command!("Toggle Line Comment", editor::ToggleComment).when(When::Editor)),
     Node::Item(command!("Toggle Block Comment", editor::ToggleBlockComment).when(When::Editor)),
     Node::Item(command!("Format Document", editor::FormatDocument).when(When::Editor)),
+    Node::Item(command!("Format Selection", editor::FormatSelection).when(When::Editor)),
     Node::Separator,
     Node::Submenu("Lines", LINES),
     Node::Submenu("Transform", TRANSFORM),

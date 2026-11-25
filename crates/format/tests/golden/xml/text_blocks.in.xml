@@ -1,0 +1,20 @@
+<root>
+  <a>
+      one line
+  </a>
+  <b>
+        first
+          hanging
+        second
+  </b>
+  <c>starts here
+      continues here</c>
+  <d>text
+  </d>
+  <e>
+
+    spaced out
+
+  </e>
+  <f>  keeps  </f>
+</root>

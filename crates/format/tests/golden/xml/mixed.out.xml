@@ -1,0 +1,15 @@
+<doc>
+  <p>Some <b>bold</b>, <i>italic</i> and
+   <code>code</code> text that   keeps   its
+   spaces.</p>
+  <pre xml:space="preserve">  line one
+      line two
+  <b>x</b>   </pre>
+  <list>
+    <item>one</item>
+    <item>two <em>2</em></item>
+  </list>
+  <empty>   </empty>
+  <empty2></empty2>
+  <note>text &amp; entities &lt;ok&gt; &#169;</note>
+</doc>
