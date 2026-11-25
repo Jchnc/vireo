@@ -134,6 +134,8 @@ impl Workspace {
         } else if closed {
             self.nav.history.adopt(here);
             true
+        } else if self.saved_untitled(&here) {
+            true
         } else {
             self.nav.history.visit(here)
         };
@@ -141,6 +143,21 @@ impl Workspace {
             self.remember_soon(cx);
             cx.notify();
         }
+    }
+
+    /// Whether the user is where `here` says because the file without a name they were at was
+    /// saved with one: that is the same place, so what lies ahead stays.
+    fn saved_untitled(&mut self, here: &Location) -> bool {
+        let Some(editor) = self.active_editor().map(Entity::entity_id) else {
+            return false;
+        };
+        self.nav.history.name_untitled(editor, here)
+    }
+
+    /// Notes that the user closes the tab of `editor`: if it has no name it is not coming back,
+    /// not even when nothing was typed in it.
+    pub(super) fn forget_untitled(&mut self, editor: &Entity<EditorView>) {
+        self.nav.history.close_untitled(editor.entity_id());
     }
 
     /// Takes the history of the folder that was open as it leaves, to be written soon, and
@@ -201,8 +218,10 @@ impl Workspace {
             let (page, search) = settings.read(cx).place(cx);
             return Some(Location::Settings { page, search });
         }
-        if self.active_shortcuts().is_some() {
-            return Some(Location::Shortcuts);
+        if let Some(shortcuts) = self.active_shortcuts() {
+            return Some(Location::Shortcuts {
+                search: shortcuts.read(cx).search(cx),
+            });
         }
         let Some(editor) = self.active_editor() else {
             return self.shows_welcome().then_some(Location::Welcome);
@@ -230,7 +249,7 @@ impl Workspace {
             Location::Untitled { id, empty } => {
                 *empty || self.editor_for(TabKey::Editor(*id)).is_some()
             }
-            Location::Settings { .. } | Location::Shortcuts => true,
+            Location::Settings { .. } | Location::Shortcuts { .. } => true,
             Location::Welcome => self.can_show_welcome(cx),
         }
     }
@@ -331,7 +350,12 @@ impl Workspace {
                     view.update(cx, |view, cx| view.show_page(page, &search, window, cx));
                 }
             }
-            Location::Shortcuts => self.show_shortcuts(window, cx),
+            Location::Shortcuts { search } => {
+                self.show_shortcuts(window, cx);
+                if let Some(view) = self.shortcuts_view().cloned() {
+                    view.update(cx, |view, cx| view.show_search(&search, window, cx));
+                }
+            }
             Location::Welcome => self.show_welcome_page(window, cx),
         }
         self.request_nav_sync(cx);
@@ -440,7 +464,7 @@ fn menu_places<'a>(
                 Location::Commits { .. } => IconName::GitGraph,
                 Location::Untitled { .. } => IconName::FilePlus,
                 Location::Settings { .. } => IconName::Settings,
-                Location::Shortcuts => IconName::Keyboard,
+                Location::Shortcuts { .. } => IconName::Keyboard,
                 Location::Welcome => IconName::Compass,
             };
             (index, place.label().into(), icon)

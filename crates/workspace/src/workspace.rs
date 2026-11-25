@@ -752,6 +752,7 @@ impl Workspace {
         // Taken before the preview goes, which the state says was open.
         self.remember_file(editor, cx);
         self.remember_soon(cx);
+        self.forget_untitled(editor);
         self.leave_visit(editor, cx);
         self.forget_blame(editor);
         self.remove_tab(TabKey::Editor(editor.entity_id()));

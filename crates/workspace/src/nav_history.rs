@@ -55,7 +55,8 @@ pub(crate) enum Location {
     /// the filter box said.
     Commits { place: CommitPlace, filter: String },
     /// A file that has no name yet, as the tab of the editor with this id. It lives and dies with
-    /// that tab, unless nothing was typed in it: a new empty file can stand in for that one.
+    /// that tab, unless nothing was typed in it and the tab was not closed by the user, as when
+    /// opening a file replaces it: a new empty file can stand in for that one.
     Untitled {
         id: EntityId,
         /// Whether nothing was typed in it.
@@ -63,8 +64,8 @@ pub(crate) enum Location {
     },
     /// The settings, on a page, with what was typed in the search field.
     Settings { page: SettingsPage, search: String },
-    /// The keyboard shortcuts.
-    Shortcuts,
+    /// The keyboard shortcuts, with what was typed in the search field.
+    Shortcuts { search: String },
     /// The welcome page, which the window shows when no tab is open.
     Welcome,
 }
@@ -92,9 +93,10 @@ impl Location {
             // The search moves the place on a page; another page is another place.
             (Self::Settings { page, .. }, Self::Settings { page: other, .. }) => page == other,
             // However the list was scrolled and whichever commit it has selected, it is the
-            // one tab. The shortcuts and the welcome page have no more than one place each.
+            // one tab. The shortcuts, whatever is searched for, and the welcome page have no
+            // more than one place each.
             (Self::Commits { .. }, Self::Commits { .. })
-            | (Self::Shortcuts, Self::Shortcuts)
+            | (Self::Shortcuts { .. }, Self::Shortcuts { .. })
             | (Self::Welcome, Self::Welcome) => true,
             _ => false,
         }
@@ -126,7 +128,10 @@ impl Location {
                 "" => format!("Settings \u{b7} {}", page.title()),
                 search => format!("Settings \u{b7} \u{201c}{search}\u{201d}"),
             },
-            Self::Shortcuts => "Keyboard Shortcuts".to_owned(),
+            Self::Shortcuts { search } => match search.trim() {
+                "" => "Keyboard Shortcuts".to_owned(),
+                search => format!("Keyboard Shortcuts \u{b7} \u{201c}{search}\u{201d}"),
+            },
             Self::Welcome => "Welcome".to_owned(),
         }
     }
@@ -220,6 +225,33 @@ impl NavHistory {
                 self.at = index;
             }
             None => self.settle(here),
+        }
+    }
+
+    /// Notes that the file without a name that `editor` shows was saved as the file `here`.
+    /// That is the same place with a name, not a move to another: nothing is cut. Returns
+    /// whether the place the user is at was that file.
+    pub(crate) fn name_untitled(&mut self, editor: EntityId, here: &Location) -> bool {
+        let Some(current) = self.places.get_mut(self.at) else {
+            return false;
+        };
+        let was_it = matches!(current, Location::Untitled { id, .. } if *id == editor);
+        if was_it && matches!(here, Location::File { .. }) {
+            *current = here.clone();
+            return true;
+        }
+        false
+    }
+
+    /// Notes that the user closed the file without a name that `editor` showed. It is gone for
+    /// good, whether or not anything was typed in it, so Back and Forward skip it.
+    pub(crate) fn close_untitled(&mut self, editor: EntityId) {
+        for place in &mut self.places {
+            if let Location::Untitled { id, empty } = place
+                && *id == editor
+            {
+                *empty = false;
+            }
         }
     }
 
@@ -349,6 +381,7 @@ enum SavedPlace {
         #[serde(default)]
         page: String,
     },
+    /// Without the search, for the same reason.
     Shortcuts,
 }
 
@@ -369,7 +402,7 @@ impl SavedPlace {
             Location::Settings { page, .. } => Some(Self::Settings {
                 page: page.key().to_owned(),
             }),
-            Location::Shortcuts => Some(Self::Shortcuts),
+            Location::Shortcuts { .. } => Some(Self::Shortcuts),
             // Comparisons may be gone by the next run, a file that has no name is gone with its
             // tab, and the welcome page is where a window starts, not a place to return to.
             Location::Diff(_) | Location::Untitled { .. } | Location::Welcome => None,
@@ -398,7 +431,9 @@ impl SavedPlace {
                 page: SettingsPage::from_key(page).unwrap_or_default(),
                 search: String::new(),
             },
-            Self::Shortcuts => Location::Shortcuts,
+            Self::Shortcuts => Location::Shortcuts {
+                search: String::new(),
+            },
         }
     }
 }
@@ -534,6 +569,12 @@ mod tests {
     fn settings(page: SettingsPage, search: &str) -> Location {
         Location::Settings {
             page,
+            search: search.to_owned(),
+        }
+    }
+
+    fn shortcuts(search: &str) -> Location {
+        Location::Shortcuts {
             search: search.to_owned(),
         }
     }
@@ -842,7 +883,7 @@ mod tests {
         // file -> view -> back -> forward, for each view the editor area can show.
         for view in [
             settings(SettingsPage::default(), ""),
-            Location::Shortcuts,
+            shortcuts("keys"),
             Location::Welcome,
             untitled(7, false),
         ] {
@@ -859,7 +900,7 @@ mod tests {
 
     #[test]
     fn a_view_the_user_starts_in_is_a_place_to_go_back_to() {
-        for start in [Location::Welcome, untitled(3, true), Location::Shortcuts] {
+        for start in [Location::Welcome, untitled(3, true), shortcuts("")] {
             let mut history = NavHistory::default();
             history.visit(start.clone());
             history.visit(file("a.rs", 0));
@@ -883,6 +924,48 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_file_without_a_name_turns_its_place_into_the_file() {
+        let mut history = NavHistory::default();
+        for place in [file("a.rs", 1), untitled(4, false), file("b.rs", 1)] {
+            history.visit(place);
+        }
+        history.step(false, true, always);
+        // Saved as new.rs while a.rs lies behind and b.rs ahead: nothing is cut.
+        assert!(history.name_untitled(EntityId::from(4), &file("new.rs", 0)));
+        assert_eq!(history.current(), Some(&file("new.rs", 0)));
+        assert_eq!(labels(history.behind()), ["a.rs:2"]);
+        assert_eq!(labels(history.ahead()), ["b.rs:2"]);
+        // A place that is no unnamed file, or another one, is left alone.
+        assert!(!history.name_untitled(EntityId::from(4), &file("new.rs", 0)));
+        let mut other = NavHistory::default();
+        other.visit(untitled(5, false));
+        assert!(!other.name_untitled(EntityId::from(4), &file("new.rs", 0)));
+        assert!(!other.name_untitled(EntityId::from(5), &Location::Welcome));
+    }
+
+    #[test]
+    fn a_file_without_a_name_the_user_closed_is_skipped() {
+        let mut history = NavHistory::default();
+        for place in [file("a.rs", 1), untitled(4, true), file("b.rs", 1)] {
+            history.visit(place);
+        }
+        let open = |place: &Location| !matches!(place, Location::Untitled { empty: false, .. });
+        history.close_untitled(EntityId::from(4));
+        assert_eq!(history.step(false, true, open), Some(file("a.rs", 1)));
+        assert_eq!(history.ahead().count(), 1, "the closed place is dropped");
+    }
+
+    #[test]
+    fn the_search_of_the_shortcuts_moves_their_place() {
+        assert!(shortcuts("").is_near(&shortcuts("copy")));
+        let mut history = NavHistory::default();
+        history.visit(file("a.rs", 0));
+        assert!(history.visit(shortcuts("")));
+        assert!(!history.visit(shortcuts("copy")));
+        assert_eq!(history.current(), Some(&shortcuts("copy")));
+    }
+
+    #[test]
     fn the_settings_are_a_place_per_page_and_the_search_moves_it() {
         let appearance = SettingsPage::Appearance;
         let keyboard = SettingsPage::Keyboard;
@@ -903,7 +986,11 @@ mod tests {
     #[test]
     fn every_view_has_a_name_for_the_menus() {
         assert_eq!(untitled(1, true).label(), "Untitled");
-        assert_eq!(Location::Shortcuts.label(), "Keyboard Shortcuts");
+        assert_eq!(shortcuts("").label(), "Keyboard Shortcuts");
+        assert_eq!(
+            shortcuts("copy").label(),
+            "Keyboard Shortcuts \u{b7} \u{201c}copy\u{201d}"
+        );
         assert_eq!(Location::Welcome.label(), "Welcome");
         assert_eq!(
             settings(SettingsPage::default(), "").label(),
@@ -982,13 +1069,13 @@ mod tests {
         history.visit(Location::Welcome);
         history.visit(untitled(5, false));
         history.visit(settings(SettingsPage::Keyboard, "keys"));
-        history.visit(Location::Shortcuts);
+        history.visit(shortcuts("copy"));
         history.visit(untitled(6, true));
         let mut kept = NavHistories::default();
         kept.record(Path::new("/work"), &history);
         let back = kept.get(Path::new("/work"));
         // The mark was on a file without a name: it stays on the place kept before it.
-        assert_eq!(back.current(), Some(&Location::Shortcuts));
+        assert_eq!(back.current(), Some(&shortcuts("")));
         assert_eq!(
             labels(back.behind()),
             ["Settings \u{b7} Keyboard", "a.rs:2"],
