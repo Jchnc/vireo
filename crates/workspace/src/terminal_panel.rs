@@ -37,6 +37,7 @@ mod links;
 mod menu;
 mod metrics;
 mod overlays;
+mod programs;
 mod remote;
 mod tasks;
 
@@ -106,6 +107,9 @@ struct Session {
     size: (u16, u16),
     /// The task the session runs, if it is not a shell.
     task: Option<tasks::TaskSession>,
+    /// What the session is called when it runs a program of a debugger, whatever the program
+    /// titles its window.
+    label: Option<SharedString>,
     _events: Task<()>,
 }
 
@@ -113,6 +117,9 @@ impl Session {
     fn title(&self) -> SharedString {
         if let Some(run) = &self.task {
             return run.task.label().into();
+        }
+        if let Some(label) = &self.label {
+            return label.clone();
         }
         match (&self.title, self.exited, self.exit_code) {
             (_, true, Some(code)) => format!("Exited ({code})").into(),
@@ -370,6 +377,7 @@ impl TerminalPanel {
             failure: None,
             size: (0, 0),
             task: None,
+            label: None,
             _events: Task::ready(()),
         };
         match spawned {

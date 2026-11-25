@@ -9820,6 +9820,7 @@ name = "vireo-dap"
 version = "0.0.0"
 dependencies = [
  "futures",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

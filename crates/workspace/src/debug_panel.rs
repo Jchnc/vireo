@@ -24,7 +24,9 @@ use vireo_ui::gpui::{
 use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
 
-use crate::debug::model::{Phase, Place, ScopeInfo, ThreadInfo, Variables, Watch, Watched};
+use crate::debug::model::{
+    Phase, Place, ScopeInfo, TargetRow, ThreadInfo, Variables, Watch, Watched,
+};
 
 mod sections;
 
@@ -38,12 +40,23 @@ pub(crate) enum DebugEvent {
     PickConfig,
     /// Open `.vireo/launch.json`, creating it first.
     EditLaunch,
+    /// Add a starting point to `.vireo/launch.json`, which is chosen from a list.
+    AddLaunch,
     /// Read the variables that `reference` stands for.
     Variables(i64),
     /// Look at a frame of a thread.
     SelectFrame { thread: i64, frame: i64 },
     /// Look at the call stack of a thread.
     SelectThread(i64),
+    /// Look at another program of the session, which the adapter started besides the first.
+    SelectTarget(u64),
+    /// Change what a variable holds: the variable `name` of what `parent` stands for, which
+    /// holds `value` now.
+    EditVariable {
+        parent: i64,
+        name: String,
+        value: String,
+    },
     /// Watch an expression.
     AddWatch(String),
     /// Stop watching the expression at this position.
@@ -136,6 +149,11 @@ pub(crate) struct DebugPanel {
     config: Option<String>,
     root: Option<PathBuf>,
     variables: Variables,
+    /// The programs of the session, when it has more than one.
+    targets: Vec<TargetRow>,
+    focused_target: u64,
+    /// Whether the adapter can change the value of a variable.
+    can_edit: bool,
     threads: Vec<ThreadInfo>,
     selected_thread: Option<i64>,
     selected_frame: Option<i64>,
@@ -181,6 +199,9 @@ impl DebugPanel {
             config: None,
             root: None,
             variables: Variables::default(),
+            targets: Vec::new(),
+            focused_target: 0,
+            can_edit: false,
             threads: Vec::new(),
             selected_thread: None,
             selected_frame: None,
@@ -226,6 +247,26 @@ impl DebugPanel {
     pub(crate) fn set_config(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         self.config = name;
         cx.notify();
+    }
+
+    /// The programs of the session, and which is looked at.
+    pub(crate) fn set_targets(
+        &mut self,
+        rows: Vec<TargetRow>,
+        focused: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.targets = rows;
+        self.focused_target = focused;
+        cx.notify();
+    }
+
+    /// Whether the value of a variable can be changed.
+    pub(crate) fn set_can_edit(&mut self, can_edit: bool, cx: &mut Context<Self>) {
+        if self.can_edit != can_edit {
+            self.can_edit = can_edit;
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_exceptions(&mut self, rows: Vec<ExceptionRow>, cx: &mut Context<Self>) {
@@ -436,12 +477,17 @@ impl DebugPanel {
             .disabled(self.root.is_none())
             .tooltip("Open launch.json")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::EditLaunch)));
+        let add_launch = IconButton::new("debug-add-launch", IconName::Plus)
+            .size(FieldSize::Small)
+            .disabled(active || self.root.is_none())
+            .tooltip("Add Launch Configuration")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::AddLaunch)));
         v_flex()
             .mx_3()
             .mt_2()
             .mb_1()
             .gap_1p5()
-            .child(self.render_status(&theme, edit_launch))
+            .child(self.render_status(&theme, [add_launch, edit_launch]))
             .child(
                 Button::new("debug-config", config)
                     .kind(ButtonKind::Secondary)
@@ -457,7 +503,7 @@ impl DebugPanel {
     }
 
     /// The line that says what the session is doing, with the button that opens the launch file.
-    fn render_status(&self, theme: &Theme, edit_launch: IconButton) -> impl IntoElement + use<> {
+    fn render_status(&self, theme: &Theme, launch: [IconButton; 2]) -> impl IntoElement + use<> {
         let (color, text) = match self.phase {
             Phase::Idle => (theme.muted_foreground, "Ready".to_owned()),
             Phase::Starting => (theme.primary, "Starting\u{2026}".to_owned()),
@@ -491,7 +537,7 @@ impl DebugPanel {
                     .font_weight(FontWeight::MEDIUM)
                     .child(text),
             )
-            .child(edit_launch)
+            .children(launch)
     }
 }
 

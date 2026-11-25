@@ -15,7 +15,9 @@ use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::{BreakpointRow, DebugEvent, DebugPanel, ExceptionRow, Section, note, watch_field};
-use crate::debug::model::{FrameInfo, Phase, Row, ValueKind, Watched, is_group};
+use crate::debug::model::{
+    FrameInfo, Phase, Row, TargetRow, ThreadInfo, ValueKind, Watched, is_group,
+};
 use crate::scm_panel::section_title;
 
 /// How far each level of the variables is set in.
@@ -117,7 +119,7 @@ impl DebugPanel {
         } else {
             rows.iter()
                 .enumerate()
-                .map(|(at, row)| Self::variable_row(at, row, &theme, cx))
+                .map(|(at, row)| Self::variable_row(at, row, self.can_edit, &theme, cx))
                 .collect()
         };
         v_flex()
@@ -126,7 +128,13 @@ impl DebugPanel {
             .into_any_element()
     }
 
-    fn variable_row(at: usize, row: &Row, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn variable_row(
+        at: usize,
+        row: &Row,
+        can_edit: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match row {
             Row::Scope { key, name, open } => {
                 let key = key.clone();
@@ -145,6 +153,7 @@ impl DebugPanel {
                 key,
                 depth,
                 variable,
+                parent,
                 open,
             } => {
                 let key = key.clone();
@@ -175,14 +184,32 @@ impl DebugPanel {
                     .evaluate_name
                     .clone()
                     .unwrap_or_else(|| variable.name.clone());
-                listed
-                    .actions([
-                        row_button("debug-watch-variable", IconName::Eye, "Watch").on_click(
+                let mut actions = vec![
+                    row_button("debug-watch-variable", IconName::Eye, "Watch").on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            cx.emit(DebugEvent::AddWatch(expression.clone()));
+                        }),
+                    ),
+                ];
+                // What only groups others has no value to change.
+                if can_edit && !is_group(variable) {
+                    let (parent, name, value) =
+                        (*parent, variable.name.clone(), variable.value.clone());
+                    actions.insert(
+                        0,
+                        row_button("debug-edit-variable", IconName::Pencil, "Edit Value").on_click(
                             cx.listener(move |_, _, _, cx| {
-                                cx.emit(DebugEvent::AddWatch(expression.clone()));
+                                cx.emit(DebugEvent::EditVariable {
+                                    parent,
+                                    name: name.clone(),
+                                    value: value.clone(),
+                                });
                             }),
                         ),
-                    ])
+                    );
+                }
+                listed
+                    .actions(actions)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if expandable {
                             this.toggle_row(&key, cx);
@@ -294,23 +321,16 @@ impl DebugPanel {
         let open = self.is_open(Section::CallStack);
         let mut body: Vec<AnyElement> = Vec::new();
         if open {
-            if self.threads.is_empty() {
-                body.push(
-                    note(&theme, "The call stack shows while the program is paused.")
-                        .into_any_element(),
-                );
-            }
-            for thread in &self.threads {
-                body.push(self.thread_row(thread, &theme, cx));
-                if self.selected_thread == Some(thread.id) {
-                    body.extend(
-                        thread
-                            .frames
-                            .iter()
-                            .enumerate()
-                            .map(|(at, frame)| self.frame_row(thread.id, at, frame, &theme, cx)),
-                    );
+            if self.targets.len() > 1 {
+                // Each program of the session has a row, and the one looked at lists its threads.
+                for target in &self.targets {
+                    body.push(self.target_row(target, &theme, cx));
+                    if target.id == self.focused_target {
+                        body.extend(self.stack_rows(INDENT, true, &theme, cx));
+                    }
                 }
+            } else {
+                body.extend(self.stack_rows(0.0, false, &theme, cx));
             }
         }
         v_flex()
@@ -319,9 +339,76 @@ impl DebugPanel {
             .into_any_element()
     }
 
+    /// The threads of the program looked at, and the frames of the one that is open, set in by
+    /// `base`. Under a row for the program, a thread that is alone has no row: it would have the
+    /// name of the program, and its frames follow the program's own row.
+    fn stack_rows(
+        &self,
+        base: f32,
+        under_target: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let alone = under_target && self.threads.len() == 1;
+        if self.threads.is_empty() {
+            rows.push(
+                note(theme, "The call stack shows while the program is paused.").into_any_element(),
+            );
+        }
+        for thread in &self.threads {
+            if !alone {
+                rows.push(self.thread_row(thread, base, theme, cx));
+            }
+            if alone || self.selected_thread == Some(thread.id) {
+                // The frames are one step in from the row they belong to.
+                let frames_base = if alone { base - INDENT } else { base };
+                rows.extend(thread.frames.iter().enumerate().map(|(at, frame)| {
+                    self.frame_row(thread.id, at, frames_base, frame, theme, cx)
+                }));
+            }
+        }
+        rows
+    }
+
+    /// A program of the session, which a click looks at.
+    fn target_row(&self, target: &TargetRow, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = target.id;
+        let current = id == self.focused_target;
+        let (word, color) = match target.phase {
+            Phase::Stopped => ("paused", theme.warning),
+            Phase::Running => ("running", theme.success),
+            Phase::Starting | Phase::Idle => ("starting", theme.primary),
+        };
+        ListRow::new(("debug-target", usize::try_from(id).unwrap_or_default()))
+            .w_full()
+            .selected(current)
+            .focused(true)
+            .disclosure(if current {
+                Disclosure::Expanded
+            } else {
+                Disclosure::Collapsed
+            })
+            .icon(IconName::Bug)
+            .icon_color(if current {
+                theme.primary
+            } else {
+                theme.muted_foreground
+            })
+            .label(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(target.name.clone()),
+            )
+            .trailing(div().text_size(zoomed(11.0)).text_color(color).child(word))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(DebugEvent::SelectTarget(id))))
+            .into_any_element()
+    }
+
     fn thread_row(
         &self,
-        thread: &crate::debug::model::ThreadInfo,
+        thread: &ThreadInfo,
+        base: f32,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -329,6 +416,7 @@ impl DebugPanel {
         let current = self.selected_thread == Some(id);
         ListRow::new(("debug-thread", usize::try_from(id).unwrap_or_default()))
             .w_full()
+            .indent(base)
             .disclosure(if current {
                 Disclosure::Expanded
             } else {
@@ -355,6 +443,7 @@ impl DebugPanel {
         &self,
         thread: i64,
         at: usize,
+        base: f32,
         frame: &FrameInfo,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -370,7 +459,7 @@ impl DebugPanel {
         });
         let mut row = ListRow::new(("debug-frame", at))
             .w_full()
-            .indent(INDENT)
+            .indent(base + INDENT)
             .selected(selected)
             .focused(true)
             .disclosure(Disclosure::Leaf)

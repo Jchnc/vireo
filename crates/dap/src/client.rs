@@ -14,7 +14,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ use vireo_lsp::{Frame, encode_frame, read_frame};
 use crate::DapError;
 use crate::protocol::{
     Cancel, CancelArguments, Capabilities, Disconnect, DisconnectArguments, Event, OutputEvent,
-    Request,
+    Request, Terminate,
 };
 
 #[cfg(windows)]
@@ -35,6 +35,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// How long an adapter gets to end after `disconnect` before it is killed.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a program gets to end after `terminate`, before it is made to with `disconnect`.
+const TERMINATE_GRACE: Duration = Duration::from_millis(1500);
 
 /// How long an adapter that listens on a port gets to start listening.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -69,8 +72,12 @@ pub type Events = events_channel::UnboundedReceiver<Event>;
 pub enum Connection {
     /// Over the adapter's standard input and output.
     Stdio,
-    /// Over a local port the adapter is told to listen on, with `{port}` in its arguments.
+    /// Over a local port the adapter is told to listen on, with `{port}` in its arguments. The
+    /// program it starts shares its output streams, which is what the program prints.
     Tcp,
+    /// Like [`Tcp`](Self::Tcp), for an adapter that reports the output of its program itself:
+    /// what the process prints is its own, and for the log.
+    Server,
 }
 
 /// How to start an adapter process.
@@ -108,7 +115,16 @@ struct Shared {
     initialized: Mutex<Option<oneshot::Receiver<()>>>,
     log: Option<LogSink>,
     child: Mutex<Option<Child>>,
+    /// How to open another connection to the same adapter, for the sessions it asks for.
+    opener: Mutex<Option<Opener>>,
+    /// Whether the adapter is a server that goes on listening when a session is over, so that it
+    /// ends only when it is made to.
+    serves: AtomicBool,
 }
+
+/// Opens one more connection to an adapter: to the one that runs, or to a new one. It is given
+/// the log of the connection, which is the first one's when there is none.
+pub type Opener = Arc<dyn Fn(Option<LogSink>) -> Result<(Client, Events), DapError> + Send + Sync>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // The guarded data stays consistent when a callback panics, so a poisoned lock is usable.
@@ -137,7 +153,7 @@ impl Client {
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let port = match command.connection {
             Connection::Stdio => None,
-            Connection::Tcp => Some(free_port()?),
+            Connection::Tcp | Connection::Server => Some(free_port()?),
         };
         let mut child = start_process(&program, command, port)?;
         let tail = Arc::new(Mutex::new(VecDeque::new()));
@@ -155,9 +171,23 @@ impl Client {
                 Self::connect_with(&name, stdout, stdin, log, Some((child, tail)), sender)?
             }
             Some(port) => {
-                // The program shares the adapter's streams, so what they carry is its output.
-                forward_output(&name, stdout, log.clone(), &tail, Some(("stdout", &sender)))?;
-                forward_output(&name, stderr, log.clone(), &tail, Some(("stderr", &sender)))?;
+                // The program may share the adapter's streams, and what they carry is then its
+                // output.
+                let shared = command.connection == Connection::Tcp;
+                forward_output(
+                    &name,
+                    stdout,
+                    log.clone(),
+                    &tail,
+                    shared.then_some(("stdout", &sender)),
+                )?;
+                forward_output(
+                    &name,
+                    stderr,
+                    log.clone(),
+                    &tail,
+                    shared.then_some(("stderr", &sender)),
+                )?;
                 drop(stdin);
                 let stream = connect_when_ready(port, &mut child).inspect_err(|_| {
                     let _ = child.kill();
@@ -168,6 +198,21 @@ impl Client {
                 Self::connect_with(&name, stream, writer, log, Some((child, tail)), sender)?
             }
         };
+        let log = client.shared.log.clone();
+        client
+            .shared
+            .serves
+            .store(command.connection == Connection::Server, Ordering::Relaxed);
+        client.set_opener(if let Some(port) = port {
+            // The sessions of an adapter that listens are connections to the same port.
+            Arc::new(move |own: Option<LogSink>| {
+                Self::connect_tcp("127.0.0.1", port, own.or_else(|| log.clone()))
+            })
+        } else {
+            // One that speaks over its streams is started again for each.
+            let command = command.clone();
+            Arc::new(move |own: Option<LogSink>| Self::spawn(&command, own.or_else(|| log.clone())))
+        });
         Ok((client, receiver))
     }
 
@@ -233,6 +278,8 @@ impl Client {
                 initialized: Mutex::new(Some(initialized)),
                 log,
                 child: Mutex::new(child),
+                opener: Mutex::new(None),
+                serves: AtomicBool::new(false),
             }),
         };
         spawn_thread(&format!("dap-{name}-writer"), move || {
@@ -243,6 +290,26 @@ impl Client {
             for_reader.read_loop(reader, &events, ready, tail.as_ref());
         })?;
         Ok(client)
+    }
+
+    /// Sets how another connection to the adapter is made, for
+    /// [`open_session`](Self::open_session).
+    pub fn set_opener(&self, opener: Opener) {
+        *lock(&self.shared.opener) = Some(opener);
+    }
+
+    /// Opens a connection for a session the adapter asked for with `startDebugging`: to the
+    /// adapter that runs when it listens on a port, to one started again when it speaks over its
+    /// streams. The traffic goes to `log`, or where the first connection's goes. Waits for the
+    /// connection, so it belongs in the background.
+    pub fn open_session(&self, log: Option<LogSink>) -> Result<(Self, Events), DapError> {
+        let opener = lock(&self.shared.opener).clone();
+        match opener {
+            Some(open) => open(log),
+            None => Err(DapError::Spawn(
+                "this adapter cannot take another session".to_owned(),
+            )),
+        }
     }
 
     /// What the adapter said it can do; nothing is known before `initialize` is answered.
@@ -295,28 +362,72 @@ impl Client {
     }
 
     /// Ends the session: the adapter is asked to disconnect, and killed if it has not ended a
-    /// moment later. With `terminate`, the program ends too.
+    /// moment later. With `terminate`, the program ends too: it is asked to first, when the
+    /// adapter can, so that it gets to clean up, and `disconnect` ends it if it does not.
     pub fn close(&self, terminate: bool) {
-        self.notify::<Disconnect>(&DisconnectArguments {
-            terminate_debuggee: terminate,
-        });
-        let shared = Arc::clone(&self.shared);
-        let started = Instant::now();
-        let reaper = std::thread::Builder::new()
+        let client = self.clone();
+        let wait_for_terminate = terminate && self.capabilities().supports_terminate_request;
+        let ending = std::thread::Builder::new()
             .name("dap-reaper".to_owned())
             .spawn(move || {
+                if wait_for_terminate {
+                    client.terminate_and_wait();
+                }
+                let answered = client.disconnect(terminate);
+                if answered && client.shared.serves.load(Ordering::Relaxed) {
+                    // A server does not end by itself: what the session asked of it is done.
+                    std::thread::sleep(Duration::from_millis(100));
+                    kill(&client.shared);
+                    return;
+                }
+                let started = Instant::now();
                 while started.elapsed() < SHUTDOWN_GRACE {
-                    if exited(&shared) {
+                    if exited(&client.shared) {
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                kill(&shared);
+                kill(&client.shared);
             });
-        if let Err(error) = reaper {
+        if let Err(error) = ending {
             tracing::warn!(%error, "cannot watch the adapter end");
+            self.notify::<Disconnect>(&DisconnectArguments {
+                terminate_debuggee: terminate,
+            });
             kill(&self.shared);
         }
+    }
+
+    /// Asks the adapter to disconnect, and waits until it answers or [`SHUTDOWN_GRACE`] is over;
+    /// whether it answered.
+    fn disconnect(&self, terminate: bool) -> bool {
+        let (answered, answer) = mpsc::channel();
+        let arguments = serde_json::to_value(DisconnectArguments {
+            terminate_debuggee: terminate,
+        })
+        .unwrap_or(Value::Null);
+        self.send_request(
+            Disconnect::COMMAND,
+            arguments,
+            Box::new(move |_| {
+                let _ = answered.send(());
+            }),
+        );
+        answer.recv_timeout(SHUTDOWN_GRACE).is_ok()
+    }
+
+    /// Asks the program to end, and waits until the adapter answers or [`TERMINATE_GRACE`] is
+    /// over.
+    fn terminate_and_wait(&self) {
+        let (answered, answer) = mpsc::channel();
+        self.send_request(
+            Terminate::COMMAND,
+            Value::Null,
+            Box::new(move |_| {
+                let _ = answered.send(());
+            }),
+        );
+        let _ = answer.recv_timeout(TERMINATE_GRACE);
     }
 
     /// Ends the adapter process now.
@@ -439,7 +550,7 @@ impl Client {
                 }
                 let _ = events.unbounded_send(event);
             }
-            Some("request") => self.refuse(&message),
+            Some("request") => self.reverse(&message, events),
             other => tracing::warn!(kind = ?other, "a dap message of an unknown type"),
         }
     }
@@ -465,21 +576,35 @@ impl Client {
         callback(result);
     }
 
-    /// Answers a request of the adapter, none of which Vireo supports yet.
-    fn refuse(&self, request: &Value) {
+    /// Handles a request of the adapter: the ones Vireo supports become events, which the
+    /// editor answers through the [`Reverse`] they carry, and the others are refused.
+    fn reverse(&self, request: &Value, events: &events_channel::UnboundedSender<Event>) {
         let command = request
             .get("command")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let seq = self.shared.next_seq.fetch_add(1, Ordering::Relaxed);
-        self.send(&json!({
-            "seq": seq,
-            "type": "response",
-            "request_seq": request.get("seq").cloned().unwrap_or(Value::Null),
-            "success": false,
-            "command": command,
-            "message": format!("{command} is not supported by this editor"),
+        let arguments = request.get("arguments").cloned().unwrap_or(Value::Null);
+        let responder = Responder(Arc::new(Answer {
+            shared: Arc::clone(&self.shared),
+            seq: request.get("seq").cloned().unwrap_or(Value::Null),
+            command: command.to_owned(),
+            answered: AtomicBool::new(false),
         }));
+        let event = match command {
+            "startDebugging" => parse_arguments(arguments)
+                .map(|arguments| Event::StartDebugging(Reverse::new(arguments, responder.clone()))),
+            "runInTerminal" => parse_arguments(arguments)
+                .map(|arguments| Event::RunInTerminal(Reverse::new(arguments, responder.clone()))),
+            _ => Err(format!("{command} is not supported by this editor")),
+        };
+        match event {
+            Ok(event) => {
+                // A session that is gone drops the event, and with it the request, which is
+                // refused then.
+                let _ = events.unbounded_send(event);
+            }
+            Err(message) => responder.fail(&message),
+        }
     }
 
     fn log(&self, direction: Direction, text: &str) {
@@ -751,6 +876,104 @@ impl<B> Drop for Call<B> {
         client.notify::<Cancel>(&CancelArguments {
             request_id: self.id,
         });
+    }
+}
+
+/// The arguments of a request of the adapter, or why they cannot be read.
+fn parse_arguments<A: DeserializeOwned>(arguments: Value) -> Result<A, String> {
+    serde_json::from_value(arguments).map_err(|error| format!("malformed arguments: {error}"))
+}
+
+/// What answers one request of the adapter.
+struct Answer {
+    shared: Arc<Shared>,
+    /// The `seq` of the request, which the answer names.
+    seq: Value,
+    command: String,
+    answered: AtomicBool,
+}
+
+impl Answer {
+    fn send(&self, success: bool, body: Value, message: Option<&str>) {
+        if self.answered.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let seq = self.shared.next_seq.fetch_add(1, Ordering::Relaxed);
+        let mut response = json!({
+            "seq": seq,
+            "type": "response",
+            "request_seq": self.seq,
+            "success": success,
+            "command": self.command,
+        });
+        if success {
+            response["body"] = body;
+        }
+        if let Some(message) = message {
+            response["message"] = json!(message);
+        }
+        send(&self.shared, &response);
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        // An adapter waits for its answer for ever, which no dropped event may leave undone.
+        self.send(false, Value::Null, Some("the editor did not answer"));
+    }
+}
+
+/// Answers a request of the adapter. The first answer is sent and the others are ignored; a
+/// request that is dropped unanswered is refused.
+#[derive(Clone)]
+struct Responder(Arc<Answer>);
+
+impl Responder {
+    fn fail(&self, message: &str) {
+        self.0.send(false, Value::Null, Some(message));
+    }
+}
+
+/// A request the adapter makes of the editor, with what it asks and how to answer it.
+#[derive(Clone)]
+pub struct Reverse<A> {
+    /// What the adapter asks.
+    pub arguments: A,
+    responder: Responder,
+}
+
+impl<A> Reverse<A> {
+    fn new(arguments: A, responder: Responder) -> Self {
+        Self {
+            arguments,
+            responder,
+        }
+    }
+
+    /// Tells the adapter it is done, with `body` for what the request answers with.
+    pub fn succeed(&self, body: Value) {
+        self.responder.0.send(true, body, None);
+    }
+
+    /// Tells the adapter it is not, and why.
+    pub fn fail(&self, message: &str) {
+        self.responder.fail(message);
+    }
+}
+
+impl<A: std::fmt::Debug> std::fmt::Debug for Reverse<A> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Reverse")
+            .field("command", &self.responder.0.command)
+            .field("arguments", &self.arguments)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<A: PartialEq> PartialEq for Reverse<A> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.responder.0, &other.responder.0) && self.arguments == other.arguments
     }
 }
 
