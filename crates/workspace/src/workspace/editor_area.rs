@@ -37,6 +37,10 @@ impl Workspace {
         }
         self.area.sync_strips();
         let this = &*self;
+        // A visit of the welcome page covers the groups, which are not drawn but stay as they are.
+        if this.is_visiting_welcome() {
+            return this.render_empty(width, cx).into_any_element();
+        }
         render_node(this, this.area.groups.root(), &[], width, cx)
     }
 

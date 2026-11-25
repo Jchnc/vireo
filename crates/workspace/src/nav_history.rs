@@ -66,7 +66,8 @@ pub(crate) enum Location {
     Settings { page: SettingsPage, search: String },
     /// The keyboard shortcuts, with what was typed in the search field.
     Shortcuts { search: String },
-    /// The welcome page, which the window shows when no tab is open.
+    /// The welcome page, which the window shows when no tab is open, and over the tabs that
+    /// are open when Back or Forward goes to it, which closes none of them.
     Welcome,
 }
 

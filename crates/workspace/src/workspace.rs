@@ -826,6 +826,11 @@ impl Workspace {
             self.focus_bottom(window, cx);
             return;
         }
+        // The tabs under a visit of the welcome page do not take the keys.
+        if self.is_visiting_welcome() {
+            window.focus(self.welcome.focus_handle(), cx);
+            return;
+        }
         if let Some(settings) = self.active_settings() {
             let handle = settings.focus_handle(cx);
             window.focus(&handle, cx);
@@ -891,12 +896,14 @@ impl Workspace {
     /// Brings the window title, the edited marker and the file tree
     /// highlight in line with the active tab.
     fn sync_window_title(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self
-            .active_editor()
-            .and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
+        // The tabs under a visit of the welcome page are not what the window shows.
+        let shown = self.active_editor().filter(|_| !self.is_visiting_welcome());
+        let path = shown.and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
         let mut parts = Vec::new();
-        if let Some(editor) = self.active_editor() {
+        if let Some(editor) = shown {
             parts.push(file_name(editor.read(cx).path()).to_string());
+        } else if self.is_visiting_welcome() {
+            // Nothing of the tabs underneath is named.
         } else if self.settings_active() {
             parts.push("Settings".to_owned());
         } else if self.commit_graph_active() {
@@ -1497,6 +1504,8 @@ impl Workspace {
                 )
             },
         );
+        // A visit of the welcome page covers the tabs, so no file is named.
+        let file = file.filter(|_| !self.is_visiting_welcome());
         self.menu_bar.update(cx, |bar, cx| {
             bar.set_layout(settings::menu_bar_style(cx).layout(), cx);
         });
@@ -1542,7 +1551,11 @@ impl Workspace {
             } else {
                 0.0
             };
-        let status = match self.active_editor().cloned() {
+        let status = match self
+            .active_editor()
+            .filter(|_| !self.is_visiting_welcome())
+            .cloned()
+        {
             Some(editor) => {
                 let view = editor.read(cx);
                 let language = view.language().map(|language| language.name());

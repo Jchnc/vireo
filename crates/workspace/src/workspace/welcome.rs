@@ -21,7 +21,7 @@ pub(super) use self::text::display_path;
 use std::path::PathBuf;
 
 use vireo_ui::ActiveVireoTheme as _;
-use vireo_ui::form::IconButton;
+use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -56,6 +56,9 @@ pub(super) struct Welcome {
     selected: Option<usize>,
     /// Which tip shows.
     tip: usize,
+    /// Whether the page is shown over the tabs that are open, which stay where they are:
+    /// Back went to it. Anything else the user does to the editor area ends the visit.
+    visiting: bool,
 }
 
 impl Welcome {
@@ -64,6 +67,7 @@ impl Welcome {
             focus: cx.focus_handle(),
             selected: None,
             tip: 0,
+            visiting: false,
         }
     }
 
@@ -73,9 +77,41 @@ impl Welcome {
 }
 
 impl Workspace {
-    /// Whether the welcome page is what the editor area shows.
+    /// Whether the welcome page is what the editor area shows: while nothing is open, or as a
+    /// visit over what is, see [`Workspace::visit_welcome`].
     pub(super) fn shows_welcome(&self) -> bool {
-        self.group_count() == 1 && self.area.groups.focused_group().active_tab().is_none()
+        self.welcome.visiting
+            || (self.group_count() == 1 && self.area.groups.focused_group().active_tab().is_none())
+    }
+
+    /// Whether the page covers tabs that are open.
+    pub(super) fn is_visiting_welcome(&self) -> bool {
+        self.welcome.visiting
+    }
+
+    /// Shows the welcome page over the editor area without closing anything: the tabs, with
+    /// their unsaved changes, stay open and come back with the next thing the user does there.
+    pub(super) fn visit_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.welcome.visiting = true;
+        self.sync_window_title(window, cx);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Ends the visit without a word, for what is about to show something else.
+    pub(super) fn end_welcome_visit(&mut self) {
+        self.welcome.visiting = false;
+    }
+
+    /// Ends the visit, so that the editor area shows the tabs again.
+    pub(super) fn leave_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.welcome.visiting) {
+            return;
+        }
+        self.sync_window_title(window, cx);
+        self.focus_active(window, cx);
+        self.request_nav_sync(cx);
+        cx.notify();
     }
 
     /// Moves to the next tip now and then, while the page is showing.
@@ -151,7 +187,8 @@ impl Workspace {
             .child(content)
             .when(!tip_list.is_empty(), |el| {
                 el.child(self.render_tip(&tip_list, cx))
-            });
+            })
+            .when(self.welcome.visiting, |el| el.child(self.render_return(cx)));
         let scroller = div()
             .id("welcome")
             .size_full()
@@ -285,8 +322,40 @@ impl Workspace {
             )
     }
 
+    /// The way back to the tabs a visit covers: a quiet line that says they are still there.
+    fn render_return(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open: usize = self
+            .area
+            .groups
+            .groups()
+            .iter()
+            .map(|group| group.tabs.len())
+            .sum();
+        let words = still_open(open);
+        h_flex()
+            .block_mouse_except_scroll()
+            .self_start()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(zoomed(12.5))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(words),
+            )
+            .child(
+                Button::new("welcome-return", "Back to tabs")
+                    .kind(ButtonKind::Ghost)
+                    .size(FieldSize::Small)
+                    .icon(IconName::ArrowLeft)
+                    .tooltip("Esc")
+                    .on_click(cx.listener(|this, _, window, cx| this.leave_welcome(window, cx))),
+            )
+    }
+
     /// Walks the recent folders with the arrow keys; Enter opens one, `P`
-    /// pins it and Delete takes it off the list.
+    /// pins it and Delete takes it off the list. Escape lets go of the folder, then ends a
+    /// visit over the open tabs.
     fn welcome_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -295,6 +364,11 @@ impl Workspace {
     ) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.modified() {
+            return;
+        }
+        if keystroke.key == "escape" && self.welcome.selected.is_none() && self.welcome.visiting {
+            self.leave_welcome(window, cx);
+            cx.stop_propagation();
             return;
         }
         let folders: Vec<PathBuf> = self
@@ -366,6 +440,15 @@ fn path_budget(width: f32, wide: bool) -> usize {
     (room / 6.8).clamp(18.0, 64.0) as usize
 }
 
+/// What a visit says of the `count` tabs it covers.
+fn still_open(count: usize) -> String {
+    match count {
+        0 => "Nothing is open.".to_owned(),
+        1 => "Your open tab is still here.".to_owned(),
+        count => format!("Your {count} open tabs are still here."),
+    }
+}
+
 /// The title of a section of the page.
 fn heading(text: &'static str, cx: &Context<Workspace>) -> impl IntoElement + use<> {
     div()
@@ -378,6 +461,13 @@ fn heading(text: &'static str, cx: &Context<Workspace>) -> impl IntoElement + us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_visit_tells_how_many_tabs_it_covers() {
+        assert_eq!(still_open(1), "Your open tab is still here.");
+        assert_eq!(still_open(5), "Your 5 open tabs are still here.");
+        assert_eq!(still_open(0), "Nothing is open.");
+    }
 
     #[test]
     fn the_path_of_a_folder_gets_what_the_row_leaves() {
