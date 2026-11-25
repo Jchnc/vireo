@@ -522,3 +522,36 @@ class MathTest(private val seed: Int) {
     assert_has(&found, "// note", Highlight::Comment);
     assert_has(&found, "{", Highlight::Punctuation);
 }
+
+#[test]
+fn xml_tags_attributes_and_comments() {
+    let found = highlighted(
+        "xml",
+        "<?xml version=\"1.0\"?>\n<!-- c -->\n<Project Sdk=\"Microsoft.NET.Sdk\">\n  <Item a=\"1\"/>\n</Project>\n",
+    );
+    assert_has(&found, "Project", Highlight::Tag);
+    assert_has(&found, "Item", Highlight::Tag);
+    assert_has(&found, "Sdk", Highlight::Attribute);
+    assert_has(&found, "\"Microsoft.NET.Sdk\"", Highlight::String);
+    assert_has(&found, "<!-- c -->", Highlight::Comment);
+}
+
+#[test]
+fn xml_files_are_found_by_extension_and_by_alias() {
+    let registry = LanguageRegistry::new();
+    for file in [
+        "a.xml",
+        "App.csproj",
+        "Directory.Build.props",
+        "a.targets",
+        "a.xaml",
+        "logo.svg",
+        "Info.plist",
+        "Strings.resx",
+        "AndroidManifest.xml",
+    ] {
+        let found = registry.for_path(Path::new(file), None);
+        assert_eq!(found.as_deref().map(Language::name), Some("XML"), "{file}");
+    }
+    assert!(registry.by_name("svg").is_some());
+}

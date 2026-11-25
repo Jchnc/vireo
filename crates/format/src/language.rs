@@ -30,7 +30,7 @@ pub enum Language {
 }
 
 /// Extensions of files that are XML though no one calls them that.
-const XML_EXTENSIONS: &[&str] = &[
+pub const XML_EXTENSIONS: &[&str] = &[
     "xml",
     "csproj",
     "vbproj",
@@ -85,6 +85,7 @@ impl Language {
             .map(str::to_ascii_lowercase);
         let extension = extension.as_deref();
         match name {
+            Some("XML") => return Some(Self::Xml),
             Some("JSON") => return Some(Self::Json),
             Some("JSONC") => return Some(Self::Jsonc),
             Some("JavaScript") => {
@@ -170,6 +171,15 @@ mod tests {
         assert_eq!(detect("main.mts"), Some(Language::TypeScript));
         assert_eq!(detect("README"), None);
         assert_eq!(detect("a.rs"), None);
+    }
+
+    #[test]
+    fn the_editor_calling_a_file_xml_makes_it_xml() {
+        assert_eq!(Language::detect(None, Some("XML")), Some(Language::Xml));
+        assert_eq!(
+            Language::detect(None, Some("XML")).map(Language::name),
+            Some("XML")
+        );
     }
 
     #[test]
