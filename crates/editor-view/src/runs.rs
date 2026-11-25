@@ -80,10 +80,10 @@ impl Runs {
             return Vec::new();
         };
         let wanted = |line: usize| line >= first && line <= last && rows.contains(line);
-        let shown = |index: usize, line: usize, item: &Runnable| Shown {
+        let shown = |index: usize, line: usize| Shown {
             index,
             line,
-            state: self.states.get(&item.key()).copied(),
+            state: self.state_of(index),
         };
         if changes.is_empty() {
             // Items are in file order: skip those above the viewport unseen.
@@ -93,7 +93,7 @@ impl Runs {
                 .enumerate()
                 .take_while(|(_, item)| item.line <= last)
                 .filter(|(_, item)| wanted(item.line))
-                .map(|(at, item)| shown(above + at, item.line, item))
+                .map(|(at, item)| shown(above + at, item.line))
                 .collect();
         }
         self.items
@@ -101,9 +101,45 @@ impl Runs {
             .enumerate()
             .filter_map(|(index, item)| {
                 let line = map_line(item.line, changes).filter(|line| wanted(*line))?;
-                Some(shown(index, line, item))
+                Some(shown(index, line))
             })
             .collect()
+    }
+
+    /// How the last runs of the item at `index` went. A group of tests is
+    /// as bad as its worst test: it failed when one of its tests did, it
+    /// runs while one does, and it passed when it was run and nothing in it
+    /// failed or when each of its tests passed, whichever of them ran last.
+    fn state_of(&self, index: usize) -> Option<RunState> {
+        let item = self.items.get(index)?;
+        let own = self.states.get(&item.key()).copied();
+        if item.kind != RunnableKind::Group {
+            return own;
+        }
+        // The tests inside a group follow it in the file.
+        let mut tests = self.items[index + 1..]
+            .iter()
+            .take_while(|inner| inner.path.starts_with(&item.path))
+            .filter(|inner| inner.kind == RunnableKind::Test)
+            .map(|inner| self.states.get(&inner.key()).copied())
+            .peekable();
+        let has_tests = tests.peek().is_some();
+        let mut all_passed = has_tests;
+        let (mut running, mut failed) = (false, false);
+        for state in tests {
+            running |= state == Some(RunState::Running);
+            failed |= state == Some(RunState::Failed);
+            all_passed &= state == Some(RunState::Passed);
+        }
+        if failed {
+            Some(RunState::Failed)
+        } else if running {
+            Some(RunState::Running)
+        } else if own.is_some() {
+            own
+        } else {
+            all_passed.then_some(RunState::Passed)
+        }
     }
 
     /// Replaces how the last runs went.
@@ -305,6 +341,92 @@ mod tests {
         assert_eq!(shown.len(), 1);
         assert_eq!((shown[0].index, shown[0].line), (1, 8));
         assert_eq!(shown[0].state, Some(RunState::Failed));
+    }
+
+    /// A module of two tests, and a test outside it.
+    fn module_of_two_tests() -> Runs {
+        let mut runs = Runs::default();
+        runs.set(
+            vec![
+                runnable(RunnableKind::Group, 0, &["tests"]),
+                runnable(RunnableKind::Test, 1, &["tests", "adds"]),
+                runnable(RunnableKind::Test, 3, &["tests", "subtracts"]),
+                runnable(RunnableKind::Test, 9, &["other"]),
+            ],
+            1,
+        );
+        runs
+    }
+
+    fn states(runs: &mut Runs, states: &[(&str, RunState)]) {
+        runs.set_states(
+            states
+                .iter()
+                .map(|(key, state)| ((*key).to_owned(), *state))
+                .collect(),
+        );
+    }
+
+    #[test]
+    fn a_group_passes_when_each_of_its_tests_did() {
+        let mut runs = module_of_two_tests();
+        assert_eq!(runs.state_of(0), None);
+
+        states(&mut runs, &[("test:tests::adds", RunState::Passed)]);
+        assert_eq!(runs.state_of(0), None, "one test of two is not the group");
+
+        states(
+            &mut runs,
+            &[
+                ("test:tests::adds", RunState::Passed),
+                ("test:tests::subtracts", RunState::Passed),
+                ("test:other", RunState::Failed),
+            ],
+        );
+        assert_eq!(runs.state_of(0), Some(RunState::Passed));
+    }
+
+    #[test]
+    fn a_group_fails_or_runs_with_its_worst_test() {
+        let mut runs = module_of_two_tests();
+        states(
+            &mut runs,
+            &[
+                ("test:tests::adds", RunState::Passed),
+                ("test:tests::subtracts", RunState::Failed),
+            ],
+        );
+        assert_eq!(runs.state_of(0), Some(RunState::Failed));
+
+        states(
+            &mut runs,
+            &[
+                ("test:tests::adds", RunState::Running),
+                ("test:tests::subtracts", RunState::Passed),
+            ],
+        );
+        assert_eq!(runs.state_of(0), Some(RunState::Running));
+    }
+
+    #[test]
+    fn a_group_that_was_run_keeps_how_it_went_unless_a_test_says_worse() {
+        let mut runs = module_of_two_tests();
+        states(&mut runs, &[("group:tests", RunState::Passed)]);
+        assert_eq!(runs.state_of(0), Some(RunState::Passed));
+
+        states(
+            &mut runs,
+            &[
+                ("group:tests", RunState::Passed),
+                ("test:tests::adds", RunState::Failed),
+            ],
+        );
+        assert_eq!(runs.state_of(0), Some(RunState::Failed));
+        assert_eq!(
+            runs.state_of(3),
+            None,
+            "a test outside takes nothing from it"
+        );
     }
 
     #[test]
