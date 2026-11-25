@@ -11,13 +11,14 @@ use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 
 use regex::Regex;
+use vireo_language::scan;
 
 use super::junit;
 use super::locate::Finder;
 use super::model::{Event, Group, GroupKind, Place, Status, TestCase};
 use super::report;
 use super::runner::{self, Error, OutputParser, Selection, TestRunner};
-use super::{js::folder_name, scan, walk};
+use super::{js::folder_name, walk};
 use crate::tasks::Task;
 
 const ID: &str = "java";

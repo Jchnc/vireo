@@ -51,6 +51,8 @@ pub(crate) enum TestEvent {
     },
     /// Show the output of the last run.
     ShowOutput,
+    /// The tools listed the tests, so that they can be asked for.
+    Listed,
 }
 
 /// Which tests to run.
@@ -212,6 +214,11 @@ impl TestPanel {
         self.load == Load::Idle
     }
 
+    /// Whether the tests were listed, and are not being listed again.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.load == Load::Ready
+    }
+
     pub(crate) fn watching(&self) -> bool {
         self.watching
     }
@@ -243,6 +250,7 @@ impl TestPanel {
         self.tools = listing.tools;
         self.install(suite, cx);
         self.load = Load::Ready;
+        cx.emit(TestEvent::Listed);
     }
 
     fn install(&mut self, suite: Suite, cx: &mut Context<Self>) {

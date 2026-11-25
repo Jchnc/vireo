@@ -3,6 +3,7 @@
 //! editors.
 
 mod run_items;
+pub(super) use run_items::Waiting;
 mod test_runs;
 
 use std::collections::{BTreeMap, HashMap};

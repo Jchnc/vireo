@@ -12,13 +12,14 @@ use std::time::Duration;
 
 use regex::Regex;
 use roxmltree::{Document, Node};
+use vireo_language::scan;
 
 use super::exec::{Options, capture_with};
 use super::js::folder_name;
 use super::model::{Event, Failure, Group, GroupKind, Place, Status, TestCase};
 use super::report::{self, FileReport};
 use super::runner::{self, Error, OutputParser, Selection, TestRunner};
-use super::{locate::Finder, scan, walk};
+use super::{locate::Finder, walk};
 use crate::tasks::{Task, ansi};
 
 const ID: &str = "dotnet";

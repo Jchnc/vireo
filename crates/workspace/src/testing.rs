@@ -34,7 +34,6 @@ pub(crate) mod report;
 pub(crate) mod ruby;
 pub(crate) mod runner;
 pub(crate) mod rust;
-pub(crate) mod scan;
 pub(crate) mod swift;
 pub(crate) mod tree;
 pub(crate) mod unittest;

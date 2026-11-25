@@ -348,6 +348,23 @@ impl Suite {
         &self.cases
     }
 
+    /// The case among those at `indices` that is declared where `key` and
+    /// `line` say, in the editor's terms: the one the gutter's item of that
+    /// key stands for or, for the tools that tell no key, the one declared
+    /// on its line (counted from 0).
+    pub fn declared_as(&self, indices: &[usize], key: &str, line: usize) -> Option<usize> {
+        let place = |index: &&usize| self.cases[**index].location.as_ref();
+        indices
+            .iter()
+            .find(|index| place(index).is_some_and(|at| at.key.as_deref() == Some(key)))
+            .or_else(|| {
+                indices.iter().find(|index| {
+                    place(index).is_some_and(|at| at.key.is_none() && at.line == line)
+                })
+            })
+            .copied()
+    }
+
     pub fn len(&self) -> usize {
         self.cases.len()
     }
@@ -758,5 +775,29 @@ mod tests {
             what: What::Finished(Status::Failed),
         });
         assert_eq!(found.counts().failed, 1);
+    }
+
+    #[test]
+    fn the_case_of_a_gutter_item_is_found_by_its_key_or_else_its_line() {
+        let at = |line, key: Option<&str>| Location {
+            file: PathBuf::from("a.rb"),
+            line,
+            key: key.map(str::to_owned),
+        };
+        let mut keyed = case("a", "", &["MathTest"], "test_adds");
+        keyed.location = Some(at(1, Some("test:MathTest::test_adds")));
+        let mut plain = case("a", "", &["spec"], "adds");
+        plain.location = Some(at(5, None));
+        let suite = Suite::new(vec![keyed, plain], &Suite::default());
+        let all = [0, 1];
+        let name = |found: Option<usize>| found.map(|index| suite.cases()[index].name.as_str());
+
+        assert_eq!(
+            name(suite.declared_as(&all, "test:MathTest::test_adds", 9)),
+            Some("test_adds")
+        );
+        assert_eq!(name(suite.declared_as(&all, "test:x", 5)), Some("adds"));
+        assert_eq!(name(suite.declared_as(&all, "test:x", 6)), None);
+        assert_eq!(suite.declared_as(&[], "test:x", 5), None);
     }
 }
