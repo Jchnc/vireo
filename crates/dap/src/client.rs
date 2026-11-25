@@ -117,6 +117,9 @@ struct Shared {
     child: Mutex<Option<Child>>,
     /// How to open another connection to the same adapter, for the sessions it asks for.
     opener: Mutex<Option<Opener>>,
+    /// Whether the adapter is a server that goes on listening when a session is over, so that it
+    /// ends only when it is made to.
+    serves: AtomicBool,
 }
 
 /// Opens one more connection to an adapter: to the one that runs, or to a new one. It is given
@@ -196,6 +199,10 @@ impl Client {
             }
         };
         let log = client.shared.log.clone();
+        client
+            .shared
+            .serves
+            .store(command.connection == Connection::Server, Ordering::Relaxed);
         client.set_opener(if let Some(port) = port {
             // The sessions of an adapter that listens are connections to the same port.
             Arc::new(move |own: Option<LogSink>| {
@@ -272,6 +279,7 @@ impl Client {
                 log,
                 child: Mutex::new(child),
                 opener: Mutex::new(None),
+                serves: AtomicBool::new(false),
             }),
         };
         spawn_thread(&format!("dap-{name}-writer"), move || {
@@ -365,9 +373,13 @@ impl Client {
                 if wait_for_terminate {
                     client.terminate_and_wait();
                 }
-                client.notify::<Disconnect>(&DisconnectArguments {
-                    terminate_debuggee: terminate,
-                });
+                let answered = client.disconnect(terminate);
+                if answered && client.shared.serves.load(Ordering::Relaxed) {
+                    // A server does not end by itself: what the session asked of it is done.
+                    std::thread::sleep(Duration::from_millis(100));
+                    kill(&client.shared);
+                    return;
+                }
                 let started = Instant::now();
                 while started.elapsed() < SHUTDOWN_GRACE {
                     if exited(&client.shared) {
@@ -384,6 +396,24 @@ impl Client {
             });
             kill(&self.shared);
         }
+    }
+
+    /// Asks the adapter to disconnect, and waits until it answers or [`SHUTDOWN_GRACE`] is over;
+    /// whether it answered.
+    fn disconnect(&self, terminate: bool) -> bool {
+        let (answered, answer) = mpsc::channel();
+        let arguments = serde_json::to_value(DisconnectArguments {
+            terminate_debuggee: terminate,
+        })
+        .unwrap_or(Value::Null);
+        self.send_request(
+            Disconnect::COMMAND,
+            arguments,
+            Box::new(move |_| {
+                let _ = answered.send(());
+            }),
+        );
+        answer.recv_timeout(SHUTDOWN_GRACE).is_ok()
     }
 
     /// Asks the program to end, and waits until the adapter answers or [`TERMINATE_GRACE`] is
