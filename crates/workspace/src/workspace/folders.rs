@@ -265,6 +265,10 @@ impl Workspace {
                 .scm
                 .panel
                 .update(cx, |panel, cx| panel.set_compact(removable, cx));
+            project
+                .tests
+                .panel
+                .update(cx, |panel, cx| panel.set_compact(removable, cx));
         }
         self.sync_search(cx);
         self.sync_terminal_hosts(cx);

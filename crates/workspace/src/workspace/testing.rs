@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use vireo_editor_core::{Buffer, Point};
 use vireo_editor_view::{Diagnostic, EditorView, Severity};
-use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     AnyElement, AppContext as _, Context, Entity, IntoElement as _, Subscription, Window,
@@ -25,12 +24,12 @@ use super::tasks::notify;
 use crate::actions::{
     RefreshTests, RunAllTests, RunFailedTests, ShowTesting, StopTests, ToggleTestWatch,
 };
-use crate::scm_panel::state_card;
+
 use crate::tasks::Task;
 use crate::tasks::status::Outcome;
 use crate::testing::model::{Event, TestCase};
 use crate::testing::runner::{self, Batch, Detected, Error, Selection};
-use crate::testing_panel::{Listing, Problem, RunRequest, TestEvent, TestPanel};
+use crate::testing_panel::{self, Listing, Problem, RunRequest, TestEvent, TestPanel};
 
 /// What tests reported is kept in the editors under this name, apart from
 /// what tasks and language servers report.
@@ -145,14 +144,7 @@ impl Workspace {
         let project = &self.projects[index];
         if !matches!(project.source, ProjectSource::Local) {
             let theme = cx.theme().clone();
-            return state_card(
-                IconName::FlaskConical,
-                theme.muted_foreground,
-                "Tests run on this machine",
-                "Open a folder on this computer to list its tests.",
-                &theme,
-            )
-            .into_any_element();
+            return testing_panel::elsewhere(self.has_several_folders(), &theme);
         }
         let (root, panel) = (project.root.clone(), project.tests.panel.clone());
         if !project.tests.listed && panel.read(cx).is_idle() {

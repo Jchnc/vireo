@@ -16,6 +16,7 @@ use vireo_editor_view::RunState;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
@@ -34,6 +35,8 @@ mod detail;
 mod rows;
 mod states;
 mod summary;
+
+pub(crate) use states::elsewhere;
 
 /// What the panel asks of the workspace.
 pub(crate) enum TestEvent {
@@ -107,6 +110,16 @@ pub(crate) struct Listing {
     pub tools: Vec<&'static str>,
 }
 
+/// How much room the panel has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Room {
+    /// The whole sidebar.
+    Whole,
+    /// One section among the sections of several folders, which has less:
+    /// what is not tests takes a line then, not a card.
+    Section,
+}
+
 pub(crate) struct TestPanel {
     root: Option<PathBuf>,
     suite: Suite,
@@ -129,6 +142,7 @@ pub(crate) struct TestPanel {
     /// Whether the rows and counts must be worked out again.
     stale: bool,
     watching: bool,
+    room: Room,
     /// When the run that is going on started.
     started: Option<Instant>,
     /// How long the last run took.
@@ -182,6 +196,7 @@ impl TestPanel {
             rows: Vec::new(),
             stale: true,
             watching: false,
+            room: Room::Whole,
             started: None,
             took: None,
             scroll: UniformListScrollHandle::new(),
@@ -205,6 +220,26 @@ impl TestPanel {
     /// The folder whose tests the panel shows.
     pub(crate) fn root(&self) -> Option<&Path> {
         self.root.as_deref()
+    }
+
+    /// Sets whether the panel is one section among several.
+    pub(crate) fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        let room = if compact { Room::Section } else { Room::Whole };
+        if self.room != room {
+            self.room = room;
+            cx.notify();
+        }
+    }
+
+    /// Whether the panel is one section among several folders'.
+    fn is_compact(&self) -> bool {
+        self.room == Room::Section
+    }
+
+    /// Whether there are no tests to list, which the panel says in a card or
+    /// a line instead of the summary and the filter.
+    pub(crate) fn is_vacant(&self) -> bool {
+        self.suite.is_empty()
     }
 
     /// Whether the tests were never listed.
@@ -426,13 +461,18 @@ impl Render for TestPanel {
             Some(state) => div().px_1().child(state).into_any_element(),
             None => self.render_tree(cx),
         };
+        // A line has no use for the tally and the filter of tests that are not there.
+        let bare = self.is_compact() && self.is_vacant();
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
             .text_size(zoomed(13.0))
             .text_color(theme.sidebar_foreground)
-            .child(self.render_summary(cx))
-            .child(self.render_filter(cx))
+            .when(!bare, |panel| {
+                panel
+                    .child(self.render_summary(cx))
+                    .child(self.render_filter(cx))
+            })
             .children(self.render_problems(cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(self.render_detail(cx))
