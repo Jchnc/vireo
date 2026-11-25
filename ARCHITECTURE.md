@@ -83,6 +83,8 @@ The trigram index (`search::IndexHandle`) holds, for each text file under the fo
 
 The performance overlay (Developer: Toggle Performance Overlay) is a view that exists only while shown. It times a frame from `Workspace::render` to the last element it paints, matches each key with the frame that follows it, and reads the time the editors spent in layout and paint from `editor_view::probe`, a counter that adds up only while the overlay is on; hidden, the cost is one relaxed load per editor phase and one `Option` check per frame.
 
+Started with `VIREO_PERF` set, a window shows the overlay from the start, and with `VIREO_LOG=debug` the overlay writes a `vireo::perf` line twice a second while the window draws: how many frames it drew, their median, 95th percentile and worst time, and the longest a key waited. A window that draws nothing writes nothing, so a quiet one is a silent log. It is how a run is measured without a hand on the window.
+
 A reparse is incremental: the edit reaches the old tree, which is reused, and tree-sitter reports one changed range. What remains of its cost grows with the number of siblings of the edited node, since each of them is shifted and reduced again, not with the size of the file: a flat list of thousands of items costs as much as the file is long, the same code in modules a fraction of that. It happens in the background and the colors of the old tree follow the text meanwhile, so it is bounded rather than fixable here. Injected languages are only parsed again for hosts that have an injection query, which Rust has not.
 
 ## Extensions

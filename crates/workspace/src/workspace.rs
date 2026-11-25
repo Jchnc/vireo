@@ -369,6 +369,7 @@ impl Workspace {
         }
         this.apply_window_fonts(window, cx);
         this.open_start(start, window, cx);
+        this.show_overlay_if_asked(cx);
         this.sync_window_title(window, cx);
         this.save_session(cx);
         this

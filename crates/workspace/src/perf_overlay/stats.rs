@@ -12,6 +12,9 @@ const FRAMES: usize = 120;
 const KEYS: usize = 12;
 /// Keys waiting for a frame at once. More than a frame ever sees.
 const MAX_PENDING_KEYS: usize = 16;
+/// Frames kept between two reports; a window drawing faster than the
+/// reports are read forgets the oldest.
+const REPORTED_FRAMES: usize = 4096;
 /// A key whose frame came later than this was not what the frame was drawn
 /// for: the key changed nothing on screen, and a frame came by afterwards.
 const MAX_KEY_LATENCY: Duration = Duration::from_millis(250);
@@ -29,6 +32,22 @@ pub(super) struct Stats {
     started: Option<Instant>,
     /// What the editors spent on the last frame that drew them.
     editor: Option<Duration>,
+    /// Frames painted since the last [`Stats::take_report`].
+    unreported: VecDeque<Duration>,
+    /// The longest key wait since the last report.
+    unreported_key: Option<Duration>,
+}
+
+/// What the frames since the last report were like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Report {
+    /// How many frames were painted; in an idle window, the wakeups.
+    pub frames: usize,
+    pub median: Duration,
+    pub p95: Duration,
+    pub worst: Duration,
+    /// The longest a key waited for its frame, when keys were pressed.
+    pub worst_key: Option<Duration>,
 }
 
 impl Stats {
@@ -49,21 +68,38 @@ impl Stats {
     /// drawn.
     pub(super) fn frame_painted(&mut self, now: Instant, editor: Duration) {
         if let Some(started) = self.started.take() {
-            push(
-                &mut self.frames,
-                FRAMES,
-                now.saturating_duration_since(started),
-            );
+            let time = now.saturating_duration_since(started);
+            push(&mut self.frames, FRAMES, time);
+            push(&mut self.unreported, REPORTED_FRAMES, time);
         }
         for pressed in self.pending.drain(..) {
             let latency = now.saturating_duration_since(pressed);
             if latency <= MAX_KEY_LATENCY {
                 push(&mut self.keys, KEYS, latency);
+                self.unreported_key = self.unreported_key.max(Some(latency));
             }
         }
         if !editor.is_zero() {
             self.editor = Some(editor);
         }
+    }
+
+    /// The frames painted since the last report, which starts over. `None`
+    /// when the window did not draw: an idle one.
+    pub(super) fn take_report(&mut self) -> Option<Report> {
+        let mut times = Vec::from(std::mem::take(&mut self.unreported));
+        times.sort_unstable();
+        let at = |percent: usize| {
+            let rank = (percent * times.len()).div_ceil(100).max(1);
+            times.get(rank - 1).copied()
+        };
+        Some(Report {
+            frames: times.len(),
+            median: at(50)?,
+            p95: at(95)?,
+            worst: *times.last()?,
+            worst_key: self.unreported_key.take(),
+        })
     }
 
     /// The frame times, oldest first.
@@ -161,6 +197,45 @@ mod tests {
         assert_eq!(stats.frame_percentile(95), Some(ms(95)));
         assert_eq!(stats.frame_percentile(100), Some(ms(100)));
         assert_eq!(stats.frame_percentile(0), Some(ms(1)));
+    }
+
+    #[test]
+    fn a_report_covers_the_frames_since_the_last_one() {
+        let (mut stats, clock) = (Stats::default(), Instant::now());
+        assert_eq!(stats.take_report(), None, "no frame, no report");
+        for millis in 1..=20 {
+            frame(&mut stats, clock, millis * 100, millis);
+        }
+        assert_eq!(
+            stats.take_report(),
+            Some(Report {
+                frames: 20,
+                median: ms(10),
+                p95: ms(19),
+                worst: ms(20),
+                worst_key: None,
+            })
+        );
+        assert_eq!(stats.take_report(), None, "reporting starts over");
+        frame(&mut stats, clock, 5_000, 3);
+        let report = stats.take_report().expect("one frame");
+        assert_eq!((report.frames, report.worst), (1, ms(3)));
+
+        stats.key_pressed(clock + ms(6_000));
+        frame(&mut stats, clock, 6_001, 4);
+        assert_eq!(stats.take_report().and_then(|r| r.worst_key), Some(ms(5)));
+    }
+
+    #[test]
+    fn a_report_keeps_the_latest_frames_only() {
+        let (mut stats, clock) = (Stats::default(), Instant::now());
+        for index in 0..u64::try_from(REPORTED_FRAMES + 5).expect("fits") {
+            frame(&mut stats, clock, index * 10, 1);
+        }
+        assert_eq!(
+            stats.take_report().map(|report| report.frames),
+            Some(REPORTED_FRAMES)
+        );
     }
 
     #[test]
