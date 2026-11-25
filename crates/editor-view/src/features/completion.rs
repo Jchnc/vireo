@@ -419,7 +419,6 @@ impl EditorView {
                         let label_color = colors(item.kind).unwrap_or(theme.foreground);
                         let tint = colors(item.kind);
                         let element = ListRow::new(("completion", row))
-                            .mx_1()
                             .selected(selected)
                             .icon(Icon::new(item.kind.icon()))
                             .when_some(tint, ListRow::icon_color)
@@ -452,7 +451,9 @@ impl EditorView {
                         .occlude()
                         .w(px(MENU_WIDTH))
                         .h(px(height))
-                        .py_1()
+                        // The same inset all round, so that the selected row's highlight
+                        // stands off the border on both sides.
+                        .p_1()
                         .bg(theme.popover)
                         .border_1()
                         .border_color(theme.border)
