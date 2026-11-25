@@ -2,7 +2,7 @@
 //! build and list them, when they found none, when they could not, and when
 //! the filter keeps none.
 
-use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
+use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::{
@@ -16,79 +16,28 @@ use crate::scm_panel::state_card;
 use vireo_ui::zoom::zoomed;
 
 impl TestPanel {
-    /// What stands for the list while there is none to show: a card, or in
-    /// a section among several folders a line.
+    /// What stands for the list while there is none to show. With no tests at all it is a
+    /// quiet line, since there is nothing to sum up or filter; when only the filter keeps
+    /// none, a card, or in a section among several folders a line.
     pub(super) fn state(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.is_compact() {
+        if self.is_compact() || self.is_vacant() {
             return self.quiet_state(cx);
         }
         let theme = cx.theme().clone();
-        let empty = self.suite.is_empty();
-        match self.load {
-            Load::Idle | Load::Listing if empty => Some(
-                state_card(
-                    IconName::FlaskConical,
-                    theme.primary,
-                    "Listing tests",
-                    "Building the tests and asking each tool for its list. A first run can take a minute.",
-                    &theme,
-                )
-                .child(
-                    div()
-                        .mt_2()
-                        .child(Spinner::new().size(16.0).color(theme.muted_foreground)),
-                )
-                .into_any_element(),
-            ),
-            Load::Ready if empty && self.problems.is_empty() => Some(
-                state_card(
-                    IconName::FlaskConical,
-                    theme.muted_foreground,
-                    "No tests found",
-                    &self.none_found(),
-                    &theme,
-                )
-                .child(Self::retry_button(cx))
-                .into_any_element(),
-            ),
-            Load::Ready if empty => {
-                let problem = self.problems.first().cloned().unwrap_or_default();
-                let (icon, color, title) = if problem.missing {
-                    (
-                        IconName::PackageOpen,
-                        theme.primary,
-                        format!("{} needs to be installed", problem.tool),
-                    )
-                } else {
-                    (
-                        IconName::TriangleAlert,
-                        theme.warning,
-                        format!("{} could not list its tests", problem.tool),
-                    )
-                };
-                Some(
-                    state_card(icon, color, &title, "", &theme)
-                        .child(reason_box(&problem.reason, cx))
-                        .child(Self::retry_button(cx))
-                        .into_any_element(),
-                )
-            }
-            _ if self.rows.is_empty() => Some(
-                state_card(
-                    IconName::SearchX,
-                    theme.muted_foreground,
-                    "No tests match",
-                    "Change the filter to see more of them.",
-                    &theme,
-                )
-                .into_any_element(),
-            ),
-            _ => None,
-        }
+        self.rows.is_empty().then(|| {
+            state_card(
+                IconName::SearchX,
+                theme.muted_foreground,
+                "No tests match",
+                "Change the filter to see more of them.",
+                &theme,
+            )
+            .into_any_element()
+        })
     }
 
-    /// [`state`](Self::state) for a section that has no room for a card: the
-    /// same words, in a line that is out of the way.
+    /// [`state`](Self::state) in a line that is out of the way: the same words, for a section
+    /// that has no room for a card and a panel that has no tests to make one for.
     fn quiet_state(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
@@ -106,13 +55,19 @@ impl TestPanel {
                 .into_any_element(),
             ),
             Load::Ready if empty && self.problems.is_empty() => Some(
-                quiet_line(
-                    quiet_icon(IconName::FlaskConical, muted),
-                    "No tests found",
-                    muted,
-                    Some(Self::retry_icon(cx)),
-                )
-                .into_any_element(),
+                v_flex()
+                    .child(quiet_line(
+                        quiet_icon(IconName::FlaskConical, muted),
+                        "No tests found",
+                        muted,
+                        Some(Self::retry_icon(cx)),
+                    ))
+                    .children(
+                        self.none_found()
+                            .filter(|_| !self.is_compact())
+                            .map(|note| quiet_note(note, muted)),
+                    )
+                    .into_any_element(),
             ),
             Load::Ready if empty => {
                 let problem = self.problems.first().cloned().unwrap_or_default();
@@ -137,15 +92,7 @@ impl TestPanel {
                             theme.foreground,
                             Some(Self::retry_icon(cx)),
                         ))
-                        .child(
-                            div()
-                                .px_3()
-                                .pb_1p5()
-                                .text_size(zoomed(11.5))
-                                .text_color(muted)
-                                .line_clamp(3)
-                                .child(problem.reason),
-                        )
+                        .child(quiet_note(problem.reason, muted).line_clamp(3))
                         .into_any_element(),
                 )
             }
@@ -170,26 +117,14 @@ impl TestPanel {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvent::Discover)))
     }
 
-    /// Why there is nothing to list: no tool has tests here, or one has none.
-    fn none_found(&self) -> String {
-        if self.tools.is_empty() {
-            "Vireo lists the tests of Rust, JavaScript and TypeScript, Python, Go, .NET, Java, PHP, Ruby, Elixir, Dart and Swift projects. Open a folder that has some."
-                .to_owned()
-        } else {
+    /// What the tools that looked say of the folder, when any did: that they list no tests in it.
+    fn none_found(&self) -> Option<String> {
+        (!self.tools.is_empty()).then(|| {
             format!(
                 "{} lists no tests in this folder.",
                 self.tools.join(" and ")
             )
-        }
-    }
-
-    fn retry_button(cx: &mut Context<Self>) -> Div {
-        div().mt_3().child(
-            Button::new("tests-retry", "List Tests Again")
-                .kind(ButtonKind::Secondary)
-                .icon(IconName::RefreshCw)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvent::Discover))),
-        )
+        })
     }
 
     /// A card over the list for each tool that could not list its tests,
@@ -293,21 +228,13 @@ fn quiet_line(mark: Div, text: &str, color: Hsla, action: Option<IconButton>) ->
         .children(action)
 }
 
-/// The reason, in the code font, cut to a few lines.
-fn reason_box(reason: &str, cx: &mut Context<TestPanel>) -> impl IntoElement + use<> {
-    let theme = cx.theme().clone();
+/// Smaller text under a [`quiet_line`], which says more of it, cut to two lines.
+fn quiet_note(text: String, color: Hsla) -> Div {
     div()
-        .mt_2()
-        .w_full()
-        .max_h(zoomed(160.0))
-        .overflow_hidden()
-        .p_2()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary.opacity(0.5))
-        .font_family(theme.mono_font_family.clone())
+        .px_3()
+        .pb_1p5()
         .text_size(zoomed(11.5))
-        .text_color(theme.muted_foreground)
-        .child(reason.to_owned())
+        .text_color(color)
+        .line_clamp(2)
+        .child(text)
 }

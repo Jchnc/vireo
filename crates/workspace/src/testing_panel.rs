@@ -238,8 +238,8 @@ impl TestPanel {
         self.room == Room::Section
     }
 
-    /// Whether there are no tests to list, which the panel says in a card or
-    /// a line instead of the summary and the filter.
+    /// Whether there are no tests to list, which the panel says in a line
+    /// instead of the summary and the filter.
     pub(crate) fn is_vacant(&self) -> bool {
         self.suite.is_empty()
     }
@@ -475,7 +475,7 @@ impl Render for TestPanel {
             None => self.render_tree(cx),
         };
         // A line has no use for the tally and the filter of tests that are not there.
-        let bare = self.is_compact() && self.is_vacant();
+        let bare = self.is_vacant();
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
