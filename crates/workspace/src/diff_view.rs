@@ -1020,6 +1020,7 @@ impl DiffView {
         ruler::overlay(
             self.marks.clone(),
             self.display.len(),
+            zoomed(style.row_height).as_f32(),
             colors,
             move |row, cx| {
                 let _ = this.update(cx, |this, cx| {

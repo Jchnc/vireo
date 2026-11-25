@@ -95,10 +95,21 @@ pub(super) struct Colors {
     pub changed: Hsla,
 }
 
-/// The ruler over the list of `total` rows, which runs `jump` with the row clicked on.
+/// How tall the part of a ruler `height` high is that the `total` rows of `row_height` fill: all
+/// of it for a list that scrolls, and less for one that is shorter than the view, so that a mark
+/// lies beside the rows it stands for.
+fn extent(total: usize, row_height: f32, height: f32) -> f32 {
+    #[expect(clippy::cast_precision_loss, reason = "a count of rows")]
+    let rows = total as f32;
+    (rows * row_height).clamp(0.0, height)
+}
+
+/// The ruler over the list of `total` rows of `row_height` pixels, which runs `jump` with the row
+/// clicked on.
 pub(super) fn overlay(
     spans: Vec<Span>,
     total: usize,
+    row_height: f32,
     colors: Colors,
     jump: impl Fn(usize, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -111,6 +122,7 @@ pub(super) fn overlay(
         move |_, (strip, hitbox), window, _| {
             #[expect(clippy::cast_precision_loss, reason = "a count of rows")]
             let rows = total.max(1) as f32;
+            let reach = px(extent(total, row_height, strip.size.height.as_f32()));
             for span in &spans {
                 let color = match span.mark {
                     Mark::Added => colors.added,
@@ -119,8 +131,8 @@ pub(super) fn overlay(
                 };
                 #[expect(clippy::cast_precision_loss, reason = "a count of rows")]
                 let (top, height) = (span.start as f32 / rows, span.len as f32 / rows);
-                let at = strip.origin.y + strip.size.height * top;
-                let tall = (strip.size.height * height).max(px(MIN_HEIGHT));
+                let at = strip.origin.y + reach * top;
+                let tall = (reach * height).max(px(MIN_HEIGHT));
                 let bounds = Bounds::new(point(strip.origin.x, at), size(strip.size.width, tall));
                 window.paint_quad(fill(bounds, color).corner_radii(px(1.5)));
             }
@@ -134,7 +146,7 @@ pub(super) fn overlay(
                     return;
                 }
                 let fraction =
-                    ((event.position.y - strip.origin.y) / strip.size.height).clamp(0.0, 1.0);
+                    ((event.position.y - strip.origin.y) / reach.max(px(1.0))).clamp(0.0, 1.0);
                 jump(row_at(fraction, total), cx);
                 cx.stop_propagation();
             });
@@ -220,6 +232,13 @@ mod tests {
         let spans = spans(&rows("+====+"), &display);
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[1].start, 2);
+    }
+
+    #[test]
+    fn a_short_list_fills_only_the_top_of_the_ruler() {
+        assert!((extent(10, 20.0, 700.0) - 200.0).abs() < f32::EPSILON);
+        assert!((extent(100, 20.0, 700.0) - 700.0).abs() < f32::EPSILON);
+        assert!(extent(0, 20.0, 700.0).abs() < f32::EPSILON);
     }
 
     #[test]
