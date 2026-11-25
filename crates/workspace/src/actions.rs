@@ -130,6 +130,14 @@ actions!(
         StepOut,
         ToggleBreakpoint,
         RemoveAllBreakpoints,
+        ToggleBookmark,
+        EditBookmarkLabel,
+        NextBookmark,
+        PreviousBookmark,
+        GoToBookmark,
+        ShowBookmarks,
+        ClearFileBookmarks,
+        ClearAllBookmarks,
         ToggleDebugConsole,
         ConfigureLaunch,
         AddLaunchConfiguration,
@@ -293,6 +301,16 @@ fn bind_debugging(cx: &mut App, context: Option<&str>) {
     ]);
 }
 
+/// Marking lines and walking from one marked line to the next.
+fn bind_bookmarks(cx: &mut App, context: Option<&str>) {
+    cx.bind_keys([
+        KeyBinding::new(secondary!("alt-k"), ToggleBookmark, context),
+        KeyBinding::new(secondary!("shift-alt-k"), EditBookmarkLabel, context),
+        KeyBinding::new(secondary!("alt-l"), NextBookmark, context),
+        KeyBinding::new(secondary!("alt-j"), PreviousBookmark, context),
+    ]);
+}
+
 /// The keys of the breadcrumbs while they have the focus.
 fn bind_breadcrumbs(cx: &mut App) {
     let crumbs = Some(BREADCRUMBS_CONTEXT);
@@ -306,7 +324,7 @@ fn bind_breadcrumbs(cx: &mut App) {
 }
 
 /// Back and Forward: Alt+Left and Alt+Right where those are not moving by words, and Ctrl+-
-/// and Ctrl+Shift+- on macOS, where zooming is on Cmd.
+/// and Ctrl+Shift+- on macOS, where zooming is on Cmd. The bookmarks go with them.
 fn bind_navigation(cx: &mut App, context: Option<&str>) {
     if cfg!(target_os = "macos") {
         cx.bind_keys([
@@ -319,6 +337,7 @@ fn bind_navigation(cx: &mut App, context: Option<&str>) {
             KeyBinding::new("alt-right", NavigateForward, context),
         ]);
     }
+    bind_bookmarks(cx, context);
 }
 
 /// Zoom In, Zoom Out and Reset Zoom. Plus is Shift and the equals key on most layouts, so both

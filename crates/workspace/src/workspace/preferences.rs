@@ -15,6 +15,7 @@ use crate::actions::{
 use crate::keybindings::{self, keybindings_path};
 use crate::keymap;
 use crate::session::Session;
+use crate::settings::comment_tags;
 use crate::settings::layers::{self, Resolved};
 use crate::settings::{
     AutoSave, InlayHints, Settings, WordWrap, catalogue, detect_indentation, document,
@@ -74,6 +75,10 @@ fn set_look(
     editing.smart_paste = config.smart_paste;
     view.set_soft_wrap(config.word_wrap.is_on(), cx);
     view.set_appearance(config.appearance(), window, cx);
+    view.set_comment_accents(
+        &comment_tags::accents(&config.comment_tags, config.comment_accents),
+        cx,
+    );
     view.set_inline_blame(settings.git.inline_blame, cx);
     view.set_hides_values(settings.files.env_censor, cx);
 }
@@ -220,6 +225,7 @@ impl Workspace {
             });
         }
         self.apply_folding(window, cx);
+        self.sync_todo(cx);
     }
 
     pub(super) fn toggle_inlay_hints(

@@ -168,6 +168,10 @@ const ON_OFF: &[(&str, &str)] = &[("on", "On"), ("off", "Off")];
 /// [`Scope::Restricted`].
 pub const FILE_ONLY: &[&str] = &["terminal.shell_args"];
 
+/// Lists kept in the file only that are only the user's own, like the
+/// settings of the window.
+pub const FILE_ONLY_USER: &[&str] = &["editor.comment_tags"];
+
 /// All settings, in the order they are listed.
 pub const CATALOGUE: &[SettingSpec] = &[
     SettingSpec {
@@ -468,6 +472,24 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Enum(&[("first", "First"), ("inline", "Inline"), ("last", "Last")]),
     },
     SettingSpec {
+        key: "editor.comment_accents",
+        section: Section::Editor,
+        scope: Scope::User,
+        group: "Comments",
+        title: "Comment Accents",
+        description: "Tint a comment that starts with a tag in the color of the tag: ! for alerts, ? for questions, TODO, FIXME, NOTE, HACK, * for highlights and // for code commented out twice. Edit the tags, their colors and styles in settings.json, as editor.comment_tags.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "editor.todo_tree",
+        section: Section::Editor,
+        scope: Scope::User,
+        group: "Comments",
+        title: "To Do List",
+        description: "List the comments of the tags marked list, TODO and FIXME by default, of every file of the open folders, under Bookmarks in the sidebar.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "files.auto_save",
         section: Section::Files,
         scope: Scope::Folder,
@@ -657,7 +679,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Sidebar",
         title: "View Rail",
-        description: "Switch between Explorer, Search, Source Control, Testing and Run and Debug from a slim rail along the left edge of the window. Off, the switcher is a row of icons in the sidebar's header.",
+        description: "Switch between Explorer, Search, Source Control, Testing, Run and Debug and Bookmarks from a slim rail along the left edge of the window. Off, the switcher is a row of icons in the sidebar's header.",
         kind: Kind::Bool,
     },
     SettingSpec {
@@ -844,6 +866,7 @@ pub fn scope_of(key: &str) -> Scope {
     match spec(key) {
         Some(spec) => spec.scope,
         None if FILE_ONLY.contains(&key) => Scope::Restricted,
+        None if FILE_ONLY_USER.contains(&key) => Scope::User,
         None => Scope::Folder,
     }
 }
@@ -916,6 +939,7 @@ mod tests {
             .iter()
             .map(|spec| spec.key)
             .chain(FILE_ONLY.iter().copied())
+            .chain(FILE_ONLY_USER.iter().copied())
             .map(str::to_owned)
             .collect();
         in_struct.sort();
@@ -980,7 +1004,8 @@ mod tests {
                 "Display",
                 "Cursor",
                 "Language Features",
-                "Suggestions"
+                "Suggestions",
+                "Comments"
             ]
         );
         let font: Vec<_> = editor[0].settings.iter().map(|spec| spec.key).collect();

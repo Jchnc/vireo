@@ -302,25 +302,7 @@ impl Workspace {
             .iter()
             .map(|project| project.root.clone())
             .collect();
-        let display = move |path: &PathBuf| {
-            let name = path.file_name().map_or_else(
-                || path.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            let root = roots::innermost(roots.iter().map(PathBuf::as_path), path)
-                .and_then(|at| roots.get(at));
-            let dir = path
-                .parent()
-                .map(|parent| match root {
-                    Some(root) => parent.strip_prefix(root).map_or_else(
-                        |_| parent.display().to_string(),
-                        |dir| dir.display().to_string(),
-                    ),
-                    None => parent.display().to_string(),
-                })
-                .unwrap_or_default();
-            (name, dir)
-        };
+        let display = move |path: &PathBuf| roots::describe_file(&roots, path);
         self.problems
             .0
             .update(cx, |panel, cx| panel.set_problems(files, display, cx));

@@ -4,6 +4,8 @@
 #![warn(missing_docs)]
 
 mod actions;
+mod bookmarks;
+mod bookmarks_panel;
 mod bottom_tabs;
 mod branch_summary;
 mod breadcrumbs;

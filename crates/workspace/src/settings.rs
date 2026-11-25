@@ -11,12 +11,15 @@ use vireo_theme::IconThemeRegistry;
 use vireo_ui::gpui::{App, Global, Window};
 
 pub(crate) mod catalogue;
+pub(crate) mod comment_tags;
 pub(crate) mod document;
 mod edit;
 pub(crate) mod editorconfig;
 pub(crate) mod layers;
 pub(crate) mod leaves;
 mod scan;
+
+use comment_tags::CommentTag;
 
 const SETTINGS_FILE: &str = layers::FILE_NAME;
 
@@ -124,6 +127,16 @@ pub struct EditorSettings {
     /// Where snippets are listed among the completions: `first`, `inline`
     /// (sorted in with the rest) or `last`.
     pub snippet_suggestions: SnippetSuggestions,
+    /// Tint the comments that start with a tag, such as `TODO`, `FIXME` or
+    /// `!`, in the color of the tag.
+    pub comment_accents: bool,
+    /// The tags and how their comments are drawn; each has a `tag`, and a
+    /// `color` and the switches `bold`, `italic`, `strikethrough`,
+    /// `background` and `list` to differ from a plain one.
+    pub comment_tags: Vec<CommentTag>,
+    /// List the comments of the tags marked `list`, `TODO` and `FIXME` by
+    /// default, of the whole folder under Bookmarks.
+    pub todo_tree: bool,
 }
 
 /// Where snippets are listed among the completions.
@@ -651,6 +664,9 @@ impl Default for EditorSettings {
             run_buttons: true,
             completion_docs: true,
             snippet_suggestions: SnippetSuggestions::Inline,
+            comment_accents: true,
+            comment_tags: comment_tags::default_tags(),
+            todo_tree: true,
         }
     }
 }

@@ -158,10 +158,15 @@ impl Workspace {
     ) -> bool {
         // The text about to be replaced is kept, if the reload changes it.
         let taken = self.take_text(editor, cx);
+        // The edits that replace the text do not say where the lines went.
+        let marked = self.bookmarks_of_file(editor, cx);
         match editor.update(cx, |view, cx| view.reload(window, cx)) {
             Ok(changed) => {
                 if let Some(taken) = taken.filter(|_| changed) {
                     taken.keep(Reason::Reloaded);
+                }
+                if changed {
+                    self.restore_bookmarks_after_reload(editor, marked, cx);
                 }
                 true
             }

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use vireo_editor_core::{Buffer, Point, Selections};
 
+use crate::bookmarks::SavedBookmarks;
 use crate::debug::saved::{SavedBreakpoints, SavedExceptionFilters};
 use crate::go_to::frecency::Frecency;
 use crate::group::SavedGroups;
@@ -366,6 +367,7 @@ pub(crate) enum SidebarPane {
     SourceControl,
     Testing,
     Debug,
+    Bookmarks,
 }
 
 /// The view the bottom panel shows.
@@ -616,6 +618,8 @@ pub(crate) struct State {
     pub navs: NavHistories,
     /// The breakpoints of each folder.
     pub breakpoints: SavedBreakpoints,
+    /// The bookmarks of each folder.
+    pub bookmarks: SavedBookmarks,
     /// The kinds of exceptions each folder's programs are stopped on.
     pub exception_filters: SavedExceptionFilters,
 }
@@ -642,6 +646,8 @@ struct Document {
     #[serde(default)]
     breakpoints: SavedBreakpoints,
     #[serde(default)]
+    bookmarks: SavedBookmarks,
+    #[serde(default)]
     exception_filters: SavedExceptionFilters,
 }
 
@@ -660,6 +666,8 @@ struct DocumentRef<'a> {
     navs: &'a NavHistories,
     #[serde(skip_serializing_if = "SavedBreakpoints::is_empty")]
     breakpoints: &'a SavedBreakpoints,
+    #[serde(skip_serializing_if = "SavedBookmarks::is_empty")]
+    bookmarks: &'a SavedBookmarks,
     #[serde(skip_serializing_if = "SavedExceptionFilters::is_empty")]
     exception_filters: &'a SavedExceptionFilters,
     files: &'a Files,
@@ -707,6 +715,7 @@ impl State {
         document.frecency.truncate();
         document.navs.truncate();
         document.breakpoints.truncate();
+        document.bookmarks.truncate();
         document.exception_filters.truncate();
         Ok(Self {
             files: document.files,
@@ -716,6 +725,7 @@ impl State {
             frecency: document.frecency,
             navs: document.navs,
             breakpoints: document.breakpoints,
+            bookmarks: document.bookmarks,
             exception_filters: document.exception_filters,
         })
     }
@@ -729,6 +739,7 @@ impl State {
             frecency: &self.frecency,
             navs: &self.navs,
             breakpoints: &self.breakpoints,
+            bookmarks: &self.bookmarks,
             exception_filters: &self.exception_filters,
             files: &self.files,
         })
@@ -911,6 +922,43 @@ mod tests {
         assert_eq!(loaded.breakpoints.get(Path::new("/work/a")), breakpoints);
         let none = State::default().to_json().expect("serializes");
         assert!(!none.contains("breakpoints"), "{none}");
+        assert!(State::parse(r#"{"version":1}"#).is_ok());
+    }
+
+    #[test]
+    fn bookmarks_are_saved_with_their_labels_and_older_files_still_load() {
+        use crate::bookmarks::{Bookmark, Bookmarks};
+
+        let mut bookmarks = Bookmarks::default();
+        let file = Path::new("/work/a/src/main.rs");
+        bookmarks.toggle(file, 12, "    fn main() {");
+        bookmarks.set_label(file, 12, "entry point");
+        let mut remembered = State::default();
+        assert!(
+            remembered
+                .bookmarks
+                .record(Path::new("/work/a"), &bookmarks)
+        );
+
+        let json = remembered.to_json().expect("serializes");
+
+        assert!(
+            json.contains(r#""bookmarks":[{"folder":"/work/a""#),
+            "{json}"
+        );
+        let loaded = State::parse(&json).expect("loads");
+        let kept = loaded.bookmarks.get(Path::new("/work/a"));
+        assert_eq!(kept, bookmarks);
+        assert_eq!(
+            kept.at(file, 12),
+            Some(&Bookmark {
+                line: 12,
+                label: Some("entry point".into()),
+                text: "fn main() {".into()
+            })
+        );
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("bookmarks"), "{none}");
         assert!(State::parse(r#"{"version":1}"#).is_ok());
     }
 

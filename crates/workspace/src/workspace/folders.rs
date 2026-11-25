@@ -280,6 +280,7 @@ impl Workspace {
         if change != RootsChange::Reordered {
             self.reset_testing(cx);
             self.reset_debug(cx);
+            self.reset_bookmarks(cx);
             self.reload_folder_settings(false, window, cx);
         }
         self.save_session(cx);
@@ -290,8 +291,16 @@ impl Workspace {
     /// Has the search panel search the folders there are now, each with its
     /// own root, and name them in its results.
     pub(super) fn sync_search(&mut self, cx: &mut Context<Self>) {
-        let roots: Vec<SearchRoot> = self
-            .folder_names()
+        let roots = self.search_roots();
+        self.search_panel
+            .update(cx, |panel, cx| panel.set_search(roots, cx));
+        self.sync_todo(cx);
+    }
+
+    /// The folders that can be searched, each with how it is searched and what the results call
+    /// it.
+    pub(super) fn search_roots(&self) -> Vec<SearchRoot> {
+        self.folder_names()
             .into_iter()
             .zip(&self.projects)
             .filter_map(|(name, project)| {
@@ -302,9 +311,7 @@ impl Workspace {
                     search,
                 })
             })
-            .collect();
-        self.search_panel
-            .update(cx, |panel, cx| panel.set_search(roots, cx));
+            .collect()
     }
 
     // --- Adding, removing and ordering -----------------------------------

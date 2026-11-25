@@ -3,13 +3,14 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use vireo_editor_core::{
     BoxCorner, Buffer, ClipboardText, Editor, LoadError, Motion, Point as BufferPoint, SaveError,
     SelectionHistory, Selections,
 };
-use vireo_language::{HighlightSpan, Runnable};
+use vireo_language::{CommentSyntax, HighlightSpan, Runnable};
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     App, Bounds, ClipboardItem, Context, Div, EntityId, EventEmitter, FocusHandle, Focusable,
@@ -19,6 +20,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::menu::ContextMenuExt as _;
 
+use crate::accents::{self, AccentTag};
 use crate::actions::{
     AddCursorAbove, AddCursorBelow, Backspace, CodeActions, CollapseSelections, ColumnSelectDown,
     ColumnSelectLeft, ColumnSelectRight, ColumnSelectUp, Copy, Cut, Delete, DeleteLines,
@@ -32,6 +34,7 @@ use crate::actions::{
 };
 use crate::appearance::Appearance;
 use crate::blame::{BlameCommit, InlineBlame, blame_keys};
+use crate::bookmarks::BookmarkGutter;
 use crate::censor::Censor;
 use crate::changes::{Changes, change_keys};
 use crate::conflicts::{ConflictState, conflict_keys};
@@ -195,6 +198,12 @@ pub enum EditorEvent {
         /// What to do.
         change: BreakpointChange,
     },
+    /// The user clicked the bookmark on `line`, counted from zero, to take it away; answer with
+    /// [`EditorView::set_bookmarks`].
+    BookmarkRequested {
+        /// The line.
+        line: usize,
+    },
     /// Fixes and refactorings for the selection are wanted.
     CodeActionsRequested {
         /// Byte offset where the selection starts.
@@ -348,6 +357,8 @@ pub struct EditorView {
     pub(crate) runs: Runs,
     /// The dots of breakpoints and the line the program is stopped on.
     pub(crate) debug: DebugGutter,
+    /// The bookmarks in the gutter.
+    pub(crate) bookmarks: BookmarkGutter,
     /// The headers pinned over the top of the text.
     pub(crate) sticky: StickyUi,
     pub(crate) features: Features,
@@ -367,6 +378,8 @@ pub struct EditorView {
     /// Highlights of the rows painted this frame, as `(byte range, spans)`,
     /// so shaping them does not query the tree once per row.
     pub(crate) frame_highlights: Vec<(Range<usize>, Vec<HighlightSpan>)>,
+    /// The tags whose comments are tinted; none while the accents are off.
+    pub(crate) comment_accents: Arc<[AccentTag]>,
     pub(crate) drag: Option<Drag>,
     blink: Task<()>,
     pub(crate) drag_ticks: Task<()>,
@@ -438,6 +451,7 @@ impl EditorView {
             inline: InlineState::default(),
             runs: Runs::default(),
             debug: DebugGutter::default(),
+            bookmarks: BookmarkGutter::default(),
             sticky: StickyUi::default(),
             features: Features::default(),
             changes: Changes::default(),
@@ -448,6 +462,7 @@ impl EditorView {
             menu_origin: None,
             find: None,
             frame_highlights: Vec::new(),
+            comment_accents: Arc::from([]),
             drag: None,
             blink: Task::ready(()),
             drag_ticks: Task::ready(()),
@@ -519,6 +534,15 @@ impl EditorView {
         if self.soft_wrap != wrap {
             self.soft_wrap = wrap;
             self.scroll_left = 0.0;
+            cx.notify();
+        }
+    }
+
+    /// Tints the comments that start with one of `tags`, such as `TODO` or
+    /// `!`, in the tag's color; none shows comments as they are.
+    pub fn set_comment_accents(&mut self, tags: &Arc<[AccentTag]>, cx: &mut Context<Self>) {
+        if self.comment_accents != *tags {
+            self.comment_accents = Arc::clone(tags);
             cx.notify();
         }
     }
@@ -1035,10 +1059,15 @@ impl EditorView {
         let (syntax, inlays) = (&self.syntax, &self.inlays);
         let frame = self.frame_highlights.as_slice();
         let censor = &self.censor;
-        let source = || RowSource {
-            highlights: row_highlights(&buffer, syntax, frame, row),
-            hints: inlays.line(buffer.rope(), row),
-            hidden: censor.hidden_on(row),
+        let tags = &self.comment_accents;
+        let source = || {
+            let highlights = row_highlights(&buffer, syntax, frame, row);
+            RowSource {
+                accents: row_accents(&buffer, row, &highlights, syntax, tags),
+                highlights,
+                hints: inlays.line(buffer.rope(), row),
+                hidden: censor.hidden_on(row),
+            }
         };
         Some(self.lines.row(&buffer, row, style, marked, source, window))
     }
@@ -1134,12 +1163,7 @@ impl EditorView {
             return;
         }
 
-        if let Some(index) = self.run_hit(event.position) {
-            self.run_item(index, RunAction::Run, cx);
-            return;
-        }
-        if let Some(line) = self.breakpoint_hit(event.position) {
-            self.change_breakpoint(line, BreakpointChange::Toggle, cx);
+        if self.click_gutter_mark(event.position, cx) {
             return;
         }
         if let Some((index, action)) = self.conflict_hit(event.position) {
@@ -1280,6 +1304,21 @@ impl EditorView {
                 }
             }
         }
+    }
+
+    /// Does what a click on a mark of the gutter does, a run button, a bookmark or the slot of a
+    /// breakpoint; whether `position` was on one.
+    fn click_gutter_mark(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if let Some(index) = self.run_hit(position) {
+            self.run_item(index, RunAction::Run, cx);
+        } else if let Some(line) = self.bookmark_hit(position) {
+            self.request_bookmark_removal(line, cx);
+        } else if let Some(line) = self.breakpoint_hit(position) {
+            self.change_breakpoint(line, BreakpointChange::Toggle, cx);
+        } else {
+            return false;
+        }
+        true
     }
 
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
@@ -1664,6 +1703,26 @@ impl Render for EditorView {
             .children(blame_card)
             .children(find_bar)
     }
+}
+
+/// The comments of `row` that start with one of `tags`, as the language of
+/// the document opens them.
+fn row_accents(
+    buffer: &Buffer,
+    row: usize,
+    highlights: &[HighlightSpan],
+    syntax: &SyntaxState,
+    tags: &[AccentTag],
+) -> Vec<accents::RowAccent> {
+    if tags.is_empty() || highlights.is_empty() {
+        return Vec::new();
+    }
+    let delimiters = syntax
+        .language()
+        .map_or_else(CommentSyntax::generic, |language| {
+            CommentSyntax::of(language)
+        });
+    accents::of_row(buffer, row, highlights, &delimiters, tags)
 }
 
 /// Highlights of `row` in byte columns of that row, taken from the frame's

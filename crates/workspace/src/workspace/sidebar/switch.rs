@@ -1,6 +1,6 @@
 //! The views the sidebar switches between, and the button that picks one.
 //!
-//! The same five buttons are drawn by the view rail and, with the rail
+//! The same six buttons are drawn by the view rail and, with the rail
 //! turned off, by the header of the sidebar.
 
 use vireo_ui::form::{FieldSize, IconButton};
@@ -10,7 +10,8 @@ use vireo_ui::gpui::{Action, Context, Styled as _};
 
 use super::{SidebarView, Workspace};
 use crate::actions::{
-    OpenSettings, ShowDebug, ShowExplorer, ShowSearch, ShowSourceControl, ShowTesting,
+    OpenSettings, ShowBookmarks, ShowDebug, ShowExplorer, ShowSearch, ShowSourceControl,
+    ShowTesting,
 };
 use crate::keybindings::with_shortcut;
 
@@ -35,7 +36,7 @@ pub(super) fn settings_button(size: FieldSize, cx: &mut Context<Workspace>) -> I
 }
 
 /// The views, in the order they are offered.
-pub(super) const SWITCHES: [Switch; 5] = [
+pub(super) const SWITCHES: [Switch; 6] = [
     Switch {
         id: "view-explorer",
         icon: Lucide::FolderClosed,
@@ -70,6 +71,13 @@ pub(super) const SWITCHES: [Switch; 5] = [
         target: SidebarView::Debug,
         tip: "Run and Debug",
         action: || Box::new(ShowDebug),
+    },
+    Switch {
+        id: "view-bookmarks",
+        icon: Lucide::Bookmark,
+        target: SidebarView::Bookmarks,
+        tip: "Bookmarks",
+        action: || Box::new(ShowBookmarks),
     },
 ];
 
