@@ -280,6 +280,7 @@ fn render_body(
         Some(TabKey::Shortcuts) => workspace
             .shortcuts_view()
             .map(|view| view.clone().into_any_element()),
+        Some(key @ TabKey::Scratch(_)) => workspace.scratch_body(*key),
         Some(key) => workspace
             .editor_for(*key)
             .cloned()

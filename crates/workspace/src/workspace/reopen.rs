@@ -77,6 +77,8 @@ impl Workspace {
             TabKey::Settings => Page::Settings,
             TabKey::Commits => Page::Commits,
             TabKey::Shortcuts => Page::Shortcuts,
+            // A list or a drawing is opened again from the scratchpad's list.
+            TabKey::Scratch(_) => return,
             TabKey::Editor(_) => {
                 let path = self
                     .editor_for(key)

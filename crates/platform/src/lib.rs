@@ -26,6 +26,22 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// A TrueType file of a font the system has for plain text, for drawing text outside a window,
+/// as an exported picture does. `None` when none of the usual ones is there.
+pub fn system_font_file() -> Option<PathBuf> {
+    let windows = std::env::var_os("WINDIR").map(|dir| PathBuf::from(dir).join("Fonts"));
+    let folders = windows.into_iter().chain([
+        PathBuf::from("/System/Library/Fonts/Supplemental"),
+        PathBuf::from("/usr/share/fonts/truetype/dejavu"),
+        PathBuf::from("/usr/share/fonts/TTF"),
+        PathBuf::from("/usr/share/fonts/dejavu"),
+    ]);
+    let names = ["segoeui.ttf", "arial.ttf", "Arial.ttf", "DejaVuSans.ttf"];
+    folders
+        .flat_map(|folder| names.map(|name| folder.join(name)))
+        .find(|file| file.is_file())
+}
+
 /// The override directory, ignored unless it is an absolute path so a stray
 /// relative value cannot scatter configuration across working directories.
 fn config_override(value: Option<std::ffi::OsString>) -> Option<PathBuf> {

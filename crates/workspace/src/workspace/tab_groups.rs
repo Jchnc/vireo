@@ -583,6 +583,7 @@ impl Workspace {
         if keys.contains(&TabKey::Shortcuts) {
             self.close_shortcuts_in(batch, window, cx);
         }
+        self.close_scratch_tabs(batch, &keys, window, cx);
         let editors: Vec<_> = keys
             .iter()
             .filter_map(|key| self.editor_for(*key).cloned())

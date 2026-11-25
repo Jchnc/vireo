@@ -1,0 +1,22 @@
+[package]
+name = "vireo-scratchpad"
+description = "Vireo's scratchpad: notes, todo lists, drawings and ideas kept as plain files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+tiny-skia.workspace = true
+tracing.workspace = true
+ttf-parser.workspace = true
+vireo-fs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -14,26 +14,27 @@ use super::remote::QuickInputHooks;
 use super::{Then, Workspace};
 use crate::actions::{
     AddFolderToWorkspace, AddLaunchConfiguration, AddWatchExpression, AutoAccent, CancelClone,
-    CheckForUpdates, CheckoutBranch, ChooseAccent, CloneRepository, CloseAllTabs, CloseBottomPanel,
-    CloseFolder, CloseOtherTabs, CloseTab, CloseTabsToRight, CloseWindow, CollapseAllFolders,
-    CommandPalette, CompareActiveFileWith, ConfigureLaunch, ConfigureSnippets, ConfigureTasks,
-    ConnectToHost, Exit, ExplainError, FocusActiveEditor, FocusBreadcrumbs, FocusNextPart,
-    FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull, GitPush,
-    GitStash, GitStashApply, GitStashBranch, GitStashDrop, GitStashIncludeUntracked,
+    CaptureIdea, CheckForUpdates, CheckoutBranch, ChooseAccent, CloneRepository, CloseAllTabs,
+    CloseBottomPanel, CloseFolder, CloseOtherTabs, CloseTab, CloseTabsToRight, CloseWindow,
+    CollapseAllFolders, CommandPalette, CompareActiveFileWith, ConfigureLaunch, ConfigureSnippets,
+    ConfigureTasks, ConnectToHost, Exit, ExplainError, FocusActiveEditor, FocusBreadcrumbs,
+    FocusNextPart, FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull,
+    GitPush, GitStash, GitStashApply, GitStashBranch, GitStashDrop, GitStashIncludeUntracked,
     GitStashKeepIndex, GitStashPop, GitStashShowChanges, GitStashStaged, GitSync, GoToFile,
     GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, InsertSnippet, NavigateBack,
-    NavigateForward, NewFile, NewTerminal, NewWindow, NextProblem, NextTab, Open, OpenChanges,
-    OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson,
-    OpenKeybindingsFile, OpenSettings, OpenSettingsJson, OpenWorkspaceFile, PauseDebugging,
-    PreviousProblem, PreviousTab, RandomAccent, RefreshExplorer, RefreshTests, ReloadExtensions,
-    RemoveAllBreakpoints, RemoveFolderFromWorkspace, ResetAccent, ResetZoom, RestartDebugging,
-    RestartLanguageServers, RestartTask, RestartToUpdate, RevealActiveFile, RunAllTests,
-    RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SaveWorkspaceAs,
-    SelectIconTheme, SelectIndentation, SelectLanguage, SelectLaunchConfiguration,
-    SelectLineEnding, SelectTheme, ShowAbout, ShowCommitGraph, ShowDebug, ShowExplorer,
-    ShowKeybindings, ShowLocalHistory, ShowOnboarding, ShowReplace, ShowSearch, ShowSourceControl,
-    ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver, StopDebugging,
-    StopTests, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint,
+    NavigateForward, NewFile, NewScratchDrawing, NewScratchNote, NewScratchTodoList, NewTerminal,
+    NewWindow, NextProblem, NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder,
+    OpenFolderInNewWindow, OpenFolderSettingsJson, OpenKeybindingsFile, OpenSettings,
+    OpenSettingsJson, OpenWorkspaceFile, PauseDebugging, PreviousProblem, PreviousTab,
+    RandomAccent, RefreshExplorer, RefreshTests, ReloadExtensions, RemoveAllBreakpoints,
+    RemoveFolderFromWorkspace, ResetAccent, ResetZoom, RestartDebugging, RestartLanguageServers,
+    RestartTask, RestartToUpdate, RevealActiveFile, RunAllTests, RunBuildTask, RunFailedTests,
+    RunTask, RunTestTask, Save, SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme,
+    SelectIndentation, SelectLanguage, SelectLaunchConfiguration, SelectLineEnding, SelectTheme,
+    ShowAbout, ShowCommitGraph, ShowDebug, ShowExplorer, ShowKeybindings, ShowLocalHistory,
+    ShowOnboarding, ShowReplace, ShowScratchpad, ShowSearch, ShowSourceControl, ShowTaskOutput,
+    ShowTesting, StartDebugging, StepInto, StepOut, StepOver, StopDebugging, StopTests,
+    SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint,
     ToggleDebugConsole, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
     ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
@@ -91,6 +92,7 @@ fn commands() -> Vec<Command> {
         testing_commands(),
         debug_commands(),
         bookmark_commands(),
+        scratchpad_commands(),
         snippet_commands(),
         editor_commands(),
     ]
@@ -309,6 +311,17 @@ fn testing_commands() -> Vec<Command> {
         command!("Testing: Stop Running Tests", StopTests),
         command!("Testing: Toggle Watch Mode", ToggleTestWatch),
         command!("Testing: Refresh Tests", RefreshTests),
+    ]
+}
+
+/// The notes, todo lists, drawings and ideas the user keeps.
+fn scratchpad_commands() -> Vec<Command> {
+    vec![
+        command!("Scratchpad: Show Scratchpad", ShowScratchpad),
+        command!("Scratchpad: Capture an Idea", CaptureIdea),
+        command!("Scratchpad: New Note", NewScratchNote),
+        command!("Scratchpad: New Todo List", NewScratchTodoList),
+        command!("Scratchpad: New Drawing", NewScratchDrawing),
     ]
 }
 
@@ -806,6 +819,12 @@ impl Workspace {
         if !self.area.groups.is_locked(&TabKey::Shortcuts) {
             self.close_shortcuts_in(batch, window, cx);
         }
+        let scratch: Vec<TabKey> = self
+            .scratch_tab_keys()
+            .into_iter()
+            .filter(|key| !self.area.groups.is_locked(key))
+            .collect();
+        self.close_scratch_tabs(batch, &scratch, window, cx);
         let all = self.tabs().cloned().collect();
         let all = self.without_locked(all);
         self.close_many_then(batch, all, then, window, cx);

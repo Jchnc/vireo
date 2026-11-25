@@ -53,6 +53,7 @@ mod renames;
 mod reopen;
 mod save_conflict;
 mod saved_groups;
+mod scratch;
 mod search_index;
 mod search_replace;
 mod sections;
@@ -231,6 +232,8 @@ pub struct Workspace {
     testing: testing::Testing,
     /// Breakpoints, launch configurations and the debugging session.
     debug: debug::DebugState,
+    /// The scratchpad: its list in the sidebar and its tabs.
+    scratch: scratch::ScratchState,
     panel: panel::Panel,
     preview: Option<Entity<MarkdownPreview>>,
     /// The panel that explains a diagnostic, beside the focused group's editor.
@@ -312,6 +315,7 @@ impl Workspace {
         let problems = Self::new_problems_panel(window, cx);
         let debug = Self::new_debug(window, cx);
         let bookmarks = Self::new_bookmarks(window, cx);
+        let scratch = Self::new_scratch(window, cx);
         let focus_handle = cx.focus_handle();
         let menu_bar = Self::new_menu_bar(focus_handle.clone(), window, cx);
         let mut this = Self {
@@ -351,6 +355,7 @@ impl Workspace {
             problems,
             testing: testing::Testing::default(),
             debug,
+            scratch,
             panel: panel::Panel::default(),
             preview: None,
             explain: None,
@@ -380,9 +385,7 @@ impl Workspace {
             close_confirmed: false,
             window: window.window_handle(),
         };
-        Self::report_key_problems(window, cx);
-        Self::report_startup_settings(window, cx);
-        Self::watch_user_settings(window, cx);
+        Self::watch_settings(window, cx);
         this.start_autofetch(cx);
         this.watch_snippets(window, cx);
         Self::load_recent_folders(cx);
@@ -396,6 +399,14 @@ impl Workspace {
         this.sync_window_title(window, cx);
         this.save_session(cx);
         this
+    }
+
+    /// Reports the problems of the keys and settings the window starts with,
+    /// and watches the settings file for changes.
+    fn watch_settings(window: &mut Window, cx: &mut Context<Self>) {
+        Self::report_key_problems(window, cx);
+        Self::report_startup_settings(window, cx);
+        Self::watch_user_settings(window, cx);
     }
 
     /// Opens what a new window starts with.
@@ -661,6 +672,7 @@ impl Workspace {
             self.keybindings_saved(&path, window, cx);
             self.snippets_saved(&path, window, cx);
             self.task_files_saved(&path);
+            self.scratch_note_saved(&path, cx);
             self.tests_file_saved(&path, window, cx);
             self.debug_file_saved(&path, cx);
             self.apply_view_settings(window, cx);
@@ -883,6 +895,10 @@ impl Workspace {
             window.focus(&handle, cx);
             return;
         }
+        if let Some(handle) = self.active_scratch_focus(cx) {
+            window.focus(&handle, cx);
+            return;
+        }
         if let Some(shortcuts) = self.active_shortcuts() {
             let handle = shortcuts.focus_handle(cx);
             window.focus(&handle, cx);
@@ -938,6 +954,7 @@ impl Workspace {
     /// Brings the window title, the edited marker and the file tree
     /// highlight in line with the active tab.
     fn sync_window_title(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_scratch_shown(cx);
         // The tabs under a visit of the welcome page are not what the window shows.
         let shown = self.active_editor().filter(|_| !self.is_visiting_welcome());
         let path = shown.and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
@@ -1401,6 +1418,7 @@ impl Workspace {
     /// and closes the window itself once they are dealt with.
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.flush_settings(cx);
+        self.flush_scratch(cx);
         self.remember_before_close(cx);
         if self.close_confirmed {
             return true;
@@ -1427,6 +1445,7 @@ impl Workspace {
         then: Box<dyn FnOnce(&mut vireo_ui::gpui::App)>,
     ) {
         self.flush_settings(cx);
+        self.flush_scratch(cx);
         self.remember_before_close(cx);
         if self.hosts().any(|editor| is_dirty(editor, cx)) {
             window.activate_window();
@@ -1740,7 +1759,10 @@ impl Render for Workspace {
                         Self::debug_actions(
                             Self::testing_actions(
                                 Self::task_actions(
-                                    Self::stash_actions(Self::git_actions(v_flex(), cx), cx),
+                                    Self::stash_actions(
+                                        Self::git_actions(Self::scratch_actions(v_flex(), cx), cx),
+                                        cx,
+                                    ),
                                     cx,
                                 ),
                                 cx,

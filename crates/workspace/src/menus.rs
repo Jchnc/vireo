@@ -26,12 +26,12 @@ use crate::actions::{
     ReloadExtensions, RemoveAllBreakpoints, RemoveFolderFromWorkspace, ResetZoom, RestartDebugging,
     RestartTask, RestartToUpdate, RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask,
     Save, SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme, SelectTheme, ShowAbout, ShowBookmarks,
-    ShowDebug, ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch,
-    ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver,
-    StopDebugging, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBookmark, ToggleBreadcrumbs,
-    ToggleBreakpoint, ToggleDebugConsole, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
-    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
-    ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
+    ShowDebug, ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowScratchpad,
+    ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut,
+    StepOver, StopDebugging, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBookmark,
+    ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole, ToggleInlayHints,
+    ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems,
+    ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
 use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
@@ -74,6 +74,7 @@ pub(crate) enum Mark {
     Testing,
     Debug,
     Bookmarks,
+    Scratchpad,
     Terminal,
     Problems,
     DebugConsole,
@@ -328,6 +329,7 @@ const VIEW: &[Node] = &[
     ),
     Node::Item(command!("Run and Debug", ShowDebug).marked(Mark::Debug)),
     Node::Item(command!("Bookmarks", ShowBookmarks).marked(Mark::Bookmarks)),
+    Node::Item(command!("Scratchpad", ShowScratchpad).marked(Mark::Scratchpad)),
     Node::Item(command!("Problems", ToggleProblems).marked(Mark::Problems)),
     Node::Item(command!("Debug Console", ToggleDebugConsole).marked(Mark::DebugConsole)),
     Node::Item(command!("Terminal", ToggleTerminal).marked(Mark::Terminal)),
@@ -497,7 +499,8 @@ impl Facts {
             | Mark::SourceControl
             | Mark::Testing
             | Mark::Debug
-            | Mark::Bookmarks => self.sidebar == Some(mark),
+            | Mark::Bookmarks
+            | Mark::Scratchpad => self.sidebar == Some(mark),
             Mark::Terminal | Mark::Problems | Mark::DebugConsole => self.panel == Some(mark),
         }
     }
