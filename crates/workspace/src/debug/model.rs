@@ -436,6 +436,15 @@ impl ValueKind {
     }
 }
 
+/// What a row of the variables has room for of `value`: its first line, with an ellipsis when
+/// more follows, as a function's source or a long string with line breaks does. `None` when the
+/// value is a single line and shows as it is.
+pub(crate) fn clamp_to_line(value: &str) -> Option<String> {
+    let value = value.trim();
+    let (first, _) = value.split_once(['\n', '\r'])?;
+    Some(format!("{}\u{2026}", first.trim_end()))
+}
+
 /// Whether `variable` only groups others, as `debugpy`'s "special variables" do: it has no
 /// value of its own, only children.
 pub(crate) fn is_group(variable: &Variable) -> bool {
@@ -462,6 +471,22 @@ fn variables_key(scope: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_of_several_lines_is_clamped_to_its_first() {
+        assert_eq!(clamp_to_line("42"), None);
+        assert_eq!(clamp_to_line("'one line'"), None);
+        assert_eq!(
+            clamp_to_line("function f(a) {\n  return a;\n}").as_deref(),
+            Some("function f(a) {\u{2026}")
+        );
+        assert_eq!(
+            clamp_to_line("g()  \r\n  body").as_deref(),
+            Some("g()\u{2026}")
+        );
+        // A line break at the end is not more text.
+        assert_eq!(clamp_to_line("x\n"), None);
+    }
 
     fn variable(name: &str, reference: i64) -> Variable {
         Variable {

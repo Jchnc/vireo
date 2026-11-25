@@ -8,16 +8,17 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, ClickEvent, Context, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::{BreakpointRow, DebugEvent, DebugPanel, ExceptionRow, Section, note, watch_field};
 use crate::debug::model::{
-    FrameInfo, Phase, Row, TargetRow, ThreadInfo, ValueKind, Watched, is_group,
+    FrameInfo, Phase, Row, TargetRow, ThreadInfo, ValueKind, Watched, clamp_to_line, is_group,
 };
 use crate::scm_panel::section_title;
 
@@ -79,13 +80,30 @@ fn guided(row: AnyElement, depth: usize, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The name of a variable and its value, which gives way first.
+/// The name of a variable and its value, which gives way first. A value of several lines shows
+/// its first, and all of it when the pointer rests on it.
 fn name_and_value(
+    id: ElementId,
     name: &str,
     value: &str,
     name_color: Hsla,
     value_color: Hsla,
 ) -> impl IntoElement + use<> {
+    let clamped = clamp_to_line(value);
+    let shown = clamped.as_deref().unwrap_or(value).to_owned();
+    let text = div()
+        .id(id.clone())
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .text_color(value_color)
+        .child(shown);
+    let text = if clamped.is_some() {
+        Tipped::new(id, Tip::new(value.to_owned()).monospace().copyable(), text).into_any_element()
+    } else {
+        text.into_any_element()
+    };
     h_flex()
         .gap_1p5()
         .min_w_0()
@@ -96,15 +114,7 @@ fn name_and_value(
                 .text_color(name_color)
                 .child(name.to_owned()),
         )
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_color(value_color)
-                .child(value.to_owned()),
-        )
+        .child(text)
 }
 
 /// A variable of the tree, and where it is in it.
@@ -256,6 +266,7 @@ impl DebugPanel {
             return guided(base.passive().field(field).into_any_element(), depth, theme);
         }
         let mut listed = base.label(name_and_value(
+            ("debug-var-value", at).into(),
             &variable.name,
             &variable.value,
             if is_group(variable) {
@@ -422,6 +433,7 @@ impl DebugPanel {
         }
         let listed = base
             .label(name_and_value(
+                ("debug-watch-value", at).into(),
                 &watch.expression,
                 &value,
                 theme.foreground,
