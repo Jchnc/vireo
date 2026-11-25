@@ -363,7 +363,8 @@ impl ListRow {
         self
     }
 
-    /// Buttons shown while the pointer is on the row, over its end.
+    /// Buttons shown while the pointer is on the row, over its end, where the detail and the
+    /// trailing part give way to them.
     #[must_use]
     pub fn actions(mut self, actions: impl IntoIterator<Item = IconButton>) -> Self {
         self.actions.extend(actions);
@@ -457,6 +458,9 @@ impl RenderOnce for ListRow {
                     cell.text_size(zoomed(size.text() - 1.0))
                         .text_color(muted)
                         .when(end, Styled::text_right)
+                        // The buttons lie over the end of the row, where the detail would show
+                        // through them.
+                        .when(covered, |el| el.group_hover(GROUP, Styled::invisible))
                         .child(detail),
                 )
             })
