@@ -9,6 +9,8 @@
 mod go;
 mod java;
 mod javascript;
+mod jvm;
+mod kotlin;
 mod python;
 mod rust;
 pub mod scan;
@@ -65,6 +67,7 @@ pub(crate) fn find(language: &str, root: ts::Node<'_>, rope: &Rope) -> Vec<Runna
         "Python" => python::find(root, rope),
         "Go" => go::find(root, rope),
         "Java" => java::find(root, rope),
+        "Kotlin" => kotlin::find(root, rope),
         _ => Vec::new(),
     }
 }

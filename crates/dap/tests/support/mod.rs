@@ -439,7 +439,7 @@ pub struct Scenario {
 }
 
 /// Every session there is.
-pub const SCENARIOS: [Scenario; 8] = [
+pub const SCENARIOS: [Scenario; 9] = [
     Scenario {
         name: "debugpy-session",
         plan: python_session_plan,
@@ -459,6 +459,11 @@ pub const SCENARIOS: [Scenario; 8] = [
         name: "jsdebug-session",
         plan: node_session_plan,
         drive: node_session,
+    },
+    Scenario {
+        name: "jsdebug-typescript",
+        plan: node_typescript_plan,
+        drive: node_typescript,
     },
     Scenario {
         name: "jsdebug-pause",
@@ -799,6 +804,46 @@ fn node_session(mut run: Run, work: &Path) {
     run.terminates();
     assert!(run.output.contains("sum 18"), "{}", run.output);
     assert!(run.output.contains("Process exited with code 1"));
+    run.end();
+}
+
+/// A TypeScript program, which Node runs as it is by stripping the types: no build, no source
+/// map, and the breakpoint is in the `.ts` file.
+fn node_typescript_plan(work: &Path) -> Plan {
+    let app = work.join("app.ts");
+    let mut breakpoints = Breakpoints::default();
+    breakpoints.set(&app, Breakpoint::new(17));
+    plan("js-debug", node_arguments(&app, &json!({})), breakpoints)
+}
+
+fn node_typescript(mut run: Run, work: &Path) {
+    let _ = work;
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!((top.line, top.name.as_str()), (17, "global.main"));
+    let source = top
+        .source
+        .as_ref()
+        .and_then(|source| source.path.as_deref());
+    assert!(
+        source.is_some_and(|path| path.ends_with("app.ts")),
+        "{top:?}"
+    );
+    let locals = run.locals(top.id, "local");
+    assert_eq!(variable(&locals, "values").value, "(4) [1, 2, 3, 4]");
+    // Stepping goes through the typed function line by line, in the `.ts` file.
+    run.step::<StepIn>(thread);
+    let frames = run.frames(thread);
+    assert_eq!(
+        (frames[0].name.as_str(), frames[1].name.as_str()),
+        ("global.total", "global.main")
+    );
+    run.step::<Next>(thread);
+    assert_eq!(run.top(thread).line, 8);
+    run.go::<Continue>(thread);
+    run.terminates();
+    assert!(run.output.contains("sum 10 1"), "{}", run.output);
     run.end();
 }
 

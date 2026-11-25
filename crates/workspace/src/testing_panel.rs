@@ -66,6 +66,9 @@ pub(crate) enum RunRequest {
     Failed,
     /// The cases at these positions of the suite.
     Cases(Range<usize>),
+    /// The cases at these positions of the suite, which need not be next to
+    /// each other: those of a class among the rest of the file's.
+    Chosen(Vec<usize>),
 }
 
 /// What the panel has of the listing of tests.
@@ -344,12 +347,30 @@ impl TestPanel {
             RunRequest::All => (0..self.suite.len()).collect(),
             RunRequest::Failed => self.suite.failed(),
             RunRequest::Cases(range) => range.clone().collect(),
+            RunRequest::Chosen(indices) => indices.clone(),
         }
     }
 
     /// The cases declared in the file at `path`.
     pub(crate) fn cases_in(&self, path: &Path) -> &[usize] {
         self.by_file.get(&file_key(path)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The cases declared in the file at `path` that sit in the group whose
+    /// names, outermost first, are `group`: the tests of a class.
+    pub(crate) fn cases_in_group(&self, path: &Path, group: &[String]) -> Vec<usize> {
+        let inside = format!("test:{}::", group.join("::"));
+        self.cases_in(path)
+            .iter()
+            .copied()
+            .filter(|index| {
+                let key = self.suite.cases()[*index]
+                    .location
+                    .as_ref()
+                    .and_then(|place| place.key.as_deref());
+                key.is_some_and(|key| key.starts_with(&inside))
+            })
+            .collect()
     }
 
     /// How the last runs of the tests in the file at `path` went, as the

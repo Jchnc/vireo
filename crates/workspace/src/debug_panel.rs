@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use vireo_dap::Breakpoints;
 use vireo_dap::protocol::{SetVariableBody, Variable};
@@ -21,7 +22,8 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    actions, div,
 };
 use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
@@ -35,6 +37,10 @@ mod sections;
 
 /// The context of the panel for key bindings.
 const KEY_CONTEXT: &str = "DebugPanel";
+
+/// How long the words of a refusal stay under the variable, unless something else is done
+/// first.
+const REFUSAL_SHOWN: Duration = Duration::from_secs(6);
 
 /// The context of the panel while the value of a variable is being typed.
 const EDIT_CONTEXT: &str = "DebugPanelEdit";
@@ -79,6 +85,8 @@ pub(crate) enum DebugEvent {
     AddWatch(String),
     /// Stop watching the expression at this position.
     RemoveWatch(usize),
+    /// Read the watched expressions again, one of which was reworded.
+    ReadWatches,
     /// Show a place in a file; lines and columns count from one.
     Open(Place),
     /// Take the breakpoint away.
@@ -183,6 +191,8 @@ pub(crate) struct DebugPanel {
     value_input: Entity<InputState>,
     /// Why the adapter refused to change the variable with this key, which is said under it.
     refused: Option<(String, String)>,
+    /// Takes the words of the refusal away after a while.
+    refusal_timer: Option<Task<()>>,
     /// The programs of the session, when it has more than one.
     targets: Vec<TargetRow>,
     focused_target: u64,
@@ -192,6 +202,11 @@ pub(crate) struct DebugPanel {
     selected_thread: Option<i64>,
     selected_frame: Option<i64>,
     watches: Vec<Watch>,
+    /// The watch that was clicked last, or added, which the keys act on.
+    selected_watch: Option<usize>,
+    /// The watch whose expression is being typed, in the box that takes its place; a new
+    /// watch has none.
+    editing_watch: Option<usize>,
     watch_input: Entity<InputState>,
     adding_watch: bool,
     breakpoints: Vec<BreakpointRow>,
@@ -221,8 +236,11 @@ impl DebugPanel {
             window,
             |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.commit_watch(window, cx),
-                InputEvent::Blur if input.read(cx).value().is_empty() => {
+                InputEvent::Blur
+                    if this.editing_watch.is_some() || input.read(cx).value().is_empty() =>
+                {
                     this.adding_watch = false;
+                    this.editing_watch = None;
                     cx.notify();
                 }
                 _ => {}
@@ -248,6 +266,7 @@ impl DebugPanel {
             editing: None,
             value_input,
             refused: None,
+            refusal_timer: None,
             targets: Vec::new(),
             focused_target: 0,
             can_edit: false,
@@ -255,6 +274,8 @@ impl DebugPanel {
             selected_thread: None,
             selected_frame: None,
             watches: Vec::new(),
+            selected_watch: None,
+            editing_watch: None,
             watch_input,
             adding_watch: false,
             breakpoints: Vec::new(),
@@ -429,6 +450,16 @@ impl DebugPanel {
             .flatten();
         let found = key.is_some();
         self.refused = key.map(|key| (key, reason));
+        // Said for a while, and not for as long as the view is open.
+        self.refusal_timer = found.then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(REFUSAL_SHOWN).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.refused = None;
+                    cx.notify();
+                });
+            })
+        });
         cx.notify();
         found
     }
@@ -457,6 +488,7 @@ impl DebugPanel {
     ) {
         window.focus(&self.focus_handle, cx);
         self.selected_variable = Some(key.to_owned());
+        self.selected_watch = None;
         self.refused = None;
         match clicks {
             1 if expandable => self.toggle_row(key, cx),
@@ -472,8 +504,12 @@ impl DebugPanel {
         cx.notify();
     }
 
+    /// F2: types the value of the variable, or the expression of the watch, that was chosen
+    /// last.
     fn edit_value(&mut self, _: &EditValue, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(key) = self.selected_variable.clone() {
+        if let Some(at) = self.selected_watch {
+            self.begin_watch_edit(at, window, cx);
+        } else if let Some(key) = self.selected_variable.clone() {
             self.begin_edit(&key, window, cx);
         }
     }
@@ -563,11 +599,14 @@ impl DebugPanel {
     }
 
     pub(crate) fn add_watch(&mut self, expression: String, cx: &mut Context<Self>) {
-        if self
+        if let Some(at) = self
             .watches
             .iter()
-            .any(|watch| watch.expression == expression)
+            .position(|watch| watch.expression == expression)
         {
+            self.selected_watch = Some(at);
+            self.selected_variable = None;
+            cx.notify();
             return;
         }
         let value = if self.phase == Phase::Stopped {
@@ -576,18 +615,27 @@ impl DebugPanel {
             Watched::Unknown
         };
         self.watches.push(Watch { expression, value });
+        // The one just added is the one the keys act on, which F2 words anew.
+        self.selected_watch = Some(self.watches.len() - 1);
+        self.selected_variable = None;
         cx.notify();
     }
 
     pub(crate) fn remove_watch(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.watches.len() {
             self.watches.remove(index);
+            self.selected_watch = match self.selected_watch {
+                Some(at) if at == index => None,
+                Some(at) if at > index => Some(at - 1),
+                other => other,
+            };
             cx.notify();
         }
     }
 
     fn remove_all_watches(&mut self, cx: &mut Context<Self>) {
         self.watches.clear();
+        self.selected_watch = None;
         cx.notify();
     }
 
@@ -595,20 +643,85 @@ impl DebugPanel {
     pub(crate) fn begin_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.folded.remove(&Section::Watch);
         self.adding_watch = true;
+        self.editing_watch = None;
         let handle = self.watch_input.focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
     }
 
+    /// Opens the box in the row of the watch at `at`, which starts as the expression says.
+    fn begin_watch_edit(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(watch) = self.watches.get(at) else {
+            return;
+        };
+        let expression = watch.expression.clone();
+        self.selected_watch = Some(at);
+        self.editing_watch = Some(at);
+        self.adding_watch = true;
+        self.watch_input.update(cx, |input, cx| {
+            input.set_value(expression, window, cx);
+            input.select_all(window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// A watch was clicked: it is the one the keys act on. A second click types its expression.
+    fn click_watch(
+        &mut self,
+        at: usize,
+        clicks: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.selected_watch = Some(at);
+        self.selected_variable = None;
+        if clicks == 2 {
+            self.begin_watch_edit(at, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Takes what was typed in the box of the watches: a new expression, or the words of one
+    /// that was changed, when it is anything. The keys come back to the panel, which they
+    /// would not otherwise: the box is gone, and F2 would find nothing to act on.
     fn commit_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.watch_input.read(cx).value().trim().to_owned();
         self.watch_input
             .update(cx, |input, cx| input.set_value("", window, cx));
+        let editing = self.editing_watch.take();
         self.adding_watch = false;
+        window.focus(&self.focus_handle, cx);
         if !text.is_empty() {
-            cx.emit(DebugEvent::AddWatch(text));
+            match editing {
+                Some(at) => self.reword_watch(at, text, cx),
+                None => cx.emit(DebugEvent::AddWatch(text)),
+            }
         }
         cx.notify();
+    }
+
+    /// Watches `expression` in place of the one at `at`, and has it read.
+    fn reword_watch(&mut self, at: usize, expression: String, cx: &mut Context<Self>) {
+        let unchanged = self
+            .watches
+            .get(at)
+            .is_none_or(|watch| watch.expression == expression);
+        let taken = self
+            .watches
+            .iter()
+            .any(|watch| watch.expression == expression);
+        if unchanged || taken {
+            return;
+        }
+        let value = if self.phase == Phase::Stopped {
+            Watched::Pending
+        } else {
+            Watched::Unknown
+        };
+        self.watches[at] = Watch { expression, value };
+        cx.emit(DebugEvent::ReadWatches);
     }
 
     fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {

@@ -9,6 +9,7 @@ use vireo_ui::gpui::{App, Context, Entity, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+use super::save_conflict::Saving;
 use crate::actions::{
     OpenKeybindingsFile, OpenSettingsJson, ToggleBreadcrumbs, ToggleInlayHints, ToggleWordWrap,
 };
@@ -343,7 +344,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.auto_saves.remove(&id);
                 if target.read(cx).editor().is_dirty() {
-                    this.save_then(&target, window, cx, Box::new(|_, _, _| {}));
+                    this.save_with(&target, Saving::Auto, window, cx, Box::new(|_, _, _| {}));
                 }
             });
         });
@@ -364,7 +365,7 @@ impl Workspace {
             .cloned()
             .collect();
         for editor in dirty {
-            self.save_then(&editor, window, cx, Box::new(|_, _, _| {}));
+            self.save_with(&editor, Saving::Auto, window, cx, Box::new(|_, _, _| {}));
         }
     }
 

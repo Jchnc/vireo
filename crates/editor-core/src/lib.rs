@@ -35,3 +35,4 @@ pub use movement::{
 pub use search::{FindError, FindQuery, Finder, Replacer};
 pub use selection::{Motion, Selection, Selections};
 pub use snippet::{Clock, Expansion, Snippet, TabStop, Variables, expand_snippet, is_variable};
+pub use stamp::{DiskFacts, DiskLook};

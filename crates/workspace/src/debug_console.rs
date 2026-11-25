@@ -289,6 +289,14 @@ impl DebugConsole {
         }
     }
 
+    /// Empties both pages, for a session that begins: what the one before printed is
+    /// not about it.
+    pub(crate) fn start_afresh(&mut self, cx: &mut Context<Self>) {
+        self.lines.clear();
+        self.traffic.clear();
+        self.show_lines(cx);
+    }
+
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         match self.page {
             Page::Console => self.lines.clear(),

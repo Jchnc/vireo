@@ -1337,7 +1337,7 @@ impl Workspace {
     }
 
     /// Reads every watched expression in the frame looked at.
-    fn debug_evaluate_watches(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn debug_evaluate_watches(&mut self, cx: &mut Context<Self>) {
         let Some((at, target)) = self.focused() else {
             return;
         };

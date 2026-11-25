@@ -80,6 +80,7 @@ const BUILTIN: &[(&str, &str, &[Spec])] = &[
     ("JavaScript", "javascript", &[TYPESCRIPT_SERVER]),
     ("Python", "python", &[BASEDPYRIGHT, PYRIGHT, PYLSP]),
     ("Go", "go", &[single("gopls", "gopls", &[], &["go"])]),
+    ("Java", "java", &[single("jdtls", "jdtls", &[], &["java"])]),
     ("C", "c", &[CLANGD]),
     ("C++", "cpp", &[CLANGD]),
     (
@@ -198,6 +199,7 @@ pub fn install_hint(name: &str) -> Option<&'static str> {
         "yaml-language-server" => "npm install -g yaml-language-server",
         "taplo" => "cargo install taplo-cli --locked",
         "marksman" => "the release for the host from github.com/artempyanykh/marksman",
+        "jdtls" => "the release from download.eclipse.org/jdtls, with its bin folder on the PATH",
         _ => return None,
     })
 }
@@ -370,6 +372,7 @@ mod tests {
             ("JavaScript", "javascript"),
             ("Python", "python"),
             ("Go", "go"),
+            ("Java", "java"),
             ("C", "c"),
             ("C++", "cpp"),
             ("Lua", "lua"),
@@ -486,6 +489,6 @@ mod tests {
         let found = registry.find("Rust").expect("override");
         assert_eq!(found.name, "mine");
         assert_eq!(found.args, ["--flag"]);
-        assert_eq!(registry.entries().len(), 17);
+        assert_eq!(registry.entries().len(), 18);
     }
 }

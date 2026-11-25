@@ -11,7 +11,7 @@ use thiserror::Error;
 use crate::history::{History, Step};
 use crate::io::{self, LoadError, LoadedText, SaveError};
 use crate::line_ending::LineEnding;
-use crate::stamp::DiskStamp;
+use crate::stamp::{DiskFacts, DiskLook, DiskStamp};
 
 /// A position in a buffer as a zero-based row and a byte column within that row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -130,13 +130,15 @@ impl Buffer {
         // then reads as a change.
         let metadata = fs::metadata(path).ok();
         let mut buffer = io::load(path).map(Self::from)?;
-        buffer.disk = DiskStamp::new(
-            path,
-            metadata.as_ref(),
-            &buffer.rope,
-            buffer.line_ending,
-            buffer.bom,
-        );
+        buffer.disk = metadata.as_ref().map(|metadata| {
+            DiskStamp::new(
+                path,
+                metadata.into(),
+                &buffer.rope,
+                buffer.line_ending,
+                buffer.bom,
+            )
+        });
         Ok(buffer)
     }
 
@@ -159,13 +161,15 @@ impl Buffer {
     pub fn save(&mut self, path: &Path) -> Result<(), SaveError> {
         io::save(path, &self.rope, self.line_ending, self.bom)?;
         self.mark_saved();
-        self.disk = DiskStamp::new(
-            path,
-            fs::metadata(path).ok().as_ref(),
-            &self.rope,
-            self.line_ending,
-            self.bom,
-        );
+        self.disk = fs::metadata(path).ok().map(|metadata| {
+            DiskStamp::new(
+                path,
+                (&metadata).into(),
+                &self.rope,
+                self.line_ending,
+                self.bom,
+            )
+        });
         Ok(())
     }
 
@@ -182,6 +186,47 @@ impl Buffer {
             return false;
         };
         stamp.changed(path, &self.rope, self.line_ending, self.bom)
+    }
+
+    /// Notes that the file at `path` holds the text of the buffer as it is,
+    /// and that the disk said `facts` of it: for a file read or written
+    /// through another file system than this machine's. `None` notes a file
+    /// that is not there, which is to be created; that it is there when the
+    /// buffer is saved is then a change, as it is for any other.
+    pub fn note_disk(&mut self, path: &Path, facts: Option<DiskFacts>) {
+        self.disk = Some(facts.map_or_else(
+            || DiskStamp::absent(path),
+            |facts| DiskStamp::new(path, facts, &self.rope, self.line_ending, self.bom),
+        ));
+    }
+
+    /// Notes that the file the buffer read or wrote was renamed to `path`, so
+    /// that what changes it there is told as it was under the old name.
+    pub fn follow_rename(&mut self, path: &Path) {
+        if let Some(stamp) = self.disk.as_mut() {
+            stamp.follow(path);
+        }
+    }
+
+    /// What `facts`, which a file system said of the file at `path`, tell of
+    /// whether another program changed it since this buffer read or wrote it;
+    /// `None` for a file that is not there. Only a [`DiskLook::Doubtful`] file
+    /// needs reading, for [`Buffer::disk_judge`].
+    pub fn disk_look(&self, path: &Path, facts: Option<DiskFacts>) -> DiskLook {
+        self.disk
+            .as_ref()
+            .map_or(DiskLook::Unchanged, |stamp| stamp.look(path, facts))
+    }
+
+    /// Whether the file at `path`, which holds `bytes` and which the disk said
+    /// `facts` of, was changed by another program: see [`Buffer::changed_on_disk`],
+    /// which this is for files that are read some other way than from this
+    /// machine's disk. The stamp is brought up to date when it was not.
+    pub fn disk_judge(&mut self, path: &Path, facts: DiskFacts, bytes: &[u8]) -> bool {
+        let Some(stamp) = self.disk.as_mut() else {
+            return false;
+        };
+        stamp.judge(facts, bytes, path, &self.rope, self.line_ending, self.bom)
     }
 
     /// The underlying rope.

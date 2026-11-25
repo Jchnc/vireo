@@ -37,6 +37,7 @@ const SPIN: &str = include_str!("fixtures/spin.py");
 const DEMO: &str = include_str!("fixtures/demo.rs");
 const APP_JS: &str = include_str!("fixtures/app.js");
 const SPIN_JS: &str = include_str!("fixtures/spin.js");
+const APP_TS: &str = include_str!("fixtures/app.ts");
 
 /// What a recording keeps of the traffic, and how it keeps the machine out of it: the folder
 /// of the sample programs becomes `${WORK}`, the folders the adapters are installed in become
@@ -264,6 +265,7 @@ fn workspace(with_rust: bool) -> tempfile::TempDir {
     fs::write(folder.path().join("spin.py"), SPIN).expect("spin.py");
     fs::write(folder.path().join("app.js"), APP_JS).expect("app.js");
     fs::write(folder.path().join("spin.js"), SPIN_JS).expect("spin.js");
+    fs::write(folder.path().join("app.ts"), APP_TS).expect("app.ts");
     if with_rust {
         let source = folder.path().join("main.rs");
         fs::write(&source, DEMO).expect("main.rs");

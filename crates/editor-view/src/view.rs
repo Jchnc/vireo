@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vireo_editor_core::{
-    BoxCorner, Buffer, ClipboardText, Editor, LoadError, Motion, Point as BufferPoint, SaveError,
-    SelectionHistory, Selections,
+    BoxCorner, Buffer, ClipboardText, DiskFacts, DiskLook, Editor, LoadError, Motion,
+    Point as BufferPoint, SaveError, SelectionHistory, Selections,
 };
 use vireo_language::{CommentSyntax, HighlightSpan, Runnable};
 use vireo_ui::gpui::component::ActiveTheme as _;
@@ -692,6 +692,41 @@ impl EditorView {
         self.editor.changed_on_disk(&path)
     }
 
+    /// What the file system said of the document's file, for telling whether
+    /// another program changed it since; see [`Editor::disk_look`]. For a file
+    /// that is not on this machine's disk, where the caller asks the file
+    /// system itself.
+    pub fn disk_look(&self, facts: Option<DiskFacts>) -> DiskLook {
+        self.path.as_deref().map_or(DiskLook::Unchanged, |path| {
+            self.editor.disk_look(path, facts)
+        })
+    }
+
+    /// Whether the document's file, which was read as `bytes`, was changed by
+    /// another program; see [`Editor::disk_judge`].
+    pub fn disk_judge(&mut self, facts: DiskFacts, bytes: &[u8]) -> bool {
+        let Some(path) = self.path.clone() else {
+            return false;
+        };
+        self.editor.disk_judge(&path, facts, bytes)
+    }
+
+    /// Notes what the file system says of the document's file now that it holds
+    /// the text as it is, as after writing it elsewhere than on this machine.
+    pub fn note_disk(&mut self, facts: Option<DiskFacts>) {
+        if let Some(path) = self.path.clone() {
+            self.editor.note_disk(&path, facts);
+        }
+    }
+
+    /// Moves the document to the file it was renamed to, which is the same
+    /// file with the same content: what other programs change in it still
+    /// counts. Not for Save As, which writes another file.
+    pub fn rename_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.editor.follow_rename(&path);
+        self.set_path(Some(path), cx);
+    }
+
     /// Reloads the document from its file after an outside change.
     ///
     /// Returns whether the text changed; `Ok(false)` also when no path is
@@ -706,10 +741,12 @@ impl EditorView {
     }
 
     /// Like [`reload`](Self::reload) for a file that was read elsewhere,
-    /// such as over the network; `bytes` is its new content.
+    /// such as over the network; `bytes` is its new content and `disk` what the
+    /// file system said of it before it was read.
     pub fn reload_from_bytes(
         &mut self,
         bytes: &[u8],
+        disk: Option<DiskFacts>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Result<bool, LoadError> {
@@ -717,7 +754,7 @@ impl EditorView {
             return Ok(false);
         };
         self.run(false, window, cx, |editor| {
-            editor.reload_from_bytes(bytes, &path)
+            editor.reload_from_bytes(bytes, &path, disk)
         })
     }
 

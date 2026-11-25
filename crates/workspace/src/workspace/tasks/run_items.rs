@@ -135,44 +135,56 @@ impl Workspace {
             notify(window, cx, "Listing the tests first.");
             return;
         }
-        let (index, case) = {
+        let (indices, cases) = {
             let panel = panel.read(cx);
             let suite = panel.suite();
-            let index = suite.declared_as(
-                panel.cases_in(&waiting.file),
-                &waiting.runnable.key(),
-                waiting.runnable.line,
-            );
-            (index, index.map(|index| suite.cases()[index].clone()))
+            let indices = if waiting.runnable.kind == RunnableKind::Group {
+                panel.cases_in_group(&waiting.file, &waiting.runnable.path)
+            } else {
+                suite
+                    .declared_as(
+                        panel.cases_in(&waiting.file),
+                        &waiting.runnable.key(),
+                        waiting.runnable.line,
+                    )
+                    .into_iter()
+                    .collect()
+            };
+            let cases: Vec<TestCase> = indices
+                .iter()
+                .map(|index| suite.cases()[*index].clone())
+                .collect();
+            (indices, cases)
         };
-        let (Some(index), Some(case)) = (index, case) else {
+        if cases.is_empty() {
             notify(
                 window,
                 cx,
                 "The Test Explorer does not list this test. Its tool may not be installed: the Test Explorer says.",
             );
             return;
-        };
+        }
         if waiting.action == RunAction::CopyCommand {
-            Self::copy_listed_command(&waiting.root, &case, window, cx);
+            let whole = waiting.runnable.kind == RunnableKind::Group;
+            Self::copy_listed_command(&waiting.root, &cases, whole, window, cx);
         } else {
-            self.run_tests(
-                &waiting.root,
-                &RunRequest::Cases(index..index + 1),
-                window,
-                cx,
-            );
+            self.run_tests(&waiting.root, &RunRequest::Chosen(indices), window, cx);
         }
     }
 
-    /// Puts on the clipboard the command that runs `case`, as the Test
-    /// Explorer runs it.
+    /// Puts on the clipboard the command that runs `cases`, which are all of
+    /// one tool and project, as the Test Explorer runs them: `whole` when they
+    /// are the tests of a class or the like, which are selected together.
     fn copy_listed_command(
         root: &Path,
-        case: &TestCase,
+        cases: &[TestCase],
+        whole: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(case) = cases.first() else {
+            return;
+        };
         let Some(runner) = runner::by_id(case.runner) else {
             return;
         };
@@ -184,8 +196,8 @@ impl Workspace {
         let task = runner.command(
             &dir,
             &Selection {
-                cases: vec![case],
-                whole: false,
+                cases: cases.iter().collect(),
+                whole,
                 everything: false,
             },
         );

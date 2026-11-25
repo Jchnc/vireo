@@ -155,7 +155,7 @@ pub(super) fn top_level(root: &Path, path: &Path) -> PathBuf {
 }
 
 /// Where `path` ends up after `from` was moved to `to`, when it was inside.
-pub(super) fn rebase(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+pub(crate) fn rebase(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     let rest = path.strip_prefix(from).ok()?;
     // Joining an empty path would leave a trailing separator.
     Some(if rest.as_os_str().is_empty() {

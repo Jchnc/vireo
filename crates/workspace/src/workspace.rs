@@ -81,7 +81,7 @@ use std::sync::Arc;
 
 use vireo_fs::Fs;
 
-use vireo_editor_core::{Buffer, Editor, Point};
+use vireo_editor_core::{Buffer, DiskFacts, Editor, Point};
 use vireo_editor_view::{EditorEvent, EditorView};
 use vireo_ui::gpui::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -105,6 +105,7 @@ pub(crate) use self::lsp::LspSummary;
 use self::outline::Outlines;
 use self::project::Project;
 pub(crate) use self::project::strip_verbatim;
+use self::save_conflict::Saving;
 use self::settings_tab::SettingsTab;
 use self::shortcuts_tab::ShortcutsTab;
 use self::sidebar::Sidebar;
@@ -142,6 +143,9 @@ const ACCENT_LINE: f32 = 2.0;
 // Continuation run once a save or a confirmation completes. Boxed so that
 // chained confirmations (saving several files in turn) have a nameable type.
 type Then = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+// Continuation run once a file is read again, told whether it could be.
+type Reloaded = Box<dyn FnOnce(&mut Workspace, bool, &mut Window, &mut Context<Workspace>)>;
 
 /// What a new window opens.
 pub(crate) enum Start {
@@ -194,6 +198,9 @@ pub struct Workspace {
     recent_commands: Vec<&'static str>,
     /// Pending saves of `auto_save = after_delay`, by editor.
     auto_saves: std::collections::HashMap<EntityId, vireo_ui::gpui::Task<()>>,
+    /// The documents whose file another program changed that auto save left
+    /// alone and said so of, so that it says so once.
+    told_of_conflict: std::collections::HashSet<EntityId>,
     /// Pending inlay hint requests, by editor; a newer one replaces them.
     inlay_tasks: std::collections::HashMap<EntityId, vireo_ui::gpui::Task<()>>,
     /// Pending folding range requests, by editor; a newer one replaces them.
@@ -327,6 +334,7 @@ impl Workspace {
             quick_input: None,
             recent_commands: Vec::new(),
             auto_saves: std::collections::HashMap::new(),
+            told_of_conflict: std::collections::HashSet::new(),
             inlay_tasks: std::collections::HashMap::new(),
             fold_tasks: std::collections::HashMap::new(),
             restoring: false,
@@ -727,8 +735,11 @@ impl Workspace {
 
     /// Reads a file over the network and opens it once it arrives.
     fn open_remote(fs: &Arc<dyn Fs>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let read = fs.read(&path);
+        // Looked at before the file is read: what changes while it is read
+        // then reads as a change.
+        let (looking, read) = (fs.metadata(&path), fs.read(&path));
         cx.spawn_in(window, async move |this, cx| {
+            let facts = looking.await.ok().map(|metadata| disk_facts(&metadata));
             let bytes = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // Opened twice while the first read was in flight.
@@ -737,11 +748,14 @@ impl Workspace {
                 } else {
                     let editor = match bytes {
                         Ok(bytes) => {
-                            Editor::from_bytes(&bytes, &path).map_err(|err| err.to_string())
+                            Editor::from_bytes(&bytes, &path, facts).map_err(|err| err.to_string())
                         }
-                        // A new file in a remote folder starts empty, like locally.
+                        // A new file in a remote folder starts empty, like locally;
+                        // that it appears meanwhile is a change.
                         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                            Ok(Editor::new(Buffer::default()))
+                            let mut buffer = Buffer::default();
+                            buffer.note_disk(&path, None);
+                            Ok(Editor::new(buffer))
                         }
                         Err(err) => Err(err.to_string()),
                     };
@@ -827,6 +841,7 @@ impl Workspace {
         self.outlines.forget(host.entity_id());
         self.forget_git(&host);
         self.auto_saves.remove(&host.entity_id());
+        self.told_of_conflict.remove(&host.entity_id());
         self.items
             .retain(|item| item.editor != host && item.editor != *last);
     }
@@ -1192,6 +1207,19 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: Then,
     ) {
+        self.save_with(editor, Saving::Asked, window, cx, then);
+    }
+
+    /// Saves like [`Workspace::save_then`], with what `saving` says of how far
+    /// the person is asked for things on the way.
+    fn save_with(
+        &mut self,
+        editor: &Entity<EditorView>,
+        saving: Saving,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Then,
+    ) {
         // Formatting first, when asked for and a server can, then the save.
         let format_on_save = self
             .editor_settings(editor, cx)
@@ -1205,18 +1233,19 @@ impl Workspace {
                 window,
                 cx,
                 Some(Box::new(move |this, window, cx| {
-                    this.save_now(&target, window, cx, then);
+                    this.save_now(&target, saving, window, cx, then);
                 })),
             );
             return;
         }
-        self.save_now(editor, window, cx, then);
+        self.save_now(editor, saving, window, cx, then);
     }
 
     /// Writes the file now, after the save-time tidying.
     fn save_now(
         &mut self,
         editor: &Entity<EditorView>,
+        saving: Saving,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: Then,
@@ -1243,53 +1272,7 @@ impl Workspace {
                 view.editor_mut(cx).set_bom(mark);
             }
         });
-        let remote = editor
-            .read(cx)
-            .path()
-            .and_then(|path| Some((self.remote_fs(path)?, path.to_path_buf())));
-        if let Some((fs, path)) = remote {
-            // Marked saved as the write starts, so edits made while it is in
-            // flight read as unsaved; a failed write takes the mark back.
-            let bytes = editor.read(cx).editor().encode();
-            editor.update(cx, EditorView::mark_saved);
-            let history = self.history_limits(&path);
-            let editor = editor.clone();
-            cx.spawn_in(window, async move |this, cx| {
-                // The file as the host has it is kept before the save replaces it.
-                if let Some(limits) = history {
-                    crate::local_history::keep_remote_file(
-                        &*fs,
-                        &path,
-                        crate::local_history::Reason::Saved,
-                        limits,
-                    )
-                    .await;
-                }
-                let result = fs.write(&path, bytes).await;
-                let _ = this.update_in(cx, |this, window, cx| match result {
-                    Ok(()) => then(this, window, cx),
-                    Err(err) => {
-                        editor.update(cx, EditorView::mark_unsaved);
-                        alert(window, cx, "The file could not be saved.", &err.to_string());
-                    }
-                });
-            })
-            .detach();
-            return;
-        }
-        // Another program may have written the file since it was opened: that is
-        // not replaced without the person knowing.
-        if editor.update(cx, |view, _| view.changed_on_disk()) {
-            if is_dirty(editor, cx) {
-                self.ask_about_conflict(editor, window, cx, then);
-            } else {
-                // Nothing here to lose: the file is what there is to save.
-                self.reload_from_disk(editor, window, cx);
-                then(self, window, cx);
-            }
-            return;
-        }
-        self.save_local(editor, window, cx, then);
+        self.save_unless_changed(editor, saving, window, cx, then);
     }
 
     /// Writes the file of `editor` on this machine, replacing what is there.
@@ -1830,6 +1813,14 @@ impl Render for Workspace {
     }
 }
 
+/// What a file system said of a file, as the editor notes it.
+fn disk_facts(metadata: &vireo_fs::Metadata) -> DiskFacts {
+    DiskFacts {
+        modified: metadata.modified,
+        len: metadata.len,
+    }
+}
+
 pub(crate) fn file_name(path: Option<&Path>) -> SharedString {
     path.and_then(Path::file_name).map_or_else(
         || UNTITLED.into(),
@@ -1865,7 +1856,10 @@ fn is_large(path: &Path) -> bool {
 /// its shared text, cannot.
 fn load(path: &Path) -> Result<Buffer, String> {
     if !path.exists() {
-        return Ok(Buffer::default());
+        // To be created: that the file appears meanwhile is a change.
+        let mut buffer = Buffer::default();
+        buffer.note_disk(path, None);
+        return Ok(buffer);
     }
     Buffer::open(path).map_err(|err| err.to_string())
 }

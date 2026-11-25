@@ -8,8 +8,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{JsRunner, Select, Setup};
+use super::{JavaBuild, JsRunner, Select, Setup};
 use crate::tasks::detect::{CrateTarget, TargetKind, read_targets};
+use crate::testing::java::Build;
+use vireo_language::scan;
 
 /// What was worked out for a file.
 pub(crate) struct Resolved {
@@ -43,9 +45,12 @@ pub(crate) fn resolve(
             file: relative(&file, &root).to_owned(),
         }),
         "Go" => Ok(go(&file, &root, |path| Path::new(path).is_file())),
-        "Java" => Ok(Setup::Java {
-            file: relative(&file, &root).to_owned(),
-        }),
+        "Java" => Ok(java(
+            &file,
+            &root,
+            |path| Path::new(path).is_file(),
+            |path| std::fs::read_to_string(path).ok(),
+        )),
         other => Err(format!("{other} files have nothing to run here.")),
     };
     Resolved { setup, targets }
@@ -164,6 +169,54 @@ pub(super) fn javascript(file: &str, root: &str, read: impl Fn(&str) -> Option<S
         runner: runner(&text),
         cwd: PathBuf::from(dir),
         file: relative(file, dir).to_owned(),
+    }
+}
+
+/// How to run the Java program of `file`: by the build tool of the closest
+/// Maven or Gradle project around it, when that tool can start the class. A
+/// Gradle project can when its `application` plugin names the class, as `run`
+/// starts what the build file says; Maven's exec plugin starts any class.
+/// `has` tells whether a file exists and `read` gives its text.
+pub(super) fn java(
+    file: &str,
+    root: &str,
+    has: impl Fn(&str) -> bool,
+    read: impl Fn(&str) -> Option<String>,
+) -> Setup {
+    let class = read(file).map_or_else(String::new, |text| class_of(file, &text));
+    let build = folders(file, root).into_iter().find_map(|dir| {
+        let tool = Build::in_files(|name| has(&format!("{dir}/{name}")))?;
+        let runs = match tool {
+            Build::Maven => true,
+            Build::Gradle => ["build.gradle", "build.gradle.kts"]
+                .iter()
+                .filter_map(|name| read(&format!("{dir}/{name}")))
+                .any(|text| text.contains("application") && text.contains(&class)),
+        };
+        (runs && !class.is_empty()).then(|| JavaBuild {
+            tool,
+            program: tool.program(Path::new(dir)),
+            dir: PathBuf::from(dir),
+            class: class.clone(),
+        })
+    });
+    Setup::Java {
+        file: relative(file, root).to_owned(),
+        build,
+    }
+}
+
+/// The class that the Java source `file`, which holds `text`, is named after,
+/// with the package it declares.
+fn class_of(file: &str, text: &str) -> String {
+    let name = file
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.strip_suffix(".java"))
+        .unwrap_or_default();
+    match scan::package_of(text) {
+        Some(package) if !name.is_empty() => format!("{package}.{name}"),
+        _ => name.to_owned(),
     }
 }
 
@@ -449,6 +502,66 @@ mod tests {
             ))
         );
         assert!(resolved.targets.is_some_and(|targets| !targets.is_empty()));
+    }
+
+    /// `file` among `files`, the first of each pair being a path and the second its text.
+    fn java_in(files: &[(&str, &str)], file: &str) -> Setup {
+        let has = |path: &str| files.iter().any(|(name, _)| *name == path);
+        let read = |path: &str| {
+            files
+                .iter()
+                .find(|(name, _)| *name == path)
+                .map(|(_, text)| (*text).to_owned())
+        };
+        java(file, "C:/p", has, read)
+    }
+
+    const APP: &str = "C:/p/app/src/main/java/demo/App.java";
+    const APP_TEXT: &str = "package demo;\nclass App {}\n";
+
+    #[test]
+    fn a_java_file_of_a_maven_project_runs_by_maven_from_its_module() {
+        let files = [(APP, APP_TEXT), ("C:/p/app/pom.xml", "")];
+
+        let Setup::Java { file, build } = java_in(&files, APP) else {
+            panic!("a Java setup");
+        };
+
+        assert_eq!(file, "app/src/main/java/demo/App.java");
+        let build = build.expect("Maven runs it");
+        assert_eq!(build.tool, Build::Maven);
+        assert_eq!(build.class, "demo.App");
+        assert_eq!(build.dir, PathBuf::from("C:/p/app"));
+    }
+
+    #[test]
+    fn a_gradle_project_runs_only_the_class_its_application_names() {
+        let build = |gradle: &str| {
+            let files = [(APP, APP_TEXT), ("C:/p/build.gradle", gradle)];
+            match java_in(&files, APP) {
+                Setup::Java { build, .. } => build,
+                _ => None,
+            }
+        };
+
+        let named = build("plugins { id 'application' }\napplication { mainClass = 'demo.App' }");
+        let other = build("plugins { id 'application' }\napplication { mainClass = 'demo.Other' }");
+        let plain = build("plugins { id 'java' }");
+
+        assert_eq!(named.map(|build| build.tool), Some(Build::Gradle));
+        assert_eq!(other, None);
+        assert_eq!(plain, None);
+    }
+
+    #[test]
+    fn a_java_file_outside_any_build_is_run_from_its_source() {
+        let files = [(APP, APP_TEXT), ("C:/other/pom.xml", "")];
+
+        let Setup::Java { build, .. } = java_in(&files, APP) else {
+            panic!("a Java setup");
+        };
+
+        assert_eq!(build, None);
     }
 
     #[test]

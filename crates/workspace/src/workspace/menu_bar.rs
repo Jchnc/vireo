@@ -131,7 +131,7 @@ impl Workspace {
             .filter(|editor| super::is_dirty(editor, cx))
             .cloned()
             .collect();
-        self.save_all_then(dirty, window, cx, Box::new(|_, _, _| {}));
+        self.save_all_asking_once(dirty, window, cx);
     }
 
     pub(super) fn toggle_auto_save(

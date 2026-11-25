@@ -455,6 +455,27 @@ class A {
     }
 
     #[test]
+    fn kotlin_classes_functions_imports_and_catches_fold() {
+        let text = "import a.B
+import a.C
+
+class A {
+    fun f() {
+        try {
+            run()
+        } catch (e: Exception) {
+            log(e)
+        }
+    }
+}
+";
+        assert_eq!(
+            tree_ranges("Kotlin", text),
+            [(0, 1), (3, 11), (4, 10), (5, 6), (7, 9)]
+        );
+    }
+
+    #[test]
     fn python_bodies_fold_under_their_header() {
         let text = "\
 def f(a):

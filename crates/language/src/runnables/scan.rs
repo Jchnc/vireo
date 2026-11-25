@@ -2,9 +2,9 @@
 //! here.
 //!
 //! A grammar is a parser of several megabytes for each language, and what
-//! the gutter needs of Kotlin, C#, PHP, Ruby, Elixir, Dart and Swift is only
-//! where their tests start. Java, whose parser is small, is read as the
-//! languages that are parsed are. What a language calls a test is a convention, a
+//! the gutter needs of C#, PHP, Ruby, Elixir, Dart and Swift is only where
+//! their tests start. Java and Kotlin, whose parsers are small, are read as
+//! the languages that are parsed are. What a language calls a test is a convention, a
 //! name or an attribute, so each language has a small rule over the lines
 //! of the file, the way the rules of the languages that are parsed look at
 //! the syntax tree. They give the same [`Runnable`]s: the names of the
@@ -19,7 +19,7 @@ use super::{Runnable, RunnableKind};
 
 /// The language the file `path` is written in, when its tests are run by the
 /// tool of the language, which the Test Explorer lists, rather than by a
-/// task of ours. Java has a grammar, and still is one of them.
+/// task of ours. Java and Kotlin have a grammar, and still are among them.
 pub fn language_of(path: &Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match extension.as_str() {
@@ -39,7 +39,6 @@ pub fn language_of(path: &Path) -> Option<&'static str> {
 /// A language without a rule has none.
 pub fn find(language: &str, text: &str) -> Vec<Runnable> {
     match language {
-        "Kotlin" => attributed(text, &KOTLIN),
         "C#" => attributed(text, &CSHARP),
         "PHP" => php(text),
         "Ruby" => ruby(text),
@@ -62,20 +61,6 @@ struct Rules {
     /// Whether the mark and the method may be on one line.
     same_line: bool,
 }
-
-static KOTLIN: Rules = Rules {
-    mark: LazyLock::new(|| {
-        Regex::new(r"@(?:[\w.]+\.)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b")
-            .expect("a valid pattern")
-    }),
-    class: LazyLock::new(|| {
-        Regex::new(r"\b(?:class|object|interface)\s+(\w+)").expect("a valid pattern")
-    }),
-    method: LazyLock::new(|| {
-        Regex::new(r"\bfun\s+(?:`([^`]+)`|(\w+))\s*\(").expect("a valid pattern")
-    }),
-    same_line: true,
-};
 
 static CSHARP: Rules = Rules {
     mark: LazyLock::new(|| {
@@ -118,12 +103,10 @@ fn attributed(text: &str, rules: &Rules) -> Vec<Runnable> {
             pending = false;
         }
         let marked = rules.mark.is_match(line);
-        let method = rules.method.captures(line).and_then(|found| {
-            found
-                .get(1)
-                .or_else(|| found.get(2))
-                .map(|name| name.as_str().to_owned())
-        });
+        let method = rules
+            .method
+            .captures(line)
+            .and_then(|found| found.get(1).map(|name| name.as_str().to_owned()));
         let declared = match (marked || pending, method) {
             (true, Some(name)) if rules.same_line || !marked => Some(name),
             (_, Some(name)) if is_xctest(&name, line) => Some(name),
@@ -381,19 +364,6 @@ class MathTest {}
 "
             ),
             None
-        );
-    }
-
-    #[test]
-    fn kotlin_functions_after_an_annotation_are_tests() {
-        let source = "class MathTest {\n    @Test\n    fun adds() {}\n\n    @Test\n    fun `subtracts two`() {}\n\n    fun helper() {}\n}\n";
-
-        assert_eq!(
-            found("Kotlin", source),
-            [
-                (2, "MathTest/adds".to_owned()),
-                (5, "MathTest/subtracts two".to_owned()),
-            ]
         );
     }
 

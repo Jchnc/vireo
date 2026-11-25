@@ -226,6 +226,9 @@ fn go() -> tree_sitter::Language {
 fn java() -> tree_sitter::Language {
     tree_sitter_java::LANGUAGE.into()
 }
+fn kotlin() -> tree_sitter::Language {
+    tree_sitter_kotlin_ng::LANGUAGE.into()
+}
 fn c() -> tree_sitter::Language {
     tree_sitter_c::LANGUAGE.into()
 }
@@ -423,6 +426,19 @@ pub(crate) static DEFS: &[Def] = &[
             tree_sitter_java::HIGHLIGHTS_QUERY,
             include_str!("../queries/java.scm"),
         ],
+        injections: None,
+        hidden: false,
+    },
+    Def {
+        name: "Kotlin",
+        aliases: &[],
+        extensions: &["kt", "kts"],
+        file_names: &[],
+        interpreters: &[],
+        line_comment: SLASH_LINE,
+        block_comment: C_BLOCK,
+        grammar: kotlin,
+        highlights: &[include_str!("../queries/kotlin.scm")],
         injections: None,
         hidden: false,
     },

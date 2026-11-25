@@ -18,10 +18,10 @@ use vireo_ui::gpui::{
     AppContext as _, Context, Entity, Focusable as _, Subscription, Task, Window,
 };
 
-use super::{Workspace, is_markdown};
+use super::{Reloaded, Workspace, disk_facts, is_markdown};
 use crate::actions::{CloseFolder, ShowSearch};
-use crate::local_history::{Reason, Taken};
-use crate::project_panel::{ProjectPanel, ProjectPanelEvent};
+use crate::local_history::Reason;
+use crate::project_panel::{ProjectPanel, ProjectPanelEvent, rebase};
 
 use super::folders::RootsChange;
 use super::git::RootGit;
@@ -432,38 +432,54 @@ impl Workspace {
         .detach();
     }
 
-    /// Reads a file of a remote folder again and shows it in its editor,
-    /// unless the editor has unsaved edits by the time the read is done,
-    /// which win as they do for local files.
-    fn reload_remote(
+    /// Reads a file of a remote folder again and shows it in its editor, and
+    /// goes on with `done`, told whether it was read. Edits the editor has by
+    /// the time the read is done win, unless `over_edits`, as they do for local
+    /// files.
+    pub(super) fn reload_remote(
         editor: &Entity<EditorView>,
         fs: &dyn Fs,
         path: PathBuf,
-        taken: Option<Taken>,
+        over_edits: bool,
         window: &Window,
         cx: &mut Context<Self>,
+        done: Reloaded,
     ) {
-        let reading = fs.read(&path);
-        let editor = editor.downgrade();
-        cx.spawn_in(window, async move |_, cx| {
-            let Ok(bytes) = reading.await else {
-                return;
-            };
-            let _ = editor.update_in(cx, |view, window, cx| {
-                if view.editor().is_dirty() || view.path() != Some(path.as_path()) {
-                    return;
-                }
-                match view.reload_from_bytes(&bytes, window, cx) {
-                    Ok(true) => {
-                        if let Some(taken) = taken {
-                            taken.keep(Reason::Reloaded);
+        // Looked at before the file is read: what changes while it is read
+        // then reads as a change.
+        let (looking, reading) = (fs.metadata(&path), fs.read(&path));
+        let editor = editor.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let facts = looking.await.ok().map(|metadata| disk_facts(&metadata));
+            let bytes = reading.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let wanted = {
+                    let view = editor.read(cx);
+                    (over_edits || !view.editor().is_dirty()) && view.path() == Some(path.as_path())
+                };
+                let read = match bytes {
+                    // The text about to be replaced is kept, if the reload changes it.
+                    Ok(bytes) if wanted => {
+                        let taken = this.take_text(&editor, cx);
+                        let reloaded = editor.update(cx, |view, cx| {
+                            view.reload_from_bytes(&bytes, facts, window, cx)
+                        });
+                        match reloaded {
+                            Ok(changed) => {
+                                if let Some(taken) = taken.filter(|_| changed) {
+                                    taken.keep(Reason::Reloaded);
+                                }
+                                true
+                            }
+                            Err(err) => {
+                                tracing::debug!(path = %path.display(), "reload failed: {err}");
+                                false
+                            }
                         }
                     }
-                    Ok(false) => {}
-                    Err(err) => {
-                        tracing::debug!(path = %path.display(), "reload failed: {err}");
-                    }
-                }
+                    _ => false,
+                };
+                done(this, read, window, cx);
             });
         })
         .detach();
@@ -544,15 +560,14 @@ impl Workspace {
         let moved: Vec<_> = self
             .hosts()
             .filter_map(|editor| {
-                let path = editor.read(cx).path()?;
-                let rest = path.strip_prefix(from).ok()?;
-                Some((editor.clone(), to.join(rest)))
+                let path = rebase(editor.read(cx).path()?, from, to)?;
+                Some((editor.clone(), path))
             })
             .collect();
         for (editor, path) in moved {
             // The language server knew the file by its old name.
             self.lsp_close(&editor);
-            editor.update(cx, |view, cx| view.set_path(Some(path), cx));
+            editor.update(cx, |view, cx| view.rename_to(path, cx));
             self.lsp_open(&editor, window, cx);
             self.load_git_base(&editor, cx);
             // What it was blamed for belongs to the old name.
@@ -634,9 +649,16 @@ impl Workspace {
                 continue;
             }
             if let Some(fs) = self.remote_fs(&change.path) {
-                // The text about to be replaced is kept, if the reload changes it.
-                let taken = self.take_text(&editor, cx);
-                Self::reload_remote(&editor, fs.as_ref(), change.path.clone(), taken, window, cx);
+                let path = change.path.clone();
+                Self::reload_remote(
+                    &editor,
+                    fs.as_ref(),
+                    path,
+                    false,
+                    window,
+                    cx,
+                    Box::new(|_, _, _, _| {}),
+                );
                 continue;
             }
             self.reload_from_disk(&editor, window, cx);

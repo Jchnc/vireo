@@ -8,16 +8,8 @@
 use ropey::Rope;
 use tree_sitter as ts;
 
+use super::jvm::{class_name, is_test_annotation};
 use super::{Runnable, RunnableKind, field_text, line_of, text};
-
-/// The annotations that mark a method as a test, without their package.
-const TEST_ANNOTATIONS: &[&str] = &[
-    "Test",
-    "ParameterizedTest",
-    "RepeatedTest",
-    "TestFactory",
-    "TestTemplate",
-];
 
 /// The kinds of declarations that hold methods.
 const TYPES: &[&str] = &[
@@ -47,24 +39,25 @@ pub(super) fn find(root: ts::Node<'_>, rope: &Rope) -> Vec<Runnable> {
 /// `main` method when `starts` says the program is the type's. A test is
 /// named by the type that holds it, as the test tools name it: `outer` is
 /// the name of the type around `node`, which a nested type is named after.
+/// A type with tests of its own is a group too, which runs them all.
 fn declared_in(
     node: ts::Node<'_>,
     rope: &Rope,
     (outer, starts): (&str, bool),
     out: &mut Vec<Runnable>,
 ) {
-    let (Some(name), Some(body)) = (
+    let (Some(name), Some(body), Some(name_node)) = (
         field_text(rope, node, "name"),
         node.child_by_field_name("body"),
+        node.child_by_field_name("name"),
     ) else {
         return;
     };
-    let class = if outer.is_empty() {
-        name
-    } else {
-        format!("{outer}${name}")
-    };
+    let class = class_name(outer, &name);
     let legacy = extends_test_case(node, rope);
+    // The group goes before what it holds, once it is known to hold tests.
+    let first = out.len();
+    let mut tests = 0;
     let mut cursor = body.walk();
     for member in body.children(&mut cursor) {
         if TYPES.contains(&member.kind()) {
@@ -86,11 +79,22 @@ fn declared_in(
             } else {
                 continue;
             };
+        tests += usize::from(kind == RunnableKind::Test);
         out.push(Runnable {
             kind,
             line: line_of(name),
             path,
         });
+    }
+    if tests > 0 {
+        out.insert(
+            first,
+            Runnable {
+                kind: RunnableKind::Group,
+                line: line_of(name_node),
+                path: vec![class],
+            },
+        );
     }
 }
 
@@ -147,11 +151,9 @@ fn is_test(node: ts::Node<'_>, rope: &Rope) -> bool {
     let mut cursor = modifiers.walk();
     modifiers.children(&mut cursor).any(|modifier| {
         matches!(modifier.kind(), "marker_annotation" | "annotation")
-            && modifier.child_by_field_name("name").is_some_and(|name| {
-                let name = text(rope, name);
-                let last = name.rsplit('.').next().unwrap_or(&name);
-                TEST_ANNOTATIONS.contains(&last)
-            })
+            && modifier
+                .child_by_field_name("name")
+                .is_some_and(|name| is_test_annotation(&text(rope, name)))
     })
 }
 
@@ -193,6 +195,7 @@ class MathTest {
         assert_eq!(
             java(source),
             [
+                (RunnableKind::Group, 4, "MathTest".to_owned()),
                 (RunnableKind::Test, 6, "MathTest/adds".to_owned()),
                 (RunnableKind::Test, 8, "MathTest/subtracts".to_owned()),
                 (RunnableKind::Test, 11, "MathTest/fails".to_owned()),
@@ -221,7 +224,9 @@ class OuterTest {
         assert_eq!(
             java(source),
             [
+                (RunnableKind::Group, 0, "OuterTest".to_owned()),
                 (RunnableKind::Test, 2, "OuterTest/first".to_owned()),
+                (RunnableKind::Group, 5, "OuterTest$WhenEmpty".to_owned()),
                 (
                     RunnableKind::Test,
                     7,
@@ -286,7 +291,10 @@ class NotOne {
 ";
         assert_eq!(
             java(source),
-            [(RunnableKind::Test, 1, "OldTest/testAdds".to_owned())]
+            [
+                (RunnableKind::Group, 0, "OldTest".to_owned()),
+                (RunnableKind::Test, 1, "OldTest/testAdds".to_owned()),
+            ]
         );
     }
 
