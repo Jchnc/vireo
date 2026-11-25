@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use vireo_dap::protocol::{Scope, StackFrame, Variable};
+use vireo_dap::protocol::{Scope, SetVariableBody, StackFrame, Variable};
 
 /// How far a session has come.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -203,6 +203,10 @@ pub(crate) struct Variables {
     open: HashSet<String>,
     /// The scopes the user opened or closed against their default.
     flipped: HashSet<String>,
+    /// What the adapter said the variables the user changed are now, by what holds them and
+    /// their names. Some adapters go on giving the old value for what they hold until the
+    /// program moves, so it is what is shown of them until then.
+    changed: HashMap<(i64, String), SetVariableBody>,
 }
 
 impl Variables {
@@ -211,6 +215,7 @@ impl Variables {
         self.scopes.clear();
         self.read.clear();
         self.asked.clear();
+        self.changed.clear();
     }
 
     pub(crate) fn set_scopes(&mut self, scopes: Vec<ScopeInfo>) {
@@ -222,7 +227,50 @@ impl Variables {
         self.asked.remove(&reference);
         // The groups of what the language adds to a value, which come first, are a footnote.
         variables.sort_by_key(is_group);
+        for variable in &mut variables {
+            if let Some(body) = self.changed.get(&(reference, variable.name.clone())) {
+                show_changed(variable, body);
+            }
+        }
         self.read.insert(reference, variables);
+    }
+
+    /// The variable `name` of `parent` was changed, and the adapter says it is `body` now.
+    pub(crate) fn change(&mut self, parent: i64, name: &str, body: SetVariableBody) {
+        if let Some(variable) = self
+            .read
+            .get_mut(&parent)
+            .and_then(|variables| variables.iter_mut().find(|variable| variable.name == name))
+        {
+            show_changed(variable, &body);
+        }
+        self.changed.insert((parent, name.to_owned()), body);
+    }
+
+    /// Every list of variables that is shown, which are to be read again, and marked as asked
+    /// for. What is shown stays until the answer comes.
+    pub(crate) fn reread(&mut self) -> Vec<i64> {
+        let mut wanted = Vec::new();
+        for scope in self.scopes.clone() {
+            if self.scope_open(&scope) {
+                self.visit(scope.reference, &variables_key(&scope.name), &mut wanted);
+            }
+        }
+        self.asked.extend(wanted.iter().copied());
+        wanted
+    }
+
+    fn visit(&self, reference: i64, key: &str, wanted: &mut Vec<i64>) {
+        let Some(variables) = self.read.get(&reference) else {
+            return;
+        };
+        wanted.push(reference);
+        for variable in variables {
+            let child = format!("{key}/{}", variable.name);
+            if variable.variables_reference > 0 && self.open.contains(&child) {
+                self.visit(variable.variables_reference, &child, wanted);
+            }
+        }
     }
 
     /// A read that failed: what is there is empty, which is better than waiting for it.
@@ -311,6 +359,44 @@ impl Variables {
             if open == Some(true) {
                 self.children(variable.variables_reference, &child, depth + 1, rows);
             }
+        }
+    }
+}
+
+/// Shows the variable as the adapter says it is after it was changed.
+fn show_changed(variable: &mut Variable, body: &SetVariableBody) {
+    variable.value.clone_from(&body.value);
+    variable.type_name.clone_from(&body.type_name);
+    variable.variables_reference = body.variables_reference;
+}
+
+/// What the box that changes a variable starts with: an expression the adapter can read back, and
+/// what to say while there is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EditSeed {
+    /// The text to start with, which is selected.
+    pub text: String,
+    /// What the variable shows now, for the empty box to say.
+    pub hint: String,
+}
+
+impl EditSeed {
+    /// The seed for `variable`. What is written as a value, such as a number or a string, is an
+    /// expression of its own, so it is what the box starts with. What shows a summary, such as
+    /// `(4) [1, 2, 3, 4]` or `{x: 1}`, is not, and starts as what the variable is called in the
+    /// program, if the adapter says, from which another expression is easy to make; otherwise the
+    /// box is empty.
+    pub(crate) fn of(variable: &Variable) -> Self {
+        let value = variable.value.trim();
+        let whole = !value.contains('\u{2026}');
+        let text = match ValueKind::of(value) {
+            ValueKind::Plain => variable.evaluate_name.clone().unwrap_or_default(),
+            _ if whole => value.to_owned(),
+            _ => String::new(),
+        };
+        Self {
+            text,
+            hint: value.to_owned(),
         }
     }
 }
@@ -501,6 +587,83 @@ mod tests {
         assert_eq!(variables.missing(), [1]);
         variables.toggle("scope:Static");
         assert_eq!(variables.missing(), [2]);
+    }
+
+    #[test]
+    fn a_changed_variable_shows_what_the_adapter_said_even_when_it_reads_the_old_value_again() {
+        let mut variables = Variables::default();
+        variables.set_scopes(vec![locals()]);
+        variables.missing();
+        variables.set(100, vec![variable("i", 0), variable("point", 101)]);
+        let body = SetVariableBody {
+            value: "3".to_owned(),
+            type_name: Some("number".to_owned()),
+            variables_reference: 0,
+        };
+
+        variables.change(100, "i", body);
+        let shown = |variables: &Variables| {
+            variables
+                .rows()
+                .into_iter()
+                .filter_map(|row| match row {
+                    Row::Variable { variable, .. } => Some((variable.name, variable.value)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&variables)[0], ("i".to_owned(), "3".to_owned()));
+        // The adapter still has the old value for it, and the others are as they were read.
+        assert_eq!(variables.reread(), [100]);
+        variables.set(100, vec![variable("i", 0), variable("point", 205)]);
+        assert_eq!(shown(&variables)[0], ("i".to_owned(), "3".to_owned()));
+        assert_eq!(variables.rows().len(), 3);
+        // Once the program moves, what the adapter says is what shows.
+        variables.reset();
+        variables.set_scopes(vec![locals()]);
+        variables.set(100, vec![variable("i", 0)]);
+        assert_eq!(shown(&variables)[0], ("i".to_owned(), "1".to_owned()));
+    }
+
+    #[test]
+    fn what_is_read_again_is_what_is_open_and_stays_shown_meanwhile() {
+        let mut variables = Variables::default();
+        variables.set_scopes(vec![locals()]);
+        variables.missing();
+        variables.set(100, vec![variable("point", 101), variable("list", 102)]);
+        variables.toggle("variables:Locals/point");
+        variables.missing();
+        variables.set(101, vec![variable("x", 0)]);
+
+        assert_eq!(variables.reread(), [100, 101]);
+
+        assert_eq!(
+            names(&variables.rows()),
+            ["Locals", " point", "  x", " list"]
+        );
+        // Not asked twice while the answers are on their way.
+        assert_eq!(variables.missing().len(), 0);
+    }
+
+    #[test]
+    fn a_value_that_is_written_out_starts_the_box_a_summary_does_not() {
+        let seed = |value: &str, evaluate_name: Option<&str>| {
+            let mut variable = variable("v", 0);
+            variable.value = value.to_owned();
+            variable.evaluate_name = evaluate_name.map(str::to_owned);
+            EditSeed::of(&variable)
+        };
+
+        assert_eq!(seed("4", Some("i")).text, "4");
+        assert_eq!(seed("'demo'", None).text, "'demo'");
+        assert_eq!(seed("true", None).text, "true");
+        // A string the adapter cut short is not what the program holds.
+        assert_eq!(seed("'a very lo\u{2026}", None).text, "");
+        // A summary is not an expression: the name of the variable is a start, or nothing is.
+        let list = seed("(4) [1, 2, 3, 4]", Some("values"));
+        assert_eq!(list.text, "values");
+        assert_eq!(list.hint, "(4) [1, 2, 3, 4]");
+        assert_eq!(seed("{x: 1}", None).text, "");
     }
 
     #[test]

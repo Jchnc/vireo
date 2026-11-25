@@ -553,7 +553,7 @@ impl Workspace {
                 parent,
                 name,
                 value,
-            } => self.ask_variable_value(*parent, name, value, window, cx),
+            } => self.debug_set_variable(*parent, name.clone(), value.clone(), window, cx),
             DebugEvent::AddWatch(expression) => self.debug_add_watch(expression.clone(), cx),
             DebugEvent::RemoveWatch(at) => {
                 self.debug
@@ -591,30 +591,6 @@ impl Workspace {
                 }
             }
         }
-    }
-
-    /// Asks what the variable `name` of `parent`, which holds `value`, is to hold, and sets it.
-    fn ask_variable_value(
-        &mut self,
-        parent: i64,
-        name: &str,
-        value: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let options = QuickInputOptions {
-            title: Some(format!("New value of {name}").into()),
-            placeholder: "An expression, which the program evaluates".into(),
-            initial: value.to_owned(),
-            ..QuickInputOptions::default()
-        };
-        let name = name.to_owned();
-        self.show_quick_input(options, window, cx, move |this, text, _, _, window, cx| {
-            let text = text.trim();
-            if !text.is_empty() {
-                this.debug_set_variable(parent, name.clone(), text.to_owned(), window, cx);
-            }
-        });
     }
 
     // --- Breakpoints -----------------------------------------------------

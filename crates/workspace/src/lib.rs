@@ -89,6 +89,7 @@ pub fn init(cx: &mut App) {
     group_actions::init(cx);
     tab_bar::init(cx);
     project_panel::init(cx);
+    debug_panel::init(cx);
     go_to::init(cx);
     search_panel::init(cx);
     diff_view::init(cx);

@@ -321,6 +321,11 @@ impl Run {
 
     /// The variables of the scope `scope` of `frame`.
     pub fn locals(&self, frame: i64, scope: &str) -> Vec<Variable> {
+        self.children(self.scope(frame, scope))
+    }
+
+    /// What stands for the scope `scope` of `frame`.
+    pub fn scope(&self, frame: i64, scope: &str) -> i64 {
         let scopes = block_on(
             self.client()
                 .request::<Scopes>(&ScopesArguments { frame_id: frame }),
@@ -336,7 +341,7 @@ impl Run {
                     .starts_with(&scope.to_ascii_lowercase())
             })
             .unwrap_or_else(|| panic!("no scope {scope} in {scopes:?}"));
-        self.children(wanted.variables_reference)
+        wanted.variables_reference
     }
 
     pub fn children(&self, reference: i64) -> Vec<Variable> {
@@ -369,13 +374,30 @@ impl Run {
 
     /// Sets the variable `name` of `reference` to what `value` evaluates to.
     pub fn set(&self, reference: i64, name: &str, value: &str) -> String {
+        self.try_set(reference, name, value)
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+    }
+
+    /// Tries to set the variable `name` of `reference`: the new value, or what the adapter said
+    /// against it.
+    pub fn try_set(&self, reference: i64, name: &str, value: &str) -> Result<String, String> {
         block_on(self.client().request::<SetVariable>(&SetVariableArguments {
             variables_reference: reference,
             name: name.to_owned(),
             value: value.to_owned(),
         }))
-        .unwrap_or_else(|error| panic!("{name}: {error}"))
-        .value
+        .map(|body| body.value)
+        .map_err(|error| error.to_string())
+    }
+
+    /// Sets the variable `name` of the scope `scope` of `frame` to `value`, and checks that the
+    /// program holds it: an expression reads it. The variables of the scope are not read again,
+    /// because js-debug gives the old value for them until the program moves, which is why the
+    /// editor shows what `setVariable` answered.
+    pub fn set_and_check(&self, frame: i64, scope: &str, name: &str, value: &str) {
+        let reference = self.scope(frame, scope);
+        assert_eq!(self.set(reference, name, value), value);
+        assert_eq!(self.evaluate(frame, name, "repl"), value);
     }
 }
 
@@ -522,6 +544,9 @@ fn python_session(mut run: Run, work: &Path) {
     let top = run.top(thread);
     assert_eq!(top.line, 14);
     assert_eq!(variable(&run.locals(top.id, "locals"), "item").value, "3");
+    // A number is changed and changed back, and the scope reads what it was changed to.
+    run.set_and_check(top.id, "locals", "result", "111");
+    run.set_and_check(top.id, "locals", "result", "3");
     run.step::<StepOut>(thread);
     assert_eq!(run.top(thread).name, "main");
     // The logpoint printed instead of stopping, and so did the program.
@@ -726,6 +751,12 @@ fn node_session(mut run: Run, work: &Path) {
     // A variable is changed, and what the program does with it follows.
     assert_eq!(run.set(values.variables_reference, "0", "9"), "9");
     assert_eq!(run.evaluate(top.id, "values[0]", "repl"), "9");
+    // An expression that fails is refused, and the adapter says why.
+    let scope = run.scope(top.id, "local");
+    let refused = run
+        .try_set(scope, "values", "nothing_by_this_name")
+        .expect_err("an expression that fails");
+    assert!(refused.contains("nothing_by_this_name"), "{refused}");
 
     run.step::<StepIn>(thread);
     let frames = run.frames(thread);
@@ -743,6 +774,9 @@ fn node_session(mut run: Run, work: &Path) {
     let top = run.top(thread);
     assert_eq!(top.line, 11);
     assert_eq!(variable(&run.locals(top.id, "local"), "result").value, "11");
+    // A number is changed and changed back, and the scope reads what it was changed to.
+    run.set_and_check(top.id, "local", "result", "111");
+    run.set_and_check(top.id, "local", "result", "11");
     run.step::<StepOut>(thread);
     assert_eq!(run.top(thread).name, "global.main");
     // The logpoint printed instead of stopping, and so did the program.

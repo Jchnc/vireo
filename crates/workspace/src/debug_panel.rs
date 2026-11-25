@@ -10,25 +10,43 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use vireo_dap::Breakpoints;
-use vireo_dap::protocol::Variable;
+use vireo_dap::protocol::{SetVariableBody, Variable};
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, TextField};
+// The derive inside `actions!` expands to `gpui::...` paths.
+use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div,
 };
 use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
 
 use crate::debug::model::{
-    Phase, Place, ScopeInfo, TargetRow, ThreadInfo, Variables, Watch, Watched,
+    EditSeed, Phase, Place, Row, ScopeInfo, TargetRow, ThreadInfo, Variables, Watch, Watched,
+    is_group,
 };
 
 mod sections;
+
+/// The context of the panel for key bindings.
+const KEY_CONTEXT: &str = "DebugPanel";
+
+/// The context of the panel while the value of a variable is being typed.
+const EDIT_CONTEXT: &str = "DebugPanelEdit";
+
+actions!(debug_panel, [EditValue, CancelValueEdit]);
+
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("f2", EditValue, Some(KEY_CONTEXT)),
+        KeyBinding::new("escape", CancelValueEdit, Some(EDIT_CONTEXT)),
+    ]);
+}
 
 /// What the panel asks of the workspace.
 pub(crate) enum DebugEvent {
@@ -141,6 +159,15 @@ pub(crate) struct ExceptionRow {
     pub enabled: bool,
 }
 
+/// The value of a variable that is being typed.
+struct ValueEdit {
+    /// The key of the row, which is the variable's place in the tree.
+    key: String,
+    /// What holds the variable, and its name, which `setVariable` takes.
+    parent: i64,
+    name: String,
+}
+
 pub(crate) struct DebugPanel {
     phase: Phase,
     /// Why the program is stopped, or what the session is doing.
@@ -149,6 +176,13 @@ pub(crate) struct DebugPanel {
     config: Option<String>,
     root: Option<PathBuf>,
     variables: Variables,
+    /// The variable that was clicked last, which the keys act on.
+    selected_variable: Option<String>,
+    /// The variable whose value is being typed, in the box of its row.
+    editing: Option<ValueEdit>,
+    value_input: Entity<InputState>,
+    /// Why the adapter refused to change the variable with this key, which is said under it.
+    refused: Option<(String, String)>,
     /// The programs of the session, when it has more than one.
     targets: Vec<TargetRow>,
     focused_target: u64,
@@ -167,6 +201,7 @@ pub(crate) struct DebugPanel {
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
     _watch_input_events: Subscription,
+    _value_input_events: Subscription,
 }
 
 impl EventEmitter<DebugEvent> for DebugPanel {}
@@ -193,12 +228,26 @@ impl DebugPanel {
                 _ => {}
             },
         );
+        let value_input = cx.new(|cx| InputState::new(window, cx));
+        let value_events = cx.subscribe_in(
+            &value_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.commit_edit(window, cx),
+                InputEvent::Blur => this.end_edit(None, cx),
+                _ => {}
+            },
+        );
         Self {
             phase: Phase::Idle,
             status: None,
             config: None,
             root: None,
             variables: Variables::default(),
+            selected_variable: None,
+            editing: None,
+            value_input,
+            refused: None,
             targets: Vec::new(),
             focused_target: 0,
             can_edit: false,
@@ -214,6 +263,7 @@ impl DebugPanel {
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             _watch_input_events: events,
+            _value_input_events: value_events,
         }
     }
 
@@ -304,6 +354,8 @@ impl DebugPanel {
 
     /// The program runs on: what it showed is out of date.
     fn clear_stack(&mut self) {
+        self.editing = None;
+        self.refused = None;
         self.threads.clear();
         self.selected_thread = None;
         self.selected_frame = None;
@@ -313,6 +365,8 @@ impl DebugPanel {
     /// Takes the scopes of the frame looked at, and asks for what they hold.
     pub(crate) fn set_scopes(&mut self, scopes: Vec<ScopeInfo>, cx: &mut Context<Self>) {
         self.variables.reset();
+        self.end_edit(None, cx);
+        self.refused = None;
         self.variables.set_scopes(scopes);
         self.fetch_missing(cx);
         cx.notify();
@@ -333,6 +387,52 @@ impl DebugPanel {
         cx.notify();
     }
 
+    /// The adapter changed the variable `name` of `parent`, and says it is `body` now: it shows
+    /// that, and what else is shown is read again, which the change may have changed.
+    pub(crate) fn variable_changed(
+        &mut self,
+        parent: i64,
+        name: &str,
+        body: SetVariableBody,
+        cx: &mut Context<Self>,
+    ) {
+        self.refused = None;
+        self.variables.change(parent, name, body);
+        for reference in self.variables.reread() {
+            cx.emit(DebugEvent::Variables(reference));
+        }
+        cx.notify();
+    }
+
+    /// The adapter refused to change the variable `name` of `parent`, for `reason`, which is
+    /// said under it. Whether the variable is in view to say it.
+    pub(crate) fn change_refused(
+        &mut self,
+        parent: i64,
+        name: &str,
+        reason: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = self
+            .is_open(Section::Variables)
+            .then(|| {
+                self.variables.rows().into_iter().find_map(|row| match row {
+                    Row::Variable {
+                        key,
+                        parent: holder,
+                        variable,
+                        ..
+                    } if holder == parent && variable.name == name => Some(key),
+                    _ => None,
+                })
+            })
+            .flatten();
+        let found = key.is_some();
+        self.refused = key.map(|key| (key, reason));
+        cx.notify();
+        found
+    }
+
     /// Asks for the variables that are open and not read.
     fn fetch_missing(&mut self, cx: &mut Context<Self>) {
         for reference in self.variables.missing() {
@@ -343,6 +443,110 @@ impl DebugPanel {
     fn toggle_row(&mut self, key: &str, cx: &mut Context<Self>) {
         self.variables.toggle(key);
         self.fetch_missing(cx);
+        cx.notify();
+    }
+
+    /// A variable was clicked: it is the one the keys act on. A second click types its value.
+    fn click_variable(
+        &mut self,
+        key: &str,
+        expandable: bool,
+        clicks: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.selected_variable = Some(key.to_owned());
+        self.refused = None;
+        match clicks {
+            1 if expandable => self.toggle_row(key, cx),
+            // The first click opened or closed it, which the second takes back.
+            2 => {
+                if expandable {
+                    self.variables.toggle(key);
+                }
+                self.begin_edit(key, window, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn edit_value(&mut self, _: &EditValue, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.selected_variable.clone() {
+            self.begin_edit(&key, window, cx);
+        }
+    }
+
+    fn cancel_value_edit(
+        &mut self,
+        _: &CancelValueEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_edit(Some(window), cx);
+    }
+
+    /// Opens the box in the row of the variable `key`, which starts as its value says. Nothing
+    /// opens for a variable that has no value to change.
+    pub(crate) fn begin_edit(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit || self.phase != Phase::Stopped {
+            return;
+        }
+        let found = self.variables.rows().into_iter().find_map(|row| match row {
+            Row::Variable {
+                key: row_key,
+                variable,
+                parent,
+                ..
+            } if row_key == key && !is_group(&variable) => Some((parent, variable)),
+            _ => None,
+        });
+        let Some((parent, variable)) = found else {
+            return;
+        };
+        let seed = EditSeed::of(&variable);
+        self.refused = None;
+        self.selected_variable = Some(key.to_owned());
+        self.editing = Some(ValueEdit {
+            key: key.to_owned(),
+            parent,
+            name: variable.name,
+        });
+        self.value_input.update(cx, |input, cx| {
+            input.set_placeholder(seed.hint, window, cx);
+            input.set_value(seed.text, window, cx);
+            input.select_all(window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Takes what was typed as the new value, when it is anything.
+    fn commit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.value_input.read(cx).value().trim().to_owned();
+        let Some(edit) = self.editing.take() else {
+            return;
+        };
+        window.focus(&self.focus_handle, cx);
+        if !text.is_empty() {
+            cx.emit(DebugEvent::EditVariable {
+                parent: edit.parent,
+                name: edit.name,
+                value: text,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Closes the box without changing anything. With a `window` the keys come back to the tree.
+    fn end_edit(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.editing.take().is_none() {
+            return;
+        }
+        if let Some(window) = window {
+            window.focus(&self.focus_handle, cx);
+        }
         cx.notify();
     }
 
@@ -423,7 +627,14 @@ impl Render for DebugPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         v_flex()
+            .key_context(if self.editing.is_some() {
+                EDIT_CONTEXT
+            } else {
+                KEY_CONTEXT
+            })
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::edit_value))
+            .on_action(cx.listener(Self::cancel_value_edit))
             .size_full()
             .text_size(zoomed(13.0))
             .text_color(theme.sidebar_foreground)

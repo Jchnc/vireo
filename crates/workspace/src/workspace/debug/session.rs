@@ -1030,8 +1030,10 @@ impl Workspace {
             .is_some_and(|(_, target)| target.client.capabilities().supports_set_variable)
     }
 
-    /// Asks the adapter to make the variable `name` of `parent` what `value` evaluates to, and
-    /// reads what the frame holds again.
+    /// Asks the adapter to make the variable `name` of `parent` what `value` evaluates to. What
+    /// it answers is what the variable shows, and what else is shown, the variables around it and
+    /// the expressions watched, is read again. When it refuses, the reason shows under the
+    /// variable, or in a notice when that is not in view.
     pub(super) fn debug_set_variable(
         &mut self,
         parent: i64,
@@ -1043,35 +1045,42 @@ impl Workspace {
         let Some((at, target)) = self.focused() else {
             return;
         };
-        let (client, epoch, frame) = (target.client.clone(), target.epoch, target.frame);
+        let (client, epoch) = (target.client.clone(), target.epoch);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = client
                 .request::<SetVariable>(&SetVariableArguments {
                     variables_reference: parent,
-                    name,
+                    name: name.clone(),
                     value,
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this
-                    .target_mut(at)
-                    .is_none_or(|target| target.epoch != epoch)
+                if this.focused_at() != Some(at)
+                    || this
+                        .target_mut(at)
+                        .is_none_or(|target| target.epoch != epoch)
                 {
                     return;
                 }
                 match outcome {
-                    // What the program holds changed, and so may what is derived from it.
-                    Ok(_) => {
-                        if let Some(frame) = frame {
-                            this.debug_show_frame(frame, window, cx);
-                        }
+                    Ok(body) => {
+                        this.debug.panel.update(cx, |panel, cx| {
+                            panel.variable_changed(parent, &name, body, cx);
+                        });
+                        // What is derived from the variable may have changed with it.
+                        this.debug_evaluate_watches(cx);
                     }
                     Err(error) => {
-                        let text = failure_text(&error);
-                        window.push_notification(
-                            Toast::error(text).title("The value could not be changed"),
-                            cx,
-                        );
+                        let reason = failure_text(&error);
+                        let shown = this.debug.panel.update(cx, |panel, cx| {
+                            panel.change_refused(parent, &name, reason.clone(), cx)
+                        });
+                        if !shown {
+                            window.push_notification(
+                                Toast::error(reason).title("The value could not be changed"),
+                                cx,
+                            );
+                        }
                     }
                 }
             });

@@ -10,8 +10,8 @@
 {"from":"received","message":{"body":{},"command":"configurationDone","request_seq":5,"seq":5,"success":true,"type":"response"},"n":9}
 {"from":"received","message":{"body":{"category":"console","output":"C:\\Program Files\\nodejs\\node.exe .\\app.js\n"},"event":"output","seq":7,"type":"event"},"n":10}
 {"from":"received","message":{"body":{},"command":"launch","request_seq":2,"seq":8,"success":true,"type":"response"},"n":11}
-{"from":"received","message":{"arguments":{"configuration":{"__pendingTargetId":"bc8cd2f2fcfda03b9224c097","name":"app.js [27956]","type":"pwa-node"},"request":"launch"},"command":"startDebugging","seq":9,"type":"request"},"n":12}
+{"from":"received","message":{"arguments":{"configuration":{"__pendingTargetId":"e38693d2b011134b63c5da8c","name":"app.js [7320]","type":"pwa-node"},"request":"launch"},"command":"startDebugging","seq":9,"type":"request"},"n":12}
 {"from":"sent","message":{"body":{},"command":"startDebugging","request_seq":9,"seq":6,"success":true,"type":"response"},"n":13}
-{"from":"received","message":{"body":{"category":"stderr","output":"Process exited with code 1\r\n"},"event":"output","seq":10,"type":"event"},"n":108}
-{"from":"received","message":{"body":{"restart":false},"event":"terminated","seq":11,"type":"event"},"n":109}
-{"from":"sent","message":{"arguments":{"terminateDebuggee":true},"command":"disconnect","seq":7,"type":"request"},"n":110}
+{"from":"received","message":{"body":{"category":"stderr","output":"Process exited with code 1\r\n"},"event":"output","seq":10,"type":"event"},"n":124}
+{"from":"received","message":{"body":{"restart":false},"event":"terminated","seq":11,"type":"event"},"n":125}
+{"from":"sent","message":{"arguments":{"terminateDebuggee":true},"command":"disconnect","seq":7,"type":"request"},"n":126}
