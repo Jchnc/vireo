@@ -49,6 +49,7 @@ mod refactor;
 mod remote;
 mod renames;
 mod reopen;
+mod save_conflict;
 mod saved_groups;
 mod search_index;
 mod search_replace;
@@ -409,6 +410,8 @@ impl Workspace {
                 crate::windows::activated(window.window_handle(), cx);
                 // Another window may have opened folders meanwhile.
                 Self::load_recent_folders(cx);
+                // Other programs may have changed files that are not watched.
+                this.reload_changed_files(window, cx);
             } else {
                 this.save_all_on_blur(window, cx);
             }
@@ -1240,6 +1243,29 @@ impl Workspace {
             .detach();
             return;
         }
+        // Another program may have written the file since it was opened: that is
+        // not replaced without the person knowing.
+        if editor.update(cx, |view, _| view.changed_on_disk()) {
+            if is_dirty(editor, cx) {
+                self.ask_about_conflict(editor, window, cx, then);
+            } else {
+                // Nothing here to lose: the file is what there is to save.
+                self.reload_from_disk(editor, window, cx);
+                then(self, window, cx);
+            }
+            return;
+        }
+        self.save_local(editor, window, cx, then);
+    }
+
+    /// Writes the file of `editor` on this machine, replacing what is there.
+    fn save_local(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Then,
+    ) {
         self.keep_before_save(editor, cx);
         match editor.update(cx, EditorView::save) {
             None => Self::save_as_then(editor, window, cx, then),

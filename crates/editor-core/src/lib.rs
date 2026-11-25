@@ -20,6 +20,7 @@ mod search;
 mod selection;
 mod shared;
 mod snippet;
+mod stamp;
 
 pub use buffer::{Buffer, Edit, EditError, Point, TextChange};
 pub use column::{BoxCorner, ColumnBox};

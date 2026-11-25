@@ -241,6 +241,12 @@ impl Editor {
         self.shared.buffer_mut().save(path)
     }
 
+    /// Whether another program changed the file at `path` since this editor
+    /// read or wrote it; see [`Buffer::changed_on_disk`].
+    pub fn changed_on_disk(&mut self, path: &Path) -> bool {
+        self.shared.buffer_mut().changed_on_disk(path)
+    }
+
     /// The file content as [`Editor::save`] would write it.
     pub fn encode(&self) -> Vec<u8> {
         self.shared.buffer().encode()

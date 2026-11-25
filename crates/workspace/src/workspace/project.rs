@@ -639,19 +639,7 @@ impl Workspace {
                 Self::reload_remote(&editor, fs.as_ref(), change.path.clone(), taken, window, cx);
                 continue;
             }
-            // The text about to be replaced is kept, if the reload changes it.
-            let taken = self.take_text(&editor, cx);
-            match editor.update(cx, |view, cx| view.reload(window, cx)) {
-                Ok(true) => {
-                    if let Some(taken) = taken {
-                        taken.keep(Reason::Reloaded);
-                    }
-                }
-                Ok(false) => {}
-                Err(err) => {
-                    tracing::debug!(path = %change.path.display(), "reload failed: {err}");
-                }
-            }
+            self.reload_from_disk(&editor, window, cx);
         }
         cx.notify();
     }

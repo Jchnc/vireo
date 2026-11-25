@@ -658,6 +658,16 @@ impl EditorView {
         Some(result)
     }
 
+    /// Whether another program changed the file since the document read or
+    /// wrote it, so that saving would replace its changes; see
+    /// [`Editor::changed_on_disk`].
+    pub fn changed_on_disk(&mut self) -> bool {
+        let Some(path) = self.path.clone() else {
+            return false;
+        };
+        self.editor.changed_on_disk(&path)
+    }
+
     /// Reloads the document from its file after an outside change.
     ///
     /// Returns whether the text changed; `Ok(false)` also when no path is

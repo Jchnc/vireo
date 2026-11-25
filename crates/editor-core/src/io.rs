@@ -303,7 +303,7 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn write_content(
+pub(crate) fn write_content(
     writer: &mut impl Write,
     rope: &Rope,
     line_ending: LineEnding,
