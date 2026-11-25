@@ -137,7 +137,7 @@ impl EditorView {
             let Some(last) = shaped_row.pieces().len().checked_sub(1) else {
                 continue;
             };
-            let end = shaped_row.pieces()[last].line.width();
+            let end = shaped_row.end_x(last);
             let x = grid.origin_x + end + px(GAP_COLUMNS * style.digit_width);
             let top = grid.row_top(summary.row) + px(super::count_f32(last) * grid.line_height);
             let room = text.right() - x - px(ICON + ICON_GAP + EDGE);

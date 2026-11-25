@@ -7,6 +7,7 @@
 //! tree and are shifted through the edits made since, so the text never
 //! flashes uncolored.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -49,12 +50,28 @@ struct Parsed {
     version: u64,
 }
 
+/// Where a tree that was installed differs from the one it replaced.
+struct Installed {
+    /// The generation the tree was given.
+    generation: u64,
+    /// The version of the text it was parsed from.
+    version: u64,
+    /// Byte ranges of that text, or `None` when they are not known.
+    changed: Option<Vec<Range<usize>>>,
+}
+
+/// How many installed trees are remembered, which is as far back as a view can
+/// have drawn a frame before they replaced one another.
+const REMEMBERED_TREES: usize = 8;
+
 #[derive(Default)]
 pub(crate) struct SyntaxState {
     language: Option<Arc<Language>>,
     parsed: Option<Parsed>,
     /// Bumped whenever the parse result changes, so shaped lines are redone.
     generation: u64,
+    /// What each of the latest trees changed, to redo only the lines it did.
+    installed: VecDeque<Installed>,
     cancel: Arc<AtomicBool>,
     task: Option<Task<()>>,
     /// The version of the text whose tests were found by reading its lines,
@@ -69,6 +86,62 @@ impl SyntaxState {
 
     pub(crate) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Takes note that the tree just installed changed `syntax`'s ranges.
+    fn remember(&mut self, syntax: &Syntax, version: u64) {
+        if self.installed.len() == REMEMBERED_TREES {
+            self.installed.pop_front();
+        }
+        self.installed.push_back(Installed {
+            generation: self.generation,
+            version,
+            changed: syntax.changed_ranges().map(<[_]>::to_vec),
+        });
+    }
+
+    /// The lines of the current text whose colors may differ from what they
+    /// were at generation `since`, or `None` when that is not known and every
+    /// line must be taken as changed.
+    pub(crate) fn changed_lines(&self, since: u64, buffer: &Buffer) -> Option<Vec<Range<usize>>> {
+        let trees: Vec<&Installed> = self
+            .installed
+            .iter()
+            .filter(|tree| tree.generation > since)
+            .collect();
+        // A tree that was not installed in between, such as a new language,
+        // leaves a gap.
+        let wanted = usize::try_from(self.generation.checked_sub(since)?).ok()?;
+        if trees.len() != wanted
+            || trees
+                .first()
+                .is_some_and(|tree| tree.generation != since + 1)
+        {
+            return None;
+        }
+        let rope = buffer.rope();
+        let last = rope.len_bytes();
+        let mut lines = Vec::new();
+        for tree in trees {
+            // The text the tree was parsed from may be behind the buffer.
+            let edits = if tree.version == buffer.version() {
+                None
+            } else {
+                Some(buffer.changes_since(tree.version)?)
+            };
+            for range in tree.changed.as_ref()? {
+                let (start, end) = edits.as_ref().map_or((range.start, range.end), |changes| {
+                    (
+                        map_forward(range.start, changes),
+                        map_forward(range.end, changes),
+                    )
+                });
+                // An empty range stands for a change at its start.
+                lines
+                    .push(rope.byte_to_line(start.min(last))..rope.byte_to_line(end.min(last)) + 1);
+            }
+        }
+        Some(lines)
     }
 
     /// Highlights for `range` of the current text. A tree that lags behind
@@ -227,6 +300,7 @@ impl EditorView {
         state.parsed = None;
         state.scanned_at = None;
         state.generation += 1;
+        state.installed.clear();
         self.set_runnables(Vec::new(), 0);
     }
 
@@ -373,17 +447,19 @@ impl EditorView {
                 });
                 retire(old, cx);
                 peer.syntax.generation += 1;
+                peer.syntax.remember(&syntax, version);
                 cx.notify();
             }
         });
         self.set_runnables(runnables, version);
         let state = &mut self.syntax;
+        state.generation += 1;
+        state.remember(&syntax, version);
         let old = state.parsed.replace(Parsed {
             syntax,
             rope,
             version,
         });
-        state.generation += 1;
         retire(old, cx);
         self.schedule_fold_ranges(cx);
     }
@@ -438,7 +514,10 @@ impl EditorView {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use vireo_editor_core::{Edit, Point};
+    use vireo_language::LanguageRegistry;
 
     use super::*;
 
@@ -451,6 +530,128 @@ mod tests {
             old_end_point: Point::default(),
             new_end_point: Point::default(),
         }
+    }
+
+    /// Forty small Rust items, the 21st of which has `let x = 20;` on line 61.
+    fn forty_items() -> String {
+        let mut text = String::new();
+        for n in 0..40 {
+            writeln!(text, "fn f{n}() {{\n    let x = {n};\n}}").expect("a string takes it");
+        }
+        text
+    }
+
+    fn rust(text: &str) -> (Buffer, Syntax) {
+        let buffer = Buffer::new(text);
+        let language = LanguageRegistry::new().by_name("rust").expect("bundled");
+        let syntax =
+            Syntax::parse(language, buffer.rope(), None, &AtomicBool::new(false)).expect("parsed");
+        (buffer, syntax)
+    }
+
+    /// Installs the parse of `buffer` after `since` as `state` would, as generation `generation`.
+    fn install_after(
+        state: &mut SyntaxState,
+        buffer: &Buffer,
+        since: &Syntax,
+        version: u64,
+        generation: u64,
+    ) {
+        let changes = buffer.changes_since(version).expect("logged");
+        let language = LanguageRegistry::new().by_name("rust").expect("bundled");
+        let syntax = Syntax::parse(
+            language,
+            buffer.rope(),
+            Some((since, &changes)),
+            &AtomicBool::new(false),
+        )
+        .expect("parsed");
+        state.generation = generation;
+        state.remember(&syntax, buffer.version());
+        state.parsed = Some(Parsed {
+            syntax,
+            rope: buffer.rope().clone(),
+            version: buffer.version(),
+        });
+    }
+
+    #[test]
+    fn a_reparse_after_a_character_changes_the_colors_of_the_line_it_was_typed_in() {
+        let text = forty_items();
+        let (mut buffer, first) = rust(&text);
+        let mut state = SyntaxState::default();
+        let version = buffer.version();
+        // `let x = 20;` is line 61.
+        let at = text.find("let x = 20").expect("there") + 5;
+        buffer
+            .edit([Edit {
+                range: at..at,
+                text: "s".to_owned(),
+            }])
+            .expect("valid");
+        install_after(&mut state, &buffer, &first, version, 1);
+
+        let lines = state
+            .changed_lines(0, &buffer)
+            .expect("an incremental parse knows");
+        assert_ne!(lines.len(), 0);
+        assert!(
+            lines.iter().any(|stretch| stretch.contains(&61)),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().all(|stretch| stretch.len() <= 4),
+            "{lines:?} is more than the item that was edited"
+        );
+        // Nothing is asked of a tree that is the one that was seen.
+        assert_eq!(state.changed_lines(1, &buffer), Some(Vec::new()));
+    }
+
+    #[test]
+    fn what_a_tree_changed_is_followed_through_the_edits_made_since_it_was_parsed() {
+        let text = forty_items();
+        let (mut buffer, first) = rust(&text);
+        let mut state = SyntaxState::default();
+        let version = buffer.version();
+        let at = text.find("let x = 20").expect("there") + 5;
+        buffer
+            .edit([Edit {
+                range: at..at,
+                text: "s".to_owned(),
+            }])
+            .expect("valid");
+        install_after(&mut state, &buffer, &first, version, 1);
+        // Two lines are put above it before the view looks.
+        buffer
+            .edit([Edit {
+                range: 0..0,
+                text: "// one\n// two\n".to_owned(),
+            }])
+            .expect("valid");
+        let lines = state.changed_lines(0, &buffer).expect("known");
+        assert!(
+            lines.iter().any(|stretch| stretch.contains(&63)),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().all(|stretch| !stretch.contains(&61)),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_tree_without_its_history_leaves_every_line_open_to_change() {
+        let (buffer, syntax) = rust("fn main() {}\n");
+        let mut state = SyntaxState {
+            generation: 1,
+            ..SyntaxState::default()
+        };
+        // A first parse does not know what it replaced.
+        state.remember(&syntax, buffer.version());
+        assert_eq!(state.changed_lines(0, &buffer), None);
+        // Nor does a generation that was not installed through the state.
+        state.generation = 3;
+        assert_eq!(state.changed_lines(1, &buffer), None);
     }
 
     #[test]
