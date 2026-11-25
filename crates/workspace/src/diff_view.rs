@@ -317,7 +317,7 @@ impl DiffView {
                     let repo = Repository::discover(path.parent()?).ok().flatten()?;
                     let revision = revision.as_ref();
                     let before = match base {
-                        DiffBase::Head => repo.head_text(&path),
+                        DiffBase::Head => repo.base_text(&path),
                         DiffBase::Index => repo.index_text(&path),
                         DiffBase::Parent => revision.map_or(Ok(None), |commit| {
                             repo.revision_text(&format!("{}^", commit.id), &commit.previous_path)

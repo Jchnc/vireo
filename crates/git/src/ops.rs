@@ -168,6 +168,35 @@ impl Repository {
         self.object_text(object)
     }
 
+    /// The text an editor's gutter compares `path` with: its text in `HEAD` or, for a file that
+    /// `git mv` or a staged rename gave a new name, the text it had under the old one, which `HEAD`
+    /// does not have under the new. `None` for a file that is new to the repository.
+    ///
+    /// A staged file `HEAD` lacks is not compared with its staged text instead, as that would
+    /// hide a new file's lines, which are all additions.
+    ///
+    /// # Errors
+    /// Fails when `HEAD` or its objects cannot be read.
+    pub fn base_text(&self, path: &Path) -> Result<Option<String>, GitError> {
+        if let Some(text) = self.head_text(path)? {
+            return Ok(Some(text));
+        }
+        // Only a staged file can have been renamed, and an untracked one is the common case.
+        if self.index_text(path).ok().flatten().is_none() {
+            return Ok(None);
+        }
+        let Some(rela) = self.relative(path) else {
+            return Ok(None);
+        };
+        let renamed_from = self.changes()?.staged.into_iter().find_map(|change| {
+            let FileChange::Renamed { from } = change.kind else {
+                return None;
+            };
+            (self.relative(&change.path)? == rela).then_some(from)
+        });
+        renamed_from.map_or(Ok(None), |from| self.head_text(&from))
+    }
+
     /// `path` as a `/`-separated path relative to the working tree.
     pub(crate) fn pathspec_of(&self, path: &Path) -> Result<String, GitError> {
         let rela = self

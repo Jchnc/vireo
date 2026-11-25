@@ -474,6 +474,54 @@ fn index_text_reads_what_is_staged() {
 }
 
 #[test]
+fn a_staged_rename_is_compared_with_the_text_under_its_old_name() {
+    let Some(sb) = Sandbox::new(true) else { return };
+    sb.commit_files(BASE);
+    sb.git(&["mv", "old.txt", "new.txt"]);
+    let old = BASE[2].1;
+    // HEAD has no `new.txt`, yet the gutter must not see every line as added.
+    assert_eq!(sb.repo().head_text(&sb.at("new.txt")).expect("head"), None);
+    assert_eq!(
+        sb.repo()
+            .base_text(&sb.at("new.txt"))
+            .expect("base")
+            .as_deref(),
+        Some(old)
+    );
+    // The text may change after the rename, staged or not.
+    sb.write("new.txt", &format!("{old}line six\n"));
+    sb.git(&["add", "new.txt"]);
+    sb.write("new.txt", &format!("{old}line six\nline seven\n"));
+    assert_eq!(
+        sb.repo()
+            .base_text(&sb.at("new.txt"))
+            .expect("base")
+            .as_deref(),
+        Some(old)
+    );
+}
+
+#[test]
+fn files_new_to_the_repository_have_no_text_to_be_compared_with() {
+    let Some(sb) = Sandbox::new(true) else { return };
+    sb.commit_files(BASE);
+    sb.write("untracked.txt", "u\n");
+    sb.write("added.txt", "added\n");
+    sb.git(&["add", "added.txt"]);
+    for rela in ["untracked.txt", "added.txt", "missing.txt"] {
+        assert_eq!(sb.repo().base_text(&sb.at(rela)).expect("base"), None);
+    }
+    // A file in HEAD is compared with it, renamed or not.
+    assert_eq!(
+        sb.repo()
+            .base_text(&sb.at("a.txt"))
+            .expect("base")
+            .as_deref(),
+        Some("alpha\n")
+    );
+}
+
+#[test]
 fn init_makes_a_repository_of_a_plain_folder() {
     // The sandbox only guards against a missing git and isolates its configuration.
     let Some(_sb) = Sandbox::new(true) else {
