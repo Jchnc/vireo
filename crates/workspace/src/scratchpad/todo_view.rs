@@ -1,0 +1,515 @@
+//! A todo list in a tab of its own: check, add, edit, drag to reorder, and link a todo to a line.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use vireo_scratchpad::{ItemRef, Link, TodoList};
+use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, TextField};
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    px, relative,
+};
+use vireo_ui::scrolled;
+use vireo_ui::zoom::zoomed;
+
+use super::library::Library;
+use crate::drag::DragChip;
+
+/// How long the list waits for a pause in the typing before it is written.
+const SAVE_DELAY: Duration = Duration::from_millis(400);
+/// How wide the column of todos is, at a zoom of one.
+const COLUMN_WIDTH: f32 = 720.0;
+/// The height of a todo's row, at a zoom of one.
+const ROW_HEIGHT: f32 = 34.0;
+
+/// What the list asks of the window.
+pub(crate) enum TodoEvent {
+    /// Show the place a todo is linked to.
+    OpenLink(Link),
+    /// Link the todo with this id to the line the cursor is on.
+    LinkHere(u64),
+}
+
+impl EventEmitter<TodoEvent> for TodoView {}
+
+/// A todo being dragged to another place in its list.
+#[derive(Clone)]
+struct Dragged {
+    from: usize,
+    text: SharedString,
+}
+
+pub(crate) struct TodoView {
+    item: ItemRef,
+    file: PathBuf,
+    /// The folder links are relative to, for a project's list.
+    root: Option<PathBuf>,
+    library: Entity<Library>,
+    list: TodoList,
+    title: Entity<InputState>,
+    add: Entity<InputState>,
+    /// The input that edits one todo's text, and which todo it is on.
+    edit: Entity<InputState>,
+    editing: Option<u64>,
+    scroll: vireo_ui::gpui::ScrollHandle,
+    save: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for TodoView {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.add.focus_handle(cx)
+    }
+}
+
+impl TodoView {
+    pub(crate) fn new(
+        item: ItemRef,
+        file: PathBuf,
+        root: Option<PathBuf>,
+        list: TodoList,
+        library: Entity<Library>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let title = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Untitled list");
+            state.set_value(list.title.clone(), window, cx);
+            state
+        });
+        let add = cx.new(|cx| InputState::new(window, cx).placeholder("Add a todo"));
+        let edit = cx.new(|cx| InputState::new(window, cx));
+        let subscriptions = vec![
+            cx.subscribe_in(&title, window, |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    this.list.title = text;
+                    this.changed(cx);
+                }
+            }),
+            cx.subscribe_in(
+                &add,
+                window,
+                |this, input, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        let text = input.read(cx).value().to_string();
+                        if this.list.add(&text).is_some() {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
+                            this.changed(cx);
+                        }
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &edit,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.commit_edit(window, cx);
+                    }
+                    _ => {}
+                },
+            ),
+        ];
+        Self {
+            item,
+            file,
+            root,
+            library,
+            list,
+            title,
+            add,
+            edit,
+            editing: None,
+            scroll: vireo_ui::gpui::ScrollHandle::new(),
+            save: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The item the view shows.
+    pub(crate) fn item(&self) -> &ItemRef {
+        &self.item
+    }
+
+    /// What the tab is called.
+    pub(crate) fn title(&self) -> SharedString {
+        if self.list.title.trim().is_empty() {
+            "Todo list".into()
+        } else {
+            self.list.title.clone().into()
+        }
+    }
+
+    /// Puts the cursor in the title, for a list that was just made.
+    pub(crate) fn focus_title(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.title.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Links the todo `id` to a line of a file.
+    pub(crate) fn link(&mut self, id: u64, path: &Path, line: u32, cx: &mut Context<Self>) {
+        let target = Link::new(path, line, self.root.as_deref());
+        self.list.set_link(id, Some(target));
+        self.changed(cx);
+    }
+
+    /// The list changed: tells the library and writes the file once the typing pauses.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        let (title, counts) = (self.list.title.clone(), self.list.counts());
+        let item = self.item.clone();
+        self.library.update(cx, |library, cx| {
+            library.patch(&item, &title, Some(counts), cx);
+        });
+        self.save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let _ = this.update(cx, |this, _| this.write());
+        }));
+        cx.notify();
+    }
+
+    /// Queues the file to be written with the list as it is.
+    fn write(&mut self) {
+        self.save = None;
+        let list = self.list.clone();
+        crate::persist::write(self.file.clone(), move || list.to_bytes());
+    }
+
+    /// Writes what is still waiting for the typing to pause.
+    pub(crate) fn flush(&mut self) {
+        if self.save.is_some() {
+            self.write();
+        }
+    }
+
+    fn begin_edit(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(todo) = self.list.items.iter().find(|todo| todo.id == id) else {
+            return;
+        };
+        let text = todo.text.clone();
+        self.editing = Some(id);
+        self.edit.update(cx, |input, cx| {
+            input.set_value(text, window, cx);
+            input.select_all(window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn commit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.editing.take() else {
+            return;
+        };
+        let text = self.edit.read(cx).value().to_string();
+        let blurred = !self.edit.focus_handle(cx).is_focused(window);
+        if self.list.set_text(id, &text) {
+            self.changed(cx);
+        }
+        if !blurred {
+            let handle = self.add.focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            let handle = self.add.focus_handle(cx);
+            window.focus(&handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn move_todo(&mut self, dragged: &Dragged, to: usize, cx: &mut Context<Self>) {
+        self.list.move_to(dragged.from, to);
+        self.changed(cx);
+    }
+
+    /// The text of a todo, or the box it is being edited in.
+    fn render_text(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let todo = &self.list.items[index];
+        let (id, done) = (todo.id, todo.done);
+        if self.editing == Some(id) {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .child(TextField::new(("todo-edit", id), &self.edit).bare(true))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.cancel_edit(window, cx);
+                    }
+                }))
+                .into_any_element();
+        }
+        div()
+            .id(("todo-text", id))
+            .flex_1()
+            .min_w_0()
+            .py_1()
+            .cursor_text()
+            .text_color(if done {
+                theme.muted_foreground
+            } else {
+                theme.foreground
+            })
+            .when(done, Styled::line_through)
+            .child(todo.text.clone())
+            .on_click(cx.listener(move |this, _, window, cx| this.begin_edit(id, window, cx)))
+            .into_any_element()
+    }
+
+    /// The chip of the place a todo is linked to, which opens it.
+    fn render_link(id: u64, link: &Link, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let target = link.clone();
+        div()
+            .id(("todo-link", id))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_1p5()
+            .h(zoomed(22.0))
+            .rounded(theme.radius)
+            .text_size(zoomed(11.5))
+            .text_color(theme.muted_foreground)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.list_hover).text_color(theme.foreground))
+            .child(Icon::new(IconName::Link).size(zoomed(12.0)))
+            .child(link.label())
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(TodoEvent::OpenLink(target.clone()))))
+    }
+
+    /// The buttons that show while the pointer is on a todo: link or unlink, and delete.
+    fn render_row_buttons(
+        id: u64,
+        linked: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let side = |item: &'static str, icon: IconName, tip: &'static str| {
+            IconButton::new((item, id), icon).row().tooltip(tip)
+        };
+        let link = if linked {
+            side("todo-unlink", IconName::Unlink, "Remove the Link").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.list.set_link(id, None);
+                    this.changed(cx);
+                },
+            ))
+        } else {
+            side(
+                "todo-link-here",
+                IconName::Link,
+                "Link to the Line the Cursor Is On",
+            )
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(TodoEvent::LinkHere(id))))
+        };
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .invisible()
+            .group_hover("todo-row", Styled::visible)
+            .child(link)
+            .child(
+                side("todo-delete", IconName::Trash, "Delete").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.list.remove(id);
+                        this.changed(cx);
+                    },
+                )),
+            )
+    }
+
+    fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let todo = &self.list.items[index];
+        let (id, done) = (todo.id, todo.done);
+        let dragged = Dragged {
+            from: index,
+            text: todo.text.clone().into(),
+        };
+        let check = IconButton::new(
+            ("todo-check", index),
+            if done {
+                IconName::CircleCheck
+            } else {
+                IconName::Circle
+            },
+        )
+        .size(FieldSize::Small)
+        .text_color(if done {
+            theme.primary
+        } else {
+            theme.muted_foreground
+        })
+        .tooltip(if done {
+            "Mark as Not Done"
+        } else {
+            "Mark as Done"
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.list.toggle(id);
+            this.changed(cx);
+        }));
+        let link = todo
+            .link
+            .as_ref()
+            .map(|link| Self::render_link(id, link, cx));
+        let linked = link.is_some();
+        h_flex()
+            .id(("todo-row", id))
+            .group("todo-row")
+            .w_full()
+            .min_h(zoomed(ROW_HEIGHT))
+            .px_1()
+            .gap_1()
+            .items_center()
+            .rounded(theme.radius)
+            .border_t_2()
+            .border_color(Hsla::transparent_black())
+            .hover(|style| style.bg(theme.list_hover))
+            .drag_over::<Dragged>({
+                let accent = theme.primary;
+                move |style, from, _, _| {
+                    if from.from < index {
+                        style.border_t_0().border_b_2().border_color(accent)
+                    } else {
+                        style.border_color(accent)
+                    }
+                }
+            })
+            .on_drop(
+                cx.listener(move |this, from: &Dragged, _, cx| this.move_todo(from, index, cx)),
+            )
+            .on_drag(dragged, |dragged, _, _, cx| {
+                cx.new(|_| DragChip::new(dragged.text.clone()))
+            })
+            .child(check)
+            .child(self.render_text(index, cx))
+            .children(link)
+            .child(Self::render_row_buttons(id, linked, cx))
+            .into_any_element()
+    }
+
+    /// The line under the title: how many are done, the bar that shows it and what clears them.
+    fn render_summary(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (done, total) = self.list.counts();
+        let share = if total == 0 {
+            0.0
+        } else {
+            #[expect(clippy::cast_precision_loss, reason = "a list has a few dozen todos")]
+            let share = done as f32 / total as f32;
+            share
+        };
+        let summary = match total {
+            0 => "Nothing to do yet".to_owned(),
+            _ if done == total => "All done".to_owned(),
+            _ => format!("{done} of {total} done"),
+        };
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .h(zoomed(24.0))
+                    .items_center()
+                    .justify_between()
+                    .text_size(zoomed(12.0))
+                    .text_color(theme.muted_foreground)
+                    .child(summary)
+                    .when(done > 0, |row| {
+                        row.child(
+                            Button::new("todo-clear-done", "Clear done")
+                                .kind(ButtonKind::Ghost)
+                                .size(FieldSize::Small)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.list.clear_done();
+                                    this.changed(cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .h(px(2.0))
+                    .w_full()
+                    .rounded(px(1.0))
+                    .bg(theme.border)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(share))
+                            .rounded(px(1.0))
+                            .bg(theme.primary),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for TodoView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let rows: Vec<AnyElement> = (0..self.list.items.len())
+            .map(|at| self.render_row(at, cx))
+            .collect();
+        div()
+            .id("todo-view")
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .text_size(zoomed(14.0))
+            .child(scrolled(
+                div()
+                    .id("todo-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(zoomed(COLUMN_WIDTH))
+                            .mx_auto()
+                            .px_6()
+                            .pt_8()
+                            .pb_12()
+                            .gap_4()
+                            .child(
+                                div().ml(px(-8.0)).font_weight(FontWeight::SEMIBOLD).child(
+                                    TextField::new("todo-title", &self.title)
+                                        .bare(true)
+                                        .text_size(zoomed(24.0)),
+                                ),
+                            )
+                            .child(self.render_summary(cx))
+                            .child(v_flex().gap_0p5().children(rows))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_1()
+                                    .child(
+                                        div()
+                                            .w(zoomed(24.0))
+                                            .flex()
+                                            .justify_center()
+                                            .text_color(theme.muted_foreground)
+                                            .child(Icon::new(IconName::Plus).small()),
+                                    )
+                                    .child(
+                                        div().flex_1().child(
+                                            TextField::new("todo-add", &self.add).bare(true),
+                                        ),
+                                    ),
+                            ),
+                    ),
+                &self.scroll,
+            ))
+    }
+}

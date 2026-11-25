@@ -1064,5 +1064,6 @@ impl Render for GoTo {
             )
             .child(div().w_full().p(zoomed(LIST_INSET)).child(body))
             .children(footer)
+            .child(vireo_ui::occlusion::occluder(zoomed(10.0)))
     }
 }

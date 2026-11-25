@@ -88,6 +88,7 @@ mod tests {
             size: (0, 0),
             task: None,
             label: Some("app.js".into()),
+            servers: vireo_terminal::OutputReader::default(),
             _events: vireo_ui::gpui::Task::ready(()),
         }
     }

@@ -182,6 +182,8 @@ pub(crate) struct QuickInputOptions {
     pub initial: String,
     /// Hide the typed characters.
     pub masked: bool,
+    /// The text typed is not a search, so the field has no magnifier before it.
+    pub plain: bool,
     /// Choices filtered by the typed text.
     pub items: Vec<QuickItem>,
     /// When set, typed text that matches no choice can be confirmed as is,
@@ -189,6 +191,8 @@ pub(crate) struct QuickInputOptions {
     pub free_text: Option<SharedString>,
     /// Shows a "Remember" check box with this initial state.
     pub remember: Option<bool>,
+    /// What the "Remember" check box says, when it is not about the keychain.
+    pub remember_label: Option<SharedString>,
     /// Shown when nothing matches; defaults to "No matching results".
     pub empty_text: Option<SharedString>,
     /// Choice highlighted when the panel opens, when nothing is typed.
@@ -632,7 +636,12 @@ impl QuickInput {
                 .border_color(theme.border)
                 .child(
                     CheckField::new("quick-remember", self.remember)
-                        .label("Remember in the system keychain")
+                        .label(
+                            self.options
+                                .remember_label
+                                .clone()
+                                .unwrap_or_else(|| "Remember in the system keychain".into()),
+                        )
                         .size(FieldSize::Small)
                         .on_change(cx.listener(|this, checked: &bool, _, cx| {
                             this.remember = *checked;
@@ -677,7 +686,7 @@ impl Render for QuickInput {
         let input = palette_field(
             "quick-input",
             &self.input,
-            !self.options.masked,
+            !self.options.masked && !self.options.plain,
             INPUT_HEIGHT - 1.0,
             13.5,
         );
@@ -726,6 +735,7 @@ impl Render for QuickInput {
             )
             .children(list)
             .children(remember)
+            .child(vireo_ui::occlusion::occluder(zoomed(8.0)))
     }
 }
 

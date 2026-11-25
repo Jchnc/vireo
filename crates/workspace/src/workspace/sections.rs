@@ -78,9 +78,10 @@ impl Workspace {
             SidebarView::Explorer => project.panel.clone().into_any_element(),
             SidebarView::SourceControl => project.scm.panel.clone().into_any_element(),
             SidebarView::Testing => self.render_testing_of(index, cx),
-            SidebarView::Search | SidebarView::Debug | SidebarView::Bookmarks => {
-                div().into_any_element()
-            }
+            SidebarView::Search
+            | SidebarView::Debug
+            | SidebarView::Bookmarks
+            | SidebarView::Scratchpad => div().into_any_element(),
         }
     }
 

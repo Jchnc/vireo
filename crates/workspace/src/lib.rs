@@ -10,6 +10,7 @@ mod bookmarks_panel;
 mod bottom_tabs;
 mod branch_summary;
 mod breadcrumbs;
+mod browser;
 mod commit_graph;
 mod config_problems;
 mod debug;
@@ -41,6 +42,7 @@ mod project_panel;
 mod quick_input;
 mod roots;
 mod scm_panel;
+mod scratchpad;
 mod search_panel;
 mod session;
 mod settings;
@@ -98,8 +100,11 @@ pub fn init(cx: &mut App) {
     diff_view::init(cx);
     commit_graph::init(cx);
     markdown_preview::init(cx);
+    browser::init(cx);
     explain_panel::init(cx);
+    scratchpad::init(cx);
     quick_input::init(cx);
+    workspace::init_links(cx);
     terminal_panel::init(cx);
     // Last, so that every default binding is in place to override.
     keybindings::init(cx);

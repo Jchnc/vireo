@@ -75,7 +75,7 @@ impl TerminalPanel {
             return false;
         };
         match hover.target {
-            LinkTarget::Url(url) => cx.open_url(&url),
+            LinkTarget::Url(url) => vireo_ui::link::open(&url, cx),
             LinkTarget::Path(link) => {
                 if let Some(path) = self.existing_file(&link) {
                     cx.emit(TerminalPanelEvent::OpenFile {

@@ -27,11 +27,13 @@ vireo-palette-tools = { path = "crates/palette-tools" }
 vireo-platform = { path = "crates/platform" }
 vireo-project = { path = "crates/project" }
 vireo-remote = { path = "crates/remote" }
+vireo-scratchpad = { path = "crates/scratchpad" }
 vireo-search = { path = "crates/search" }
 vireo-terminal = { path = "crates/terminal" }
 vireo-theme = { path = "crates/theme" }
 vireo-ui = { path = "crates/ui" }
 vireo-update = { path = "crates/update", default-features = false }
+vireo-webview = { path = "crates/webview" }
 vireo-workspace = { path = "crates/workspace" }
 
 anyhow = "1.0.104"
@@ -47,6 +49,7 @@ thiserror = "2.0.21"
 tempfile = "3.27.0"
 futures = "0.3.34"
 gpui-kit = "=0.10.0"
+raw-window-handle = "0.6.2"
 ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 unicode-segmentation = "1.13.3"
 unicode-width = "0.2.3"
@@ -59,6 +62,8 @@ grep-searcher = "0.1.17"
 lsp-types = "0.97.0"
 mlua = { version = "0.12.3", features = ["luau", "send", "vendored"] }
 alacritty_terminal = "0.26.0"
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd", "png-format"] }
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
 gix = { version = "0.91.0", default-features = false, features = ["sha1", "status", "blob-diff", "revision", "max-performance", "parallel"] }
 imara-diff = "0.2.0"
 regex = "1.13.2"

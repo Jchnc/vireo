@@ -19,19 +19,19 @@ use crate::actions::{
     CloseBottomPanel, CloseFolder, CloseTab, CloseWindow, CommandPalette, CompareActiveFileWith,
     ConfigureLaunch, ConfigureSnippets, ConfigureTasks, ConnectToHost, EditBookmarkLabel, Exit,
     ExplainError, FocusTerminal, GoToBookmark, GoToFile, GoToLine, GoToSymbolInFile,
-    GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewFile, NewTerminal, NewWindow,
-    NextBookmark, NextProblem, NextTab, Open, OpenExtensionsFolder, OpenFolder,
-    OpenFolderInNewWindow, OpenFolderSettingsJson, OpenSettings, OpenSettingsJson,
+    GoToSymbolInWorkspace, NavigateBack, NavigateForward, NewBrowserTab, NewFile, NewTerminal,
+    NewWindow, NextBookmark, NextProblem, NextTab, Open, OpenExtensionsFolder, OpenFolder,
+    OpenFolderInNewWindow, OpenFolderSettingsJson, OpenInBrowser, OpenSettings, OpenSettingsJson,
     OpenWorkspaceFile, PauseDebugging, PreviousBookmark, PreviousProblem, PreviousTab,
     ReloadExtensions, RemoveAllBreakpoints, RemoveFolderFromWorkspace, ResetZoom, RestartDebugging,
     RestartTask, RestartToUpdate, RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask,
     Save, SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme, SelectTheme, ShowAbout, ShowBookmarks,
-    ShowDebug, ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch,
-    ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver,
-    StopDebugging, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBookmark, ToggleBreadcrumbs,
-    ToggleBreakpoint, ToggleDebugConsole, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
-    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
-    ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
+    ShowDebug, ShowExplorer, ShowKeybindings, ShowOnboarding, ShowReplace, ShowScratchpad,
+    ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut,
+    StepOver, StopDebugging, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBookmark,
+    ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole, ToggleInlayHints,
+    ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems,
+    ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
 use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
@@ -74,6 +74,7 @@ pub(crate) enum Mark {
     Testing,
     Debug,
     Bookmarks,
+    Scratchpad,
     Terminal,
     Problems,
     DebugConsole,
@@ -206,6 +207,9 @@ const FILE: &[Node] = &[
     Node::Separator,
     Node::Item(command!("Compare Active File With…", CompareActiveFileWith).when(When::Editor)),
     Node::Separator,
+    Node::Item(command!("New Browser Tab", NewBrowserTab)),
+    Node::Item(command!("Open Active File in Browser", OpenInBrowser).when(When::Editor)),
+    Node::Separator,
     Node::Item(command!("Auto Save", ToggleAutoSave).marked(Mark::AutoSave)),
     Node::Separator,
     Node::Submenu("Preferences", PREFERENCES),
@@ -329,6 +333,7 @@ const VIEW: &[Node] = &[
     ),
     Node::Item(command!("Run and Debug", ShowDebug).marked(Mark::Debug)),
     Node::Item(command!("Bookmarks", ShowBookmarks).marked(Mark::Bookmarks)),
+    Node::Item(command!("Scratchpad", ShowScratchpad).marked(Mark::Scratchpad)),
     Node::Item(command!("Problems", ToggleProblems).marked(Mark::Problems)),
     Node::Item(command!("Debug Console", ToggleDebugConsole).marked(Mark::DebugConsole)),
     Node::Item(command!("Terminal", ToggleTerminal).marked(Mark::Terminal)),
@@ -498,7 +503,8 @@ impl Facts {
             | Mark::SourceControl
             | Mark::Testing
             | Mark::Debug
-            | Mark::Bookmarks => self.sidebar == Some(mark),
+            | Mark::Bookmarks
+            | Mark::Scratchpad => self.sidebar == Some(mark),
             Mark::Terminal | Mark::Problems | Mark::DebugConsole => self.panel == Some(mark),
         }
     }

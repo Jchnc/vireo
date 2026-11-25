@@ -1,0 +1,736 @@
+//! The scratchpad in the window: its list in the sidebar, its todo lists and drawings in tabs,
+//! and the commands that make an item, jot down an idea and save a drawing as a picture.
+
+use std::path::{Path, PathBuf};
+
+use vireo_scratchpad::{
+    Board, ItemRef, Kind, Palette, Saved, Scope, TodoList, export_png, is_note_path, slug,
+};
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::WindowExt as _;
+use vireo_ui::gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _,
+    IntoElement as _, SharedString, Subscription, Window,
+};
+use vireo_ui::toast::Toast;
+
+use super::project::ProjectSource;
+use super::sidebar::SidebarView;
+use super::{TabKey, Workspace};
+use crate::actions::{
+    CaptureIdea, NewScratchDrawing, NewScratchNote, NewScratchTodoList, ShowScratchpad,
+};
+use crate::group::Batch;
+use crate::quick_input::{QuickInputOptions, QuickItem};
+use crate::scratchpad::{
+    DrawEvent, DrawView, Library, ScratchEvent, ScratchpadPanel, TodoEvent, TodoView, global_dir,
+};
+
+/// What the scratchpad keeps in a window.
+pub(super) struct ScratchState {
+    pub(super) library: Entity<Library>,
+    pub(super) panel: Entity<ScratchpadPanel>,
+    /// The todo lists and drawings that are open in tabs.
+    tabs: Vec<ScratchTab>,
+    _events: Subscription,
+}
+
+/// A todo list or a drawing in a tab.
+struct ScratchTab {
+    item: ItemRef,
+    body: Body,
+    _events: Subscription,
+}
+
+#[derive(Clone)]
+enum Body {
+    Todo(Entity<TodoView>),
+    Draw(Entity<DrawView>),
+}
+
+impl Body {
+    fn id(&self) -> EntityId {
+        match self {
+            Self::Todo(view) => view.entity_id(),
+            Self::Draw(view) => view.entity_id(),
+        }
+    }
+
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::Todo(view) => view.focus_handle(cx),
+            Self::Draw(view) => view.focus_handle(cx),
+        }
+    }
+
+    fn element(&self) -> AnyElement {
+        match self {
+            Self::Todo(view) => view.clone().into_any_element(),
+            Self::Draw(view) => view.clone().into_any_element(),
+        }
+    }
+
+    fn title(&self, cx: &App) -> SharedString {
+        match self {
+            Self::Todo(view) => view.read(cx).title(),
+            Self::Draw(view) => view.read(cx).title(),
+        }
+    }
+
+    fn icon(&self) -> IconName {
+        match self {
+            Self::Todo(_) => crate::scratchpad::kind_icon(Kind::Todo),
+            Self::Draw(_) => crate::scratchpad::kind_icon(Kind::Drawing),
+        }
+    }
+
+    fn flush(&self, cx: &mut App) {
+        match self {
+            Self::Todo(view) => view.update(cx, |view, _| view.flush()),
+            Self::Draw(view) => view.update(cx, |view, _| view.flush()),
+        }
+    }
+}
+
+/// What was read of an item's file.
+enum Read {
+    Todo(TodoList),
+    Draw(Board),
+}
+
+impl Workspace {
+    /// Registers the scratchpad's commands on the workspace's root element.
+    pub(super) fn scratch_actions(
+        root: vireo_ui::gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> vireo_ui::gpui::Div {
+        use vireo_ui::gpui::InteractiveElement as _;
+        root.on_action(cx.listener(Self::show_scratchpad))
+            .on_action(cx.listener(Self::capture_idea))
+            .on_action(cx.listener(|this, _: &NewScratchNote, window, cx| {
+                this.new_scratch_of(Kind::Note, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewScratchTodoList, window, cx| {
+                this.new_scratch_of(Kind::Todo, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewScratchDrawing, window, cx| {
+                this.new_scratch_of(Kind::Drawing, window, cx);
+            }))
+    }
+
+    pub(super) fn new_scratch(window: &mut Window, cx: &mut Context<Self>) -> ScratchState {
+        let library = cx.new(|_| Library::new());
+        let panel = cx.new(|cx| ScratchpadPanel::new(library.clone(), window, cx));
+        let events = cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &ScratchEvent, window, cx| {
+                this.scratch_event(event, window, cx);
+            },
+        );
+        ScratchState {
+            library,
+            panel,
+            tabs: Vec::new(),
+            _events: events,
+        }
+    }
+
+    /// The folder whose `.vireo/scratchpad` holds the project's items: the one the window works
+    /// in, when it is on this computer.
+    fn scratch_root(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        self.active_project(cx)
+            .filter(|project| matches!(project.source, ProjectSource::Local))
+            .map(|project| project.root.clone())
+    }
+
+    /// Points the library at the folder the window works in now.
+    pub(super) fn sync_scratch_project(&self, cx: &mut Context<Self>) {
+        let root = self.scratch_root(cx);
+        self.scratch
+            .library
+            .update(cx, |library, cx| library.set_project(root.as_deref(), cx));
+    }
+
+    pub(super) fn show_scratchpad(
+        &mut self,
+        _: &ShowScratchpad,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_scratchpad_view(window, cx);
+    }
+
+    /// Shows the scratchpad in the sidebar, reading its files again.
+    pub(super) fn show_scratchpad_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_sidebar_view(SidebarView::Scratchpad, window, cx);
+    }
+
+    // --- What the list asks --------------------------------------------------
+
+    fn scratch_event(&mut self, event: &ScratchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ScratchEvent::Open(item) => self.open_scratch(item.clone(), false, window, cx),
+            ScratchEvent::New { scope, kind } => self.new_scratch_item(*scope, *kind, window, cx),
+            ScratchEvent::Capture => self.capture_idea(&CaptureIdea, window, cx),
+            ScratchEvent::EditTags(item) => self.edit_scratch_tags(item.clone(), window, cx),
+            ScratchEvent::Deleted(item) => {
+                self.close_scratch_item(item, window, cx);
+            }
+            ScratchEvent::Moved { from, to } => {
+                let was_open = self.close_scratch_item(from, window, cx);
+                if was_open {
+                    self.open_scratch(to.clone(), false, window, cx);
+                }
+            }
+            ScratchEvent::Failed(message) => {
+                window.push_notification(
+                    Toast::error(message.clone()).title("The scratchpad could not do that"),
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// Makes a new item of `kind`, asking where it lives when a project is open.
+    fn new_scratch_of(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_scratch_project(cx);
+        if !self.scratch.library.read(cx).has_project() {
+            self.new_scratch_item(Scope::Global, kind, window, cx);
+            return;
+        }
+        let place = |scope: Scope, icon: IconName, detail: &'static str| QuickItem {
+            icon: Some(icon),
+            label: scope.label().into(),
+            detail: detail.into(),
+            ..QuickItem::default()
+        };
+        let options = QuickInputOptions {
+            title: Some(format!("New {}", kind.label().to_lowercase()).into()),
+            placeholder: "Where should it live?".into(),
+            items: vec![
+                place(Scope::Global, IconName::Globe, "Yours, in every window"),
+                place(
+                    Scope::Project,
+                    IconName::FolderClosed,
+                    "Kept in the project",
+                ),
+            ],
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            let scope = if item == Some(1) {
+                Scope::Project
+            } else {
+                Scope::Global
+            };
+            this.new_scratch_item(scope, kind, window, cx);
+        });
+    }
+
+    /// Makes a new item, empty, and shows it; the title of a list or a drawing is asked for in
+    /// the tab.
+    fn new_scratch_item(
+        &mut self,
+        scope: Scope,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_scratch_project(cx);
+        let store = self.scratch.library.read(cx).store().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let made = cx
+                .background_spawn(async move { store.create(scope, kind, "") })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match made {
+                Ok(item) => {
+                    this.scratch.library.update(cx, Library::refresh);
+                    this.open_scratch(item, true, window, cx);
+                }
+                Err(err) => window.push_notification(
+                    Toast::error(err.to_string()).title("The item could not be made"),
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// Asks for an idea in a small box and keeps it, in the project when the box says so.
+    pub(super) fn capture_idea(
+        &mut self,
+        _: &CaptureIdea,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_scratch_project(cx);
+        let has_project = self.scratch.library.read(cx).has_project();
+        let options = QuickInputOptions {
+            title: Some("Capture an idea".into()),
+            plain: true,
+            placeholder: "What is on your mind?".into(),
+            free_text: Some("Save the Idea".into()),
+            remember: has_project.then_some(true),
+            remember_label: Some("Keep it in this project".into()),
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(
+            options,
+            window,
+            cx,
+            |this, text, _, in_project, window, cx| {
+                if text.trim().is_empty() {
+                    return;
+                }
+                let scope = if in_project {
+                    Scope::Project
+                } else {
+                    Scope::Global
+                };
+                let store = this.scratch.library.read(cx).store().clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let saved = cx
+                        .background_spawn(async move { store.capture_idea(scope, &text) })
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.scratch.library.update(cx, Library::refresh);
+                        let toast = match saved {
+                            Ok(_) => Toast::success(scope.label()).title("Idea saved"),
+                            Err(err) => {
+                                Toast::error(err.to_string()).title("The idea was not saved")
+                            }
+                        };
+                        window.push_notification(toast, cx);
+                    });
+                })
+                .detach();
+            },
+        );
+    }
+
+    /// Asks for the tags of an item, as words.
+    fn edit_scratch_tags(&mut self, item: ItemRef, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .scratch
+            .library
+            .read(cx)
+            .entry(&item)
+            .map(|entry| entry.meta.tags.join(" "))
+            .unwrap_or_default();
+        let options = QuickInputOptions {
+            title: Some("Tags".into()),
+            plain: true,
+            placeholder: "Words that find it, such as parser idea".into(),
+            initial: current,
+            free_text: Some("Save the Tags".into()),
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, text, _, _, _, cx| {
+            let tags: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+            this.scratch.library.update(cx, |library, cx| {
+                library.run(
+                    move |store| store.update_meta(&item, |meta| meta.tags = tags),
+                    |_, _, _| {},
+                    cx,
+                );
+            });
+        });
+    }
+
+    // --- Tabs ----------------------------------------------------------------
+
+    /// Shows an item: a note or an idea in an editor, a todo list or a drawing in a tab of its
+    /// own. `fresh` is for an item just made, which asks for its title.
+    pub(super) fn open_scratch(
+        &mut self,
+        item: ItemRef,
+        fresh: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.scratch.library.read(cx).store().clone();
+        let Some(path) = store.path(&item) else {
+            return;
+        };
+        if item.kind.is_text() {
+            self.open_path(path, window, cx);
+            return;
+        }
+        if let Some(id) = self.scratch_tab_of(&item) {
+            self.show_scratch_tab(id, window, cx);
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let read = cx
+                .background_spawn({
+                    let item = item.clone();
+                    async move {
+                        match item.kind {
+                            Kind::Todo => store.read_todos(&item).map(Read::Todo),
+                            _ => store.read_board(&item).map(Read::Draw),
+                        }
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match read {
+                Ok(read) => this.add_scratch_tab(item, path, read, fresh, window, cx),
+                Err(err) => window.push_notification(
+                    Toast::error(err.to_string()).title("The item could not be opened"),
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    fn add_scratch_tab(
+        &mut self,
+        item: ItemRef,
+        path: PathBuf,
+        read: Read,
+        fresh: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Opened twice before the first read came back.
+        if let Some(id) = self.scratch_tab_of(&item) {
+            self.show_scratch_tab(id, window, cx);
+            return;
+        }
+        let library = self.scratch.library.clone();
+        let root = (item.scope == Scope::Project)
+            .then(|| {
+                library
+                    .read(cx)
+                    .store()
+                    .project_root()
+                    .map(Path::to_path_buf)
+            })
+            .flatten();
+        let (body, events) = match read {
+            Read::Todo(list) => {
+                let view =
+                    cx.new(|cx| TodoView::new(item.clone(), path, root, list, library, window, cx));
+                let events = cx.subscribe_in(
+                    &view,
+                    window,
+                    |this, view, event: &TodoEvent, window, cx| {
+                        this.todo_event(view, event, window, cx);
+                    },
+                );
+                (Body::Todo(view), events)
+            }
+            Read::Draw(board) => {
+                let view =
+                    cx.new(|cx| DrawView::new(item.clone(), path, board, library, window, cx));
+                let events =
+                    cx.subscribe_in(&view, window, |_, _, event: &DrawEvent, window, cx| {
+                        let DrawEvent::Export { drawing, palette } = event;
+                        Self::export_drawing(drawing.clone(), *palette, window, cx);
+                    });
+                (Body::Draw(view), events)
+            }
+        };
+        let id = body.id();
+        if fresh {
+            let body = body.clone();
+            window.on_next_frame(move |window, cx| match &body {
+                Body::Todo(view) => view.update(cx, |view, cx| view.focus_title(window, cx)),
+                Body::Draw(view) => view.update(cx, |view, cx| view.focus_title(window, cx)),
+            });
+        }
+        self.scratch.tabs.push(ScratchTab {
+            item,
+            body,
+            _events: events,
+        });
+        self.area
+            .groups
+            .append(self.area.groups.focused(), TabKey::Scratch(id));
+        self.show_scratch_tab(id, window, cx);
+    }
+
+    fn scratch_tab_of(&self, item: &ItemRef) -> Option<EntityId> {
+        self.scratch
+            .tabs
+            .iter()
+            .find(|tab| &tab.item == item)
+            .map(|tab| tab.body.id())
+    }
+
+    /// The tabs of the todo lists and drawings, in no order.
+    pub(super) fn scratch_tab_keys(&self) -> Vec<TabKey> {
+        self.scratch
+            .tabs
+            .iter()
+            .map(|tab| TabKey::Scratch(tab.body.id()))
+            .collect()
+    }
+
+    /// Brings the tab of a todo list or a drawing forward and gives it the keys.
+    pub(super) fn show_scratch_tab(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = TabKey::Scratch(id);
+        if let Some((group, index)) = self.area.groups.locate(&key) {
+            if let Some(group) = self.area.groups.get_mut(group) {
+                group.activate(index);
+            }
+            self.area.groups.focus(group);
+        }
+        self.reveal_editor_area(cx);
+        self.sync_diff(window, cx);
+        self.focus_active(window, cx);
+        self.request_nav_sync(cx);
+        self.sync_window_title(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the tab of a todo list or a drawing, writing what it still holds.
+    pub(crate) fn close_scratch(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.scratch.tabs.iter().position(|tab| tab.body.id() == id) else {
+            return;
+        };
+        let tab = self.scratch.tabs.remove(at);
+        tab.body.flush(cx);
+        self.remove_tab(TabKey::Scratch(id));
+        self.groups_changed(window, cx);
+    }
+
+    /// As [`Self::close_scratch`] for every one of the tabs in `keys`, as part of closing a group
+    /// or a window's tabs. Nothing is remembered for reopening: the tab is the list or drawing,
+    /// which the sidebar opens again.
+    pub(super) fn close_scratch_tabs(
+        &mut self,
+        _: Batch,
+        keys: &[TabKey],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for key in keys {
+            if let TabKey::Scratch(id) = key {
+                self.close_scratch(*id, window, cx);
+            }
+        }
+    }
+
+    /// Closes whatever shows `item`: its tab, or the editor of its file. Returns whether
+    /// something was open.
+    fn close_scratch_item(
+        &mut self,
+        item: &ItemRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(id) = self.scratch_tab_of(item) {
+            self.close_scratch(id, window, cx);
+            return true;
+        }
+        let path = self.scratch.library.read(cx).store().path(item);
+        let editor = path.and_then(|path| {
+            self.items
+                .iter()
+                .map(|item| &item.editor)
+                .find(|editor| editor.read(cx).path() == Some(path.as_path()))
+                .cloned()
+        });
+        match editor {
+            Some(editor) => {
+                self.close_item(&editor, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The body of the tab `key`, when it is a todo list or a drawing.
+    pub(super) fn scratch_body(&self, key: TabKey) -> Option<AnyElement> {
+        let TabKey::Scratch(id) = key else {
+            return None;
+        };
+        self.scratch
+            .tabs
+            .iter()
+            .find(|tab| tab.body.id() == id)
+            .map(|tab| tab.body.element())
+    }
+
+    /// What the tab `key` is called and its icon, when it is a todo list or a drawing.
+    pub(crate) fn scratch_label(&self, key: TabKey, cx: &App) -> Option<(SharedString, IconName)> {
+        let TabKey::Scratch(id) = key else {
+            return None;
+        };
+        let tab = self.scratch.tabs.iter().find(|tab| tab.body.id() == id)?;
+        Some((tab.body.title(cx), tab.body.icon()))
+    }
+
+    /// Where the keys go when the tab showing is a todo list or a drawing.
+    pub(super) fn active_scratch_focus(&self, cx: &App) -> Option<FocusHandle> {
+        let Some(TabKey::Scratch(id)) = self.area.groups.focused_group().active_tab().copied()
+        else {
+            return None;
+        };
+        self.scratch
+            .tabs
+            .iter()
+            .find(|tab| tab.body.id() == id)
+            .map(|tab| tab.body.focus_handle(cx))
+    }
+
+    /// Tells the list which item the tab showing is, so that its row is marked.
+    pub(super) fn sync_scratch_shown(&self, cx: &mut Context<Self>) {
+        let shown = match self.area.groups.focused_group().active_tab().copied() {
+            Some(TabKey::Scratch(id)) => self
+                .scratch
+                .tabs
+                .iter()
+                .find(|tab| tab.body.id() == id)
+                .map(|tab| tab.item.clone()),
+            Some(TabKey::Editor(_)) => self.active_editor().and_then(|editor| {
+                let path = editor.read(cx).path()?;
+                let library = self.scratch.library.read(cx);
+                library
+                    .loaded()
+                    .entries
+                    .iter()
+                    .find(|entry| library.store().path(&entry.item).as_deref() == Some(path))
+                    .map(|entry| entry.item.clone())
+            }),
+            _ => None,
+        };
+        self.scratch
+            .panel
+            .update(cx, |panel, cx| panel.set_shown(shown, cx));
+    }
+
+    /// Writes what the open lists and drawings still hold back, for a window that is closing.
+    pub(super) fn flush_scratch(&self, cx: &mut Context<Self>) {
+        for tab in &self.scratch.tabs {
+            tab.body.flush(cx);
+        }
+    }
+
+    /// A note or an idea was saved: its title may have changed, so the list reads it again.
+    pub(super) fn scratch_note_saved(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if is_note_path(path, &global_dir()) {
+            self.scratch.library.update(cx, Library::refresh);
+        }
+    }
+
+    /// Whether the editor's file is a note or idea of the scratchpad, which is kept saved
+    /// without being asked.
+    pub(super) fn is_scratch_note(path: &Path) -> bool {
+        is_note_path(path, &global_dir())
+    }
+
+    // --- Todos linked to code ----------------------------------------------------
+
+    fn todo_event(
+        &mut self,
+        view: &Entity<TodoView>,
+        event: &TodoEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TodoEvent::OpenLink(link) => {
+                let item = view.read(cx).item().clone();
+                let root = (item.scope == Scope::Project)
+                    .then(|| {
+                        self.scratch
+                            .library
+                            .read(cx)
+                            .store()
+                            .project_root()
+                            .map(Path::to_path_buf)
+                    })
+                    .flatten();
+                let path = link.resolve(root.as_deref());
+                if path.is_file() {
+                    self.open_at(&path, link.line.saturating_sub(1), 0..0, window, cx);
+                } else {
+                    window.push_notification(
+                        Toast::warning(path.display().to_string()).title("That file is not there"),
+                        cx,
+                    );
+                }
+            }
+            TodoEvent::LinkHere(id) => match self.last_cursor(cx) {
+                Some((path, line)) => {
+                    view.update(cx, |view, cx| view.link(*id, &path, line, cx));
+                }
+                None => window.push_notification(
+                    Toast::info("Open a file and put the cursor on the line first."),
+                    cx,
+                ),
+            },
+        }
+    }
+
+    /// The file and line of the cursor in the editor nearest the tab showing: the one before it
+    /// in the group, which is where a todo list was opened from, else any other.
+    fn last_cursor(&self, cx: &App) -> Option<(PathBuf, u32)> {
+        let group = self.area.groups.focused_group();
+        let (before, after) = group
+            .tabs
+            .split_at((group.active + 1).min(group.tabs.len()));
+        let editor = before
+            .iter()
+            .rev()
+            .chain(after)
+            .find_map(|key| self.editor_for(*key))
+            .or_else(|| self.tabs().next())?;
+        let view = editor.read(cx);
+        let path = view.path()?.to_path_buf();
+        let head = view.editor().selections().newest().head;
+        let row = view.editor().buffer().offset_to_point(head).row;
+        Some((path, u32::try_from(row + 1).unwrap_or(1)))
+    }
+
+    // --- Pictures -------------------------------------------------------------
+
+    /// Asks where to save the drawing and writes it there as a PNG.
+    fn export_drawing(
+        drawing: Saved,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = vireo_platform::home_dir().unwrap_or_default();
+        let name = format!("{}.png", slug(&drawing.title, Kind::Drawing));
+        let chosen = cx.prompt_for_new_path(&directory, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let written = cx
+                .background_spawn(async move {
+                    let font = vireo_platform::system_font_file()
+                        .and_then(|file| std::fs::read(file).ok());
+                    let exported = export_png(&drawing, &palette, font.as_deref(), 2.0)?;
+                    std::fs::write(&path, &exported.png)?;
+                    Ok::<_, std::io::Error>((path, exported.text_skipped))
+                })
+                .await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                let toast = match written {
+                    Ok((path, false)) => Toast::file(&path).title("Drawing exported"),
+                    Ok((path, true)) => Toast::file(&path)
+                        .title("Drawing exported without its text, which had no font"),
+                    Err(err) => Toast::error(err.to_string()).title("The drawing was not exported"),
+                };
+                window.push_notification(toast, cx);
+            });
+        })
+        .detach();
+    }
+}

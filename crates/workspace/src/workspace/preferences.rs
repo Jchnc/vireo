@@ -332,8 +332,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.window_settings.files.auto_save != AutoSave::AfterDelay
-            || editor.read(cx).path().is_none()
+        // Notes and ideas are kept saved whatever the setting says: they are not files the
+        // user is careful with, but thoughts they would lose.
+        let path = editor.read(cx).path();
+        let scratch = path.is_some_and(Self::is_scratch_note);
+        if (self.window_settings.files.auto_save != AutoSave::AfterDelay && !scratch)
+            || path.is_none()
         {
             return;
         }

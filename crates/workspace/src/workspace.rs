@@ -3,6 +3,7 @@ mod blame;
 mod bookmarks;
 mod bottom;
 mod branches;
+mod browser_tab;
 mod cloning;
 mod commands;
 mod completion;
@@ -31,6 +32,7 @@ mod groups;
 mod history;
 mod hunks;
 mod inlays;
+mod links;
 mod local_history;
 mod lsp;
 mod menu_bar;
@@ -54,6 +56,7 @@ mod renames;
 mod reopen;
 mod save_conflict;
 mod saved_groups;
+mod scratch;
 mod search_index;
 mod search_replace;
 mod sections;
@@ -95,12 +98,14 @@ use vireo_ui::gpui::{
 use vireo_ui::confirm::{Choice, Prompt, alert, confirm};
 use vireo_ui::{Press, ResizeHandle};
 
+use self::browser_tab::BrowserTab;
 use self::documents::{Closed, Documents};
 pub(crate) use self::empty_space::open_on_double_click;
 use self::git::Git;
 use self::graph_tab::CommitGraphTab;
 use self::groups::EditorArea;
 pub(crate) use self::groups::TabKey;
+pub(crate) use self::links::init as init_links;
 use self::lsp::Lsp;
 pub(crate) use self::lsp::LspSummary;
 use self::outline::Outlines;
@@ -232,6 +237,8 @@ pub struct Workspace {
     testing: testing::Testing,
     /// Breakpoints, launch configurations and the debugging session.
     debug: debug::DebugState,
+    /// The scratchpad: its list in the sidebar and its tabs.
+    scratch: scratch::ScratchState,
     panel: panel::Panel,
     preview: Option<Entity<MarkdownPreview>>,
     /// The panel that explains a diagnostic, beside the focused group's editor.
@@ -255,6 +262,10 @@ pub struct Workspace {
     settings: Option<SettingsTab>,
     /// The keyboard shortcuts tab, while it is open.
     shortcuts: Option<ShortcutsTab>,
+    /// The browser tabs, in the order they were opened.
+    browsers: Vec<BrowserTab>,
+    /// When each server a terminal announced was last offered, by port.
+    offered_servers: std::collections::HashMap<u16, std::time::Instant>,
     /// The settings of this window: the user's with those of its folder over
     /// them, and what a menu or a button changed since.
     window_settings: Settings,
@@ -313,6 +324,7 @@ impl Workspace {
         let problems = Self::new_problems_panel(window, cx);
         let debug = Self::new_debug(window, cx);
         let bookmarks = Self::new_bookmarks(window, cx);
+        let scratch = Self::new_scratch(window, cx);
         let focus_handle = cx.focus_handle();
         let menu_bar = Self::new_menu_bar(focus_handle.clone(), window, cx);
         let mut this = Self {
@@ -352,6 +364,7 @@ impl Workspace {
             problems,
             testing: testing::Testing::default(),
             debug,
+            scratch,
             panel: panel::Panel::default(),
             preview: None,
             explain: None,
@@ -364,6 +377,8 @@ impl Workspace {
             comparing: None,
             settings: None,
             shortcuts: None,
+            browsers: Vec::new(),
+            offered_servers: std::collections::HashMap::new(),
             window_settings: settings::settings(cx),
             accent: None,
             accent_preview: accent::Preview::default(),
@@ -381,13 +396,8 @@ impl Workspace {
             close_confirmed: false,
             window: window.window_handle(),
         };
-        Self::report_key_problems(window, cx);
-        Self::report_startup_settings(window, cx);
-        Self::watch_user_settings(window, cx);
-        this.start_autofetch(cx);
-        this.watch_snippets(window, cx);
-        Self::load_recent_folders(cx);
-        Self::start_tip_rotation(cx);
+        Self::watch_settings(window, cx);
+        this.start_background_jobs(window, cx);
         // Only the first window of the run walks through the setup.
         if Self::is_first_run() && crate::windows::count(cx) == 1 {
             Self::show_onboarding_soon(window, cx);
@@ -397,6 +407,23 @@ impl Workspace {
         this.sync_window_title(window, cx);
         this.save_session(cx);
         this
+    }
+
+    /// Reports the problems of the keys and settings the window starts with,
+    /// and watches the settings file for changes.
+    fn watch_settings(window: &mut Window, cx: &mut Context<Self>) {
+        Self::report_key_problems(window, cx);
+        Self::report_startup_settings(window, cx);
+        Self::watch_user_settings(window, cx);
+    }
+
+    /// Starts what a window keeps doing in the background: fetching the
+    /// repositories, watching the snippets, and listing the recent folders.
+    fn start_background_jobs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_autofetch(cx);
+        self.watch_snippets(window, cx);
+        Self::load_recent_folders(cx);
+        Self::start_tip_rotation(cx);
     }
 
     /// Opens what a new window starts with.
@@ -659,6 +686,7 @@ impl Workspace {
             self.keybindings_saved(&path, window, cx);
             self.snippets_saved(&path, window, cx);
             self.task_files_saved(&path);
+            self.scratch_note_saved(&path, cx);
             self.tests_file_saved(&path, window, cx);
             self.debug_file_saved(&path, cx);
             self.apply_view_settings(window, cx);
@@ -881,6 +909,10 @@ impl Workspace {
             window.focus(&handle, cx);
             return;
         }
+        if let Some(handle) = self.active_scratch_focus(cx) {
+            window.focus(&handle, cx);
+            return;
+        }
         if let Some(shortcuts) = self.active_shortcuts() {
             let handle = shortcuts.focus_handle(cx);
             window.focus(&handle, cx);
@@ -888,6 +920,11 @@ impl Workspace {
         }
         if let Some(diff) = self.active_diff(cx) {
             let handle = diff.focus_handle(cx);
+            window.focus(&handle, cx);
+            return;
+        }
+        if let Some(browser) = self.active_browser() {
+            let handle = browser.focus_handle(cx);
             window.focus(&handle, cx);
             return;
         }
@@ -936,6 +973,7 @@ impl Workspace {
     /// Brings the window title, the edited marker and the file tree
     /// highlight in line with the active tab.
     fn sync_window_title(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_scratch_shown(cx);
         // The tabs under a visit of the welcome page are not what the window shows.
         let shown = self.active_editor().filter(|_| !self.is_visiting_welcome());
         let path = shown.and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
@@ -950,6 +988,8 @@ impl Workspace {
             parts.push("Commits".to_owned());
         } else if self.shortcuts_active() {
             parts.push("Keyboard Shortcuts".to_owned());
+        } else if let Some(browser) = self.active_browser() {
+            parts.push(browser.read(cx).title());
         }
         if let Some(name) = self.folder_name() {
             parts.push(name);
@@ -1172,6 +1212,8 @@ impl Workspace {
             self.close_commit_graph(window, cx);
         } else if self.shortcuts_active() {
             self.close_shortcuts(window, cx);
+        } else if let Some(id) = self.active_browser().map(Entity::entity_id) {
+            self.close_browser(id, window, cx);
         } else if let Some(editor) = self.active_editor().cloned() {
             self.close_item(&editor, window, cx);
         }
@@ -1399,6 +1441,7 @@ impl Workspace {
     /// and closes the window itself once they are dealt with.
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.flush_settings(cx);
+        self.flush_scratch(cx);
         self.remember_before_close(cx);
         if self.close_confirmed {
             return true;
@@ -1425,6 +1468,7 @@ impl Workspace {
         then: Box<dyn FnOnce(&mut vireo_ui::gpui::App)>,
     ) {
         self.flush_settings(cx);
+        self.flush_scratch(cx);
         self.remember_before_close(cx);
         if self.hosts().any(|editor| is_dirty(editor, cx)) {
             window.activate_window();
@@ -1637,6 +1681,8 @@ impl Workspace {
             .on_action(cx.listener(Self::restart_to_update))
             .on_action(cx.listener(Self::show_update))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::new_browser_tab))
+            .on_action(cx.listener(Self::open_in_browser))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
@@ -1717,6 +1763,7 @@ impl Render for Workspace {
         window.set_rem_size(vireo_ui::zoom::rem_size());
         self.sync_panel(cx);
         self.sync_bookmarks_visibility(cx);
+        self.hide_unseen_browsers(cx);
         self.crumbs.measure_with(window);
         self.watch_layout(cx);
         let title = self.render_title(cx);
@@ -1738,7 +1785,10 @@ impl Render for Workspace {
                         Self::debug_actions(
                             Self::testing_actions(
                                 Self::task_actions(
-                                    Self::stash_actions(Self::git_actions(v_flex(), cx), cx),
+                                    Self::stash_actions(
+                                        Self::git_actions(Self::scratch_actions(v_flex(), cx), cx),
+                                        cx,
+                                    ),
                                     cx,
                                 ),
                                 cx,

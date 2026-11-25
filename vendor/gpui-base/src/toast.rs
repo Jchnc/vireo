@@ -601,8 +601,16 @@ impl RenderOnce for ToastStack {
             .when_some(self.focus_handle, |this, handle| this.track_focus(&handle))
             .child(
                 canvas(
-                    |_, _, _| {},
-                    move |mut bounds, _, window, cx| {
+                    move |mut bounds, window, cx| {
+                        if !expanded {
+                            if anchored_bottom {
+                                bounds.origin.y += stack_height - collapsed_height;
+                            }
+                            bounds.size.height = collapsed_height;
+                        }
+                        crate::occlusion::report(window, cx, bounds, px(8.0));
+                    },
+                    move |mut bounds, (), window, cx| {
                         if measured_width.replace(bounds.size.width) != bounds.size.width {
                             cx.refresh_windows();
                         }

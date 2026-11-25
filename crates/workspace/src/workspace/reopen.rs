@@ -77,6 +77,14 @@ impl Workspace {
             TabKey::Settings => Page::Settings,
             TabKey::Commits => Page::Commits,
             TabKey::Shortcuts => Page::Shortcuts,
+            // A list or a drawing is opened again from the scratchpad's list.
+            TabKey::Scratch(_) => return,
+            TabKey::Browser(_) => match self.browser_for(key) {
+                Some(view) if !view.read(cx).url().is_empty() => {
+                    Page::Browser(view.read(cx).url().to_owned())
+                }
+                _ => return,
+            },
             TabKey::Editor(_) => {
                 let path = self
                     .editor_for(key)
@@ -212,6 +220,12 @@ impl Workspace {
             Page::Shortcuts => {
                 self.reopen_view(TabKey::Shortcuts, place, Self::show_shortcuts, window, cx)
             }
+            Page::Browser(url) => {
+                self.area.groups.focus(place.group);
+                let key = TabKey::Browser(self.open_browser(Some(url.clone()), window, cx));
+                self.put_back(key, place, window, cx);
+                Step::Placed(key)
+            }
         }
     }
 
@@ -220,7 +234,7 @@ impl Workspace {
     fn can_reopen(&self, page: &Page, cx: &Context<Self>) -> bool {
         match page {
             Page::File(path) => still_there(path),
-            Page::Settings | Page::Shortcuts => true,
+            Page::Settings | Page::Shortcuts | Page::Browser(_) => true,
             Page::Commits => self.commit_graph.is_some() || self.git_root(cx).is_some(),
         }
     }
@@ -428,6 +442,7 @@ impl Workspace {
             Some(Page::Settings) => item.icon = Some(Lucide::Settings),
             Some(Page::Commits) => item.icon = Some(Lucide::GitGraph),
             Some(Page::Shortcuts) => item.icon = Some(Lucide::Keyboard),
+            Some(Page::Browser(_)) => item.icon = Some(Lucide::Globe),
             None => {}
         }
         item
@@ -472,6 +487,7 @@ fn page_name(page: &Page) -> String {
         Page::Settings => "Settings".to_owned(),
         Page::Commits => "Commits".to_owned(),
         Page::Shortcuts => "Keyboard Shortcuts".to_owned(),
+        Page::Browser(url) => vireo_webview::address::fallback_title(url),
     }
 }
 

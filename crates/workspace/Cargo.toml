@@ -32,11 +32,13 @@ vireo-palette-tools.workspace = true
 vireo-platform.workspace = true
 vireo-project.workspace = true
 vireo-remote.workspace = true
+vireo-scratchpad.workspace = true
 vireo-search.workspace = true
 vireo-terminal.workspace = true
 vireo-theme.workspace = true
 vireo-ui.workspace = true
 vireo-update = { workspace = true, features = ["http"] }
+vireo-webview.workspace = true
 which.workspace = true
 
 [dev-dependencies]

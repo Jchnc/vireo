@@ -48,6 +48,7 @@ pub mod motion;
 mod nav_stack;
 mod number_input;
 mod observe;
+pub mod occlusion;
 mod otp_input;
 mod overscroll;
 mod pagination;

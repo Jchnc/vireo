@@ -157,6 +157,7 @@ impl Workspace {
                 }
                 TerminalPanelEvent::TaskClosed { key } => this.task_closed(key, window, cx),
                 TerminalPanelEvent::TaskRerun { key } => this.rerun_task(key, window, cx),
+                TerminalPanelEvent::ServerStarted(server) => this.offer_server(server, window, cx),
             },
         );
         self.terminal = Some((terminal, events));

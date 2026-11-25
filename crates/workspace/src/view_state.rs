@@ -368,6 +368,7 @@ pub(crate) enum SidebarPane {
     Testing,
     Debug,
     Bookmarks,
+    Scratchpad,
 }
 
 /// The view the bottom panel shows.

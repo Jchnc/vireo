@@ -1,0 +1,655 @@
+//! The browser tab: an address bar over a web page.
+//!
+//! The page is drawn by the operating system's web view, in a window that
+//! follows a rectangle of this view (see [`vireo_webview`]); everything
+//! around it is drawn here: the address bar, the buttons, the responsive
+//! frame and the pages that stand in for a web view that is starting,
+//! missing or gone. What the user does in the page never reaches the
+//! interface, and what the interface draws over the page is cut out of it
+//! (see [`vireo_ui::occlusion`]).
+
+mod page;
+mod responsive;
+mod toolbar;
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use vireo_ui::ActiveVireoTheme as _;
+use vireo_ui::gpui::component::WindowExt as _;
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
+use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
+use vireo_ui::gpui::{
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Image, ImageFormat, InteractiveElement as _, IntoElement, Keystroke, Modifiers,
+    ParentElement as _, Render, Styled as _, Subscription, Task, Window, actions,
+};
+use vireo_ui::occlusion::{self, Watch};
+use vireo_webview::address;
+use vireo_webview::device::{Frame, Screen};
+use vireo_webview::{Chord, Chords, Emulation, Event, Failure, Options, WebView};
+
+// The derive inside `actions!` expands to `gpui::...` paths.
+use vireo_ui::gpui;
+
+use crate::actions::KEY_CONTEXT as WORKSPACE_CONTEXT;
+
+/// The key context of the tab, so its keys do not reach the editors.
+pub(crate) const KEY_CONTEXT: &str = "Browser";
+
+/// How long after a change the page reloads, so that a build writing many
+/// files reloads once.
+const RELOAD_DELAY: Duration = Duration::from_millis(250);
+
+/// What the user agent of a phone says when a frame pretends to be one.
+const MOBILE_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 \
+    (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36";
+
+actions!(
+    browser,
+    [
+        FocusAddress,
+        Reload,
+        StopLoading,
+        GoBack,
+        GoForward,
+        OpenInSystemBrowser,
+        ToggleResponsive,
+        RotateDevice,
+        ToggleDevTools,
+        ToggleLiveReload,
+        CopyAddress,
+    ]
+);
+
+/// Registers the keys of the browser tab. Call once at startup.
+pub(crate) fn init(cx: &mut App) {
+    use vireo_ui::gpui::KeyBinding;
+    let context = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("ctrl-l", FocusAddress, context),
+        KeyBinding::new("alt-d", FocusAddress, context),
+        KeyBinding::new("f5", Reload, context),
+        KeyBinding::new("ctrl-r", Reload, context),
+        KeyBinding::new("escape", StopLoading, context),
+        KeyBinding::new("alt-left", GoBack, context),
+        KeyBinding::new("alt-right", GoForward, context),
+        KeyBinding::new("ctrl-shift-m", ToggleResponsive, context),
+        KeyBinding::new("f12", ToggleDevTools, context),
+        KeyBinding::new("ctrl-shift-i", ToggleDevTools, context),
+    ]);
+}
+
+/// What the tab asks of the workspace.
+pub(crate) enum BrowserEvent {
+    /// The page asked for a window of its own, or a link in it asks for a tab.
+    NewTab(String),
+    /// The page closed itself.
+    Close,
+}
+
+/// How far the web view is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Status {
+    /// Starting, which takes a moment the first time.
+    Starting,
+    /// Showing pages.
+    Ready,
+    /// There is no web view.
+    Failed(Failure),
+    /// The process that draws the page ended.
+    Crashed,
+}
+
+/// A browser tab.
+pub(crate) struct BrowserView {
+    webview: Rc<WebView>,
+    status: Status,
+    /// Where the page is; empty for a new tab.
+    url: String,
+    title: String,
+    favicon: Option<Arc<Image>>,
+    loading: bool,
+    /// Whether there is a page to go back or forward to.
+    reach: (bool, bool),
+    address: Entity<InputState>,
+    /// The page's own focus, which the keyboard is on while it is in the page.
+    page_focus: FocusHandle,
+    /// The frame of a device the page is shown in, while responsive mode is on.
+    frame: Option<Frame>,
+    width: Entity<InputState>,
+    height: Entity<InputState>,
+    /// Reload when a file of the folder changes.
+    live_reload: bool,
+    /// How much the page is shrunk to fit its frame, noted while it is drawn.
+    shrunk: Rc<Cell<f64>>,
+    reloading: Option<Task<()>>,
+    /// The colors the page was last told of.
+    colors: (bool, [u8; 3]),
+    _watch: Watch,
+    _subscriptions: Vec<Subscription>,
+    _events: Task<()>,
+}
+
+impl EventEmitter<BrowserEvent> for BrowserView {}
+
+impl Focusable for BrowserView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.page_focus.clone()
+    }
+}
+
+/// Where the web view keeps its cookies, cache and storage: in the
+/// configuration folder of Vireo, apart from every other browser's.
+fn profile_dir() -> PathBuf {
+    vireo_platform::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("webview")
+        .join("profile")
+}
+
+impl BrowserView {
+    /// A tab that opens `url`, or an empty one with the address bar to type in.
+    pub(crate) fn new(
+        url: Option<String>,
+        live_reload: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (sender, mut receiver) = mpsc::unbounded();
+        let (options_dark, options_background) = (cx.theme().is_dark(), page::background_rgb(cx));
+        let options = Options {
+            parent: vireo_ui::native_window(window).unwrap_or_default(),
+            profile: profile_dir(),
+            dark: options_dark,
+            background: options_background,
+            url: url.clone(),
+        };
+        let webview = Rc::new(WebView::create(&options, sender));
+        let events = cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = receiver.next().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.handle(event, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let address = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Search or enter an address");
+            if let Some(url) = &url {
+                state.set_value(address::display(url), window, cx);
+            }
+            state
+        });
+        let (width, height) = (
+            cx.new(|cx| InputState::new(window, cx)),
+            cx.new(|cx| InputState::new(window, cx)),
+        );
+        let page_focus = cx.focus_handle();
+        let mut subscriptions = vec![
+            cx.subscribe_in(&address, window, Self::address_event),
+            cx.subscribe_in(&width, window, Self::size_event),
+            cx.subscribe_in(&height, window, Self::size_event),
+        ];
+        // Leaving the tab for another part of the window gives the keyboard
+        // back to the interface; coming back puts it in the page.
+        subscriptions.push(cx.on_focus_out(&page_focus, window, |this, _, _, _| {
+            this.webview.release_focus();
+        }));
+        subscriptions.push(cx.on_focus_in(&page_focus, window, |this, window, _| {
+            if this.page_focus.is_focused(window) {
+                this.webview.focus();
+            }
+        }));
+        Self {
+            webview,
+            status: Status::Starting,
+            url: url.unwrap_or_default(),
+            title: String::new(),
+            favicon: None,
+            loading: false,
+            reach: (false, false),
+            address,
+            page_focus,
+            frame: None,
+            width,
+            height,
+            live_reload,
+            shrunk: Rc::new(Cell::new(1.0)),
+            reloading: None,
+            colors: (options_dark, options_background),
+            _watch: occlusion::watch(cx),
+            _subscriptions: subscriptions,
+            _events: events,
+        }
+    }
+
+    /// What the tab shows as its name.
+    pub(crate) fn title(&self) -> String {
+        if !self.title.trim().is_empty() {
+            return self.title.trim().to_owned();
+        }
+        if self.url.is_empty() {
+            return "New Tab".to_owned();
+        }
+        address::fallback_title(&self.url)
+    }
+
+    /// Where the page is, empty for a new tab.
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// The icon of the page, when it has one.
+    pub(crate) fn favicon(&self) -> Option<&Arc<Image>> {
+        self.favicon.as_ref()
+    }
+
+    /// Whether a page is loading.
+    pub(crate) fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// The web view, which the workspace hides while the tab is not shown.
+    pub(crate) fn webview(&self) -> &Rc<WebView> {
+        &self.webview
+    }
+
+    /// Sets the keys that belong to Vireo instead of to the page.
+    pub(crate) fn set_chords(&self, chords: Chords) {
+        self.webview.set_chords(chords);
+    }
+
+    fn handle(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            Event::Ready => {
+                self.status = Status::Ready;
+                if self.url.is_empty() {
+                    self.focus_address(window, cx);
+                }
+            }
+            Event::Failed(failure) => self.status = Status::Failed(failure),
+            Event::Crashed => self.status = Status::Crashed,
+            Event::Url(url) => {
+                self.url = url;
+                if !self.address.focus_handle(cx).is_focused(window) {
+                    self.show_address(window, cx);
+                }
+            }
+            Event::Title(title) => self.title = title,
+            Event::Favicon(png) => {
+                self.favicon =
+                    png.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+            }
+            Event::Loading(loading) => self.loading = loading,
+            Event::History {
+                can_go_back,
+                can_go_forward,
+            } => {
+                self.reach = (can_go_back, can_go_forward);
+            }
+            Event::NewWindow(url) => cx.emit(BrowserEvent::NewTab(url)),
+            Event::Blocked(url) => {
+                let shown = url.chars().take(80).collect::<String>();
+                window.push_notification(
+                    vireo_ui::toast::Toast::warning(shown)
+                        .title("The browser does not open this address"),
+                    cx,
+                );
+            }
+            Event::Chord(chord) => {
+                // The keymap runs actions on this tab, which is being updated now.
+                let stroke = keystroke(chord);
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_keystroke(stroke, cx);
+                });
+            }
+            Event::Focus(true) => window.focus(&self.page_focus, cx),
+            Event::Focus(false) => {}
+            Event::CloseRequested => cx.emit(BrowserEvent::Close),
+        }
+        cx.notify();
+    }
+
+    /// Puts the address of the page in the address bar.
+    fn show_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = address::display(&self.url);
+        self.address
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+
+    fn address_event(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::PressEnter { .. } => {
+                let typed = self.address.read(cx).value().to_string();
+                self.go(&typed, window, cx);
+            }
+            InputEvent::Focus => self.webview.release_focus(),
+            InputEvent::Blur => self.show_address(window, cx),
+            InputEvent::Change => {}
+        }
+    }
+
+    /// Opens what was typed in the address bar: an address or a search.
+    pub(crate) fn go(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(resolved) = address::resolve(typed) {
+            self.open(resolved.url().as_str(), window, cx);
+        }
+    }
+
+    /// Opens the page at `url`, and gives the keyboard to it.
+    pub(crate) fn open(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        url.clone_into(&mut self.url);
+        self.loading = true;
+        self.webview.navigate(url);
+        self.show_address(window, cx);
+        window.focus(&self.page_focus, cx);
+        cx.notify();
+    }
+
+    fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.address.focus_handle(cx);
+        window.focus(&handle, cx);
+        self.address
+            .update(cx, |state, cx| state.select_all(window, cx));
+    }
+
+    pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.url.is_empty() {
+            return;
+        }
+        self.loading = true;
+        self.webview.reload();
+        cx.notify();
+    }
+
+    /// Reloads the page after a short wait, if the tab is set to; many
+    /// changes in a row cause one reload.
+    pub(crate) fn changed_on_disk(&mut self, cx: &mut Context<Self>) {
+        if !self.live_reload || self.url.is_empty() {
+            return;
+        }
+        self.reloading = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RELOAD_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.reloading = None;
+                this.reload(cx);
+            });
+        }));
+    }
+
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        self.webview.go_back();
+        cx.notify();
+    }
+
+    fn go_forward(&mut self, cx: &mut Context<Self>) {
+        self.webview.go_forward();
+        cx.notify();
+    }
+
+    fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading {
+            self.webview.stop();
+            self.loading = false;
+        } else if self.address.focus_handle(cx).is_focused(window) {
+            self.show_address(window, cx);
+            window.focus(&self.page_focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_in_system_browser(&self, cx: &mut Context<Self>) {
+        if !self.url.is_empty() {
+            cx.open_url(&self.url);
+        }
+    }
+
+    fn toggle_live_reload(&mut self, cx: &mut Context<Self>) {
+        self.live_reload = !self.live_reload;
+        cx.notify();
+    }
+
+    /// Turns responsive mode on, with the device the page was last shown in
+    /// or a phone, or off.
+    fn toggle_responsive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let frame = match self.frame {
+            Some(_) => None,
+            None => Some(Frame::new(Screen::from(vireo_webview::device::PRESETS[1]))),
+        };
+        self.set_frame(frame, window, cx);
+    }
+
+    /// Shows the page in `frame`, or fills the tab with it.
+    fn set_frame(&mut self, frame: Option<Frame>, window: &mut Window, cx: &mut Context<Self>) {
+        self.frame = frame;
+        self.webview.emulate(frame.map(|frame| Emulation {
+            user_agent:
+                (frame.screen.touch && frame.screen.width < 600).then(|| MOBILE_AGENT.to_owned()),
+            touch: frame.screen.touch,
+            screen: frame.screen.name.map(|_| {
+                let (width, height) = frame.size();
+                vireo_webview::Screen {
+                    width,
+                    height,
+                    scale: frame.screen.scale,
+                }
+            }),
+        }));
+        if let Some(frame) = frame {
+            let (width, height) = frame.size();
+            for (input, value) in [(&self.width, width), (&self.height, height)] {
+                input.update(cx, |state, cx| {
+                    state.set_value(value.to_string(), window, cx);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn rotate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(frame) = self.frame {
+            self.set_frame(Some(frame.rotate()), window, cx);
+        }
+    }
+
+    /// Reads the size typed into the two boxes of the responsive bar.
+    fn size_event(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+            return;
+        }
+        let read = |input: &Entity<InputState>| input.read(cx).value().trim().parse::<u32>().ok();
+        let (Some(frame), Some(width), Some(height)) =
+            (self.frame, read(&self.width), read(&self.height))
+        else {
+            return;
+        };
+        let shown = frame.size();
+        if (width, height) != shown {
+            self.set_frame(Some(frame.resized(width, height)), window, cx);
+        }
+    }
+}
+
+/// The keystroke the keymap sees for a chord of the page.
+fn keystroke(chord: Chord) -> Keystroke {
+    Keystroke {
+        modifiers: Modifiers {
+            control: chord.ctrl,
+            alt: chord.alt,
+            shift: chord.shift,
+            ..Modifiers::default()
+        },
+        key: chord.key,
+        key_char: None,
+    }
+}
+
+/// The keys that belong to Vireo even while a page has the keyboard: the
+/// first stroke of each binding of the whole window or of the tab, when it
+/// is a chord with Ctrl or Alt or a function key. What a page does with
+/// plain keys, and with the editing keys of the editors, stays the page's.
+pub(crate) fn interface_chords(cx: &App) -> Chords {
+    cx.key_bindings()
+        .borrow()
+        .bindings()
+        .filter_map(|binding| {
+            let stroke = binding.keystrokes().first()?;
+            let context = binding.predicate().map(|predicate| predicate.to_string());
+            interface_chord(context.as_deref(), stroke.key(), *stroke.modifiers())
+        })
+        .collect()
+}
+
+/// The chord of the first stroke of a binding made in `context`, when it is one that Vireo
+/// keeps from the page.
+fn interface_chord(context: Option<&str>, key: &str, modifiers: Modifiers) -> Option<Chord> {
+    let ours = context.is_none_or(|context| context == WORKSPACE_CONTEXT || context == KEY_CONTEXT);
+    let function =
+        key.len() > 1 && key.starts_with('f') && key[1..].chars().all(|c| c.is_ascii_digit());
+    (ours && !modifiers.platform && (modifiers.control || modifiers.alt || function)).then(|| {
+        Chord {
+            key: key.to_owned(),
+            ctrl: modifiers.control,
+            alt: modifiers.alt,
+            shift: modifiers.shift,
+        }
+    })
+}
+
+impl Render for BrowserView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Pages that ask see the theme, and a page that has not drawn yet shows its color.
+        let colors = (cx.theme().is_dark(), page::background_rgb(cx));
+        if colors != self.colors {
+            self.webview.set_dark(colors.0);
+            self.webview.set_background(colors.1);
+            self.colors = colors;
+        }
+        let background = vireo_ui::color(cx.vireo_theme().colors.editor_background);
+        let responsive = self
+            .frame
+            .map(|frame| self.render_responsive_bar(frame, cx));
+        let toolbar = self.render_toolbar(cx);
+        v_flex()
+            .id("browser")
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.page_focus)
+            .size_full()
+            .bg(background)
+            .on_action(cx.listener(|this, _: &FocusAddress, window, cx| {
+                this.focus_address(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
+            .on_action(cx.listener(|this, _: &StopLoading, window, cx| this.stop(window, cx)))
+            .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_back(cx)))
+            .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_forward(cx)))
+            .on_action(cx.listener(|this, _: &OpenInSystemBrowser, _, cx| {
+                this.open_in_system_browser(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleResponsive, window, cx| {
+                this.toggle_responsive(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RotateDevice, window, cx| this.rotate(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleDevTools, _, _| this.webview.open_devtools()))
+            .on_action(cx.listener(|this, _: &ToggleLiveReload, _, cx| {
+                this.toggle_live_reload(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyAddress, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(this.url.clone()));
+            }))
+            // The pointer going down anywhere outside the page takes the keyboard back
+            // from it; presses in the page itself never get here.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.webview.release_focus()))
+            .child(toolbar)
+            .children(responsive)
+            .child(self.render_page(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn modifiers(control: bool, alt: bool, shift: bool) -> Modifiers {
+        Modifiers {
+            control,
+            alt,
+            shift,
+            ..Modifiers::default()
+        }
+    }
+
+    #[test]
+    fn the_keys_of_the_window_and_the_tab_are_kept_from_the_page() {
+        let ctrl = modifiers(true, false, false);
+        let chord = |context, key, held| interface_chord(context, key, held);
+        assert_eq!(
+            chord(Some("Workspace"), "w", ctrl),
+            Some(Chord {
+                key: "w".into(),
+                ctrl: true,
+                alt: false,
+                shift: false
+            })
+        );
+        assert!(chord(Some("Browser"), "l", ctrl).is_some());
+        assert!(chord(None, "p", modifiers(true, false, true)).is_some());
+        assert!(chord(Some("Workspace"), "left", modifiers(false, true, false)).is_some());
+    }
+
+    #[test]
+    fn function_keys_count_without_a_modifier() {
+        let plain = modifiers(false, false, false);
+        assert!(interface_chord(Some("Workspace"), "f5", plain).is_some());
+        assert!(interface_chord(Some("Workspace"), "f12", plain).is_some());
+        // A key that only starts with an f is not one.
+        assert!(interface_chord(Some("Workspace"), "find", plain).is_none());
+    }
+
+    #[test]
+    fn what_the_page_types_with_stays_the_pages() {
+        let plain = modifiers(false, false, false);
+        assert!(interface_chord(Some("Workspace"), "a", plain).is_none());
+        assert!(interface_chord(Some("Workspace"), "a", modifiers(false, false, true)).is_none());
+        assert!(interface_chord(Some("Workspace"), "enter", plain).is_none());
+    }
+
+    #[test]
+    fn the_keys_of_other_parts_of_the_window_are_not_kept() {
+        let ctrl = modifiers(true, false, false);
+        assert!(interface_chord(Some("Editor"), "c", ctrl).is_none());
+        assert!(interface_chord(Some("Terminal"), "c", ctrl).is_none());
+        assert!(interface_chord(Some("Editor && mode == full"), "f", ctrl).is_none());
+    }
+
+    #[test]
+    fn keys_of_other_platforms_are_left_alone() {
+        let command = Modifiers {
+            platform: true,
+            control: true,
+            ..Modifiers::default()
+        };
+        assert!(interface_chord(Some("Workspace"), "w", command).is_none());
+    }
+}

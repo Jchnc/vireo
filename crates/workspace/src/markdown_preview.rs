@@ -262,7 +262,7 @@ impl MarkdownPreview {
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
         self.hovered_link = None;
         if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
-            cx.open_url(url);
+            vireo_ui::link::open(url, cx);
             return;
         }
         if let Some(anchor) = url.strip_prefix('#') {
