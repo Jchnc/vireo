@@ -1,20 +1,41 @@
-//! Finding the tests a file declares in the languages the editor has no
-//! grammar for.
+//! Finding the tests a file declares in the languages that have no grammar
+//! here.
 //!
-//! What a language calls a test is a convention, a name or an attribute, so
-//! each language has a small rule over the lines of the file, the way the
-//! editor's rules look at the syntax tree of the languages it parses. They
-//! give the same [`Runnable`]s: the names of the groups around the test,
-//! and its own, and the line it starts on.
+//! A grammar is a parser of several megabytes for each language, and what
+//! the gutter needs of Java, C#, PHP, Ruby, Elixir, Dart and Swift is only
+//! where their tests start. What a language calls a test is a convention, a
+//! name or an attribute, so each language has a small rule over the lines
+//! of the file, the way the rules of the languages that are parsed look at
+//! the syntax tree. They give the same [`Runnable`]s: the names of the
+//! groups around the test, and its own, and the line it starts on.
 
+use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use vireo_language::{Runnable, RunnableKind};
+
+use super::{Runnable, RunnableKind};
+
+/// The language the file `path` is written in, when it is one of those
+/// whose tests are found by [`find`].
+pub fn language_of(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "java" => "Java",
+        "kt" | "kts" => "Kotlin",
+        "cs" => "C#",
+        "php" => "PHP",
+        "rb" => "Ruby",
+        "ex" | "exs" => "Elixir",
+        "dart" => "Dart",
+        "swift" => "Swift",
+        _ => return None,
+    })
+}
 
 /// The tests of `text`, written in `language`, in the order of the file.
 /// A language without a rule has none.
-pub(crate) fn find(language: &str, text: &str) -> Vec<Runnable> {
+pub fn find(language: &str, text: &str) -> Vec<Runnable> {
     match language {
         "Java" => attributed(text, &JAVA),
         "Kotlin" => attributed(text, &KOTLIN),
@@ -185,7 +206,9 @@ fn php(text: &str) -> Vec<Runnable> {
 }
 
 /// Minitest and `Test::Unit`: `def test_x` in a class, and the `test "x"`
-/// blocks of Rails, whose name is made of the words.
+/// blocks of Rails, whose name is made of the words. And RSpec: `it` and
+/// `specify` blocks inside `describe` and `context` ones, which end with the
+/// `end` that is indented as their opening.
 fn ruby(text: &str) -> Vec<Runnable> {
     static CLASS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\s*class\s+([\w:]+)\s*<").expect("a valid pattern"));
@@ -194,9 +217,48 @@ fn ruby(text: &str) -> Vec<Runnable> {
     static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"^\s*test\s+["'](.+?)["']\s+do\b"#).expect("a valid pattern")
     });
+    static GROUP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"^(\s*)(?:RSpec\.)?(?:describe|context|feature)\s+(?:"([^"]*)"|'([^']*)'|([\w:]+))[^\n]*\s+do\b"#,
+        )
+        .expect("a valid pattern")
+    });
+    static EXAMPLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"^\s*(?:it|specify|example|scenario)\s*\(?\s*(?:"([^"]*)"|'([^']*)')[^\n]*\s+do\b"#,
+        )
+        .expect("a valid pattern")
+    });
     let mut out = Vec::new();
     let mut class: Option<String> = None;
+    // The groups around the line being read, with the indent of each.
+    let mut groups: Vec<(usize, String)> = Vec::new();
     for (line_number, line) in text.lines().enumerate() {
+        let indent = line.len() - line.trim_start().len();
+        if line.trim() == "end" {
+            while groups.last().is_some_and(|(at, _)| *at >= indent) {
+                groups.pop();
+            }
+        }
+        if let Some(found) = GROUP.captures(line) {
+            let title = (2..=4)
+                .find_map(|at| found.get(at))
+                .map_or_else(String::new, |title| title.as_str().to_owned());
+            groups.push((found[1].len(), title));
+        } else if let Some(found) = EXAMPLE.captures(line) {
+            let title = found
+                .get(1)
+                .or_else(|| found.get(2))
+                .map_or_else(String::new, |title| title.as_str().to_owned());
+            let mut path: Vec<String> = groups.iter().map(|(_, name)| name.clone()).collect();
+            path.push(title);
+            out.push(Runnable {
+                kind: RunnableKind::Test,
+                line: line_number,
+                path,
+            });
+            continue;
+        }
         if let Some(found) = CLASS.captures(line) {
             class = Some(found[1].to_owned());
         }
@@ -297,14 +359,14 @@ fn dart(text: &str) -> Vec<Runnable> {
 }
 
 /// The package a Java or Kotlin file declares, which qualifies its classes.
-pub(crate) fn package_of(text: &str) -> Option<String> {
+pub fn package_of(text: &str) -> Option<String> {
     static PACKAGE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?m)^\s*package\s+([\w.]+)").expect("a valid pattern"));
     PACKAGE.captures(text).map(|found| found[1].to_owned())
 }
 
 /// The namespace a C# file declares, in either of the two ways to write it.
-pub(crate) fn namespace_of(text: &str) -> Option<String> {
+pub fn namespace_of(text: &str) -> Option<String> {
     static NAMESPACE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?m)^\s*namespace\s+([\w.]+)").expect("a valid pattern"));
     NAMESPACE.captures(text).map(|found| found[1].to_owned())
@@ -399,6 +461,36 @@ mod tests {
                 (4, "MathTest/test_it_subtracts".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn rspec_examples_are_nested_in_their_groups() {
+        let source = "RSpec.describe Calculator do\n  it 'adds' do\n  end\n\n  context \"with zero\" do\n    specify \"it is identity\" do\n    end\n  end\n\n  it \"after\", :slow do\n  end\nend\n\nit 'outside' do\nend\n";
+
+        assert_eq!(
+            found("Ruby", source),
+            [
+                (1, "Calculator/adds".to_owned()),
+                (5, "Calculator/with zero/it is identity".to_owned()),
+                (9, "Calculator/after".to_owned()),
+                (13, "outside".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn files_are_told_by_their_extension() {
+        let language = |name: &str| language_of(Path::new(name));
+
+        assert_eq!(language("src/test/MathTest.java"), Some("Java"));
+        assert_eq!(language("Tests/MathTests.CS"), Some("C#"));
+        assert_eq!(language("spec/calc_spec.rb"), Some("Ruby"));
+        assert_eq!(language("test/math_test.exs"), Some("Elixir"));
+        assert_eq!(language("test/math_test.dart"), Some("Dart"));
+        assert_eq!(language("Tests/MathTests.swift"), Some("Swift"));
+        assert_eq!(language("tests/MathTest.php"), Some("PHP"));
+        assert_eq!(language("src/lib.rs"), None);
+        assert_eq!(language("Makefile"), None);
     }
 
     #[test]

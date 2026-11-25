@@ -1,7 +1,7 @@
 //! What the Test Explorer knows about tests: the cases a runner listed, how
 //! their last runs went, and the events a run's output turns into.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -155,6 +155,9 @@ pub(crate) enum What {
     Finished(Status),
     Failure(Failure),
     Took(Duration),
+    /// The test exists, which the listing did not know: a loop or a table
+    /// of cases made it, so that only running the tests tells their names.
+    Declared(Box<TestCase>),
 }
 
 /// A statement about the test `name`, as the runner's output names it.
@@ -167,6 +170,15 @@ pub(crate) struct Event {
 }
 
 impl Event {
+    /// What a report says of a test it names: that it exists, as `case`.
+    pub fn declared(case: TestCase) -> Self {
+        Self {
+            scope: case.scope.clone(),
+            name: case.filter.clone(),
+            what: What::Declared(Box::new(case)),
+        }
+    }
+
     /// What a test that ended says: the status, how long it took and, for a
     /// failure, why.
     pub fn ended(
@@ -198,12 +210,27 @@ pub(crate) struct Suite {
     /// The tool and project whose command is running: the events its output
     /// gives are about the tests of that project.
     focus: Option<(&'static str, String)>,
+    /// The cases a run found that the listing did not know, by their ids.
+    generated: HashSet<String>,
 }
 
 impl Suite {
     /// The suite of `cases`, which keeps the outcomes `previous` has of
-    /// the same tests.
+    /// the same tests, and the tests its runs found that the listing, which
+    /// reads the source, cannot know.
     pub fn new(mut cases: Vec<TestCase>, previous: &Self) -> Self {
+        let listed: HashSet<String> = cases.iter().map(TestCase::id).collect();
+        let found = previous.cases.iter().filter(|case| {
+            let id = case.id();
+            previous.generated.contains(&id) && !listed.contains(&id)
+        });
+        cases.extend(found.cloned());
+        let generated = previous.generated.clone();
+        Self::build(cases, previous, generated)
+    }
+
+    /// The suite of `cases` with what `previous` knew of them.
+    fn build(mut cases: Vec<TestCase>, previous: &Self, mut generated: HashSet<String>) -> Self {
         cases.sort_by(|a, b| (&a.groups, &a.name, &a.scope).cmp(&(&b.groups, &b.name, &b.scope)));
         let known: HashMap<String, &Outcome> = previous
             .cases
@@ -226,16 +253,116 @@ impl Suite {
                 .or_default()
                 .push(index);
         }
+        let ids: HashSet<String> = cases.iter().map(TestCase::id).collect();
+        generated.retain(|id| ids.contains(id));
         Self {
             cases,
             outcomes,
             by_filter,
-            focus: None,
+            focus: previous.focus.clone(),
+            generated,
+        }
+    }
+
+    /// The suite with the tests `events` declare that it does not have, and
+    /// without the tests it found before in the files they speak of that
+    /// they no longer declare; `None` when that changes nothing. A tool that
+    /// reports every test of a file tells all the tests a table of cases or
+    /// a loop makes, and the tree shows them from then on.
+    pub fn with_declared(&self, events: &[Event]) -> Option<Self> {
+        let project = self
+            .focus
+            .as_ref()
+            .map(|(_, project)| project.clone())
+            .unwrap_or_default();
+        let mut declared: Vec<TestCase> = Vec::new();
+        for event in events {
+            if let What::Declared(case) = &event.what {
+                let mut case = (**case).clone();
+                case.project.clone_from(&project);
+                self.like_siblings(&mut case);
+                if !declared.iter().any(|other| other.id() == case.id()) {
+                    declared.push(case);
+                }
+            }
+        }
+        if declared.is_empty() {
+            return None;
+        }
+        let ids: HashSet<String> = declared.iter().map(TestCase::id).collect();
+        let units: HashSet<(&str, &str, &str)> = declared
+            .iter()
+            .map(|case| (case.runner, case.project.as_str(), case.unit.as_str()))
+            .collect();
+        let gone = |case: &TestCase| {
+            let id = case.id();
+            self.generated.contains(&id)
+                && units.contains(&(case.runner, case.project.as_str(), case.unit.as_str()))
+                && !ids.contains(&id)
+        };
+        let mut cases: Vec<TestCase> = self
+            .cases
+            .iter()
+            .filter(|case| !gone(case))
+            .cloned()
+            .collect();
+        let known: HashSet<String> = self.cases.iter().map(TestCase::id).collect();
+        let fresh: Vec<TestCase> = declared
+            .into_iter()
+            .filter(|case| !known.contains(&case.id()))
+            .collect();
+        if fresh.is_empty() && cases.len() == self.cases.len() {
+            return None;
+        }
+        let mut generated = self.generated.clone();
+        generated.extend(fresh.iter().map(TestCase::id));
+        cases.extend(fresh);
+        Some(Self::build(cases, self, generated))
+    }
+
+    /// Puts `case` in the groups its tool's other tests of the project are
+    /// in above their own: the tool's, when the folder has several.
+    fn like_siblings(&self, case: &mut TestCase) {
+        let sibling = self
+            .cases
+            .iter()
+            .find(|other| other.runner == case.runner && other.project == case.project);
+        if let Some(Group {
+            kind: GroupKind::Tool(tool),
+            label,
+        }) = sibling.and_then(|other| other.groups.first())
+            && !matches!(
+                case.groups.first(),
+                Some(Group {
+                    kind: GroupKind::Tool(_),
+                    ..
+                })
+            )
+        {
+            case.groups
+                .insert(0, Group::new(GroupKind::Tool(tool), label.clone()));
         }
     }
 
     pub fn cases(&self) -> &[TestCase] {
         &self.cases
+    }
+
+    /// The case among those at `indices` that is declared where `key` and
+    /// `line` say, in the editor's terms: the one the gutter's item of that
+    /// key stands for or, for the tools that tell no key, the one declared
+    /// on its line (counted from 0).
+    pub fn declared_as(&self, indices: &[usize], key: &str, line: usize) -> Option<usize> {
+        let place = |index: &&usize| self.cases[**index].location.as_ref();
+        indices
+            .iter()
+            .find(|index| place(index).is_some_and(|at| at.key.as_deref() == Some(key)))
+            .or_else(|| {
+                indices.iter().find(|index| {
+                    place(index).is_some_and(|at| at.key.is_none() && at.line == line)
+                })
+            })
+            .copied()
     }
 
     pub fn len(&self) -> usize {
@@ -310,6 +437,7 @@ impl Suite {
                 outcome.failure = Some(failure.clone());
             }
             What::Took(took) => outcome.took = Some(*took),
+            What::Declared(_) => {}
         }
         *outcome != before
     }
@@ -547,5 +675,129 @@ mod tests {
         assert_eq!(counts(&[Status::Skipped, Status::Skipped]), Status::Skipped);
         assert_eq!(counts(&[Status::Skipped, Status::NotRun]), Status::NotRun);
         assert_eq!(counts(&[]), Status::NotRun);
+    }
+
+    fn declared(unit: &str, name: &str) -> Event {
+        Event::declared(case(unit, "", &["t"], name))
+    }
+
+    fn names(suite: &Suite) -> Vec<&str> {
+        suite
+            .cases()
+            .iter()
+            .map(|case| case.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_run_adds_the_tests_the_listing_did_not_know_and_keeps_what_it_knew() {
+        let mut suite = Suite::new(vec![case("c", "", &["t"], "x")], &Suite::default());
+        suite.apply(&finished(None, "t::x", Status::Passed));
+        let events = [declared("c", "x"), declared("c", "y (1)")];
+
+        let found = suite.with_declared(&events).expect("a new test");
+
+        assert_eq!(names(&found), ["x", "y (1)"]);
+        assert_eq!(found.status(0), Status::Passed);
+        assert_eq!(found.status(1), Status::NotRun);
+        // Nothing is new the second time.
+        assert!(found.with_declared(&events).is_none());
+    }
+
+    #[test]
+    fn a_run_that_knows_every_test_declares_nothing() {
+        let suite = Suite::new(vec![case("c", "", &["t"], "x")], &Suite::default());
+
+        assert!(suite.with_declared(&[declared("c", "x")]).is_none());
+        assert!(suite.with_declared(&[]).is_none());
+    }
+
+    #[test]
+    fn the_tests_a_run_found_stay_when_the_listing_is_made_again() {
+        let suite = Suite::new(vec![case("c", "", &["t"], "x")], &Suite::default());
+        let found = suite
+            .with_declared(&[declared("c", "y (1)")])
+            .expect("a new test");
+
+        let listed_again = Suite::new(vec![case("c", "", &["t"], "x")], &found);
+
+        assert_eq!(names(&listed_again), ["x", "y (1)"]);
+    }
+
+    #[test]
+    fn a_test_a_run_found_goes_when_a_later_run_of_its_file_does_not_name_it() {
+        let suite = Suite::new(vec![case("c", "", &["t"], "x")], &Suite::default());
+        let found = suite
+            .with_declared(&[declared("c", "y (1)"), declared("d", "z")])
+            .expect("new tests");
+
+        let later = found
+            .with_declared(&[declared("c", "x"), declared("c", "y (2)")])
+            .expect("a change");
+
+        // `y (1)` is of the file the run told about; `z` is of another.
+        assert_eq!(names(&later), ["x", "y (2)", "z"]);
+        // A listing that has lost it does not bring it back.
+        let listed = Suite::new(vec![case("c", "", &["t"], "x")], &later);
+        assert_eq!(names(&listed), ["x", "y (2)", "z"]);
+    }
+
+    #[test]
+    fn a_test_found_belongs_to_the_project_that_ran_and_the_tools_group() {
+        let mut listed = case("c", "", &["t"], "x");
+        listed.runner = "jest";
+        listed.project = "packages/a".to_owned();
+        listed
+            .groups
+            .insert(0, Group::new(GroupKind::Tool("jest"), "Jest"));
+        let mut suite = Suite::new(vec![listed], &Suite::default());
+        suite.focus("jest", "packages/a");
+        let mut new = case("c", "", &["t"], "y (1)");
+        new.runner = "jest";
+
+        let found = suite
+            .with_declared(&[Event::declared(new)])
+            .expect("a new test");
+
+        let added = found
+            .cases()
+            .iter()
+            .find(|case| case.name == "y (1)")
+            .expect("the test");
+        assert_eq!(added.project, "packages/a");
+        assert_eq!(added.groups[0].kind, GroupKind::Tool("jest"));
+        assert_eq!(found.status(0), Status::NotRun);
+        // Its events find it.
+        let mut found = found;
+        found.apply(&Event {
+            scope: None,
+            name: "t::y (1)".to_owned(),
+            what: What::Finished(Status::Failed),
+        });
+        assert_eq!(found.counts().failed, 1);
+    }
+
+    #[test]
+    fn the_case_of_a_gutter_item_is_found_by_its_key_or_else_its_line() {
+        let at = |line, key: Option<&str>| Location {
+            file: PathBuf::from("a.rb"),
+            line,
+            key: key.map(str::to_owned),
+        };
+        let mut keyed = case("a", "", &["MathTest"], "test_adds");
+        keyed.location = Some(at(1, Some("test:MathTest::test_adds")));
+        let mut plain = case("a", "", &["spec"], "adds");
+        plain.location = Some(at(5, None));
+        let suite = Suite::new(vec![keyed, plain], &Suite::default());
+        let all = [0, 1];
+        let name = |found: Option<usize>| found.map(|index| suite.cases()[index].name.as_str());
+
+        assert_eq!(
+            name(suite.declared_as(&all, "test:MathTest::test_adds", 9)),
+            Some("test_adds")
+        );
+        assert_eq!(name(suite.declared_as(&all, "test:x", 5)), Some("adds"));
+        assert_eq!(name(suite.declared_as(&all, "test:x", 6)), None);
+        assert_eq!(suite.declared_as(&[], "test:x", 5), None);
     }
 }

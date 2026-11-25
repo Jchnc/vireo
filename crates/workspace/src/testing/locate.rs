@@ -10,10 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use ropey::Rope;
-use vireo_language::{LanguageRegistry, Runnable, RunnableKind, Syntax};
+use vireo_language::{LanguageRegistry, Runnable, RunnableKind, Syntax, scan};
 
 use super::model::Location;
-use super::scan;
 
 /// Reads files for the tests they declare, each file once.
 pub(crate) struct Finder {

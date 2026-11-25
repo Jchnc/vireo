@@ -14,13 +14,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ropey::Rope;
 use vireo_editor_core::{Buffer, TextChange};
-use vireo_language::{HighlightSpan, Language, LanguageRegistry, Runnable, Syntax};
+use vireo_language::{HighlightSpan, Language, LanguageRegistry, Runnable, Syntax, scan};
 use vireo_ui::gpui::{App, AppContext as _, Context, Global, Task};
 
 use crate::view::EditorView;
 
 // Up to this size an edit is reparsed synchronously, within a frame.
 const SYNC_REPARSE_BYTES: usize = 128 * 1024;
+
+// Documents larger than this are not read for their tests line by line.
+const SCAN_LIMIT_BYTES: usize = 1024 * 1024;
 
 /// Languages known to every editor in the application.
 pub(crate) struct Languages(pub Arc<LanguageRegistry>);
@@ -53,6 +56,9 @@ pub(crate) struct SyntaxState {
     generation: u64,
     cancel: Arc<AtomicBool>,
     task: Option<Task<()>>,
+    /// The version of the text whose tests were found by reading its lines,
+    /// for a document of a language that has no grammar.
+    scanned_at: Option<u64>,
 }
 
 impl SyntaxState {
@@ -173,6 +179,7 @@ impl EditorView {
         state.cancel_pending();
         state.language = language;
         state.parsed = None;
+        state.scanned_at = None;
         state.generation += 1;
         self.set_runnables(Vec::new(), 0);
     }
@@ -204,6 +211,7 @@ impl EditorView {
             return;
         }
         let Some(language) = self.syntax.language.clone() else {
+            self.scan_runnables(cx);
             return;
         };
         // A parse in flight picks up newer edits when it lands; restarting
@@ -251,10 +259,50 @@ impl EditorView {
         }
     }
 
+    /// The language the file's programs and tests are of: the one it is
+    /// parsed as, or one whose tests are found by reading its lines.
+    pub fn run_language(&self) -> Option<&str> {
+        self.language()
+            .map(|language| language.name())
+            .or_else(|| self.path.as_deref().and_then(scan::language_of))
+    }
+
+    /// Finds the tests of a file whose language has no grammar, by reading
+    /// its lines, when the text is not the one they were found in.
+    fn scan_runnables(&mut self, cx: &mut Context<Self>) {
+        let Some(language) = self.path.as_deref().and_then(scan::language_of) else {
+            return;
+        };
+        let buffer = self.editor.buffer();
+        let version = buffer.version();
+        if self.syntax.scanned_at == Some(version) {
+            return;
+        }
+        let items = if self.appearance.run_buttons && buffer.len() <= SCAN_LIMIT_BYTES {
+            scan::find(language, &buffer.rope().to_string())
+        } else {
+            Vec::new()
+        };
+        drop(buffer);
+        self.syntax.scanned_at = Some(version);
+        self.tell_peers(cx, {
+            let items = items.clone();
+            move |peer, cx| {
+                peer.syntax.scanned_at = Some(version);
+                peer.set_runnables(items.clone(), version);
+                cx.notify();
+            }
+        });
+        self.set_runnables(items, version);
+        cx.notify();
+    }
+
     /// Works the run buttons out again from the tree, as when they were
     /// switched on.
     pub(crate) fn refresh_runnables(&mut self) {
         let Some((syntax, rope, version)) = self.syntax.snapshot() else {
+            // A file without a tree is read again by its lines.
+            self.syntax.scanned_at = None;
             return;
         };
         let runnables = self.wanted_runnables(&syntax, &rope);

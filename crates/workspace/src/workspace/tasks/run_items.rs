@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use vireo_editor_view::{EditorView, RunAction, RunState as ItemState, Runnable};
+use vireo_language::scan;
 use vireo_ui::gpui::{AppContext as _, ClipboardItem, Context, Entity, Window};
 
 use super::{Origin, RunState, notify, shell_of_tasks};
@@ -12,7 +13,19 @@ use crate::tasks::runnable::resolve::{Resolved, resolve};
 use crate::tasks::runnable::results;
 use crate::tasks::runnable::{Setup, task_for};
 use crate::tasks::status::Outcome;
+use crate::testing::model::TestCase;
+use crate::testing::runner::{self, Selection};
+use crate::testing_panel::RunRequest;
 use crate::workspace::Workspace;
+
+/// A run button of a file whose tests the Test Explorer lists, which waits
+/// for the listing.
+pub(in crate::workspace) struct Waiting {
+    root: PathBuf,
+    file: PathBuf,
+    runnable: Runnable,
+    action: RunAction,
+}
 
 /// A run button asking for something, with what was found out to answer it.
 struct Request {
@@ -39,11 +52,14 @@ impl Workspace {
         let view = editor.read(cx);
         let (Some(file), Some(language)) = (
             view.path().map(Path::to_path_buf),
-            view.language().map(|language| language.name().to_owned()),
+            view.run_language().map(str::to_owned),
         ) else {
             notify(window, cx, "Save the file to run what is in it.");
             return;
         };
+        // The languages without a grammar have their tests listed by the
+        // Test Explorer, which knows how each tool runs them.
+        let listed = view.language().is_none() && scan::language_of(&file).is_some();
         // The file runs in the folder that holds it, else in the one worked in.
         let root = if let Some(root) = self.root_for(&file) {
             root.to_path_buf()
@@ -53,6 +69,16 @@ impl Workspace {
             };
             root
         };
+        if listed {
+            let waiting = Waiting {
+                root,
+                file,
+                runnable,
+                action,
+            };
+            self.run_listed_item(waiting, &language, window, cx);
+            return;
+        }
         let known = self.tasks.cargo.get(&root).cloned();
         cx.spawn_in(window, async move |this, cx| {
             let (at, under) = (file.clone(), root.clone());
@@ -74,6 +100,118 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// A run button of a test the Test Explorer lists was used: the test is
+    /// run as the explorer runs it, once the tests are listed.
+    fn run_listed_item(
+        &mut self,
+        waiting: Waiting,
+        language: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if waiting.action == RunAction::Debug {
+            notify(
+                window,
+                cx,
+                &format!("Debugging {language} tests is not available yet. Run the test instead."),
+            );
+            return;
+        }
+        let Some(panel) = self.test_panel_of(&waiting.root) else {
+            notify(window, cx, "The tests of this folder cannot be run here.");
+            return;
+        };
+        if !panel.read(cx).is_ready() {
+            // The listing tells when it is done.
+            let listing = !panel.read(cx).is_idle();
+            let root = waiting.root.clone();
+            self.testing.waiting = Some(waiting);
+            if !listing {
+                self.discover_tests(&root, cx);
+            }
+            notify(window, cx, "Listing the tests first.");
+            return;
+        }
+        let (index, case) = {
+            let panel = panel.read(cx);
+            let suite = panel.suite();
+            let index = suite.declared_as(
+                panel.cases_in(&waiting.file),
+                &waiting.runnable.key(),
+                waiting.runnable.line,
+            );
+            (index, index.map(|index| suite.cases()[index].clone()))
+        };
+        let (Some(index), Some(case)) = (index, case) else {
+            notify(
+                window,
+                cx,
+                "The Test Explorer does not list this test. Its tool may not be installed: the Test Explorer says.",
+            );
+            return;
+        };
+        if waiting.action == RunAction::CopyCommand {
+            Self::copy_listed_command(&waiting.root, &case, window, cx);
+        } else {
+            self.run_tests(
+                &waiting.root,
+                &RunRequest::Cases(index..index + 1),
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// Puts on the clipboard the command that runs `case`, as the Test
+    /// Explorer runs it.
+    fn copy_listed_command(
+        root: &Path,
+        case: &TestCase,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(runner) = runner::by_id(case.runner) else {
+            return;
+        };
+        let dir = if case.project.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(&case.project)
+        };
+        let task = runner.command(
+            &dir,
+            &Selection {
+                cases: vec![case],
+                whole: false,
+                everything: false,
+            },
+        );
+        let line = task.command_line(shell_of_tasks(cx));
+        cx.write_to_clipboard(ClipboardItem::new_string(line.clone()));
+        notify(window, cx, &format!("Copied: {line}"));
+    }
+
+    /// The tests of `root` were listed: the run button that waited for it runs.
+    pub(in crate::workspace) fn run_waiting_item(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .testing
+            .waiting
+            .as_ref()
+            .is_none_or(|waiting| waiting.root != root)
+        {
+            return;
+        }
+        if let Some(waiting) = self.testing.waiting.take() {
+            let language = scan::language_of(&waiting.file).unwrap_or("these");
+            self.run_listed_item(waiting, language, window, cx);
+        }
     }
 
     fn run_resolved(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {

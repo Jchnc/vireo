@@ -10,6 +10,7 @@ mod go;
 mod javascript;
 mod python;
 mod rust;
+pub mod scan;
 
 use ropey::Rope;
 use tree_sitter as ts;

@@ -20,9 +20,6 @@ use super::{Finding, Fix, FixEdit, Related, Severity};
 /// What Clippy writes before the page that documents a lint.
 const VISIT: &str = "for further information visit ";
 
-/// Places that only dependencies and the toolchain live in.
-const FOREIGN: [&str; 4] = ["/rustc/", "/.cargo/registry/", "/.cargo/git/", "/rustlib/"];
-
 /// What a lint-level note starts with, which only repeats the code.
 const LEVEL_NOTES: [&str; 4] = ["`#[warn(", "`#[deny(", "`#[allow(", "`#[forbid("];
 
@@ -282,10 +279,10 @@ impl Places<'_> {
     /// registries' sources, and any other file outside where the task ran.
     /// Members of the project are named by relative paths.
     fn is_foreign(&self, file: &str) -> bool {
-        let file = file.replace('\\', "/");
-        if FOREIGN.iter().any(|place| file.contains(place)) {
+        if super::is_dependency(file) {
             return true;
         }
+        let file = file.replace('\\', "/");
         is_absolute(&file)
             && !file
                 .to_lowercase()

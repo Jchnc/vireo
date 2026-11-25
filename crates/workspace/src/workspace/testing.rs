@@ -45,6 +45,8 @@ pub(super) struct Testing {
     /// The folder whose tests the run that is going on, or the last one, is
     /// for.
     running_in: Option<PathBuf>,
+    /// A run button that waits for the tests to be listed.
+    pub(super) waiting: Option<super::tasks::Waiting>,
 }
 
 /// The tests of one folder, and the panel that shows them.
@@ -220,6 +222,7 @@ impl Workspace {
                 let column = u32::try_from(*column).ok();
                 self.open_file_at(path, line, column, window, cx);
             }
+            TestEvent::Listed => self.run_waiting_item(root, window, cx),
             TestEvent::ShowOutput => {
                 if let Some(key) = self.testing.last_key.clone() {
                     self.show_task_terminal(&key, window, cx);
@@ -279,7 +282,7 @@ impl Workspace {
 
     /// Runs the tests of the folder `root` that `request` names, one command
     /// for each tool.
-    fn run_tests(
+    pub(super) fn run_tests(
         &mut self,
         root: &Path,
         request: &RunRequest,

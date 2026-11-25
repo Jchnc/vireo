@@ -3,6 +3,7 @@
 //! editors.
 
 mod run_items;
+pub(super) use run_items::Waiting;
 mod test_runs;
 
 use std::collections::{BTreeMap, HashMap};
@@ -182,7 +183,7 @@ fn level_of(severity: matcher::Severity) -> Level {
 }
 
 /// `printed`, a path as a tool wrote it, as it is shown: from `root` when it is inside it.
-fn shown_path(printed: &str, root: Option<&Path>) -> String {
+pub(super) fn shown_path(printed: &str, root: Option<&Path>) -> String {
     root.and_then(|root| Path::new(printed).strip_prefix(root).ok())
         .map_or_else(
             || printed.to_owned(),
@@ -991,20 +992,32 @@ impl Workspace {
         }
     }
 
-    /// The problems tasks reported, by file, without those a language
-    /// server shows as well.
-    pub(super) fn task_problems(&self) -> BTreeMap<PathBuf, Vec<Problem>> {
+    /// Every problem tasks reported, by file, whoever else reports it too.
+    pub(super) fn reported_problems(&self) -> BTreeMap<PathBuf, Vec<Problem>> {
         let mut files: BTreeMap<PathBuf, Vec<Problem>> = BTreeMap::new();
         for (key, reported) in self.tasks.store.all() {
             let source = self.source_of(key, &reported.finding);
-            let problem = problem_of(&reported.finding, &source, self.root_for(&reported.path));
-            if !merge::is_served(&problem, self.served_problems(&reported.path)) {
-                files
-                    .entry(reported.path.clone())
-                    .or_default()
-                    .push(problem);
-            }
+            files
+                .entry(reported.path.clone())
+                .or_default()
+                .push(problem_of(
+                    &reported.finding,
+                    &source,
+                    self.root_for(&reported.path),
+                ));
         }
+        files
+    }
+
+    /// The problems tasks reported, by file, without those a language
+    /// server shows as well and without the repeats of one another.
+    pub(super) fn task_problems(&self) -> BTreeMap<PathBuf, Vec<Problem>> {
+        let mut files = self.reported_problems();
+        for (path, problems) in &mut files {
+            let mut fresh = merge::fresh(self.served_problems(path), problems).into_iter();
+            problems.retain(|_| fresh.next().unwrap_or(false));
+        }
+        files.retain(|_, problems| !problems.is_empty());
         files
     }
 
@@ -1042,16 +1055,20 @@ impl Workspace {
         };
         let served = self.served_problems(&path);
         let root = self.root_for(&path);
-        // What a language server shows as well is left to it.
-        let reported: Vec<(&Reported, String)> = self
+        // What a language server shows as well is left to it, and what
+        // another task reported just the same is shown once.
+        let mut reported: Vec<(&Reported, String)> = self
             .tasks
             .store
             .in_file(&path)
             .map(|(key, reported)| (reported, self.source_of(key, &reported.finding)))
-            .filter(|(reported, source)| {
-                !merge::is_served(&problem_of(&reported.finding, source, root), served)
-            })
             .collect();
+        let problems: Vec<Problem> = reported
+            .iter()
+            .map(|(reported, source)| problem_of(&reported.finding, source, root))
+            .collect();
+        let mut fresh = merge::fresh(served, &problems).into_iter();
+        reported.retain(|_| fresh.next().unwrap_or(false));
         editor.update(cx, |view, cx| {
             let buffer = view.editor().buffer();
             let version = buffer.version();
