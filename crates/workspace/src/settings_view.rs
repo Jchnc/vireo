@@ -11,8 +11,10 @@
 //! In the folder's scope only the settings a folder may set are listed, and
 //! what the folder sets is kept in its file even when it equals a default.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use serde_json::{Number, Value};
@@ -31,7 +33,8 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window,
+    canvas, div,
 };
 use vireo_ui::tip::{Tip, Tipped};
 
@@ -48,12 +51,12 @@ pub(crate) mod controls;
 mod file_state;
 
 use controls::{
-    CONTROL_WIDTH, SettingRow, empty_state, folder_badge, group_card, group_title, nav_item,
-    note_row, page_header,
+    CONTROL_WIDTH, Fit, RAIL_WIDTH, SettingRow, empty_state, folder_badge, group_card, group_title,
+    nav_item, note_row, page_header, rail_item,
 };
 pub(crate) use file_state::Target;
 use file_state::{FileState, Notice};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{unscale, zoomed};
 
 /// Pause after the last keystroke in a field before it is written.
 const WRITE_DELAY: Duration = Duration::from_millis(400);
@@ -393,6 +396,8 @@ pub(crate) struct SettingsView {
     write_pending: bool,
     write: Task<()>,
     focus_handle: FocusHandle,
+    /// The width the tab was drawn at last, which decides what it gives up.
+    width: Rc<Cell<f32>>,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -496,6 +501,7 @@ impl SettingsView {
             write_pending: false,
             write: Task::ready(()),
             focus_handle: cx.focus_handle(),
+            width: Rc::new(Cell::new(0.0)),
             _poll: poll,
             _subscriptions: subscriptions,
         };
@@ -839,7 +845,37 @@ impl SettingsView {
 
     // --- Rendering ---------------------------------------------------------
 
-    fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// What the tab gives up at the width it was last drawn at.
+    fn fit(&self) -> Fit {
+        Fit::of(unscale(self.width.get()))
+    }
+
+    /// Measures the tab as it is drawn, and draws it again when its width
+    /// has changed, as the layout depends on it.
+    fn measure(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (width, view) = (self.width.clone(), cx.entity().downgrade());
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), _, cx| {
+                let now = bounds.size.width.as_f32();
+                if (width.get() - now).abs() > 0.5 {
+                    let before = Fit::of(unscale(width.get()));
+                    width.set(now);
+                    // Only a change of fit needs another frame.
+                    if before != Fit::of(unscale(now)) {
+                        let view = view.clone();
+                        cx.defer(move |cx| {
+                            let _ = view.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    fn render_nav(&self, fit: Fit, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let target = self.target;
         // A search lists settings of every page, so no page is the one shown.
@@ -848,6 +884,32 @@ impl SettingsView {
             .into_iter()
             .enumerate()
             .filter(|(_, page)| page.is_listed_in(target));
+        if fit.rail {
+            let items = pages.map(|(index, page)| {
+                rail_item(
+                    ("settings-page", index),
+                    page.icon(),
+                    page.title(),
+                    page == self.page && !searching,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_page(page, window, cx);
+                }))
+            });
+            return v_flex()
+                .flex_none()
+                .w(zoomed(RAIL_WIDTH))
+                .h_full()
+                .py_3()
+                .gap_1()
+                .items_center()
+                .bg(theme.sidebar)
+                .border_r_1()
+                .border_color(theme.border)
+                .overflow_y_scrollbar()
+                .children(items)
+                .into_any_element();
+        }
         let items = pages.map(|(index, page)| {
             let select = cx.listener(move |this, _, window, cx| {
                 this.select_page(page, window, cx);
@@ -887,9 +949,10 @@ impl SettingsView {
                     .child("SETTINGS"),
             )
             .children(items)
+            .into_any_element()
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_header(&self, fit: Fit, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let search = SearchField::new("settings-search", &self.query)
             .size(FieldSize::Large)
@@ -903,6 +966,34 @@ impl SettingsView {
                 "Open .vireo/settings.json",
             ),
         };
+        let open_json = move |_: &_, window: &mut Window, cx: &mut App| {
+            window.dispatch_action(open(), cx);
+        };
+        if fit.stacked {
+            // The search and the file button share the first line, and the
+            // switch has the one under it.
+            return v_flex()
+                .flex_none()
+                .gap_2()
+                .p_3()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(search)
+                        .child(
+                            IconButton::new("settings-open-json", Lucide::Braces)
+                                .size(FieldSize::Large)
+                                .tooltip(open_tip)
+                                .on_click(open_json),
+                        ),
+                )
+                .child(h_flex().w_full().child(self.render_scope_switch(cx)))
+                .into_any_element();
+        }
         h_flex()
             .flex_none()
             .h(zoomed(56.0))
@@ -925,11 +1016,10 @@ impl SettingsView {
                             .size(FieldSize::Large)
                             .icon(Lucide::Braces)
                             .tooltip(open_tip)
-                            .on_click(move |_, window, cx| {
-                                window.dispatch_action(open(), cx);
-                            }),
+                            .on_click(open_json),
                     ),
             )
+            .into_any_element()
     }
 
     /// The switch between the user's settings and the folder's.
@@ -968,6 +1058,7 @@ impl SettingsView {
     fn render_notice(
         notice: &Notice,
         target: Target,
+        fit: Fit,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
@@ -995,36 +1086,56 @@ impl SettingsView {
             Target::User => || -> Box<dyn Action> { Box::new(OpenSettingsJson) },
             Target::Folder => || -> Box<dyn Action> { Box::new(OpenFolderSettingsJson) },
         };
-        h_flex().flex_none().px_6().pt_4().justify_center().child(
+        let warning = Icon::new(Lucide::TriangleAlert)
+            .small()
+            .text_color(theme.warning);
+        let button = Button::new("settings-notice", button)
+            .size(FieldSize::Small)
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(open(), cx);
+            });
+        let card = if fit.stacked {
+            // The button goes under the message, which needs the width.
+            v_flex().w_full().gap_2().items_start().child(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(div().flex_none().pt(zoomed(2.0)).child(warning))
+                    .child(div().flex_1().min_w_0().child(message)),
+            )
+        } else {
             h_flex()
                 .w_full()
-                .max_w(zoomed(CONTENT_WIDTH - 48.0))
-                .px_3()
-                .py_2()
                 .gap_3()
                 .items_center()
-                .rounded(zoomed(8.0))
-                .border_1()
-                .border_color(theme.warning.opacity(0.5))
-                .bg(theme.warning.opacity(0.12))
-                .text_size(zoomed(12.5))
-                .child(
-                    Icon::new(Lucide::TriangleAlert)
-                        .small()
-                        .text_color(theme.warning),
-                )
+                .child(warning)
                 .child(div().flex_1().min_w_0().child(message))
-                .child(
-                    Button::new("settings-notice", button)
-                        .size(FieldSize::Small)
-                        .on_click(move |_, window, cx| {
-                            window.dispatch_action(open(), cx);
-                        }),
-                ),
-        )
+        };
+        h_flex()
+            .flex_none()
+            .when(fit.stacked, |el| el.px_3().pt_3())
+            .when(!fit.stacked, |el| el.px_6().pt_4())
+            .justify_center()
+            .child(
+                card.max_w(zoomed(CONTENT_WIDTH - 48.0))
+                    .px_3()
+                    .py_2()
+                    .rounded(zoomed(8.0))
+                    .border_1()
+                    .border_color(theme.warning.opacity(0.5))
+                    .bg(theme.warning.opacity(0.12))
+                    .text_size(zoomed(12.5))
+                    .child(button),
+            )
     }
 
-    fn render_rows(&self, locked: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rows(
+        &self,
+        locked: bool,
+        fit: Fit,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let query = self.query.read(cx).value().to_string();
         let searching = !query.trim().is_empty();
         let listed = listing(self.page, &query, self.target);
@@ -1032,7 +1143,8 @@ impl SettingsView {
         let mut content = v_flex()
             .w_full()
             .max_w(zoomed(CONTENT_WIDTH))
-            .px_6()
+            .when(fit.stacked, Styled::px_3)
+            .when(!fit.stacked, Styled::px_6)
             .pb_10()
             .when(!searching, |el| {
                 el.child(page_header(self.page.title(), self.page.summary(), &theme))
@@ -1058,10 +1170,12 @@ impl SettingsView {
                     .enumerate()
                     .map(|(index, row)| {
                         let row = match row {
-                            Row::Setting(spec) => self.setting_row(spec, locked, window, cx),
+                            Row::Setting(spec) => self.setting_row(spec, locked, fit, window, cx),
                             Row::Link(link) => Self::link_row(link, &theme, cx),
                         };
-                        row.edges(index == 0, index + 1 == count).render(&theme)
+                        row.edges(index == 0, index + 1 == count)
+                            .stacked(fit.stacked)
+                            .render(&theme)
                     })
                     .collect();
                 content = content.child(group_card(rows, &theme));
@@ -1101,11 +1215,12 @@ impl SettingsView {
         &self,
         spec: &'static SettingSpec,
         locked: bool,
+        fit: Fit,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> SettingRow {
         let value = self.value_of(spec);
-        let control = self.render_control(spec, &value, locked, cx);
+        let control = self.render_control(spec, &value, locked, fit.stacked, cx);
         let modified = self.is_set(spec);
         let folder = self.target == Target::Folder;
         let reset = modified.then(|| {
@@ -1183,6 +1298,7 @@ impl SettingsView {
         spec: &'static SettingSpec,
         value: &Value,
         locked: bool,
+        stacked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = SharedString::from(format!("field-{}", spec.key));
@@ -1198,8 +1314,7 @@ impl SettingsView {
             Kind::Number { .. } => self.inputs.get(spec.key).map_or_else(
                 || div().into_any_element(),
                 |input| {
-                    NumberField::new(id, spec.title, input)
-                        .w(zoomed(CONTROL_WIDTH))
+                    control_width(NumberField::new(id, spec.title, input), stacked)
                         .invalid(invalid)
                         .disabled(locked)
                         .into_any_element()
@@ -1208,8 +1323,7 @@ impl SettingsView {
             Kind::Text { .. } => self.inputs.get(spec.key).map_or_else(
                 || div().into_any_element(),
                 |input| {
-                    TextField::new(id, input)
-                        .w(zoomed(CONTROL_WIDTH))
+                    control_width(TextField::new(id, input), stacked)
                         .invalid(invalid)
                         .disabled(locked)
                         .into_any_element()
@@ -1218,8 +1332,7 @@ impl SettingsView {
             Kind::Enum(_) => self.selects.get(spec.key).map_or_else(
                 || div().into_any_element(),
                 |select| {
-                    SelectField::new(id, spec.title, select)
-                        .w(zoomed(CONTROL_WIDTH))
+                    control_width(SelectField::new(id, spec.title, select), stacked)
                         .disabled(locked)
                         .into_any_element()
                 },
@@ -1251,6 +1364,16 @@ impl SettingsView {
     }
 }
 
+/// `field` as wide as the column of controls, or as the room there is when
+/// the rows are stacked.
+fn control_width<T: Styled>(field: T, stacked: bool) -> T {
+    if stacked {
+        field.w_full()
+    } else {
+        field.w(zoomed(CONTROL_WIDTH))
+    }
+}
+
 /// The name of the folder at `root`, as the last part of its path.
 fn folder_name(root: &Path) -> String {
     root.file_name().map_or_else(
@@ -1273,16 +1396,19 @@ impl Render for SettingsView {
         let notice = self.notice();
         let locked = notice.as_ref().is_some_and(Notice::locks);
         let background = vireo_ui::color(cx.vireo_theme().colors.editor_background);
-        let nav = self.render_nav(cx);
-        let header = self.render_header(cx);
-        let banner = notice.map(|notice| Self::render_notice(&notice, self.target, cx));
-        let rows = self.render_rows(locked, window, cx);
+        let fit = self.fit();
+        let nav = self.render_nav(fit, cx);
+        let header = self.render_header(fit, cx);
+        let banner = notice.map(|notice| Self::render_notice(&notice, self.target, fit, cx));
+        let rows = self.render_rows(locked, fit, window, cx);
         h_flex()
             .id("settings-view")
             .key_context("SettingsView")
             .track_focus(&self.focus_handle)
+            .relative()
             .size_full()
             .bg(background)
+            .child(self.measure(cx))
             .child(nav)
             .child(
                 v_flex()
