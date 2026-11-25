@@ -331,6 +331,14 @@ fn needs_reading(
     })
 }
 
+/// Whether line `row` is the `<<<<<<<` line of one of `blocks`, where the links to settle the
+/// conflict are written.
+pub(crate) fn opens_conflict(blocks: &[Conflict], row: usize) -> bool {
+    blocks
+        .binary_search_by_key(&row, |block| block.start)
+        .is_ok()
+}
+
 /// Whether line `row` is the line of a marker of one of `blocks`.
 fn is_marker_line(blocks: &[Conflict], row: usize) -> bool {
     conflict_at(blocks, row).is_some_and(|index| {

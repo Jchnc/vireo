@@ -7,6 +7,7 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::inline::Inline;
 use super::{Grid, shape_text};
+use crate::conflicts::opens_conflict;
 use crate::lines::{ShapedRow, TextStyle};
 use crate::rows::Visible;
 use crate::view::EditorView;
@@ -39,8 +40,12 @@ impl EditorView {
         let row = self.editor.buffer().offset_to_point(head).row;
         let index = rows.index_of(row)?;
         // A line with a diagnostic written after it has no room for the
-        // blame as well; the problem is the more urgent of the two.
-        if self.folds.folded_at(row).is_some() || inline.has(row) {
+        // blame as well; the problem is the more urgent of the two. Nor has
+        // the line that opens a conflict, which the links to settle it take.
+        if self.folds.folded_at(row).is_some()
+            || inline.has(row)
+            || opens_conflict(&self.conflicts.blocks, row)
+        {
             return None;
         }
         let text = self.blame_text(row)?;
