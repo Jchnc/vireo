@@ -13,6 +13,7 @@ use super::Tip;
 use super::state::TipState;
 use crate::form::IconButton;
 use crate::keys::Shortcut;
+use crate::occlusion;
 use crate::scrollbar::popup_scrollbar;
 use crate::selectable_text::SelectableText;
 use crate::theme::{ActiveVireoTheme as _, color};
@@ -64,7 +65,7 @@ pub(super) fn popup(
     let probe = {
         let state = state.clone();
         canvas(
-            |_, _, _| {},
+            |bounds, window, cx| occlusion::report(window, cx, bounds, zoomed(6.0)),
             move |bounds, (), _, cx| {
                 state.update(cx, |state, _| state.set_popup_bounds(bounds));
             },

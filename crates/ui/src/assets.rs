@@ -206,6 +206,13 @@ icon_assets!(
         WholeWord,
         Wrench,
         X,
+        Smartphone,
+        Tablet,
+        Laptop,
+        Monitor,
+        RotateCw,
+        Zap,
+        Scaling,
     ]
 );
 

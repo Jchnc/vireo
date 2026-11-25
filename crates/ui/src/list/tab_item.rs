@@ -1,18 +1,21 @@
 //! The tab of a tab strip.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, RenderOnce, SharedString, Stateful, Styled, Window, div, hsla, px,
+    AnyElement, App, Div, ElementId, Hsla, Image, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, RenderOnce, SharedString, Stateful, Styled, Window, div, hsla,
+    img, px,
 };
 
 use super::delegate_element;
 use crate::FileIcon;
 use crate::form::{FieldSize, IconButton};
+use crate::loading::Spinner;
 use crate::zoom::zoomed;
 
 /// Name of the group the close button appears with.
@@ -364,6 +367,8 @@ pub struct TabItem {
     hint: Option<SharedString>,
     icon: Option<Icon>,
     file_icon: Option<FileIcon>,
+    favicon: Option<Arc<Image>>,
+    busy: bool,
     on_close: Option<CloseHandler>,
 }
 
@@ -387,6 +392,8 @@ impl TabItem {
             hint: None,
             icon: None,
             file_icon: None,
+            favicon: None,
+            busy: false,
             on_close: None,
         }
     }
@@ -426,6 +433,20 @@ impl TabItem {
     pub fn file_icon(mut self, icon: FileIcon) -> Self {
         self.icon = Some(icon.glyph());
         self.file_icon = Some(icon);
+        self
+    }
+
+    /// A picture before the label, such as the icon of a web page, in place of any icon.
+    #[must_use]
+    pub fn favicon(mut self, image: Option<Arc<Image>>) -> Self {
+        self.favicon = image;
+        self
+    }
+
+    /// Turns the icon into a spinner while something is loading.
+    #[must_use]
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
         self
     }
 
@@ -559,32 +580,56 @@ impl RenderOnce for TabItem {
             hue.or(matches!(shape, TabShape::Pill | TabShape::Row).then_some(look.dot));
         let mark = (shape == TabShape::Row && selected).then(|| row_mark(look.border));
         let cap = (shape == TabShape::Compact && look.cap.a > 0.0).then(|| cap(look.cap));
-        base.when_some(self.icon, |el, icon| {
-            let icon = icon.with_size(zoomed(ICON)).flex_none();
-            el.child(match icon_color {
-                Some(color) => icon.text_color(color),
-                None => icon,
+        let leading = leading(self.busy, self.favicon, self.icon, icon_color);
+        base.children(leading)
+            .child(match shape {
+                TabShape::Chip | TabShape::Pill | TabShape::Compact => {
+                    label.overflow_hidden().text_ellipsis()
+                }
+                // The label takes what the row has, which keeps the close slot at its end.
+                TabShape::Row => label.flex_1().overflow_hidden().text_ellipsis(),
+                TabShape::Bar => label,
             })
-        })
-        .child(match shape {
-            TabShape::Chip | TabShape::Pill | TabShape::Compact => {
-                label.overflow_hidden().text_ellipsis()
-            }
-            // The label takes what the row has, which keeps the close slot at its end.
-            TabShape::Row => label.flex_1().overflow_hidden().text_ellipsis(),
-            TabShape::Bar => label,
-        })
-        .children(hint)
-        .children(close)
-        .children(underline)
-        .children(mark)
-        .children(cap)
-        .when_some(closable, |el, handler| {
-            el.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
-                handler(&(), window, cx);
+            .children(hint)
+            .children(close)
+            .children(underline)
+            .children(mark)
+            .children(cap)
+            .when_some(closable, |el, handler| {
+                el.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                    handler(&(), window, cx);
+                })
             })
-        })
     }
+}
+
+/// What stands before the label: a spinner while the tab loads, else the page's own icon, else
+/// the glyph, in `color` when it has one.
+fn leading(
+    busy: bool,
+    favicon: Option<Arc<Image>>,
+    icon: Option<Icon>,
+    color: Option<Hsla>,
+) -> Option<AnyElement> {
+    if busy {
+        return Some(Spinner::new().size(ICON).into_any_element());
+    }
+    if let Some(image) = favicon {
+        return Some(
+            img(image)
+                .size(zoomed(ICON))
+                .flex_none()
+                .rounded(px(2.0))
+                .into_any_element(),
+        );
+    }
+    icon.map(|icon| {
+        let icon = icon.with_size(zoomed(ICON)).flex_none();
+        match color {
+            Some(color) => icon.text_color(color).into_any_element(),
+            None => icon.into_any_element(),
+        }
+    })
 }
 
 /// The short bar of `color` at the left of the selected row of a list.

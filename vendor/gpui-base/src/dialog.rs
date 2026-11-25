@@ -645,6 +645,7 @@ impl RenderOnce for Dialog {
                                 .child(backdrop),
                         )
                     })
+                    .child(crate::occlusion::occluder_square())
                     .children(self.popup)
                     .children(self.children)
                     .refine_style(&self.style),
