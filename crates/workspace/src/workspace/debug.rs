@@ -2,6 +2,7 @@
 //! session, and the commands that drive it. Starting a session is in `launch`, and what a
 //! running one does in `session`.
 
+mod children;
 mod launch;
 mod session;
 
@@ -25,8 +26,8 @@ use self::session::Session;
 use super::Workspace;
 use super::tasks::notify;
 use crate::actions::{
-    AddWatchExpression, ConfigureLaunch, RemoveAllBreakpoints, SelectLaunchConfiguration,
-    ShowDebug, ToggleBreakpoint, ToggleDebugConsole,
+    AddLaunchConfiguration, AddWatchExpression, ConfigureLaunch, RemoveAllBreakpoints,
+    SelectLaunchConfiguration, ShowDebug, ToggleBreakpoint, ToggleDebugConsole,
 };
 use crate::debug::config;
 use crate::debug::model::Phase;
@@ -87,9 +88,6 @@ pub(super) struct DebugState {
     _events: [Subscription; 2],
     /// The breakpoints of the folders, which survive sessions.
     breakpoints: Breakpoints,
-    /// The kinds of exceptions the program stops on, as chosen; what each adapter has on by
-    /// default until then.
-    exception_filters: Option<Vec<String>>,
     /// What each folder can start, in the order of the folders.
     launches: Vec<Launches>,
     /// What starting uses.
@@ -120,7 +118,6 @@ impl Workspace {
             console,
             _events: [panel_events, console_events],
             breakpoints: Breakpoints::default(),
-            exception_filters: None,
             launches: Vec::new(),
             selected: None,
             session: None,
@@ -145,6 +142,7 @@ impl Workspace {
             .on_action(cx.listener(Self::remove_all_breakpoints_action))
             .on_action(cx.listener(Self::toggle_debug_console))
             .on_action(cx.listener(Self::configure_launch))
+            .on_action(cx.listener(Self::add_launch_configuration))
             .on_action(cx.listener(Self::select_launch_configuration))
             .on_action(cx.listener(Self::add_watch_expression))
     }
@@ -230,6 +228,73 @@ impl Workspace {
                 .detach();
             },
         );
+    }
+
+    /// Asks for a starting point, and adds it to the launch file of a folder, creating the file
+    /// first when the folder has none; then shows the file, to be finished.
+    fn add_launch_configuration(
+        &mut self,
+        _: &AddLaunchConfiguration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_root(
+            "Select the folder to add a launch configuration to",
+            window,
+            cx,
+            |this, root, window, cx| {
+                let items: Vec<QuickItem> = config::TEMPLATES
+                    .iter()
+                    .map(|template| QuickItem {
+                        label: template.label.into(),
+                        detail: template.detail.into(),
+                        ..QuickItem::default()
+                    })
+                    .collect();
+                let options = QuickInputOptions {
+                    title: Some("Add launch configuration".into()),
+                    placeholder: "Pick what to start from".into(),
+                    items,
+                    ..QuickInputOptions::default()
+                };
+                this.show_quick_input(options, window, cx, move |_, _, item, _, window, cx| {
+                    if let Some(template) = item.and_then(|at| config::TEMPLATES.get(at)) {
+                        Self::write_launch_template(&root, template.text, window, cx);
+                    }
+                });
+            },
+        );
+    }
+
+    /// Adds the starting point `text` to the launch file of `root` and opens the file.
+    fn write_launch_template(
+        root: &Path,
+        text: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = root.join(crate::tasks::config::DIR).join(config::FILE);
+        cx.spawn_in(window, async move |this, cx| {
+            let target = path.clone();
+            let written = cx
+                .background_spawn(async move {
+                    crate::tasks::config::create_with(&target, config::TEMPLATE)
+                        .map_err(|error| error.to_string())?;
+                    let old =
+                        std::fs::read_to_string(&target).map_err(|error| error.to_string())?;
+                    let new = config::add_configuration(&old, text)?;
+                    std::fs::write(&target, new).map_err(|error| error.to_string())
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match written {
+                Ok(()) => this.open_path(path, window, cx),
+                Err(reason) => window.push_notification(
+                    Toast::error(reason).title("The launch configuration could not be added"),
+                    cx,
+                ),
+            });
+        })
+        .detach();
     }
 
     /// Asks which launch configuration starting uses.
@@ -475,11 +540,20 @@ impl Workspace {
                 self.select_launch_configuration(&SelectLaunchConfiguration, window, cx);
             }
             DebugEvent::EditLaunch => self.configure_launch(&ConfigureLaunch, window, cx),
+            DebugEvent::AddLaunch => {
+                self.add_launch_configuration(&AddLaunchConfiguration, window, cx);
+            }
             DebugEvent::Variables(reference) => self.debug_read_variables(*reference, cx),
             DebugEvent::SelectFrame { thread, frame } => {
                 self.debug_select_frame(*thread, *frame, window, cx);
             }
             DebugEvent::SelectThread(thread) => self.debug_select_thread(*thread, window, cx),
+            DebugEvent::SelectTarget(target) => self.debug_select_target(*target, window, cx),
+            DebugEvent::EditVariable {
+                parent,
+                name,
+                value,
+            } => self.ask_variable_value(*parent, name, value, window, cx),
             DebugEvent::AddWatch(expression) => self.debug_add_watch(expression.clone(), cx),
             DebugEvent::RemoveWatch(at) => {
                 self.debug
@@ -517,6 +591,30 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Asks what the variable `name` of `parent`, which holds `value`, is to hold, and sets it.
+    fn ask_variable_value(
+        &mut self,
+        parent: i64,
+        name: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let options = QuickInputOptions {
+            title: Some(format!("New value of {name}").into()),
+            placeholder: "An expression, which the program evaluates".into(),
+            initial: value.to_owned(),
+            ..QuickInputOptions::default()
+        };
+        let name = name.to_owned();
+        self.show_quick_input(options, window, cx, move |this, text, _, _, window, cx| {
+            let text = text.trim();
+            if !text.is_empty() {
+                this.debug_set_variable(parent, name.clone(), text.to_owned(), window, cx);
+            }
+        });
     }
 
     // --- Breakpoints -----------------------------------------------------
@@ -667,7 +765,11 @@ impl Workspace {
             };
         // Under the tabs and the breadcrumbs, which the toolbar leaves readable.
         let top = super::TITLE_BAR_HEIGHT + crate::tab_bar::height(cx) + BREADCRUMBS_HEIGHT + 8.0;
-        Some(crate::debug_toolbar::toolbar(phase, (left, top), cx).into_any_element())
+        let target = self.debug_target_name();
+        Some(
+            crate::debug_toolbar::toolbar(phase, target.as_deref(), (left, top), cx)
+                .into_any_element(),
+        )
     }
 
     /// Shows the breakpoints in every editor.

@@ -104,6 +104,36 @@ impl Workspace {
         }
     }
 
+    /// The kinds of exceptions chosen for the adapter `adapter` in `folder`, if any were.
+    pub(super) fn remembered_exception_filters(
+        &mut self,
+        folder: &Path,
+        adapter: &str,
+    ) -> Option<Vec<String>> {
+        self.remembered_state()
+            .exception_filters
+            .get(folder, adapter)
+    }
+
+    /// Keeps the kinds of exceptions chosen for the adapter `adapter` in `folder`, to be
+    /// written soon.
+    pub(super) fn remember_exception_filters(
+        &mut self,
+        folder: &Path,
+        adapter: &str,
+        filters: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .remembered_state()
+            .exception_filters
+            .record(folder, adapter, filters);
+        if changed {
+            self.remembered.unsaved = true;
+            self.remember_soon(cx);
+        }
+    }
+
     /// Keeps the history `history` of `folder`, to be written soon.
     pub(super) fn remember_nav(&mut self, folder: &Path, history: &NavHistory) {
         let changed = self.remembered_state().navs.record(folder, history);

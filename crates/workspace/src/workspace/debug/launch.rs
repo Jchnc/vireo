@@ -139,7 +139,11 @@ pub(in crate::workspace) fn launch_for(
             Ok(Launch::Config(Box::new(config)))
         }
         Setup::Python { .. } => Err("Python tests cannot be debugged yet.".to_owned()),
-        Setup::JavaScript { .. } => Err("JavaScript cannot be debugged yet.".to_owned()),
+        Setup::JavaScript { .. } => Err(
+            "JavaScript tests cannot be debugged yet. A Node program can be, with a \
+             configuration of the launch file."
+                .to_owned(),
+        ),
         Setup::Go { .. } => Err("Go cannot be debugged yet.".to_owned()),
     }
 }
@@ -172,12 +176,22 @@ impl Workspace {
         self.end_debug_session(true, cx);
     }
 
+    /// Starts the program again: in the session when the adapter can, which keeps it, and
+    /// otherwise by ending the session and beginning another.
     pub(super) fn restart_debugging(
         &mut self,
         _: &RestartDebugging,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.debug_restart_in_place(window, cx) {
+            self.restart_from_scratch(window, cx);
+        }
+    }
+
+    /// Ends the session and begins it again, or begins the one that is chosen when there was
+    /// none.
+    pub(super) fn restart_from_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((root, launch)) = self.debug.last.clone() else {
             self.start_selected(window, cx);
             return;
@@ -433,7 +447,11 @@ impl Workspace {
             arguments,
             attach: config.request == vireo_dap::RequestKind::Attach,
             breakpoints: self.debug.breakpoints.clone(),
-            exception_filters: self.debug.exception_filters.clone(),
+            exception_filters: self
+                .debug
+                .running_in
+                .clone()
+                .and_then(|folder| self.remembered_exception_filters(&folder, kind.id())),
         });
         match plan {
             Ok(plan) => self.attach_session(id, (client, events), plan, log, window, cx),

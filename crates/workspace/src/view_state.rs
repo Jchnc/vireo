@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use vireo_editor_core::{Buffer, Point, Selections};
 
-use crate::debug::saved::SavedBreakpoints;
+use crate::debug::saved::{SavedBreakpoints, SavedExceptionFilters};
 use crate::go_to::frecency::Frecency;
 use crate::group::SavedGroups;
 use crate::nav_history::NavHistories;
@@ -606,6 +606,8 @@ pub(crate) struct State {
     pub navs: NavHistories,
     /// The breakpoints of each folder.
     pub breakpoints: SavedBreakpoints,
+    /// The kinds of exceptions each folder's programs are stopped on.
+    pub exception_filters: SavedExceptionFilters,
 }
 
 #[derive(Deserialize)]
@@ -629,6 +631,8 @@ struct Document {
     navs: NavHistories,
     #[serde(default)]
     breakpoints: SavedBreakpoints,
+    #[serde(default)]
+    exception_filters: SavedExceptionFilters,
 }
 
 #[derive(Serialize)]
@@ -646,6 +650,8 @@ struct DocumentRef<'a> {
     navs: &'a NavHistories,
     #[serde(skip_serializing_if = "SavedBreakpoints::is_empty")]
     breakpoints: &'a SavedBreakpoints,
+    #[serde(skip_serializing_if = "SavedExceptionFilters::is_empty")]
+    exception_filters: &'a SavedExceptionFilters,
     files: &'a Files,
 }
 
@@ -691,6 +697,7 @@ impl State {
         document.frecency.truncate();
         document.navs.truncate();
         document.breakpoints.truncate();
+        document.exception_filters.truncate();
         Ok(Self {
             files: document.files,
             layout: document.layout.map(Layout::sanitized),
@@ -699,6 +706,7 @@ impl State {
             frecency: document.frecency,
             navs: document.navs,
             breakpoints: document.breakpoints,
+            exception_filters: document.exception_filters,
         })
     }
 
@@ -711,6 +719,7 @@ impl State {
             frecency: &self.frecency,
             navs: &self.navs,
             breakpoints: &self.breakpoints,
+            exception_filters: &self.exception_filters,
             files: &self.files,
         })
     }
@@ -893,6 +902,33 @@ mod tests {
         let none = State::default().to_json().expect("serializes");
         assert!(!none.contains("breakpoints"), "{none}");
         assert!(State::parse(r#"{"version":1}"#).is_ok());
+    }
+
+    #[test]
+    fn the_exceptions_chosen_are_saved_and_older_files_still_load() {
+        let mut remembered = State::default();
+        let chosen = vec!["uncaught".to_owned()];
+        assert!(
+            remembered
+                .exception_filters
+                .record(Path::new("/work/a"), "js-debug", &chosen)
+        );
+
+        let json = remembered.to_json().expect("serializes");
+
+        assert!(
+            json.contains(r#""exception_filters":[{"folder":"/work/a""#),
+            "{json}"
+        );
+        let loaded = State::parse(&json).expect("loads");
+        assert_eq!(
+            loaded
+                .exception_filters
+                .get(Path::new("/work/a"), "js-debug"),
+            Some(chosen)
+        );
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("exception_filters"), "{none}");
     }
 
     #[test]

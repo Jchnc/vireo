@@ -59,6 +59,20 @@ fn state(phase: Phase, cx: &App) -> impl IntoElement + use<> {
         .child(word)
 }
 
+/// The program of the session the buttons act on, when it has more than one: its name, which
+/// gives way to the buttons when it is long.
+fn target_name(name: &str, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .max_w(zoomed(150.0))
+        .px_1p5()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .text_size(zoomed(12.0))
+        .text_color(cx.theme().muted_foreground)
+        .child(name.to_owned())
+}
+
 /// A thin rule between the groups of buttons.
 fn divider(cx: &App) -> Div {
     div()
@@ -69,9 +83,15 @@ fn divider(cx: &App) -> Div {
 }
 
 /// The toolbar for a session in `phase`, as a layer over the window that leaves everything
-/// beside the toolbar to the editors. `left` is the width of what lies to the left of the
-/// editors, to center on them, and `top` how far down the window they begin.
-pub(crate) fn toolbar(phase: Phase, (left, top): (f32, f32), cx: &App) -> impl IntoElement + use<> {
+/// beside the toolbar to the editors. `target` names the program the buttons act on, when
+/// the session has several. `left` is the width of what lies to the left of the editors, to
+/// center on them, and `top` how far down the window they begin.
+pub(crate) fn toolbar(
+    phase: Phase,
+    target: Option<&str>,
+    (left, top): (f32, f32),
+    cx: &App,
+) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let stopped = phase == Phase::Stopped;
     let running = phase == Phase::Running;
@@ -102,6 +122,7 @@ pub(crate) fn toolbar(phase: Phase, (left, top): (f32, f32), cx: &App) -> impl I
         // A click on the toolbar is not a click on the code under it.
         .occlude()
         .child(state(phase, cx))
+        .children(target.map(|name| target_name(name, cx)))
         .child(divider(cx))
         .child(button(
             "debug-go",

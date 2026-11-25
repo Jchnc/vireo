@@ -75,6 +75,53 @@ impl FrameInfo {
     }
 }
 
+/// One connection of a session as the call stack lists it: a session may be several, when an
+/// adapter opens one for each program it starts, and each is stopped or running by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TargetRow {
+    pub id: u64,
+    pub name: String,
+    pub phase: Phase,
+}
+
+/// What happened to the connections of a session, which may change the one that is looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// A connection was added.
+    Added(u64),
+    /// A connection ended.
+    Removed(u64),
+    /// A connection stopped.
+    Stopped(u64),
+}
+
+/// The connection that is looked at once `change` happened to the connections `targets`, which
+/// are those there are, with their ids and phases, oldest first, and `current` is the one that
+/// was looked at: the one that stops is looked at, unless a stopped one is, which is not left
+/// while it is being read; a new one is looked at unless something is; and when the one that
+/// was looked at ends, a stopped one is, else the newest.
+pub(crate) fn focus_after(targets: &[(u64, Phase)], current: u64, change: Change) -> u64 {
+    let phase_of = |id: u64| {
+        targets
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, phase)| *phase)
+    };
+    match change {
+        Change::Added(id) | Change::Stopped(id) => match phase_of(current) {
+            Some(Phase::Stopped) if current != id => current,
+            _ => id,
+        },
+        Change::Removed(id) if id != current => current,
+        Change::Removed(_) => targets
+            .iter()
+            .rev()
+            .find(|(_, phase)| *phase == Phase::Stopped)
+            .or_else(|| targets.last())
+            .map_or(0, |(id, _)| *id),
+    }
+}
+
 /// A thread of the program, with its call stack when it is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ThreadInfo {
@@ -137,6 +184,8 @@ pub(crate) enum Row {
         key: String,
         depth: usize,
         variable: Variable,
+        /// The scope or variable it is a child of, which a change of its value names.
+        parent: i64,
         /// `None` for a variable without children.
         open: Option<bool>,
     },
@@ -256,6 +305,7 @@ impl Variables {
                 key: child.clone(),
                 depth,
                 variable: variable.clone(),
+                parent: reference,
                 open,
             });
             if open == Some(true) {
@@ -451,6 +501,80 @@ mod tests {
         assert_eq!(variables.missing(), [1]);
         variables.toggle("scope:Static");
         assert_eq!(variables.missing(), [2]);
+    }
+
+    #[test]
+    fn a_variable_knows_what_holds_it() {
+        let mut variables = Variables::default();
+        variables.set_scopes(vec![locals()]);
+        variables.missing();
+        variables.set(100, vec![variable("point", 101)]);
+        variables.toggle("variables:Locals/point");
+        variables.missing();
+        variables.set(101, vec![variable("x", 0)]);
+
+        let parents: Vec<i64> = variables
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                Row::Variable { parent, .. } => Some(*parent),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(parents, [100, 101]);
+    }
+
+    #[test]
+    fn the_connection_that_stops_is_looked_at_unless_a_stopped_one_is() {
+        let running = |id| (id, Phase::Running);
+        let stopped = |id| (id, Phase::Stopped);
+
+        // The session's own connection is looked at until something better comes.
+        assert_eq!(focus_after(&[running(0)], 0, Change::Added(0)), 0);
+        assert_eq!(
+            focus_after(&[running(0), running(1)], 0, Change::Added(1)),
+            1
+        );
+        // A child that stops is looked at; a second one waits for the first to go on.
+        assert_eq!(
+            focus_after(&[running(0), stopped(1)], 1, Change::Stopped(1)),
+            1
+        );
+        assert_eq!(
+            focus_after(&[running(0), stopped(1), stopped(2)], 1, Change::Stopped(2)),
+            1
+        );
+        assert_eq!(
+            focus_after(&[running(0), running(1), stopped(2)], 1, Change::Stopped(2)),
+            2
+        );
+        // One that is added while another is looked at in a stop does not take its place.
+        assert_eq!(
+            focus_after(&[running(0), stopped(1), running(2)], 1, Change::Added(2)),
+            1
+        );
+    }
+
+    #[test]
+    fn when_the_connection_looked_at_ends_a_stopped_one_is_looked_at_or_else_the_newest() {
+        let running = |id| (id, Phase::Running);
+        let stopped = |id| (id, Phase::Stopped);
+
+        assert_eq!(
+            focus_after(&[running(0), stopped(1), running(2)], 3, Change::Removed(3)),
+            1
+        );
+        assert_eq!(
+            focus_after(&[running(0), running(1), running(2)], 3, Change::Removed(3)),
+            2
+        );
+        assert_eq!(focus_after(&[running(0)], 1, Change::Removed(1)), 0);
+        // Another one ending changes nothing.
+        assert_eq!(
+            focus_after(&[running(0), running(2)], 2, Change::Removed(1)),
+            2
+        );
     }
 
     #[test]

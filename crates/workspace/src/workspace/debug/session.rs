@@ -1,16 +1,24 @@
 //! A session that runs: what the adapter reports, the commands that move the program, and
 //! what is read of it while it is stopped.
+//!
+//! A session is one or more connections to the adapter, its targets. The first is the one it
+//! began with. An adapter may ask for more, with `startDebugging`, as js-debug does for each
+//! program it starts; each is a program with threads of its own, which stops and runs by
+//! itself. One target is looked at: the panel, the toolbar, the editors and the commands are
+//! about it, and it is the one that stops last unless another is being looked at in a stop.
 
 use std::path::{Path, PathBuf};
 
 use futures::StreamExt as _;
+use serde_json::Value;
 use vireo_dap::protocol::{
     Breakpoint as Placed, Capabilities, Continue, Evaluate, EvaluateArguments, ExceptionInfo,
-    ExceptionInfoBody, Next, Pause, Scopes, ScopesArguments, StackTrace, StackTraceArguments,
+    ExceptionInfoBody, Next, Pause, Restart, RestartArguments, Scopes, ScopesArguments,
+    SetVariable, SetVariableArguments, StackTrace, StackTraceArguments, StartDebuggingArguments,
     StepIn, StepOut, StoppedEvent, ThreadArguments, Threads, Variables, VariablesArguments,
 };
 use vireo_dap::session::{self, Plan, Started};
-use vireo_dap::{Client, DapError, Event, Events};
+use vireo_dap::{Breakpoints, Client, DapError, Event, Events};
 use vireo_editor_view::{EditorView, ExecutionMark};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{Context, Entity, Task, Window};
@@ -18,13 +26,18 @@ use vireo_ui::toast::Toast;
 
 use crate::actions::{PauseDebugging, StepInto, StepOut as StepOutAction, StepOver};
 use crate::debug::expression::expression_at;
-use crate::debug::model::{FrameInfo, Phase, ScopeInfo, ThreadInfo, Watched};
+use crate::debug::model::{
+    Change, FrameInfo, Phase, ScopeInfo, TargetRow, ThreadInfo, Watched, focus_after,
+};
 use crate::debug_console::Tone;
 use crate::debug_panel::ExceptionRow;
 use crate::workspace::Workspace;
 
 /// How many frames of a call stack are read.
 const STACK_LEVELS: usize = 64;
+
+/// The target a session begins with, which ends the session when it does.
+const FIRST: u64 = 0;
 
 /// The line the program is stopped on, in the frame looked at.
 struct Execution {
@@ -35,14 +48,36 @@ struct Execution {
     current: bool,
 }
 
-/// One debugging session: the adapter, and what is known of the program.
-pub(in crate::workspace) struct Session {
+/// Names one target of the session that goes on. Ids are not used again, so what is asked of a
+/// target that ended is answered to nobody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::workspace) struct At {
+    pub session: u64,
+    pub target: u64,
+}
+
+/// A connection to the adapter that is to be a target of a session, and how it begins.
+pub(super) struct Opened {
+    /// What the call stack calls it.
+    pub name: String,
+    pub connected: (Client, Events),
+    /// What starts the program.
+    pub plan: Plan,
+    /// What has to live as long as the target, besides what reads it.
+    pub tasks: Vec<Task<()>>,
+}
+
+/// One connection to the adapter: the program it debugs, and what is known of it.
+pub(in crate::workspace) struct Target {
     id: u64,
+    /// What the call stack calls it.
+    name: String,
     client: Client,
     /// Whether the program was joined rather than started, which stopping leaves running.
     attach: bool,
     phase: Phase,
-    capabilities: Capabilities,
+    /// Why the program is stopped, when it is.
+    status: Option<String>,
     /// Counts the stops and the times the program went on, so that an answer that comes
     /// after the program moved is known to be out of date.
     epoch: u64,
@@ -50,67 +85,140 @@ pub(in crate::workspace) struct Session {
     frame: Option<i64>,
     threads: Vec<ThreadInfo>,
     execution: Option<Execution>,
-    /// What reads the events and the handshake; they end with the session.
+    /// What reads the events and the handshake; they end with the target.
     _tasks: Vec<Task<()>>,
 }
 
-impl Session {
-    pub(in crate::workspace) fn phase(&self) -> Phase {
-        self.phase
-    }
-}
-
-impl Drop for Session {
+impl Drop for Target {
     fn drop(&mut self) {
         // The adapter is asked to leave, and is killed a moment later if it does not.
         self.client.close(!self.attach);
     }
 }
 
+/// One debugging session: what it started with, and its targets.
+pub(in crate::workspace) struct Session {
+    id: u64,
+    /// What the adapter is called, for the targets it asks for.
+    adapter_id: String,
+    /// What the first target was launched or attached with, which a restart sends again.
+    arguments: Value,
+    /// The kinds of exceptions the program stops on, as chosen; what the adapter has on by
+    /// default until then.
+    exception_filters: Option<Vec<String>>,
+    /// The first target, and then those that were asked for, the oldest first.
+    targets: Vec<Target>,
+    /// The id of the target looked at.
+    focus: u64,
+    next_target: u64,
+    /// The sessions of the terminal that run what the adapter asked to be run.
+    pub(super) terminals: Vec<u64>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // The programs the adapter asked for go before the one it began with.
+        while self.targets.pop().is_some() {}
+    }
+}
+
+impl Session {
+    /// How far the target looked at has come.
+    pub(in crate::workspace) fn phase(&self) -> Phase {
+        self.focused()
+            .map_or(Phase::Starting, |target| target.phase)
+    }
+
+    fn target(&self, id: u64) -> Option<&Target> {
+        self.targets.iter().find(|target| target.id == id)
+    }
+
+    fn target_mut(&mut self, id: u64) -> Option<&mut Target> {
+        self.targets.iter_mut().find(|target| target.id == id)
+    }
+
+    fn focused(&self) -> Option<&Target> {
+        self.target(self.focus)
+    }
+
+    /// The ids and phases of the targets, the oldest first.
+    fn phases(&self) -> Vec<(u64, Phase)> {
+        self.targets
+            .iter()
+            .map(|target| (target.id, target.phase))
+            .collect()
+    }
+
+    /// Looks at the target that is to be, now that `change` happened.
+    fn refocus(&mut self, change: Change) {
+        self.focus = focus_after(&self.phases(), self.focus, change);
+    }
+
+    /// What starts the target that `request` asks for: the same adapter, the breakpoints and the
+    /// exceptions as they are now.
+    pub(super) fn child_plan(
+        &self,
+        request: &StartDebuggingArguments,
+        breakpoints: Breakpoints,
+    ) -> Plan {
+        Plan {
+            adapter_id: self.adapter_id.clone(),
+            arguments: request.configuration.clone(),
+            attach: request.attach(),
+            breakpoints,
+            exception_filters: self.exception_filters.clone(),
+        }
+    }
+
+    fn rows(&self) -> Vec<TargetRow> {
+        self.targets
+            .iter()
+            .map(|target| TargetRow {
+                id: target.id,
+                name: target.name.clone(),
+                phase: target.phase,
+            })
+            .collect()
+    }
+}
+
 impl Workspace {
+    // --- The session and its targets -------------------------------------
+
     /// Takes over a connected adapter: starts reading its events and walks through the
     /// handshake.
     pub(super) fn attach_session(
         &mut self,
         id: u64,
-        (client, events): (Client, Events),
+        connected: (Client, Events),
         plan: Plan,
         log: Task<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut events = events;
-        let pump = cx.spawn_in(window, async move |this, cx| {
-            while let Some(event) = events.next().await {
-                let kept = this.update_in(cx, |this, window, cx| {
-                    this.debug_event(id, event, window, cx);
-                });
-                if kept.is_err() {
-                    break;
-                }
-            }
-        });
-        let starting = client.clone();
-        let attach = plan.attach;
-        let handshake = cx.spawn_in(window, async move |this, cx| {
-            let started = session::start(&starting, plan).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.debug_started(id, started, window, cx);
-            });
-        });
+        let name = plan
+            .arguments
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("Debug session")
+            .to_owned();
         self.debug.session = Some(Session {
             id,
-            client,
-            attach,
-            phase: Phase::Starting,
-            capabilities: Capabilities::default(),
-            epoch: 0,
-            thread: None,
-            frame: None,
-            threads: Vec::new(),
-            execution: None,
-            _tasks: vec![log, pump, handshake],
+            adapter_id: plan.adapter_id.clone(),
+            arguments: plan.arguments.clone(),
+            exception_filters: plan.exception_filters.clone(),
+            targets: Vec::new(),
+            focus: FIRST,
+            next_target: FIRST,
+            terminals: Vec::new(),
         });
+        let opened = Opened {
+            name,
+            connected,
+            plan,
+            tasks: vec![log],
+        };
+        self.start_target(id, opened, window, cx);
         // Where the output and the state of the session show, without taking the focus.
         self.bottom = Some(crate::bottom_tabs::Tab::DebugConsole);
         self.sidebar.visible = true;
@@ -118,22 +226,191 @@ impl Workspace {
         self.debug_phase(Phase::Starting, None, cx);
     }
 
-    fn session_mut(&mut self, id: u64) -> Option<&mut Session> {
+    /// Adds a target to the session `session`: reads its events and walks through the handshake
+    /// `plan` makes. The target is looked at, unless another is, stopped.
+    pub(super) fn start_target(
+        &mut self,
+        session: u64,
+        opened: Opened,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Opened {
+            name,
+            connected: (client, events),
+            plan,
+            mut tasks,
+        } = opened;
+        let attach = plan.attach;
+        let Some(known) = self.session_mut(session) else {
+            client.close(!attach);
+            return;
+        };
+        let target = known.next_target;
+        known.next_target += 1;
+        let at = At { session, target };
+        let mut events = events;
+        tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = events.next().await {
+                let kept = this.update_in(cx, |this, window, cx| {
+                    this.debug_event(at, event, window, cx);
+                });
+                if kept.is_err() {
+                    break;
+                }
+            }
+        }));
+        let starting = client.clone();
+        tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let started = session::start(&starting, plan).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.debug_started(at, started, window, cx);
+            });
+        }));
+        let Some(known) = self.session_mut(session) else {
+            return;
+        };
+        known.targets.push(Target {
+            id: target,
+            name,
+            client,
+            attach,
+            phase: Phase::Starting,
+            status: None,
+            epoch: 0,
+            thread: None,
+            frame: None,
+            threads: Vec::new(),
+            execution: None,
+            _tasks: tasks,
+        });
+        let before = known.focus;
+        known.refocus(Change::Added(target));
+        let moved = known.focus != before;
+        self.sync_targets(cx);
+        if moved {
+            self.show_focused(window, cx);
+        }
+    }
+
+    pub(super) fn session_mut(&mut self, id: u64) -> Option<&mut Session> {
         self.debug
             .session
             .as_mut()
             .filter(|session| session.id == id)
     }
 
+    /// The connection to the adapter of the target `at`, while it is there.
+    pub(super) fn client_of(&mut self, at: At) -> Option<Client> {
+        self.target_mut(at).map(|target| target.client.clone())
+    }
+
+    fn target_mut(&mut self, at: At) -> Option<&mut Target> {
+        self.session_mut(at.session)?.target_mut(at.target)
+    }
+
+    /// The target that is looked at, and the session it is of.
+    pub(super) fn focused_at(&self) -> Option<At> {
+        let session = self.debug.session.as_ref()?;
+        Some(At {
+            session: session.id,
+            target: session.focused()?.id,
+        })
+    }
+
+    fn focused(&self) -> Option<(At, &Target)> {
+        let session = self.debug.session.as_ref()?;
+        let target = session.focused()?;
+        Some((
+            At {
+                session: session.id,
+                target: target.id,
+            },
+            target,
+        ))
+    }
+
+    fn focused_mut(&mut self) -> Option<(At, &mut Target)> {
+        let session = self.debug.session.as_mut()?;
+        let at = At {
+            session: session.id,
+            target: session.focus,
+        };
+        Some((at, session.target_mut(at.target)?))
+    }
+
+    /// The name of the program the commands are about, when the session has several, which the
+    /// toolbar shows.
+    pub(super) fn debug_target_name(&self) -> Option<String> {
+        let session = self.debug.session.as_ref()?;
+        (session.targets.len() > 1)
+            .then(|| session.focused().map(|target| target.name.clone()))
+            .flatten()
+    }
+
+    /// Hands the panel the targets, for the call stack to list.
+    fn sync_targets(&mut self, cx: &mut Context<Self>) {
+        let (rows, focus) = self
+            .debug
+            .session
+            .as_ref()
+            .map_or((Vec::new(), FIRST), |session| {
+                (session.rows(), session.focus)
+            });
+        let can_edit = self.can_set_variable();
+        self.debug.panel.update(cx, |panel, cx| {
+            panel.set_targets(rows, focus, cx);
+            panel.set_can_edit(can_edit, cx);
+        });
+    }
+
+    /// Shows the target that is looked at: its state, its call stack and its variables, in the
+    /// panel and in the editors.
+    fn show_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, target)) = self.focused() else {
+            return;
+        };
+        let (phase, status, frame) = (target.phase, target.status.clone(), target.frame);
+        self.debug
+            .panel
+            .update(cx, |panel, cx| panel.set_phase(phase, status, cx));
+        self.sync_targets(cx);
+        if phase == Phase::Stopped {
+            match frame {
+                Some(frame) => self.debug_show_frame(frame, window, cx),
+                None => self.sync_debug_stack(cx),
+            }
+        }
+        self.sync_breakpoint_marks(cx);
+        cx.notify();
+    }
+
+    /// Looks at the target `id`, which the user chose in the call stack.
+    pub(super) fn debug_select_target(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = &mut self.debug.session else {
+            return;
+        };
+        if session.target(id).is_none() || session.focus == id {
+            return;
+        }
+        session.focus = id;
+        self.show_focused(window, cx);
+    }
+
     /// The handshake ended: the program runs, or the adapter refused to start it.
     fn debug_started(
         &mut self,
-        id: u64,
+        at: At,
         started: Result<Started, DapError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.session_mut(id).is_none() {
+        if self.target_mut(at).is_none() {
             return;
         }
         match started {
@@ -141,46 +418,81 @@ impl Workspace {
                 for (path, answers) in &started.placed {
                     self.debug.breakpoints.verify(path, answers);
                 }
-                if let Some(session) = self.session_mut(id) {
-                    session.capabilities = started.capabilities;
-                }
                 self.sync_breakpoint_marks(cx);
                 self.sync_debug_panel(cx);
                 self.sync_exception_rows(cx);
-                if self.debug.phase() == Phase::Starting {
-                    self.debug_phase(Phase::Running, None, cx);
+                if self
+                    .target_mut(at)
+                    .is_some_and(|target| target.phase == Phase::Starting)
+                {
+                    self.set_target_phase(at, Phase::Running, None, cx);
                 }
             }
             Err(error) => {
                 let reason = error.to_string();
-                self.end_debug_session(false, cx);
                 self.debug.console.update(cx, |console, cx| {
                     console.print(&reason, Tone::Failure, cx);
                 });
-                window.push_notification(
-                    Toast::error(reason).title("The debug adapter refused to start"),
-                    cx,
-                );
+                if at.target == FIRST {
+                    self.end_debug_session(false, cx);
+                    window.push_notification(
+                        Toast::error(reason).title("The debug adapter refused to start"),
+                        cx,
+                    );
+                } else {
+                    self.remove_target(at, window, cx);
+                    window.push_notification(
+                        Toast::error(reason).title("A debug session could not start"),
+                        cx,
+                    );
+                }
             }
         }
     }
 
-    /// Shows the session as being in `phase`, over the editors, the panel and the toolbar.
+    /// Shows the target `at` as being in `phase`, for `status` when it says why: in the panel and
+    /// on the toolbar when it is the one looked at.
+    fn set_target_phase(
+        &mut self,
+        at: At,
+        phase: Phase,
+        status: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.target_mut(at) else {
+            return;
+        };
+        target.phase = phase;
+        target.status.clone_from(&status);
+        if phase != Phase::Stopped {
+            target.execution = None;
+            target.threads.clear();
+            target.thread = None;
+            target.frame = None;
+        }
+        self.sync_targets(cx);
+        if self.focused_at() == Some(at) {
+            self.debug
+                .panel
+                .update(cx, |panel, cx| panel.set_phase(phase, status, cx));
+        }
+        self.sync_breakpoint_marks(cx);
+        cx.notify();
+    }
+
+    /// Shows the target that is looked at as being in `phase`, over the editors, the panel and
+    /// the toolbar; the panel alone while there is no session.
     pub(super) fn debug_phase(
         &mut self,
         phase: Phase,
         status: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(session) = &mut self.debug.session {
-            session.phase = phase;
-            if phase != Phase::Stopped {
-                session.execution = None;
-                session.threads.clear();
-                session.thread = None;
-                session.frame = None;
-            }
+        if let Some(at) = self.focused_at() {
+            self.set_target_phase(at, phase, status, cx);
+            return;
         }
+        self.sync_targets(cx);
         self.sync_breakpoint_marks(cx);
         self.debug
             .panel
@@ -193,6 +505,10 @@ impl Workspace {
         let had = self.debug.session.take();
         let waiting = self.debug.pending.take();
         let was_on = had.is_some() || waiting.is_some();
+        // The programs that were run in a terminal go with the session.
+        if let Some(session) = &had {
+            self.end_programs(&session.terminals, cx);
+        }
         // Dropping the session asks the adapter to end.
         drop(had);
         self.debug.breakpoints.forget_session();
@@ -206,10 +522,33 @@ impl Workspace {
         self.sync_exception_rows(cx);
     }
 
+    /// A target ended: the session goes on without it.
+    fn remove_target(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(at.session) else {
+            return;
+        };
+        let Some(index) = session
+            .targets
+            .iter()
+            .position(|target| target.id == at.target)
+        else {
+            return;
+        };
+        let before = session.focus;
+        // Dropping the target closes its connection.
+        drop(session.targets.remove(index));
+        session.refocus(Change::Removed(at.target));
+        let moved = session.focus != before;
+        self.sync_targets(cx);
+        if moved {
+            self.show_focused(window, cx);
+        }
+    }
+
     // --- What the adapter reports ----------------------------------------
 
-    fn debug_event(&mut self, id: u64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session_mut(id).is_none() {
+    fn debug_event(&mut self, at: At, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if self.target_mut(at).is_none() {
             return;
         }
         match event {
@@ -232,10 +571,13 @@ impl Workspace {
                     }
                 });
             }
-            Event::Stopped(stop) => self.debug_stopped(id, &stop, window, cx),
+            Event::Stopped(stop) => self.debug_stopped(at, &stop, window, cx),
             Event::Continued(_) => {
-                if self.debug.phase() == Phase::Stopped {
-                    self.debug_resumed(cx);
+                if self
+                    .target_mut(at)
+                    .is_some_and(|target| target.phase == Phase::Stopped)
+                {
+                    self.debug_resumed(at, cx);
                 }
             }
             Event::Exited(code) => {
@@ -247,20 +589,21 @@ impl Workspace {
                     .console
                     .update(cx, |console, cx| console.print(&text, Tone::Note, cx));
             }
-            Event::Terminated => self.end_debug_session(true, cx),
+            Event::Terminated if at.target == FIRST => self.end_debug_session(true, cx),
             Event::Breakpoint(changed) => {
                 self.debug.breakpoints.changed(&changed.breakpoint);
                 self.sync_breakpoint_marks(cx);
                 self.sync_debug_panel(cx);
             }
-            Event::AdapterExited { status, stderr } => {
+            Event::AdapterExited { status, stderr } if at.target == FIRST => {
                 self.debug_adapter_exited(status, stderr, window, cx);
             }
+            // A program of the session that ended, which the adapter says by ending its
+            // connection as well.
+            Event::Terminated | Event::AdapterExited { .. } => self.remove_target(at, window, cx),
             Event::Capabilities(_) => self.sync_exception_rows(cx),
-            Event::StartDebugging(request) => {
-                request.fail("sessions inside sessions are not supported yet");
-            }
-            Event::RunInTerminal(request) => request.fail("terminals are not supported yet"),
+            Event::StartDebugging(request) => self.debug_start_child(at, request, window, cx),
+            Event::RunInTerminal(request) => self.debug_run_in_terminal(&request, window, cx),
             Event::Initialized | Event::Thread(_) => {}
         }
     }
@@ -270,53 +613,65 @@ impl Workspace {
     /// The kinds of exceptions that are on: as chosen, or what the adapter has on by default.
     fn active_exception_filters(&self, capabilities: &Capabilities) -> Vec<String> {
         self.debug
-            .exception_filters
-            .clone()
+            .session
+            .as_ref()
+            .and_then(|session| session.exception_filters.clone())
             .unwrap_or_else(|| session::default_exception_filters(capabilities))
     }
 
     /// Hands the panel the kinds of exceptions the adapter offers, and which are on.
     pub(super) fn sync_exception_rows(&mut self, cx: &mut Context<Self>) {
-        let rows = self
-            .debug
-            .session
-            .as_ref()
-            .map_or_else(Vec::new, |session| {
-                let capabilities = session.client.capabilities();
-                let on = self.active_exception_filters(&capabilities);
-                capabilities
-                    .exception_breakpoint_filters
-                    .into_iter()
-                    .map(|filter| ExceptionRow {
-                        enabled: on.contains(&filter.filter),
-                        filter: filter.filter,
-                        label: filter.label,
-                    })
-                    .collect()
-            });
+        let rows = self.focused().map_or_else(Vec::new, |(_, target)| {
+            let capabilities = target.client.capabilities();
+            let on = self.active_exception_filters(&capabilities);
+            capabilities
+                .exception_breakpoint_filters
+                .into_iter()
+                .map(|filter| ExceptionRow {
+                    enabled: on.contains(&filter.filter),
+                    filter: filter.filter,
+                    label: filter.label,
+                })
+                .collect()
+        });
         self.debug
             .panel
             .update(cx, |panel, cx| panel.set_exceptions(rows, cx));
     }
 
-    /// Turns the kind of exception `filter` on or off, for this session and the next ones.
+    /// Turns the kind of exception `filter` on or off, for this session and the next ones of
+    /// the folder.
     pub(super) fn toggle_exception_filter(&mut self, filter: &str, cx: &mut Context<Self>) {
-        let Some(session) = &self.debug.session else {
+        let Some((_, target)) = self.focused() else {
             return;
         };
-        let mut filters = self.active_exception_filters(&session.client.capabilities());
+        let mut filters = self.active_exception_filters(&target.client.capabilities());
         if let Some(at) = filters.iter().position(|known| known == filter) {
             filters.remove(at);
         } else {
             filters.push(filter.to_owned());
         }
-        let call = session::set_exception_breakpoints(&session.client, filters.clone());
-        let id = session.id;
-        self.debug.exception_filters = Some(filters);
+        let Some(session) = &mut self.debug.session else {
+            return;
+        };
+        session.exception_filters = Some(filters.clone());
+        let (id, adapter) = (session.id, session.adapter_id.clone());
+        // Each program of the session stops on what the user chose.
+        let calls: Vec<_> = session
+            .targets
+            .iter()
+            .filter(|target| target.phase != Phase::Starting)
+            .map(|target| session::set_exception_breakpoints(&target.client, filters.clone()))
+            .collect();
+        if let Some(folder) = self.debug.running_in.clone() {
+            self.remember_exception_filters(&folder, &adapter, &filters, cx);
+        }
         self.sync_exception_rows(cx);
         cx.spawn(async move |this, cx| {
-            if let Err(error) = call.await {
-                let _ = this.update(cx, |this, cx| this.debug_command_failed(id, &error, cx));
+            for call in calls {
+                if let Err(error) = call.await {
+                    let _ = this.update(cx, |this, cx| this.debug_session_failed(id, &error, cx));
+                }
             }
         })
         .detach();
@@ -325,22 +680,18 @@ impl Workspace {
     /// The program stopped on an exception: says which, and where it was raised.
     fn debug_exception_info(
         &mut self,
-        id: u64,
+        at: At,
         thread: i64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.session_mut(id) else {
+        let Some(target) = self.target_mut(at) else {
             return;
         };
-        if !session
-            .client
-            .capabilities()
-            .supports_exception_info_request
-        {
+        if !target.client.capabilities().supports_exception_info_request {
             return;
         }
-        let (client, epoch) = (session.client.clone(), session.epoch);
+        let (client, epoch) = (target.client.clone(), target.epoch);
         cx.spawn_in(window, async move |this, cx| {
             let info = client
                 .request::<ExceptionInfo>(&ThreadArguments { thread_id: thread })
@@ -349,16 +700,17 @@ impl Workspace {
                 let Ok(info) = info else {
                     return;
                 };
-                if this
-                    .session_mut(id)
-                    .is_none_or(|session| session.epoch != epoch)
-                {
+                let Some(target) = this.target_mut(at).filter(|target| target.epoch == epoch)
+                else {
                     return;
-                }
+                };
                 let text = exception_text(&info);
-                this.debug
-                    .panel
-                    .update(cx, |panel, cx| panel.set_status(text.headline.clone(), cx));
+                target.status = Some(text.headline.clone());
+                if this.focused_at() == Some(at) {
+                    this.debug
+                        .panel
+                        .update(cx, |panel, cx| panel.set_status(text.headline.clone(), cx));
+                }
                 this.debug.console.update(cx, |console, cx| {
                     console.print(&text.full, Tone::Failure, cx);
                 });
@@ -391,35 +743,43 @@ impl Workspace {
     }
 
     /// The program stopped: reads its threads and the stack of the one that did, and shows
-    /// where it is.
+    /// where it is, when the target is the one looked at.
     fn debug_stopped(
         &mut self,
-        id: u64,
+        at: At,
         stop: &StoppedEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.session_mut(id) else {
+        let Some(target) = self.target_mut(at) else {
             return;
         };
-        session.epoch += 1;
-        let (client, epoch) = (session.client.clone(), session.epoch);
+        target.epoch += 1;
+        let (client, epoch) = (target.client.clone(), target.epoch);
         let status = stopped_status(stop);
-        session.phase = Phase::Stopped;
-        self.debug.panel.update(cx, |panel, cx| {
-            panel.set_phase(Phase::Stopped, Some(status), cx);
-        });
+        target.phase = Phase::Stopped;
+        target.status = Some(status.clone());
+        // A program that stops is looked at, unless another one is being looked at in a stop.
+        if let Some(session) = self.session_mut(at.session) {
+            session.refocus(Change::Stopped(at.target));
+        }
+        self.sync_targets(cx);
+        if self.focused_at() == Some(at) {
+            self.debug.panel.update(cx, |panel, cx| {
+                panel.set_phase(Phase::Stopped, Some(status), cx);
+            });
+        }
         cx.notify();
         let wanted = stop.thread_id;
         if stop.reason == "exception"
             && let Some(thread) = wanted
         {
-            self.debug_exception_info(id, thread, window, cx);
+            self.debug_exception_info(at, thread, window, cx);
         }
         cx.spawn_in(window, async move |this, cx| {
             let read = read_stack(&client, wanted).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.debug_stack_read(id, epoch, read, window, cx);
+                this.debug_stack_read(at, epoch, read, window, cx);
             });
         })
         .detach();
@@ -428,16 +788,13 @@ impl Workspace {
     /// The call stacks of a stop arrived: the frame that is user code is shown.
     fn debug_stack_read(
         &mut self,
-        id: u64,
+        at: At,
         epoch: u64,
         read: Result<(Vec<ThreadInfo>, Option<i64>), DapError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self
-            .session_mut(id)
-            .filter(|session| session.epoch == epoch)
-        else {
+        let Some(target) = self.target_mut(at).filter(|target| target.epoch == epoch) else {
             return;
         };
         let (threads, thread) = match read {
@@ -450,11 +807,11 @@ impl Workspace {
                 return;
             }
         };
-        session.thread = thread;
-        session.threads = threads;
+        target.thread = thread;
+        target.threads = threads;
         let frame = thread
             .and_then(|thread| {
-                session
+                target
                     .threads
                     .iter()
                     .find(|candidate| candidate.id == thread)
@@ -472,18 +829,22 @@ impl Workspace {
                     .or_else(|| thread.frames.first())
             })
             .map(|frame| frame.id);
+        target.frame = frame;
+        if self.focused_at() != Some(at) {
+            return;
+        }
         match frame {
             Some(frame) => self.debug_show_frame(frame, window, cx),
             None => self.sync_debug_stack(cx),
         }
     }
 
-    /// Hands the panel the stack and the selection.
+    /// Hands the panel the stack and the selection of the target looked at.
     fn sync_debug_stack(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = &self.debug.session else {
+        let Some((_, target)) = self.focused() else {
             return;
         };
-        let (threads, thread, frame) = (session.threads.clone(), session.thread, session.frame);
+        let (threads, thread, frame) = (target.threads.clone(), target.thread, target.frame);
         self.debug
             .panel
             .update(cx, |panel, cx| panel.set_stack(threads, thread, frame, cx));
@@ -491,14 +852,14 @@ impl Workspace {
 
     /// Looks at `frame_id` of the thread: opens its place in the editor and reads its variables.
     fn debug_show_frame(&mut self, frame_id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = &mut self.debug.session else {
+        let Some((at, target)) = self.focused_mut() else {
             return;
         };
-        session.frame = Some(frame_id);
-        let found = session
+        target.frame = Some(frame_id);
+        let found = target
             .threads
             .iter()
-            .find(|thread| Some(thread.id) == session.thread)
+            .find(|thread| Some(thread.id) == target.thread)
             .and_then(|thread| {
                 let top = thread.frames.first().map(|frame| frame.id);
                 thread
@@ -507,8 +868,8 @@ impl Workspace {
                     .find(|frame| frame.id == frame_id)
                     .map(|frame| (frame.clone(), top == Some(frame_id)))
             });
-        let (client, epoch, id) = (session.client.clone(), session.epoch, session.id);
-        session.execution = found.as_ref().and_then(|(frame, current)| {
+        let (client, epoch) = (target.client.clone(), target.epoch);
+        target.execution = found.as_ref().and_then(|(frame, current)| {
             let place = frame.place.as_ref()?;
             Some(Execution {
                 path: place.path.clone(),
@@ -529,7 +890,7 @@ impl Workspace {
                 .await
                 .map(|body| body.scopes.iter().map(ScopeInfo::of).collect::<Vec<_>>());
             let _ = this.update_in(cx, |this, _, cx| {
-                this.debug_scopes_read(id, epoch, scopes, cx);
+                this.debug_scopes_read(at, epoch, scopes, cx);
             });
         })
         .detach();
@@ -538,14 +899,15 @@ impl Workspace {
 
     fn debug_scopes_read(
         &mut self,
-        id: u64,
+        at: At,
         epoch: u64,
         scopes: Result<Vec<ScopeInfo>, DapError>,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .session_mut(id)
-            .is_none_or(|session| session.epoch != epoch)
+        if self.focused_at() != Some(at)
+            || self
+                .target_mut(at)
+                .is_none_or(|target| target.epoch != epoch)
         {
             return;
         }
@@ -563,8 +925,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(session) = &mut self.debug.session {
-            session.thread = Some(thread);
+        if let Some((_, target)) = self.focused_mut() {
+            target.thread = Some(thread);
         }
         self.debug_show_frame(frame, window, cx);
     }
@@ -576,11 +938,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = &mut self.debug.session else {
+        let Some((at, target)) = self.focused_mut() else {
             return;
         };
-        session.thread = Some(thread);
-        let frames = session
+        target.thread = Some(thread);
+        let frames = target
             .threads
             .iter()
             .find(|candidate| candidate.id == thread)
@@ -590,11 +952,11 @@ impl Workspace {
                 self.debug_show_frame(frames[0].id, window, cx);
             }
             _ => {
-                let (client, epoch, id) = (session.client.clone(), session.epoch, session.id);
+                let (client, epoch) = (target.client.clone(), target.epoch);
                 cx.spawn_in(window, async move |this, cx| {
                     let frames = read_frames(&client, thread).await;
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.debug_thread_read(id, epoch, thread, frames, window, cx);
+                        this.debug_thread_read(at, epoch, thread, frames, window, cx);
                     });
                 })
                 .detach();
@@ -604,27 +966,27 @@ impl Workspace {
 
     fn debug_thread_read(
         &mut self,
-        id: u64,
+        at: At,
         epoch: u64,
         thread: i64,
         frames: Result<Vec<FrameInfo>, DapError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self
-            .session_mut(id)
-            .filter(|session| session.epoch == epoch)
-        else {
+        let Some(target) = self.target_mut(at).filter(|target| target.epoch == epoch) else {
             return;
         };
         let frames = frames.unwrap_or_default();
         let first = frames.first().map(|frame| frame.id);
-        if let Some(known) = session
+        if let Some(known) = target
             .threads
             .iter_mut()
             .find(|candidate| candidate.id == thread)
         {
             known.frames = frames;
+        }
+        if self.focused_at() != Some(at) {
+            return;
         }
         match first {
             Some(frame) => self.debug_show_frame(frame, window, cx),
@@ -634,10 +996,10 @@ impl Workspace {
 
     /// Reads the children of a variable for the panel.
     pub(super) fn debug_read_variables(&mut self, reference: i64, cx: &mut Context<Self>) {
-        let Some(session) = &self.debug.session else {
+        let Some((at, target)) = self.focused() else {
             return;
         };
-        let (client, epoch, id) = (session.client.clone(), session.epoch, session.id);
+        let (client, epoch) = (target.client.clone(), target.epoch);
         cx.spawn(async move |this, cx| {
             let read = client
                 .request::<Variables>(&VariablesArguments {
@@ -645,9 +1007,10 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this
-                    .session_mut(id)
-                    .is_none_or(|session| session.epoch != epoch)
+                if this.focused_at() != Some(at)
+                    || this
+                        .target_mut(at)
+                        .is_none_or(|target| target.epoch != epoch)
                 {
                     return;
                 }
@@ -660,12 +1023,67 @@ impl Workspace {
         .detach();
     }
 
+    /// Whether the target looked at can change the value of a variable.
+    pub(super) fn can_set_variable(&self) -> bool {
+        self.focused()
+            .is_some_and(|(_, target)| target.client.capabilities().supports_set_variable)
+    }
+
+    /// Asks the adapter to make the variable `name` of `parent` what `value` evaluates to, and
+    /// reads what the frame holds again.
+    pub(super) fn debug_set_variable(
+        &mut self,
+        parent: i64,
+        name: String,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((at, target)) = self.focused() else {
+            return;
+        };
+        let (client, epoch, frame) = (target.client.clone(), target.epoch, target.frame);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = client
+                .request::<SetVariable>(&SetVariableArguments {
+                    variables_reference: parent,
+                    name,
+                    value,
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this
+                    .target_mut(at)
+                    .is_none_or(|target| target.epoch != epoch)
+                {
+                    return;
+                }
+                match outcome {
+                    // What the program holds changed, and so may what is derived from it.
+                    Ok(_) => {
+                        if let Some(frame) = frame {
+                            this.debug_show_frame(frame, window, cx);
+                        }
+                    }
+                    Err(error) => {
+                        let text = failure_text(&error);
+                        window.push_notification(
+                            Toast::error(text).title("The value could not be changed"),
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The program went on: what was shown of where it was goes.
-    fn debug_resumed(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = &mut self.debug.session {
-            session.epoch += 1;
+    fn debug_resumed(&mut self, at: At, cx: &mut Context<Self>) {
+        if let Some(target) = self.target_mut(at) {
+            target.epoch += 1;
         }
-        self.debug_phase(Phase::Running, None, cx);
+        self.set_target_phase(at, Phase::Running, None, cx);
     }
 
     // --- Commands --------------------------------------------------------
@@ -687,45 +1105,44 @@ impl Workspace {
         self.debug_move::<StepOut>(cx);
     }
 
-    /// Asks the adapter to move the stopped thread with `R`, and shows the program as running
-    /// until it says it stopped again.
+    /// Asks the adapter to move the stopped thread of the target looked at with `R`, and shows
+    /// the program as running until it says it stopped again.
     fn debug_move<R>(&mut self, cx: &mut Context<Self>)
     where
         R: vireo_dap::protocol::Request<Arguments = ThreadArguments> + 'static,
     {
-        let Some(session) = &self.debug.session else {
+        let Some((at, target)) = self.focused() else {
             return;
         };
-        if session.phase != Phase::Stopped {
+        if target.phase != Phase::Stopped {
             return;
         }
-        let (client, id) = (session.client.clone(), session.id);
-        let thread_id = session.thread.unwrap_or_default();
-        self.debug_resumed(cx);
+        let client = target.client.clone();
+        let thread_id = target.thread.unwrap_or_default();
+        self.debug_resumed(at, cx);
         let request = client.request::<R>(&ThreadArguments { thread_id });
         cx.spawn(async move |this, cx| {
             if let Err(error) = request.await {
-                let _ = this.update(cx, |this, cx| this.debug_command_failed(id, &error, cx));
+                let _ = this.update(cx, |this, cx| this.debug_command_failed(at, &error, cx));
             }
         })
         .detach();
     }
 
-    /// Stops the running program where it is.
+    /// Stops the running program of the target looked at where it is.
     pub(super) fn pause_debugging(
         &mut self,
         _: &PauseDebugging,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = &self.debug.session else {
+        let Some((at, target)) = self.focused() else {
             return;
         };
-        if session.phase != Phase::Running {
+        if target.phase != Phase::Running {
             return;
         }
-        let (client, id) = (session.client.clone(), session.id);
-        let known = session.thread;
+        let (client, known) = (target.client.clone(), target.thread);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = async {
                 let thread_id = match known {
@@ -743,13 +1160,26 @@ impl Workspace {
             }
             .await;
             if let Err(error) = outcome {
-                let _ = this.update(cx, |this, cx| this.debug_command_failed(id, &error, cx));
+                let _ = this.update(cx, |this, cx| this.debug_command_failed(at, &error, cx));
             }
         })
         .detach();
     }
 
-    fn debug_command_failed(&mut self, id: u64, error: &DapError, cx: &mut Context<Self>) {
+    fn debug_command_failed(&mut self, at: At, error: &DapError, cx: &mut Context<Self>) {
+        if self.target_mut(at).is_none() {
+            return;
+        }
+        self.debug_session_failed(at.session, error, cx);
+    }
+
+    /// Says in the console that something asked of the session of `id` did not work.
+    pub(super) fn debug_session_failed(
+        &mut self,
+        id: u64,
+        error: &DapError,
+        cx: &mut Context<Self>,
+    ) {
         if self.session_mut(id).is_none() {
             return;
         }
@@ -759,39 +1189,88 @@ impl Workspace {
             .update(cx, |console, cx| console.print(&text, Tone::Failure, cx));
     }
 
-    // --- Breakpoints in the session --------------------------------------
-
-    /// Sends the breakpoints of `path` to the adapter, when there is one, and takes what it
-    /// made of them.
-    pub(super) fn send_breakpoints(&mut self, path: &Path, cx: &mut Context<Self>) {
+    /// Starts the program again in the session, when the adapter can, which keeps the session
+    /// and its breakpoints; whether it did.
+    pub(super) fn debug_restart_in_place(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(session) = &self.debug.session else {
-            return;
+            return false;
         };
-        if session.phase == Phase::Starting {
-            // The handshake sends them all.
-            return;
+        let Some(first) = session.target(FIRST) else {
+            return false;
+        };
+        if !first.client.capabilities().supports_restart_request {
+            return false;
         }
-        let (id, path) = (session.id, path.to_path_buf());
-        let call = session::set_breakpoints(&session.client, &path, &self.debug.breakpoints);
-        cx.spawn(async move |this, cx| {
-            let answers: Result<Vec<Placed>, DapError> = call.await;
-            let _ = this.update(cx, |this, cx| {
+        let (client, id) = (first.client.clone(), session.id);
+        let arguments = session.arguments.clone();
+        self.debug.console.update(cx, |console, cx| {
+            console.print("Restarting the program.", Tone::Note, cx);
+        });
+        self.debug_phase(Phase::Starting, None, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = client
+                .request::<Restart>(&RestartArguments { arguments })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
                 if this.session_mut(id).is_none() {
                     return;
                 }
-                if let Ok(answers) = answers {
-                    this.debug.breakpoints.verify(&path, &answers);
-                    this.sync_breakpoint_marks(cx);
-                    this.sync_debug_panel(cx);
+                if let Err(error) = outcome {
+                    // The adapter cannot, or will not: the session is ended and begun again.
+                    tracing::warn!(%error, "restart refused, starting over");
+                    this.restart_from_scratch(window, cx);
                 }
             });
         })
         .detach();
+        true
+    }
+
+    // --- Breakpoints in the session --------------------------------------
+
+    /// Sends the breakpoints of `path` to the adapter, when there is one, and takes what it
+    /// made of them: from the newest target, which is the one that has the program.
+    pub(super) fn send_breakpoints(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(session) = &self.debug.session else {
+            return;
+        };
+        let (id, path) = (session.id, path.to_path_buf());
+        // The handshake of a target sends them all.
+        let targets: Vec<(u64, Client)> = session
+            .targets
+            .iter()
+            .filter(|target| target.phase != Phase::Starting)
+            .map(|target| (target.id, target.client.clone()))
+            .collect();
+        let newest = targets.last().map(|(target, _)| *target);
+        for (target, client) in targets {
+            let call = session::set_breakpoints(&client, &path, &self.debug.breakpoints);
+            let path = path.clone();
+            cx.spawn(async move |this, cx| {
+                let answers: Result<Vec<Placed>, DapError> = call.await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.session_mut(id).is_none() || Some(target) != newest {
+                        return;
+                    }
+                    if let Ok(answers) = answers {
+                        this.debug.breakpoints.verify(&path, &answers);
+                        this.sync_breakpoint_marks(cx);
+                        this.sync_debug_panel(cx);
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     /// Where the program is stopped in `path`, for its editors to mark.
     pub(super) fn execution_mark(&self, path: &Path) -> Option<ExecutionMark> {
-        let execution = self.debug.session.as_ref()?.execution.as_ref()?;
+        let (_, target) = self.focused()?;
+        let execution = target.execution.as_ref()?;
         same_file(&execution.path, path).then_some(ExecutionMark {
             line: execution.line,
             current: execution.current,
@@ -807,7 +1286,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = &self.debug.session else {
+        let Some((_, target)) = self.focused() else {
             self.debug.console.update(cx, |console, cx| {
                 console.print(
                     "Start debugging to evaluate expressions.",
@@ -817,7 +1296,7 @@ impl Workspace {
             });
             return;
         };
-        let (client, frame_id) = (session.client.clone(), session.frame);
+        let (client, frame_id) = (target.client.clone(), target.frame);
         cx.spawn_in(window, async move |this, cx| {
             let value = client
                 .request::<Evaluate>(&EvaluateArguments {
@@ -849,13 +1328,13 @@ impl Workspace {
 
     /// Reads every watched expression in the frame looked at.
     fn debug_evaluate_watches(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = &self.debug.session else {
+        let Some((at, target)) = self.focused() else {
             return;
         };
-        let Some(frame_id) = session.frame.filter(|_| session.phase == Phase::Stopped) else {
+        let Some(frame_id) = target.frame.filter(|_| target.phase == Phase::Stopped) else {
             return;
         };
-        let (client, epoch, id) = (session.client.clone(), session.epoch, session.id);
+        let (client, epoch) = (target.client.clone(), target.epoch);
         let expressions: Vec<String> = self
             .debug
             .panel
@@ -878,9 +1357,10 @@ impl Workspace {
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    if this
-                        .session_mut(id)
-                        .is_none_or(|session| session.epoch != epoch)
+                    if this.focused_at() != Some(at)
+                        || this
+                            .target_mut(at)
+                            .is_none_or(|target| target.epoch != epoch)
                     {
                         return;
                     }
@@ -909,10 +1389,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(session) = &self.debug.session else {
+        let Some((at, target)) = self.focused() else {
             return false;
         };
-        let (Phase::Stopped, Some(frame_id)) = (session.phase, session.frame) else {
+        let (Phase::Stopped, Some(frame_id)) = (target.phase, target.frame) else {
             return false;
         };
         let buffer = editor.read(cx).editor().buffer();
@@ -922,20 +1402,21 @@ impl Workspace {
         let Some((_, expression)) = expression_at(&line, point.column) else {
             return false;
         };
-        let (client, epoch, id) = (session.client.clone(), session.epoch, session.id);
+        let (client, epoch) = (target.client.clone(), target.epoch);
+        let context = hover_context(&client.capabilities());
         let editor = editor.clone();
         cx.spawn_in(window, async move |this, cx| {
             let value = client
                 .request::<Evaluate>(&EvaluateArguments {
                     expression: expression.clone(),
                     frame_id: Some(frame_id),
-                    context: "hover".to_owned(),
+                    context: context.to_owned(),
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let current = this
-                    .session_mut(id)
-                    .is_some_and(|session| session.epoch == epoch);
+                    .target_mut(at)
+                    .is_some_and(|target| target.epoch == epoch);
                 match value {
                     Ok(body) if current => {
                         let text =
@@ -949,6 +1430,16 @@ impl Workspace {
         })
         .detach();
         true
+    }
+}
+
+/// How an expression under the pointer is asked for: as a hover when the adapter can tell
+/// those apart, which keeps it from changing anything, and else as a watch.
+fn hover_context(capabilities: &Capabilities) -> &'static str {
+    if capabilities.supports_evaluate_for_hovers {
+        "hover"
+    } else {
+        "watch"
     }
 }
 
@@ -1116,6 +1607,17 @@ mod tests {
     }
 
     #[test]
+    fn what_is_under_the_pointer_is_read_as_a_hover_only_where_the_adapter_knows_hovers() {
+        let knows = Capabilities {
+            supports_evaluate_for_hovers: true,
+            ..Capabilities::default()
+        };
+
+        assert_eq!(hover_context(&knows), "hover");
+        assert_eq!(hover_context(&Capabilities::default()), "watch");
+    }
+
+    #[test]
     fn a_failed_request_is_worded_by_what_the_adapter_said() {
         let error = DapError::Response {
             command: "evaluate".to_owned(),
@@ -1127,5 +1629,23 @@ mod tests {
             failure_text(&DapError::AdapterExited),
             "the debug adapter exited"
         );
+    }
+
+    #[test]
+    fn an_exception_is_worded_by_its_kind_message_and_trace() {
+        let info = ExceptionInfoBody {
+            exception_id: "Error: boom".to_owned(),
+            description: None,
+            details: Some(vireo_dap::protocol::ExceptionDetails {
+                message: None,
+                type_name: None,
+                stack_trace: Some("  at main (app.js:25:9)\n".to_owned()),
+            }),
+        };
+
+        let text = exception_text(&info);
+
+        assert_eq!(text.headline, "Paused on exception: Error: boom");
+        assert_eq!(text.full, "Error: boom\n  at main (app.js:25:9)");
     }
 }

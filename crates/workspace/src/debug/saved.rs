@@ -1,5 +1,7 @@
-//! The breakpoints of each folder, kept between runs in `state.json`.
+//! The breakpoints of each folder, and the kinds of exceptions it stops on, kept between runs
+//! in `state.json`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -117,9 +119,124 @@ impl SavedBreakpoints {
     }
 }
 
+/// The kinds of exceptions a folder's programs are stopped on, as each adapter names them: the
+/// choice made in the list of breakpoints, which the adapters' own defaults do not decide.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FolderFilters {
+    folder: String,
+    /// The `filter` of each kind that is on, by adapter.
+    adapters: BTreeMap<String, Vec<String>>,
+}
+
+/// The exceptions to stop on in the folders used lately, the latest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct SavedExceptionFilters {
+    entries: Vec<FolderFilters>,
+}
+
+impl SavedExceptionFilters {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The kinds of exceptions chosen for `adapter` in `folder`, if any were.
+    pub(crate) fn get(&self, folder: &Path, adapter: &str) -> Option<Vec<String>> {
+        let folder = folder.to_str()?;
+        self.entries
+            .iter()
+            .find(|entry| same_path(&entry.folder, folder))
+            .and_then(|entry| entry.adapters.get(adapter))
+            .cloned()
+    }
+
+    /// Keeps `filters` as the choice for `adapter` in `folder`, which then leads the folders;
+    /// whether that differs from what was kept.
+    pub(crate) fn record(&mut self, folder: &Path, adapter: &str, filters: &[String]) -> bool {
+        let Some(folder) = folder.to_str() else {
+            return false;
+        };
+        let position = self
+            .entries
+            .iter()
+            .position(|entry| same_path(&entry.folder, folder));
+        let known = position.and_then(|at| self.entries[at].adapters.get(adapter));
+        if known.is_some_and(|known| known == filters) && position == Some(0) {
+            return false;
+        }
+        let mut entry = position.map_or_else(
+            || FolderFilters {
+                folder: folder.to_owned(),
+                adapters: BTreeMap::new(),
+            },
+            |at| self.entries.remove(at),
+        );
+        entry.adapters.insert(adapter.to_owned(), filters.to_vec());
+        self.entries.insert(0, entry);
+        self.entries.truncate(MAX_FOLDERS);
+        true
+    }
+
+    /// Keeps what a file edited by hand may have grown past the limits.
+    pub(crate) fn truncate(&mut self) {
+        self.entries.truncate(MAX_FOLDERS);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn filters(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_exceptions_chosen_come_back_by_folder_and_adapter() {
+        let mut saved = SavedExceptionFilters::default();
+
+        assert!(saved.record(
+            Path::new("/work/a"),
+            "js-debug",
+            &filters(&["all", "uncaught"])
+        ));
+        assert!(saved.record(Path::new("/work/a"), "debugpy", &filters(&[])));
+        assert!(saved.record(Path::new("/work/b"), "js-debug", &filters(&["uncaught"])));
+
+        let folder = Path::new("/work/a");
+        assert_eq!(
+            saved.get(folder, "js-debug"),
+            Some(filters(&["all", "uncaught"]))
+        );
+        // Choosing none at all is a choice, which differs from never having chosen.
+        assert_eq!(saved.get(folder, "debugpy"), Some(Vec::new()));
+        assert_eq!(saved.get(folder, "codelldb"), None);
+        assert_eq!(saved.get(Path::new("/work/c"), "js-debug"), None);
+        assert_eq!(saved.entries[0].folder, "/work/b");
+    }
+
+    #[test]
+    fn choosing_what_is_chosen_changes_nothing() {
+        let mut saved = SavedExceptionFilters::default();
+        saved.record(Path::new("/work/a"), "js-debug", &filters(&["uncaught"]));
+
+        assert!(!saved.record(Path::new("/work/a"), "js-debug", &filters(&["uncaught"])));
+        assert!(saved.record(Path::new("/work/a"), "js-debug", &filters(&["all"])));
+    }
+
+    #[test]
+    fn the_file_holds_the_choices_by_adapter() {
+        let mut saved = SavedExceptionFilters::default();
+        saved.record(Path::new("/work/a"), "js-debug", &filters(&["uncaught"]));
+
+        let json = serde_json::to_string(&saved).unwrap_or_default();
+
+        assert_eq!(
+            json,
+            r#"[{"folder":"/work/a","adapters":{"js-debug":["uncaught"]}}]"#
+        );
+        assert_eq!(serde_json::from_str(&json).ok(), Some(saved));
+    }
 
     fn breakpoints(lines: &[usize]) -> Breakpoints {
         let mut breakpoints = Breakpoints::default();

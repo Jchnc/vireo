@@ -132,6 +132,7 @@ actions!(
         RemoveAllBreakpoints,
         ToggleDebugConsole,
         ConfigureLaunch,
+        AddLaunchConfiguration,
         SelectLaunchConfiguration,
         AddWatchExpression,
         ConfigureSnippets,
