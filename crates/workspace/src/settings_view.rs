@@ -77,16 +77,25 @@ pub(crate) enum SettingsEvent {
         /// What it holds now.
         text: String,
     },
+    /// The page shown or the search typed changed, which is another place to go back to.
+    Moved,
 }
 
 /// The pages of the section list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub(crate) enum Page {
     Section(Section),
     Appearance,
     Keyboard,
     /// Taking the settings to another machine, and starting over.
     Profile,
+}
+
+impl Default for Page {
+    /// The page the settings open on.
+    fn default() -> Self {
+        Self::Section(Section::Editor)
+    }
 }
 
 impl Page {
@@ -111,7 +120,22 @@ impl Page {
         !Group::of(self, target).is_empty()
     }
 
-    fn title(self) -> &'static str {
+    /// What names the page in the history of places, and in the state file.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Section(section) => section.key(),
+            Self::Appearance => "appearance",
+            Self::Keyboard => "keyboard",
+            Self::Profile => "profile",
+        }
+    }
+
+    /// The page that `key` names, when there is one.
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|page| page.key() == key)
+    }
+
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Section(section) => section.title(),
             Self::Appearance => "Appearance",
@@ -391,6 +415,7 @@ impl SettingsView {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let mut subscriptions = vec![cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                cx.emit(SettingsEvent::Moved);
                 cx.notify();
             }
         })];
@@ -457,7 +482,7 @@ impl SettingsView {
             folder: FileState::new(Target::Folder),
             target: Target::User,
             folder_root,
-            page: Page::Section(Section::Editor),
+            page: Page::default(),
             query,
             inputs,
             selects,
@@ -623,7 +648,7 @@ impl SettingsView {
     /// being edited.
     fn keep_page_listed(&mut self) {
         if !self.page.is_listed_in(self.target) {
-            self.page = Page::Section(Section::Editor);
+            self.page = Page::default();
         }
     }
 
@@ -783,9 +808,27 @@ impl SettingsView {
     }
 
     fn select_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(page, "", window, cx);
+    }
+
+    /// The page shown and what was typed in the search field: where the user is in the settings.
+    pub(crate) fn place(&self, cx: &App) -> (Page, String) {
+        (self.page, self.query.read(cx).value().to_string())
+    }
+
+    /// Shows `page` with `search` typed in the search field, as the user left them.
+    pub(crate) fn show_page(
+        &mut self,
+        page: Page,
+        search: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.page = page;
+        self.keep_page_listed();
         self.query
-            .update(cx, |state, cx| state.set_value("", window, cx));
+            .update(cx, |state, cx| state.set_value(search, window, cx));
+        cx.emit(SettingsEvent::Moved);
         cx.notify();
     }
 
