@@ -6,7 +6,6 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex};
 use vireo_ui::gpui::{
     AnyElement, App, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    div,
 };
 use vireo_ui::list::{TabItem, TabShape};
 
@@ -40,7 +39,7 @@ pub(crate) fn header(
     let tab = |id: &'static str, label: String, tab: Tab| {
         let selected = tab == active;
         TabItem::new(id)
-            .shape(TabShape::Underline)
+            .shape(TabShape::Pill)
             .label(label)
             .selected(selected)
             .on_click(move |_, window, cx| match tab {
@@ -53,28 +52,30 @@ pub(crate) fn header(
             })
     };
     let problems_label = if problems == 0 {
-        "PROBLEMS".to_owned()
+        "Problems".to_owned()
     } else {
-        format!("PROBLEMS {problems}")
+        format!("Problems {problems}")
     };
     h_flex()
         .h(zoomed(HEIGHT))
         .flex_none()
-        .px_3()
-        .gap_3()
+        .px_2()
+        .gap_1()
+        .items_center()
         .border_t_1()
         .border_color(theme.border)
         .child(tab("bottom-problems", problems_label, Tab::Problems))
-        .child(tab("bottom-terminal", "TERMINAL".to_owned(), Tab::Terminal))
+        .child(tab("bottom-terminal", "Terminal".to_owned(), Tab::Terminal))
         .child(tab(
             "bottom-debug-console",
-            "DEBUG CONSOLE".to_owned(),
+            "Debug Console".to_owned(),
             Tab::DebugConsole,
         ))
-        .child(div().flex_1())
-        .children(extra)
+        // What the panel adds shares the rest of the row and gives way before the buttons.
+        .child(h_flex().flex_1().min_w_0().justify_end().children(extra))
         .child(
             h_flex()
+                .flex_none()
                 .gap_0p5()
                 .child(
                     IconButton::new("bottom-maximize", maximize_icon(maximized))

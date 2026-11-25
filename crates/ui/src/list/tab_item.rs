@@ -6,7 +6,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, RenderOnce, SharedString, Stateful, Styled, Window, div, hsla, px,
 };
 
@@ -104,9 +104,6 @@ pub enum TabShape {
     Bar,
     /// A small rounded tab for a group of sessions in a toolbar.
     Chip,
-    /// A label with a line under the selected one, for the headers of a
-    /// panel. It has no close button.
-    Underline,
     /// A flat tab with rounded top corners, as tall as the strip: the
     /// selected one takes the color of the editor below so the two read as
     /// one surface, and the focused group marks it with a short accent cap
@@ -157,8 +154,6 @@ pub(crate) struct Look {
     pub hover_text: Hsla,
     pub background: Hsla,
     pub hover_background: Hsla,
-    /// The line under an underlined tab.
-    pub underline: Hsla,
     /// The dirty dot.
     pub dot: Hsla,
     /// The ring of a pill.
@@ -193,7 +188,6 @@ impl Look {
                 hover_text: tones.tab_selected_foreground,
                 background: tones.tab_selected,
                 hover_background: tones.tab_selected,
-                underline: clear,
                 dot,
                 border: clear,
                 cap: clear,
@@ -203,7 +197,6 @@ impl Look {
                 hover_text: tones.tab,
                 background: clear,
                 hover_background: tones.hover,
-                underline: clear,
                 dot,
                 border: clear,
                 cap: clear,
@@ -213,7 +206,6 @@ impl Look {
                 hover_text: tones.foreground,
                 background: tones.active,
                 hover_background: tones.active,
-                underline: clear,
                 dot,
                 border: clear,
                 cap: clear,
@@ -223,21 +215,6 @@ impl Look {
                 hover_text: tones.foreground,
                 background: clear,
                 hover_background: tones.hover,
-                underline: clear,
-                dot,
-                border: clear,
-                cap: clear,
-            },
-            (TabShape::Underline, selected) => Self {
-                text: if selected {
-                    tones.foreground
-                } else {
-                    tones.muted
-                },
-                hover_text: tones.foreground,
-                background: clear,
-                hover_background: clear,
-                underline: if selected { tones.accent } else { clear },
                 dot,
                 border: clear,
                 cap: clear,
@@ -267,7 +244,6 @@ impl Look {
             hover_text: tones.foreground,
             background,
             hover_background: if lit { background } else { tones.hover },
-            underline: clear,
             dot: if lit { tones.foreground } else { tones.muted },
             border: if selected {
                 if focused { tones.accent } else { tones.muted }
@@ -307,7 +283,6 @@ impl Look {
             hover_text: tones.foreground,
             background,
             hover_background: if lit { background } else { tones.hover },
-            underline: clear,
             dot: if lit { tones.foreground } else { tones.muted },
             border,
             cap: clear,
@@ -332,7 +307,6 @@ impl Look {
             } else {
                 tones.hover
             },
-            underline: clear,
             dot: if selected {
                 tones.foreground
             } else {
@@ -536,7 +510,7 @@ impl RenderOnce for TabItem {
                 .bg(color)
         });
         let muted = theme.muted_foreground;
-        let closable = self.on_close.filter(|_| shape != TabShape::Underline);
+        let closable = self.on_close;
         let close = closable.clone().map(|handler| {
             close_slot(
                 &self.id,
@@ -568,7 +542,7 @@ impl RenderOnce for TabItem {
             .bg(look.background)
             .when(marked, |el| el.bg(marked_background))
             .hover(move |style| style.bg(hover).text_color(hover_text));
-        let base = shaped(base, shape, selected, &look, theme);
+        let base = shaped(base, shape, selected, closable.is_some(), &look, theme);
         // A hue, when the file has one, otherwise what a pill's icon always had.
         let hue = self
             .file_icon
@@ -598,7 +572,7 @@ impl RenderOnce for TabItem {
             }
             // The label takes what the row has, which keeps the close slot at its end.
             TabShape::Row => label.flex_1().overflow_hidden().text_ellipsis(),
-            _ => label,
+            TabShape::Bar => label,
         })
         .children(hint)
         .children(close)
@@ -638,15 +612,16 @@ fn cap(color: Hsla) -> Div {
         .bg(color)
 }
 
-/// The size, spacing and borders a tab of `shape` has.
+/// The size, spacing and borders a tab of `shape` has; `closable` says whether a close slot ends it.
 fn shaped(
     base: Stateful<Div>,
     shape: TabShape,
     selected: bool,
+    closable: bool,
     look: &Look,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let (underline, border) = (look.underline, look.border);
+    let border = look.border;
     match shape {
         TabShape::Bar => base
             .h_full()
@@ -681,18 +656,12 @@ fn shaped(
             .gap_1()
             .rounded(theme.radius)
             .text_size(zoomed(12.0)),
-        TabShape::Underline => base
-            .h_full()
-            .px_1()
-            .border_b_1()
-            .border_color(underline)
-            .text_size(zoomed(11.0))
-            .font_weight(FontWeight::SEMIBOLD),
         TabShape::Pill => base
             .h(zoomed(PILL_HEIGHT))
             .max_w(zoomed(PILL_MAX_WIDTH))
             .pl(px(7.0))
-            .pr(px(2.0))
+            // The close slot brings its own space; a pill without one is as wide at both ends.
+            .pr(px(if closable { 2.0 } else { 7.0 }))
             .gap(px(4.0))
             .rounded(px(PILL_RADIUS))
             .border_1()
@@ -803,17 +772,6 @@ mod tests {
         assert_eq!(idle.text, tones().muted);
         assert_eq!(idle.hover_text, tones().foreground);
         assert_eq!(idle.hover_background, tones().hover);
-    }
-
-    #[test]
-    fn only_a_selected_underlined_tab_is_underlined() {
-        let selected = Look::resolve(tones(), TabShape::Underline, true, false, false);
-        assert_eq!(selected.underline, tones().accent);
-        assert_eq!(selected.text, tones().foreground);
-        let idle = Look::resolve(tones(), TabShape::Underline, false, false, false);
-        assert_eq!(idle.underline, Hsla::transparent_black());
-        assert_eq!(idle.text, tones().muted);
-        assert_eq!(idle.hover_text, tones().foreground);
     }
 
     #[test]
