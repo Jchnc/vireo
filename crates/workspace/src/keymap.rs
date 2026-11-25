@@ -17,10 +17,15 @@
 
 mod edit;
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Deserializer};
 use vireo_ui::gpui::{KeyBindingContextPredicate, Keystroke, Modifiers, OperatingSystem};
 
 pub(crate) use edit::{Change, apply as apply_changes};
+
+use crate::jsonc::{blank_comments, blank_trailing_commas, code_indices};
+use crate::suggest;
 
 /// Name of the file in the configuration folder.
 pub(crate) const KEYBINDINGS_FILE: &str = "keybindings.json";
@@ -127,9 +132,53 @@ pub(crate) fn host_os() -> OperatingSystem {
     }
 }
 
-/// Reads the file, ignoring a byte order mark. `is_command` says whether a
-/// name is a known action.
-pub(crate) fn parse(text: &str, is_command: impl Fn(&str) -> bool) -> Parsed {
+/// The commands an entry may name.
+pub(crate) trait Commands {
+    /// Whether `name` is a known action.
+    fn knows(&self, name: &str) -> bool;
+
+    /// The known action `name` is most likely a mistake for.
+    fn nearest(&self, _name: &str) -> Option<String> {
+        None
+    }
+}
+
+/// A test that says whether a name is a known action, with no suggestions.
+impl<F: Fn(&str) -> bool> Commands for F {
+    fn knows(&self, name: &str) -> bool {
+        self(name)
+    }
+}
+
+/// Every name is a known action: for reading a file that is not checked
+/// against the actions there are.
+pub(crate) struct AnyCommand;
+
+impl Commands for AnyCommand {
+    fn knows(&self, _name: &str) -> bool {
+        true
+    }
+}
+
+/// The names of the actions that are registered.
+pub(crate) struct Names<'a>(pub HashSet<&'a str>);
+
+impl Commands for Names<'_> {
+    fn knows(&self, name: &str) -> bool {
+        self.0.contains(name)
+    }
+
+    fn nearest(&self, name: &str) -> Option<String> {
+        let mut names: Vec<&str> = self.0.iter().copied().collect();
+        // The same answer every time, whatever order the set is in.
+        names.sort_unstable();
+        suggest::closest(name, names).map(str::to_owned)
+    }
+}
+
+/// Reads the file, ignoring a byte order mark. `commands` says which names are
+/// known actions.
+pub(crate) fn parse(text: &str, commands: &impl Commands) -> Parsed {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let blanked = blank_comments(text);
     let clean = blank_trailing_commas(&blanked);
@@ -146,7 +195,7 @@ pub(crate) fn parse(text: &str, is_command: impl Fn(&str) -> bool) -> Parsed {
     let mut parsed = Parsed::default();
     for (index, value) in values.into_iter().enumerate() {
         let line = lines.get(index).copied().unwrap_or(1);
-        match entry(value, &is_command) {
+        match entry(value, commands) {
             Ok(entry) => parsed.entries.push(entry),
             Err(problem) => parsed.problems.push(format!("Line {line}: {problem}")),
         }
@@ -154,7 +203,7 @@ pub(crate) fn parse(text: &str, is_command: impl Fn(&str) -> bool) -> Parsed {
     parsed
 }
 
-fn entry(value: serde_json::Value, is_command: &impl Fn(&str) -> bool) -> Result<Entry, String> {
+fn entry(value: serde_json::Value, commands: &impl Commands) -> Result<Entry, String> {
     let raw: Raw = serde_json::from_value(value).map_err(|err| err.to_string())?;
     let command = match raw.command {
         Command::Missing => return Err("the entry has no \"command\"".to_owned()),
@@ -169,10 +218,13 @@ fn entry(value: serde_json::Value, is_command: &impl Fn(&str) -> bool) -> Result
         .transpose()?
         .flatten();
     let known = |name: &str| {
-        if is_command(name) {
+        if commands.knows(name) {
             Ok(name.to_owned())
         } else {
-            Err(format!("\"{name}\" is not a command"))
+            let hint = commands
+                .nearest(name)
+                .map_or_else(String::new, |near| format!(" (did you mean \"{near}\"?)"));
+            Err(format!("\"{name}\" is not a command{hint}"))
         }
     };
     let op = match command {
@@ -311,100 +363,6 @@ fn insertion(text: &str) -> Option<Insertion> {
     })
 }
 
-/// `text` as plain JSON: comments and trailing commas replaced by spaces.
-pub(crate) fn lenient_json(text: &str) -> String {
-    blank_trailing_commas(&blank_comments(text))
-}
-
-/// `text` with every comment replaced by spaces, so that offsets and
-/// lines stay where they were.
-fn blank_comments(text: &str) -> String {
-    let mut bytes = text.as_bytes().to_vec();
-    let mut index = 0;
-    let mut in_string = false;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if in_string {
-            match byte {
-                b'\\' => index += 1,
-                b'"' => in_string = false,
-                _ => {}
-            }
-            index += 1;
-            continue;
-        }
-        let end = match (byte, bytes.get(index + 1)) {
-            (b'"', _) => {
-                in_string = true;
-                None
-            }
-            (b'/', Some(b'/')) => Some(
-                bytes[index..]
-                    .iter()
-                    .position(|&byte| byte == b'\n')
-                    .map_or(bytes.len(), |newline| index + newline),
-            ),
-            (b'/', Some(b'*')) => Some(
-                text[index + 2..]
-                    .find("*/")
-                    .map_or(bytes.len(), |close| index + 2 + close + 2),
-            ),
-            _ => None,
-        };
-        if let Some(end) = end {
-            for blank in &mut bytes[index..end] {
-                if *blank != b'\n' {
-                    *blank = b' ';
-                }
-            }
-            index = end;
-        } else {
-            index += 1;
-        }
-    }
-    // Only whole comments were overwritten, with ASCII.
-    String::from_utf8(bytes).unwrap_or_default()
-}
-
-/// `text` without the commas before a closing bracket, as JSON has none.
-fn blank_trailing_commas(text: &str) -> String {
-    let mut bytes = text.as_bytes().to_vec();
-    for index in code_indices(&bytes) {
-        if bytes[index] != b',' {
-            continue;
-        }
-        let next = bytes[index + 1..]
-            .iter()
-            .find(|byte| !byte.is_ascii_whitespace());
-        if matches!(next, Some(b']' | b'}')) {
-            bytes[index] = b' ';
-        }
-    }
-    String::from_utf8(bytes).unwrap_or_default()
-}
-
-/// Offsets of the bytes outside string literals.
-fn code_indices(bytes: &[u8]) -> Vec<usize> {
-    let mut indices = Vec::new();
-    let mut in_string = false;
-    let mut escaped = false;
-    for (index, &byte) in bytes.iter().enumerate() {
-        if in_string {
-            match byte {
-                _ if escaped => escaped = false,
-                b'\\' => escaped = true,
-                b'"' => in_string = false,
-                _ => {}
-            }
-        } else if byte == b'"' {
-            in_string = true;
-        } else {
-            indices.push(index);
-        }
-    }
-    indices
-}
-
 /// The line (from 1) each element of the top-level list starts on.
 fn element_lines(text: &str) -> Vec<usize> {
     let bytes = text.as_bytes();
@@ -469,6 +427,29 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_command_suggests_the_nearest_action() {
+        let names = || {
+            Names(
+                ["editor::DuplicateLines", "workspace::Save"]
+                    .into_iter()
+                    .collect(),
+            )
+        };
+        let parsed = parse(
+            "[\n  { \"key\": \"ctrl-d\", \"command\": \"editor::DuplicateLine\" },\n  { \"key\": \"ctrl-e\", \"command\": \"nothing::Alike\" },\n  { \"key\": \"ctrl-s\", \"command\": \"workspace::Save\" }\n]",
+            &names(),
+        );
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(
+            parsed.problems,
+            [
+                "Line 2: \"editor::DuplicateLine\" is not a command (did you mean \"editor::DuplicateLines\"?)",
+                "Line 3: \"nothing::Alike\" is not a command",
+            ]
+        );
+    }
+
+    #[test]
     fn bad_keys_are_refused() {
         assert!(parse_keys("").is_err());
         assert!(parse_keys("   ").is_err());
@@ -484,7 +465,7 @@ mod tests {
                 { "command": "-workspace::Save" },
                 { "key": "ctrl-k ctrl-o", "command": null }
             ]"#,
-            known,
+            &known,
         );
         assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
         let ops: Vec<_> = parsed.entries.iter().map(|entry| &entry.op).collect();
@@ -504,11 +485,11 @@ mod tests {
     #[test]
     fn comments_and_trailing_commas_are_allowed() {
         let text = "// header\n[\n  /* one */ { \"key\": \"ctrl-b\", \"command\": \"workspace::Save\" }, // x\n]\n";
-        let parsed = parse(text, known);
+        let parsed = parse(text, &known);
         assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
         assert_eq!(parsed.entries.len(), 1);
         // Slashes inside strings are not comments.
-        let parsed = parse(r#"[{ "key": "f1", "command": "http://x" }]"#, known);
+        let parsed = parse(r#"[{ "key": "f1", "command": "http://x" }]"#, &known);
         assert!(
             parsed.problems[0].contains("http://x"),
             "{:?}",
@@ -520,7 +501,7 @@ mod tests {
     fn mistakes_name_the_line_and_valid_entries_survive() {
         let parsed = parse(
             "[\n{ \"key\": \"ctrl-b\", \"command\": \"workspace::Nope\" },\n\n{ \"key\": \"ctrl-q\", \"command\": \"editor::Undo\" },\n{ \"key\": \"ctrl-a-b\", \"command\": \"editor::Undo\" },\n{ \"command\": \"editor::Undo\" },\n{ \"key\": \"f1\", \"command\": \"editor::Undo\", \"when\": \"x\" },\n{ \"key\": \"f2\", \"command\": \"editor::Undo\", \"context\": \"a &&\" }\n]",
-            known,
+            &known,
         );
         assert_eq!(parsed.entries.len(), 1);
         assert_eq!(parsed.problems.len(), 5, "{:?}", parsed.problems);
@@ -535,7 +516,7 @@ mod tests {
 
     #[test]
     fn broken_json_reports_its_position() {
-        let parsed = parse("[\n  { \"key\": \n]", known);
+        let parsed = parse("[\n  { \"key\": \n]", &known);
         assert_eq!(parsed.entries.len(), 0);
         assert_eq!(parsed.problems.len(), 1);
         assert!(
@@ -543,15 +524,15 @@ mod tests {
             "{:?}",
             parsed.problems
         );
-        assert_eq!(parse("{}", known).problems.len(), 1);
-        assert_eq!(parse("[]", known).problems.len(), 0);
+        assert_eq!(parse("{}", &known).problems.len(), 1);
+        assert_eq!(parse("[]", &known).problems.len(), 0);
     }
 
     #[test]
     fn null_and_missing_commands_differ() {
         let parsed = parse(
             r#"[{ "key": "f1", "command": null }, { "key": "f1" }, { "command": null }]"#,
-            known,
+            &known,
         );
         assert_eq!(parsed.entries.len(), 1);
         assert_eq!(parsed.problems.len(), 2);
@@ -559,7 +540,7 @@ mod tests {
 
     #[test]
     fn removals_match_keys_and_context() {
-        let all = |text: &str| parse(text, known).entries.remove(0);
+        let all = |text: &str| parse(text, &known).entries.remove(0);
         let ctrl_b = parse_keys("ctrl-b").expect("valid").strokes;
         let ctrl_q = parse_keys("ctrl-q").expect("valid").strokes;
         let every = all(r#"[{ "command": "-workspace::ToggleSidebar" }]"#);
@@ -628,7 +609,7 @@ mod tests {
 
     #[test]
     fn the_template_is_an_empty_list() {
-        let parsed = parse(TEMPLATE, known);
+        let parsed = parse(TEMPLATE, &known);
         assert_eq!(parsed.entries.len(), 0);
         assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
         assert!(insertion(TEMPLATE).is_some());

@@ -31,7 +31,7 @@ use std::time::SystemTime;
 
 use serde_json::{Map, Value};
 
-use crate::keymap::lenient_json;
+use crate::jsonc::lenient_json;
 
 /// The folder of the snippet files, in the configuration directory.
 const FOLDER: &str = "snippets";

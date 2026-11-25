@@ -6,9 +6,8 @@
 
 use std::ops::Range;
 
-use super::{
-    Entry, Op, blank_comments, blank_trailing_commas, code_indices, entry, insertion, parse_keys,
-};
+use super::{AnyCommand, Entry, Op, entry, insertion, parse_keys};
+use crate::jsonc::{blank_comments, blank_trailing_commas, code_indices, cut_element};
 
 /// What the shortcuts editor asks of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +60,7 @@ pub(crate) fn apply(text: &str, changes: &[Change]) -> Result<String, String> {
                     .into_iter()
                     .find(|found| is_about(&found.entry, command))
                 {
-                    cut(&mut text, &found.span);
+                    cut_element(&mut text, &found.span);
                 }
             }
         }
@@ -83,7 +82,7 @@ fn bind(text: &mut String, command: &str, keys: &str, context: Option<&str>) -> 
             && found.entry.context.as_deref() == context
     });
     if let Some(found) = removal {
-        cut(text, &found.span);
+        cut_element(text, &found.span);
         return Ok(());
     }
     let already = locate(text).into_iter().any(|found| {
@@ -111,7 +110,7 @@ fn unbind(
                 && found.entry.keys.as_ref().map(|keys| &keys.strokes) == Some(&wanted.strokes)
                 && (context.is_none() || found.entry.context.as_deref() == context)
         }) {
-            cut(text, &found.span);
+            cut_element(text, &found.span);
         }
         return Ok(());
     }
@@ -163,7 +162,7 @@ fn locate(text: &str) -> Vec<Located> {
         .into_iter()
         .filter_map(|span| {
             let value = serde_json::from_str(&clean[span.clone()]).ok()?;
-            let entry = entry(value, &|_| true).ok()?;
+            let entry = entry(value, &AnyCommand).ok()?;
             Some(Located {
                 span: span.start + shift..span.end + shift,
                 entry,
@@ -202,49 +201,10 @@ fn object_spans(clean: &str) -> Vec<Range<usize>> {
     spans
 }
 
-/// Removes the entry at `span` with the comma that separates it from its
-/// neighbour, and the line it was alone on.
-fn cut(text: &mut String, span: &Range<usize>) {
-    let blanked = blank_comments(text);
-    let bytes = blanked.as_bytes();
-    let line_start = text[..span.start].rfind('\n').map_or(0, |at| at + 1);
-    let indented = text[line_start..span.start].trim().is_empty();
-    let line_end = |from: usize| text[from..].find('\n').map_or(text.len(), |at| from + at);
-    let next = (span.end..bytes.len()).find(|&at| !bytes[at].is_ascii_whitespace());
-    let range = match next {
-        Some(comma) if bytes[comma] == b',' => {
-            let end = comma + 1;
-            let rest = line_end(end);
-            if indented && text[end..rest].trim().is_empty() {
-                line_start..(rest + 1).min(text.len())
-            } else {
-                span.start..end
-            }
-        }
-        _ => {
-            let previous = (0..span.start)
-                .rev()
-                .find(|&at| !bytes[at].is_ascii_whitespace());
-            match previous {
-                Some(comma) if bytes[comma] == b',' => comma..span.end,
-                _ => {
-                    let rest = line_end(span.end);
-                    if indented && text[span.end..rest].trim().is_empty() {
-                        line_start..(rest + 1).min(text.len())
-                    } else {
-                        span.clone()
-                    }
-                }
-            }
-        }
-    };
-    text.replace_range(range, "");
-}
-
 /// The entries of `text`, for callers that only need to read them.
 #[cfg(test)]
 fn entries(text: &str) -> super::Parsed {
-    super::parse(text, |_| true)
+    super::parse(text, &AnyCommand)
 }
 
 #[cfg(test)]

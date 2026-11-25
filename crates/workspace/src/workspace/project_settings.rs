@@ -34,7 +34,7 @@ const DIAGNOSTICS_ORIGIN: &str = "settings";
 const IGNORED_SHOWN: usize = 3;
 
 /// What a notification calls the file it is about.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum File {
     User,
     Folder,
@@ -75,17 +75,8 @@ fn report(
             notify(Toast::error(message).title(file.mistake()), window, cx);
         }
         Ok(analysis) if analysis.ignored() > 0 => {
-            let ignored = analysis.ignored();
-            let mut lines: Vec<String> = analysis
-                .problems
-                .iter()
-                .take(IGNORED_SHOWN)
-                .map(|problem| format!("{}.", capitalized(&problem.message)))
-                .collect();
-            if ignored > IGNORED_SHOWN {
-                lines.push(format!("…and {} more.", ignored - IGNORED_SHOWN));
-            }
             let title = format!("{} has settings that are ignored", file.name());
+            let lines = ignored_lines(&analysis, file == File::Workspace);
             notify(Toast::warning(lines.join("\n")).title(title), window, cx);
         }
         Ok(_) => {
@@ -94,6 +85,34 @@ fn report(
             }
         }
     }
+}
+
+/// What a notification says of the keys of a file that are left out: the first
+/// few, each with its place in the file unless `placeless`, and how many more.
+fn ignored_lines(analysis: &Analysis, placeless: bool) -> Vec<String> {
+    let ignored = analysis.ignored();
+    let mut lines: Vec<String> = analysis
+        .problems
+        .iter()
+        .take(IGNORED_SHOWN)
+        .map(|problem| {
+            let message = capitalized(&problem.message);
+            let stop = if message.ends_with(['.', '?', ')']) {
+                ""
+            } else {
+                "."
+            };
+            if placeless {
+                format!("{message}{stop}")
+            } else {
+                format!("Line {}: {message}{stop}", problem.line)
+            }
+        })
+        .collect();
+    if ignored > IGNORED_SHOWN {
+        lines.push(format!("…and {} more.", ignored - IGNORED_SHOWN));
+    }
+    lines
 }
 
 /// Shows `toast` once the window can, as a window that is just opening has
@@ -155,6 +174,14 @@ impl Workspace {
     /// folder has no say in them.
     pub(crate) fn window_settings(&self) -> &Settings {
         &self.window_settings
+    }
+
+    /// Tells what was wrong with the user's settings file when Vireo started:
+    /// the first window to open says so, once.
+    pub(super) fn report_startup_settings(window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(result) = layers::take_startup_report(cx) {
+            report(File::User, result, None, window, cx);
+        }
     }
 
     /// Takes in what the settings files make of this window's settings, and
@@ -516,5 +543,30 @@ impl Workspace {
                 .collect();
             view.set_diagnostics_from(DIAGNOSTICS_ORIGIN, version, diagnostics, cx);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notice_names_the_first_keys_left_out_with_their_lines() {
+        let text = "{\n  \"editor.tab_sise\": 2,\n  \"window.zoom\": 9,\n  \"git.x\": 1,\n  \"git.y\": 1\n}";
+        let analysis = layers::analyze(text, Origin::User);
+        assert_eq!(
+            ignored_lines(&analysis, false),
+            [
+                "Line 2: Unknown setting `editor.tab_sise` (did you mean `editor.tab_size`?)",
+                "Line 3: `window.zoom` must be between 0.5 and 2, not 9.",
+                "Line 4: Unknown setting `git.x`.",
+                "…and 1 more.",
+            ]
+        );
+        // The settings of a workspace file have no lines of their own.
+        assert_eq!(
+            ignored_lines(&analysis, true)[1],
+            "`window.zoom` must be between 0.5 and 2, not 9."
+        );
     }
 }

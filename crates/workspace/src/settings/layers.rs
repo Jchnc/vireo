@@ -3,23 +3,30 @@
 //! What an editor uses is built from, weakest first: the defaults, the
 //! user's `settings.json`, its `"[language]"` block, the `.editorconfig`
 //! files, the folder's `.vireo/settings.json` and its `"[language]"` block.
-//! The files are checked key by key, so one mistake does not cost the rest
-//! of a file; each mistake comes back as a [`Problem`] with its place in the
-//! text, which the editor shows as a squiggle.
+//!
+//! The files are read forgivingly. They may hold comments and trailing
+//! commas, and a setting may be written nested (`"editor": { "font_size": 14 }`),
+//! dotted (`"editor.font_size": 14`) or both, the later one winning. They are
+//! checked key by key, so one mistake does not cost the rest of a file; each
+//! mistake comes back as a [`Problem`] with its place in the text, which the
+//! editor shows as a squiggle.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{Map, Value, json};
 use vireo_editor_core::LineEnding;
 use vireo_ui::gpui::{App, Global};
 
 use super::Settings;
-use super::catalogue::{Scope, scope_of};
+use super::catalogue::{Kind, Scope, scope_of, spec};
 use super::document::{default_of, defaults};
 use super::editorconfig::{self, Charset, EndOfLine, Properties};
+use super::scan::{Member, Scan, scan};
+use crate::jsonc::{self, line_and_column};
+use crate::suggest;
 
 /// The folder of a project that holds its own files.
 pub const FOLDER_DIR: &str = ".vireo";
@@ -33,22 +40,22 @@ pub fn folder_settings_path(root: &Path) -> PathBuf {
     root.join(FOLDER_DIR).join(FILE_NAME)
 }
 
-/// Whose file it is, which decides how strict the reading is.
+/// Whose file it is, which decides what may be set in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
-    /// The user's own file: a mistake in it means the file is not used.
+    /// The user's own file, which may set everything.
     User,
-    /// A folder's file, which anyone who made the folder wrote: the keys
-    /// that are not right are left out, the rest is used.
+    /// A folder's file, which anyone who made the folder wrote: the keys that
+    /// belong to the window or that run programs are left out.
     Folder,
 }
 
 /// How serious a [`Problem`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
-    /// The file cannot be used as it is.
+    /// The file cannot be read at all: it is not JSON.
     Error,
-    /// Something in the file is ignored.
+    /// Something in the file is ignored, and the rest is used.
     Warning,
 }
 
@@ -61,6 +68,39 @@ pub struct Problem {
     pub severity: Severity,
     /// What is wrong, in a sentence.
     pub message: String,
+    /// The line where it starts, counted from 1.
+    pub line: usize,
+    /// The column where it starts, counted from 1 in characters.
+    pub column: usize,
+}
+
+impl Problem {
+    /// A problem at `range` of `text`.
+    fn new(text: &str, range: Range<usize>, severity: Severity, message: String) -> Self {
+        let (line, column) = line_and_column(text, range.start);
+        Self {
+            range,
+            severity,
+            message,
+            line,
+            column,
+        }
+    }
+
+    /// The message with its place: `message at line 3 column 5`.
+    pub fn located(&self) -> String {
+        format!(
+            "{} at line {} column {}",
+            self.message, self.line, self.column
+        )
+    }
+}
+
+/// The value at the dotted `key` of `map`.
+fn lookup<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    let mut parts = key.split('.');
+    let first = map.get(parts.next()?)?;
+    parts.try_fold(first, |value, part| value.get(part))
 }
 
 /// The settings one file holds, once checked.
@@ -86,20 +126,21 @@ impl Layer {
         serde_json::from_value(value).unwrap_or_default()
     }
 
+    /// What the file sets the dotted `key` to, outside the language blocks.
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        lookup(&self.base, key)
+    }
+
     fn language(&self, name: Option<&str>) -> Option<&Map<String, Value>> {
         self.languages.get(name?)
     }
 
     /// Whether the file sets `key` outside or inside the block of `language`.
     fn sets(&self, key: &str, language: Option<&str>) -> bool {
-        let sets = |map: &Map<String, Value>| {
-            let mut parts = key.split('.');
-            let first = parts.next().and_then(|part| map.get(part));
-            first
-                .and_then(|first| parts.try_fold(first, |value, part| value.get(part)))
-                .is_some()
-        };
-        sets(&self.base) || self.language(language).is_some_and(sets)
+        lookup(&self.base, key).is_some()
+            || self
+                .language(language)
+                .is_some_and(|block| lookup(block, key).is_some())
     }
 }
 
@@ -113,18 +154,13 @@ pub struct Analysis {
 }
 
 impl Analysis {
-    /// The mistake that keeps the file from being used, if any, as a
-    /// sentence that says where it is in `text`.
-    pub fn error(&self, text: &str) -> Option<String> {
-        let problem = self
-            .problems
+    /// The mistake that keeps the file from being read, if any, as a
+    /// sentence that says where it is.
+    pub fn error(&self) -> Option<String> {
+        self.problems
             .iter()
-            .find(|problem| problem.severity == Severity::Error)?;
-        let (line, column) = line_and_column(text, problem.range.start);
-        Some(format!(
-            "{} at line {line} column {column}",
-            problem.message
-        ))
+            .find(|problem| problem.severity == Severity::Error)
+            .map(Problem::located)
     }
 
     /// How many keys are left out.
@@ -134,37 +170,6 @@ impl Analysis {
             .filter(|problem| problem.severity == Severity::Warning)
             .count()
     }
-}
-
-/// The line and column, both counted from 1, of byte `offset` in `text`.
-fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
-    let mut offset = offset.min(text.len());
-    while !text.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    let before = &text[..offset];
-    let line = before.matches('\n').count() + 1;
-    let column = before
-        .rsplit('\n')
-        .next()
-        .map_or(0, |last| last.chars().count())
-        + 1;
-    (line, column)
-}
-
-/// The byte offset of `line` and `column` (counted from 1) in `text`.
-fn offset_of(text: &str, line: usize, column: usize) -> usize {
-    let start: usize = text
-        .split_inclusive('\n')
-        .take(line.saturating_sub(1))
-        .map(str::len)
-        .sum();
-    let rest = &text[start.min(text.len())..];
-    let within = rest
-        .char_indices()
-        .nth(column.saturating_sub(1))
-        .map_or(rest.len(), |(at, _)| at);
-    (start + within).min(text.len())
 }
 
 /// Adds `over` to `into`, objects key by key and everything else replaced.
@@ -218,139 +223,6 @@ fn language_name(name: &str) -> Option<String> {
         .map(|language| language.name().to_owned())
 }
 
-/// A place in the text where a setting is written: the object keys on the
-/// way to it and the byte ranges of its key and value.
-struct Member {
-    path: Vec<String>,
-    key: Range<usize>,
-    value: Range<usize>,
-}
-
-/// Walks the text of a JSON file, noting where its objects' members are.
-struct Scanner<'a> {
-    text: &'a str,
-    at: usize,
-    found: Vec<Member>,
-}
-
-impl Scanner<'_> {
-    fn bytes(&self) -> &[u8] {
-        self.text.as_bytes()
-    }
-
-    fn skip_space(&mut self) {
-        while self
-            .bytes()
-            .get(self.at)
-            .is_some_and(u8::is_ascii_whitespace)
-        {
-            self.at += 1;
-        }
-    }
-
-    /// The range of the string that starts at the cursor.
-    fn string(&mut self) -> Range<usize> {
-        let start = self.at;
-        self.at += 1;
-        while let Some(&byte) = self.bytes().get(self.at) {
-            self.at += 1;
-            match byte {
-                b'\\' => self.at += 1,
-                b'"' => break,
-                _ => {}
-            }
-        }
-        start..self.at.min(self.text.len())
-    }
-
-    /// Goes over one value; the members of an object are listed when
-    /// `path` is given.
-    fn value(&mut self, path: Option<&mut Vec<String>>) {
-        self.skip_space();
-        match self.bytes().get(self.at) {
-            Some(b'{') => self.object(path),
-            Some(b'[') => self.array(),
-            Some(b'"') => {
-                self.string();
-            }
-            _ => {
-                while self
-                    .bytes()
-                    .get(self.at)
-                    .is_some_and(|byte| !b",}] \t\r\n".contains(byte))
-                {
-                    self.at += 1;
-                }
-            }
-        }
-    }
-
-    fn array(&mut self) {
-        self.at += 1;
-        loop {
-            self.skip_space();
-            match self.bytes().get(self.at) {
-                None => return,
-                Some(b']') => break,
-                Some(b',') => self.at += 1,
-                Some(_) => self.value(None),
-            }
-        }
-        self.at += 1;
-    }
-
-    fn object(&mut self, mut path: Option<&mut Vec<String>>) {
-        self.at += 1;
-        loop {
-            self.skip_space();
-            match self.bytes().get(self.at) {
-                None => return,
-                Some(b'}') => break,
-                Some(b',') => {
-                    self.at += 1;
-                    continue;
-                }
-                Some(_) => {}
-            }
-            let key = self.string();
-            let name = serde_json::from_str::<String>(&self.text[key.clone()]).unwrap_or_default();
-            self.skip_space();
-            // The colon.
-            self.at += 1;
-            self.skip_space();
-            let value_start = self.at;
-            match path.as_deref_mut() {
-                Some(path) => {
-                    path.push(name);
-                    let index = self.found.len();
-                    self.found.push(Member {
-                        path: path.clone(),
-                        key,
-                        value: value_start..value_start,
-                    });
-                    self.value(Some(path));
-                    self.found[index].value = value_start..self.at;
-                    path.pop();
-                }
-                None => self.value(None),
-            }
-        }
-        self.at += 1;
-    }
-}
-
-/// Lists every member of every object of `text`, which must be valid JSON.
-fn members(text: &str) -> Vec<Member> {
-    let mut scanner = Scanner {
-        text,
-        at: 0,
-        found: Vec::new(),
-    };
-    let mut path = Vec::new();
-    scanner.value(Some(&mut path));
-    scanner.found
-}
-
 /// `value` as the settings it would be at the dotted `key`.
 fn nested(key: &str, value: Value) -> Value {
     key.rsplit('.')
@@ -376,23 +248,85 @@ fn applies_per_language(key: &str) -> bool {
     key.starts_with("editor.") || key.starts_with("files.")
 }
 
-/// Reads a settings file, checking every key. A file that is not JSON, or
-/// not an object, comes back with one [`Severity::Error`] and no keys.
+/// Why the number `value` is not a value of the setting `key`, when the
+/// setting takes numbers from a range and it is outside.
+fn out_of_range(key: &str, value: &Value) -> Option<String> {
+    let Kind::Number { min, max, .. } = spec(key)?.kind else {
+        return None;
+    };
+    let number = value.as_f64()?;
+    (!(min..=max).contains(&number))
+        .then(|| format!("`{key}` must be between {min} and {max}, not {number}"))
+}
+
+/// The names the defaults know: the sections, and every setting by its dotted
+/// key.
+#[derive(Default)]
+struct Known {
+    sections: Vec<String>,
+    settings: Vec<String>,
+}
+
+fn known() -> &'static Known {
+    static KNOWN: OnceLock<Known> = OnceLock::new();
+    KNOWN.get_or_init(|| {
+        let mut known = Known::default();
+        for (section, value) in defaults().as_object().into_iter().flatten() {
+            if let Value::Object(settings) = value {
+                known.sections.push(section.clone());
+                known
+                    .settings
+                    .extend(settings.keys().map(|key| format!("{section}.{key}")));
+            }
+        }
+        known
+    })
+}
+
+/// The last part of a dotted key.
+fn leaf_of(key: &str) -> &str {
+    key.rsplit('.').next().unwrap_or(key)
+}
+
+/// The section or setting that the unknown `key` is most likely a mistake for.
+fn nearest(key: &str) -> Option<&'static str> {
+    let known = known();
+    let pool = if key.contains('.') {
+        &known.settings
+    } else {
+        &known.sections
+    };
+    suggest::closest(key, pool.iter().map(String::as_str)).or_else(|| {
+        // The right name in the wrong section, or with no section at all.
+        let names = known.settings.iter().map(|setting| leaf_of(setting));
+        let found = suggest::closest(leaf_of(key), names)?;
+        known
+            .settings
+            .iter()
+            .map(String::as_str)
+            .find(|setting| leaf_of(setting) == found)
+    })
+}
+
+/// A hint to add to the message about the unknown `key`, which names the known
+/// key it is near when there is one.
+fn did_you_mean(key: &str) -> String {
+    nearest(key).map_or_else(String::new, |near| format!(" (did you mean `{near}`?)"))
+}
+
+/// Reads a settings file, checking every key. Only a file that is not JSON,
+/// or not an object, comes back with a [`Severity::Error`] and no keys; any
+/// other mistake leaves out that key alone, as a [`Severity::Warning`].
 pub fn analyze(text: &str, origin: Origin) -> Analysis {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut analysis = Analysis::default();
-    if text.trim().is_empty() {
-        return analysis;
+    let clean = jsonc::lenient_json(text);
+    if clean.trim().is_empty() {
+        return Analysis::default();
     }
     let failure = |range: Range<usize>, message: String| Analysis {
         layer: Layer::default(),
-        problems: vec![Problem {
-            range,
-            severity: Severity::Error,
-            message,
-        }],
+        problems: vec![Problem::new(text, range, Severity::Error, message)],
     };
-    match serde_json::from_str::<Value>(text) {
+    match serde_json::from_str::<Value>(&clean) {
         Ok(Value::Object(_)) => {}
         Ok(_) => {
             return failure(
@@ -401,8 +335,8 @@ pub fn analyze(text: &str, origin: Origin) -> Analysis {
             );
         }
         Err(err) => {
-            let at = offset_of(text, err.line(), err.column());
-            let end = text[at..].chars().next().map_or(at, |c| at + c.len_utf8());
+            let at = jsonc::offset_of(&clean, err.line(), err.column());
+            let end = clean[at..].chars().next().map_or(at, |c| at + c.len_utf8());
             let message = err.to_string();
             let message = message
                 .split(" at line ")
@@ -412,76 +346,83 @@ pub fn analyze(text: &str, origin: Origin) -> Analysis {
             return failure(at..end, message);
         }
     }
-    // What is wrong with a key: a mistake in the user's file, a key left out
-    // of a folder's.
-    let severity = match origin {
-        Origin::User => Severity::Error,
-        Origin::Folder => Severity::Warning,
-    };
+    let found = scan(&clean);
+    let mut analysis = Analysis::default();
     let mut checker = Checker {
         text,
+        clean: &clean,
+        scan: &found,
         origin,
-        severity,
         analysis: &mut analysis,
     };
-    for member in members(text) {
-        checker.check(&member);
+    for member in &found.members {
+        checker.check(member);
     }
     analysis
 }
 
-/// Checks the members of a file one at a time, in the order they are written.
+/// Checks the members of a file one at a time, in the order they are written,
+/// so that a setting written twice ends up as the later one says.
 struct Checker<'a> {
+    /// The file as it was read, for the places of problems.
     text: &'a str,
+    /// The file as plain JSON, for the values.
+    clean: &'a str,
+    scan: &'a Scan,
     origin: Origin,
-    severity: Severity,
     analysis: &'a mut Analysis,
 }
 
 impl Checker<'_> {
-    fn report(&mut self, range: Range<usize>, severity: Severity, message: String) {
-        self.analysis.problems.push(Problem {
-            range,
-            severity,
-            message,
-        });
+    fn warn(&mut self, range: Range<usize>, message: String) {
+        let problem = Problem::new(self.text, range, Severity::Warning, message);
+        self.analysis.problems.push(problem);
     }
 
     fn check(&mut self, member: &Member) {
         let path: Vec<&str> = member.path.iter().map(String::as_str).collect();
-        match path.as_slice() {
-            [first] => match language_block(first) {
-                Some(name) => self.check_language(name, member),
-                None => self.check_section(first, member),
-            },
-            [first, second] => match language_block(first) {
-                Some(_) => self.check_section(second, member),
-                None => self.check_leaf(&format!("{first}.{second}"), None, member),
-            },
-            [first, section, leaf] => {
-                if let Some(name) = language_block(first) {
-                    self.check_leaf(&format!("{section}.{leaf}"), Some(name), member);
-                }
+        let (language, rest) = match path.split_first() {
+            Some((first, rest)) if language_block(first).is_some() => (language_block(first), rest),
+            _ => (None, path.as_slice()),
+        };
+        match (language, rest) {
+            (Some(name), []) => self.check_language(name, member),
+            (_, [section]) => self.check_section(section, member),
+            (_, [section, leaf]) => self.check_leaf(&format!("{section}.{leaf}"), language, member),
+            // A dotted key that goes deeper than any setting does; one inside
+            // an object that is not a setting is reported with that object.
+            (_, [_, _, ..]) if self.parent_depth(member) < 2 => {
+                let key = rest.join(".");
+                let hint = did_you_mean(&key);
+                self.warn(member.key.clone(), format!("unknown setting `{key}`{hint}"));
             }
             _ => {}
         }
     }
 
+    /// How many parts the path of the member whose object `member` is in has,
+    /// not counting a language block: 0 in the root, 1 in a section.
+    fn parent_depth(&self, member: &Member) -> usize {
+        member.parent.map_or(0, |parent| {
+            let path = &self.scan.members[parent].path;
+            let held = usize::from(path.first().is_some_and(|first| first.starts_with('[')));
+            path.len() - held
+        })
+    }
+
     fn is_object(&self, member: &Member) -> bool {
-        self.text[member.value.clone()].starts_with('{')
+        self.clean[member.value.clone()].starts_with('{')
     }
 
     fn check_language(&mut self, name: &str, member: &Member) {
         if !self.is_object(member) {
-            self.report(
+            self.warn(
                 member.value.clone(),
-                self.severity,
                 format!("`[{name}]` must hold an object of settings"),
             );
         } else if language_name(name).is_none() {
-            self.report(
+            self.warn(
                 member.key.clone(),
-                Severity::Warning,
                 format!("there is no language called `{name}`, so these settings are ignored"),
             );
         }
@@ -489,15 +430,14 @@ impl Checker<'_> {
 
     fn check_section(&mut self, name: &str, member: &Member) {
         if default_of(name).is_none_or(|value| !value.is_object()) {
-            self.report(
+            let hint = did_you_mean(name);
+            self.warn(
                 member.key.clone(),
-                self.severity,
-                format!("unknown settings section `{name}`"),
+                format!("unknown settings section `{name}`{hint}"),
             );
         } else if !self.is_object(member) {
-            self.report(
+            self.warn(
                 member.value.clone(),
-                self.severity,
                 format!("`{name}` must hold an object of settings"),
             );
         }
@@ -506,13 +446,12 @@ impl Checker<'_> {
     /// A setting at the dotted `key`, in the block of `language` if given.
     fn check_leaf(&mut self, key: &str, language: Option<&str>, member: &Member) {
         if default_of(key).is_none_or(Value::is_object) {
+            let section = key.split('.').next().unwrap_or_default();
+            let section_known = default_of(section).is_some_and(Value::is_object);
             // A key of an unknown section is reported with the section.
-            if default_of(key.split('.').next().unwrap_or_default()).is_some() {
-                self.report(
-                    member.key.clone(),
-                    self.severity,
-                    format!("unknown setting `{key}`"),
-                );
+            if section_known || self.parent_depth(member) != 1 {
+                let hint = did_you_mean(key);
+                self.warn(member.key.clone(), format!("unknown setting `{key}`{hint}"));
             }
             return;
         }
@@ -522,26 +461,25 @@ impl Checker<'_> {
         if self.origin == Origin::Folder
             && let Some(reason) = folder_refusal(key)
         {
-            self.report(member.key.clone(), Severity::Warning, reason);
+            self.warn(member.key.clone(), reason);
             return;
         }
         if language.is_some() && !applies_per_language(key) {
-            self.report(
+            self.warn(
                 member.key.clone(),
-                Severity::Warning,
                 format!("`{key}` applies to the whole window, not to one language, so it is ignored here"),
             );
             return;
         }
-        let Ok(value) = serde_json::from_str::<Value>(&self.text[member.value.clone()]) else {
+        let Ok(value) = serde_json::from_str::<Value>(&self.clean[member.value.clone()]) else {
             return;
         };
         if let Err(err) = serde_json::from_value::<Settings>(nested(key, value.clone())) {
-            self.report(
-                member.value.clone(),
-                self.severity,
-                format!("`{key}`: {err}"),
-            );
+            self.warn(member.value.clone(), format!("`{key}`: {err}"));
+            return;
+        }
+        if let Some(message) = out_of_range(key, &value) {
+            self.warn(member.value.clone(), message);
             return;
         }
         let target = match language.and_then(language_name) {
@@ -794,7 +732,7 @@ impl Layers {
     fn set_user_file(&mut self, text: Option<&str>) -> Result<Analysis, String> {
         let body = text.unwrap_or_default();
         let analysis = analyze(body, Origin::User);
-        let error = analysis.error(body);
+        let error = analysis.error();
         self.user_text = text.map(str::to_owned);
         if error.is_none() {
             self.user = analysis.layer.clone();
@@ -808,7 +746,7 @@ impl Layers {
     fn set_folder_file(&mut self, root: &Path, text: Option<&str>) -> Result<Analysis, String> {
         let body = text.unwrap_or_default();
         let analysis = analyze(body, Origin::Folder);
-        let error = analysis.error(body);
+        let error = analysis.error();
         if let Some(folder) = self.folders.get_mut(root) {
             folder.text = text.map(str::to_owned);
             if error.is_none() {
@@ -827,7 +765,7 @@ impl Layers {
     ) -> Result<Analysis, String> {
         let text = serde_json::to_string(settings).unwrap_or_else(|_| "{}".to_owned());
         let analysis = analyze(&text, Origin::Folder);
-        let error = analysis.error(&text);
+        let error = analysis.error();
         if let Some(held) = self.workspaces.get_mut(file) {
             held.text = Some(text);
             if error.is_none() {
@@ -941,6 +879,42 @@ pub fn apply_user_file(text: Option<&str>, cx: &mut App) -> Result<Analysis, Str
     result.unwrap_or_else(|| Ok(Analysis::default()))
 }
 
+/// What reading the user's settings file made of it when Vireo started, kept
+/// until a window can report it: there is none to show it in yet.
+#[derive(Default)]
+struct Startup(Option<Result<Analysis, String>>);
+
+impl Global for Startup {}
+
+/// Applies the user's settings file as [`apply_user_file`] does, when Vireo
+/// starts. What is wrong with it is logged and kept for [`take_startup_report`].
+pub fn apply_user_file_at_startup(text: Option<&str>, cx: &mut App) {
+    let result = apply_user_file(text, cx);
+    match &result {
+        Err(error) => tracing::warn!("{FILE_NAME} has a mistake, using defaults: {error}"),
+        Ok(analysis) => {
+            for problem in &analysis.problems {
+                tracing::warn!("{FILE_NAME} line {}: {}", problem.line, problem.message);
+            }
+        }
+    }
+    if result
+        .as_ref()
+        .map_or(true, |analysis| analysis.ignored() > 0)
+    {
+        cx.set_global(Startup(Some(result)));
+    }
+}
+
+/// What was wrong with the user's settings file at startup, handed out once.
+pub fn take_startup_report(cx: &mut App) -> Option<Result<Analysis, String>> {
+    let report = cx.try_global::<Startup>()?.0.clone();
+    if report.is_some() {
+        cx.set_global(Startup::default());
+    }
+    report
+}
+
 /// Whether the user's settings file reads differently from when it was last
 /// applied.
 pub fn user_file_changed(text: Option<&str>, cx: &App) -> bool {
@@ -1013,7 +987,7 @@ mod tests {
 
     fn user(text: &str) -> Layer {
         let analysis = analyze(text, Origin::User);
-        assert_eq!(analysis.error(text), None, "{:?}", analysis.problems);
+        assert_eq!(analysis.error(), None, "{:?}", analysis.problems);
         analysis.layer
     }
 
@@ -1154,7 +1128,7 @@ mod tests {
         assert_eq!(analysis.problems[0].severity, Severity::Warning);
         assert_eq!(&text[analysis.problems[0].range.clone()], "\"[klingon]\"");
         // A warning does not reject the file.
-        assert_eq!(analysis.error(text), None);
+        assert_eq!(analysis.error(), None);
     }
 
     #[test]
@@ -1194,7 +1168,7 @@ mod tests {
         assert_eq!(analysis.ignored(), 4);
         // The user's own file may set all of them.
         let own = analyze(text, Origin::User);
-        assert_eq!(own.error(text), None);
+        assert_eq!(own.error(), None);
         assert_eq!(own.layer.settings().terminal.shell, "evil.exe");
     }
 
@@ -1217,17 +1191,170 @@ mod tests {
     }
 
     #[test]
-    fn the_user_file_is_rejected_for_a_mistake_and_the_folder_file_only_loses_the_key() {
-        let text = "{\n  \"editor\": { \"tab_sise\": 2, \"tab_size\": 2 }\n}";
-        let user_file = analyze(text, Origin::User);
-        let message = user_file.error(text).expect("a mistake");
-        assert!(message.contains("tab_sise"), "{message}");
-        assert!(message.ends_with("at line 2 column 15"), "{message}");
+    fn a_mistake_in_a_file_loses_that_key_alone() {
+        let text = "{\n  \"editor\": { \"tab_sise\": 2, \"tab_size\": 3 },\n  \"window\": { \"zoom\": 1.5 }\n}";
+        let own = analyze(text, Origin::User);
+        assert_eq!(own.error(), None);
+        assert_eq!(own.problems.len(), 1);
+        let settings = own.layer.settings();
+        assert_eq!(settings.editor.tab_size, 3);
+        assert!((settings.window.zoom - 1.5).abs() < f32::EPSILON);
+        let problem = &own.problems[0];
+        assert_eq!(problem.severity, Severity::Warning);
+        assert_eq!((problem.line, problem.column), (2, 15));
+        assert_eq!(&text[problem.range.clone()], "\"tab_sise\"");
+        assert!(
+            problem.message.contains("did you mean `editor.tab_size`?"),
+            "{}",
+            problem.message
+        );
+        assert!(problem.located().ends_with("at line 2 column 15"));
 
+        // A folder loses what it may not set as well.
         let folder_file = analyze(text, Origin::Folder);
-        assert_eq!(folder_file.error(text), None);
-        assert_eq!(folder_file.layer.settings().editor.tab_size, 2);
-        assert_eq!(&text[folder_file.problems[0].range.clone()], "\"tab_sise\"");
+        assert_eq!(folder_file.error(), None);
+        assert_eq!(folder_file.problems.len(), 2);
+        assert_eq!(folder_file.layer.settings().editor.tab_size, 3);
+        assert!((folder_file.layer.settings().window.zoom - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_dotted_key_is_a_setting_like_a_nested_one() {
+        let only = r#"{ "window.zoom": 1.5 }"#;
+        let analysis = analyze(only, Origin::User);
+        assert!(analysis.problems.is_empty(), "{:?}", analysis.problems);
+        assert!((analysis.layer.settings().window.zoom - 1.5).abs() < f32::EPSILON);
+
+        let mixed = r#"{ "editor.font_size": 14, "editor": { "tab_size": 2 }, "files.format_on_save": true }"#;
+        let analysis = analyze(mixed, Origin::User);
+        assert!(analysis.problems.is_empty(), "{:?}", analysis.problems);
+        let settings = analysis.layer.settings();
+        assert!((settings.editor.font_size - 14.0).abs() < f32::EPSILON);
+        assert_eq!(settings.editor.tab_size, 2);
+        assert!(settings.files.format_on_save);
+    }
+
+    #[test]
+    fn when_both_spellings_set_a_key_the_later_one_wins() {
+        let tab_size = |text: &str| analyze(text, Origin::User).layer.settings().editor.tab_size;
+        assert_eq!(
+            tab_size(r#"{ "editor": { "tab_size": 2 }, "editor.tab_size": 8 }"#),
+            8
+        );
+        assert_eq!(
+            tab_size(r#"{ "editor.tab_size": 8, "editor": { "tab_size": 2 } }"#),
+            2
+        );
+        assert_eq!(
+            tab_size(r#"{ "editor.tab_size": 8, "editor.tab_size": 6 }"#),
+            6
+        );
+    }
+
+    #[test]
+    fn dotted_keys_work_inside_a_language_block_and_in_a_folders_file() {
+        let user_file =
+            user(r#"{ "[rust]": { "editor.tab_size": 2, "files": { "format_on_save": true } } }"#);
+        let layers = layers(user_file, folder(r#"{ "editor.word_wrap": "on" }"#));
+        let rust = resolve_in(&layers, Some("Rust"), None).settings;
+        assert_eq!(rust.editor.tab_size, 2);
+        assert!(rust.files.format_on_save);
+        assert!(rust.editor.word_wrap.is_on());
+        assert_eq!(base_settings(&layers).editor.tab_size, 4);
+
+        let refused = analyze(r#"{ "window.zoom": 1.5 }"#, Origin::Folder);
+        assert_eq!(refused.ignored(), 1);
+        assert!(refused.layer.is_empty());
+    }
+
+    #[test]
+    fn comments_trailing_commas_and_a_byte_order_mark_are_allowed() {
+        let text = "\u{feff}// my settings\n{\n  /* wider */ \"editor.tab_size\": 8, // eight\n  \"editor\": { \"minimap\": true, },\n}\n";
+        let analysis = analyze(text, Origin::User);
+        assert!(analysis.problems.is_empty(), "{:?}", analysis.problems);
+        let settings = analysis.layer.settings();
+        assert_eq!(settings.editor.tab_size, 8);
+        assert!(settings.editor.minimap);
+        let blank = analyze("// nothing yet\n", Origin::User);
+        assert!(blank.problems.is_empty(), "{:?}", blank.problems);
+    }
+
+    #[test]
+    fn places_are_counted_in_the_text_as_it_was_written() {
+        // A multi-byte comment, a byte order mark and a tab before the key.
+        let text = "\u{feff}// é ü\n{\n\t/* ñ */ \"editor.tab_sise\": 2,\n  \"window.zoom\": 9\n}";
+        let analysis = analyze(text, Origin::User);
+        let found: Vec<(&str, usize, usize)> = analysis
+            .problems
+            .iter()
+            .map(|problem| (&text[problem.range.clone()], problem.line, problem.column))
+            .collect();
+        assert_eq!(found, [("\"editor.tab_sise\"", 3, 10), ("9", 4, 18)]);
+    }
+
+    #[test]
+    fn unknown_names_suggest_the_nearest_known_one() {
+        let message = |text: &str| {
+            let analysis = analyze(text, Origin::User);
+            assert_eq!(analysis.problems.len(), 1, "{:?}", analysis.problems);
+            analysis.problems[0].message.clone()
+        };
+        assert_eq!(
+            message(r#"{ "editor.tab_sise": 2 }"#),
+            "unknown setting `editor.tab_sise` (did you mean `editor.tab_size`?)"
+        );
+        assert_eq!(
+            message(r#"{ "edtor": { "tab_size": 2 } }"#),
+            "unknown settings section `edtor` (did you mean `editor`?)"
+        );
+        assert_eq!(
+            message(r#"{ "font_size": 14 }"#),
+            "unknown settings section `font_size` (did you mean `editor.font_size`?)"
+        );
+        assert_eq!(
+            message(r#"{ "window.font_size": 14 }"#),
+            "unknown setting `window.font_size` (did you mean `editor.font_size`?)"
+        );
+        assert_eq!(
+            message(r#"{ "editor": { "nothing_like_it": 1 } }"#),
+            "unknown setting `editor.nothing_like_it`"
+        );
+        assert_eq!(
+            message(r#"{ "editor.tab_size.deeper": 1 }"#),
+            "unknown setting `editor.tab_size.deeper`"
+        );
+    }
+
+    #[test]
+    fn values_that_are_wrong_or_out_of_range_lose_that_key_alone() {
+        let text = r#"{ "window.zoom": 5, "editor.tab_size": "wide", "editor.minimap": true }"#;
+        let analysis = analyze(text, Origin::User);
+        assert_eq!(analysis.error(), None);
+        let flagged: Vec<(&str, &str)> = analysis
+            .problems
+            .iter()
+            .map(|problem| (&text[problem.range.clone()], problem.message.as_str()))
+            .collect();
+        assert_eq!(flagged.len(), 2);
+        assert_eq!(flagged[0].0, "5");
+        assert_eq!(
+            flagged[0].1,
+            "`window.zoom` must be between 0.5 and 2, not 5"
+        );
+        assert_eq!(flagged[1].0, "\"wide\"");
+        let settings = analysis.layer.settings();
+        assert!(settings.editor.minimap);
+        assert!((settings.window.zoom - 1.0).abs() < f32::EPSILON);
+        assert_eq!(settings.editor.tab_size, 4);
+    }
+
+    #[test]
+    fn a_file_that_is_not_json_is_still_rejected_where_it_breaks() {
+        let text = "{\n  // note\n  \"editor.tab_size\" 2\n}";
+        let analysis = analyze(text, Origin::User);
+        let message = analysis.error().expect("a mistake");
+        assert!(message.contains("at line 3 column"), "{message}");
+        assert!(analysis.layer.is_empty());
     }
 
     #[test]
@@ -1263,13 +1390,13 @@ mod tests {
     fn broken_json_is_an_error_where_it_breaks() {
         let text = "{\n  \"editor\": { \"tab_size\": }\n}";
         let analysis = analyze(text, Origin::Folder);
-        let message = analysis.error(text).expect("an error");
+        let message = analysis.error().expect("an error");
         assert!(message.contains("line 2"), "{message}");
         assert!(analysis.layer.is_empty());
         assert_eq!(analysis.problems.len(), 1);
         let start = analysis.problems[0].range.start;
         assert_eq!(&text[start..=start], "}");
-        assert!(analyze("[]", Origin::User).error("[]").is_some());
+        assert!(analyze("[]", Origin::User).error().is_some());
         assert_eq!(analyze("  \n", Origin::User), Analysis::default());
     }
 
@@ -1663,14 +1790,5 @@ mod tests {
         assert_eq!(layers.window_settings(Some(&b)).editor.tab_size, 8);
         assert!(layers.window_settings(Some(&b)).editor.word_wrap.is_on());
         assert_eq!(layers.user_settings().editor.tab_size, 4);
-    }
-
-    #[test]
-    fn locations_are_counted_in_characters_from_one() {
-        assert_eq!(line_and_column("ab\ncd", 4), (2, 2));
-        assert_eq!(line_and_column("é\nxé", 5), (2, 2));
-        assert_eq!(offset_of("ab\ncd", 2, 2), 4);
-        assert_eq!(offset_of("é\nxé", 2, 2), 4);
-        assert_eq!(offset_of("ab", 9, 9), 2);
     }
 }

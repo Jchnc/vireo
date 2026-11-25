@@ -42,7 +42,7 @@ impl Workspace {
         cx.set_global(settings);
         Self::save_setting(
             "window.zoom",
-            serde_json::json!(f64::from((factor * 100.0).round()) / 100.0),
+            &serde_json::json!(f64::from((factor * 100.0).round()) / 100.0),
             window,
             cx,
         );

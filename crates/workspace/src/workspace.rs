@@ -354,6 +354,7 @@ impl Workspace {
             window: window.window_handle(),
         };
         Self::report_key_problems(window, cx);
+        Self::report_startup_settings(window, cx);
         Self::watch_user_settings(window, cx);
         this.start_autofetch(cx);
         this.watch_snippets(window, cx);

@@ -460,7 +460,13 @@ impl SettingsView {
                             let SelectEvent::Confirm(Some(value)) = event else {
                                 return;
                             };
-                            this.commit(spec, Value::String((*value).to_owned()), true, window, cx);
+                            this.commit(
+                                spec,
+                                &Value::String((*value).to_owned()),
+                                true,
+                                window,
+                                cx,
+                            );
                         },
                     ));
                     selects.insert(spec.key, select);
@@ -685,7 +691,7 @@ impl SettingsView {
     fn commit(
         &mut self,
         spec: &'static SettingSpec,
-        value: Value,
+        value: &Value,
         now: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -746,7 +752,7 @@ impl SettingsView {
                 match parse_number(&text, min, max, whole) {
                     Ok(number) => {
                         self.errors.remove(spec.key);
-                        self.commit(spec, number_value(number, whole), false, window, cx);
+                        self.commit(spec, &number_value(number, whole), false, window, cx);
                     }
                     Err(message) => {
                         self.errors.insert(spec.key, message);
@@ -756,7 +762,7 @@ impl SettingsView {
             }
             _ => self.commit(
                 spec,
-                Value::String(text.trim().to_owned()),
+                &Value::String(text.trim().to_owned()),
                 false,
                 window,
                 cx,
@@ -790,7 +796,7 @@ impl SettingsView {
         input.update(cx, |state, cx| {
             state.set_value(format_number(next), window, cx);
         });
-        self.commit(spec, number_value(next, whole), false, window, cx);
+        self.commit(spec, &number_value(next, whole), false, window, cx);
     }
 
     fn reset(&mut self, spec: &'static SettingSpec, window: &mut Window, cx: &mut Context<Self>) {
@@ -1186,7 +1192,7 @@ impl SettingsView {
                 .name(spec.title)
                 .disabled(locked)
                 .on_change(cx.listener(move |this, checked: &bool, window, cx| {
-                    this.commit(spec, Value::Bool(*checked), true, window, cx);
+                    this.commit(spec, &Value::Bool(*checked), true, window, cx);
                 }))
                 .into_any_element(),
             Kind::Number { .. } => self.inputs.get(spec.key).map_or_else(

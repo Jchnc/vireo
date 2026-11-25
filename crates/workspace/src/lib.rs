@@ -20,6 +20,7 @@ mod file_icons;
 mod go_to;
 mod group;
 mod group_actions;
+mod jsonc;
 mod keybindings;
 mod keymap;
 mod local_history;
@@ -43,6 +44,7 @@ mod shortcuts;
 mod shortcuts_view;
 mod snippets;
 mod status_bar;
+mod suggest;
 mod tab_bar;
 mod tasks;
 mod terminal_panel;
@@ -67,9 +69,7 @@ pub fn init(cx: &mut App) {
     windows::init(cx);
     updates::init(cx);
     let text = settings_path().and_then(|path| std::fs::read_to_string(path).ok());
-    if let Err(problem) = settings::layers::apply_user_file(text.as_deref(), cx) {
-        tracing::warn!("settings.json has a mistake, using defaults: {problem}");
-    }
+    settings::layers::apply_user_file_at_startup(text.as_deref(), cx);
     let icon_theme = settings::settings(cx).workbench.icon_theme.clone();
     file_icons::install(&icon_theme, cx);
     vireo_editor_view::init(cx);

@@ -704,7 +704,7 @@ impl Workspace {
                 };
                 this.apply_setting(
                     "workbench.icon_theme",
-                    json!(name),
+                    &json!(name),
                     |settings| settings.workbench.icon_theme.clone_from(name),
                     window,
                     cx,
