@@ -80,6 +80,10 @@ pub(crate) enum Setup {
         /// The package's folder relative to it: `.` or `./sub/dir`.
         package: String,
     },
+    Java {
+        /// The file relative to the project, with `/` separators.
+        file: String,
+    },
 }
 
 /// The task that runs `item`, found in the file called `file_name`, with
@@ -94,6 +98,7 @@ pub(crate) fn task_for(item: &Runnable, setup: &Setup, file_name: &str) -> Resul
         Setup::JavaScript { runner, cwd, file } => javascript(item, *runner, cwd, file)?,
         Setup::Python { file } => python(item, file),
         Setup::Go { cwd, package } => go(item, cwd, package)?,
+        Setup::Java { file } => java(item, file)?,
     };
     Ok(Task {
         source: Source::Run,
@@ -250,6 +255,17 @@ fn python(item: &Runnable, file: &str) -> Command {
         RunnableKind::Test | RunnableKind::Group => {
             let id = std::iter::once(file).chain(item.path.iter().map(String::as_str));
             python(&["-m", "pytest"]).then([id.collect::<Vec<_>>().join("::")])
+        }
+    }
+}
+
+/// A Java program is started from its source, as `java File.java` does. The
+/// tests are run by the Test Explorer, which knows the build tool.
+fn java(item: &Runnable, file: &str) -> Result<Command, String> {
+    match item.kind {
+        RunnableKind::Main => Ok(Command::new("java", &[file], MatcherKind::Generic)),
+        RunnableKind::Test | RunnableKind::Group => {
+            Err("Java tests are run by the Test Explorer.".to_owned())
         }
     }
 }
@@ -414,6 +430,19 @@ mod tests {
 
         assert!(task_for(&test, &js_setup(None), "x").is_err());
         assert_eq!(line(&main, &js_setup(None)), "node src/math.test.ts");
+    }
+
+    #[test]
+    fn a_java_program_is_started_from_its_source() {
+        let setup = Setup::Java {
+            file: "src/main/java/demo/App.java".to_owned(),
+        };
+
+        assert_eq!(
+            line(&item(RunnableKind::Main, &["main"]), &setup),
+            "java src/main/java/demo/App.java"
+        );
+        assert!(task_for(&item(RunnableKind::Test, &["AppTest", "adds"]), &setup, "f").is_err());
     }
 
     #[test]

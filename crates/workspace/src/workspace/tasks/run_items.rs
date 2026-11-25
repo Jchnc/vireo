@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use vireo_editor_view::{EditorView, RunAction, RunState as ItemState, Runnable};
+use vireo_editor_view::{EditorView, RunAction, RunState as ItemState, Runnable, RunnableKind};
 use vireo_language::scan;
 use vireo_ui::gpui::{AppContext as _, ClipboardItem, Context, Entity, Window};
 
@@ -57,9 +57,10 @@ impl Workspace {
             notify(window, cx, "Save the file to run what is in it.");
             return;
         };
-        // The languages without a grammar have their tests listed by the
-        // Test Explorer, which knows how each tool runs them.
-        let listed = view.language().is_none() && scan::language_of(&file).is_some();
+        // The tests of the languages whose tools run them, as Java's are, are
+        // listed by the Test Explorer, which knows how each tool does; the
+        // programs are run from the file.
+        let listed = scan::language_of(&file).is_some() && runnable.kind != RunnableKind::Main;
         // The file runs in the folder that holds it, else in the one worked in.
         let root = if let Some(root) = self.root_for(&file) {
             root.to_path_buf()

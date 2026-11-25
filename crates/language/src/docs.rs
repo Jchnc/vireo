@@ -67,6 +67,10 @@ const DECLARATIONS: &[&str] = &[
     "property_signature",
     "abstract_method_signature",
     "internal_module",
+    // Java
+    "constructor_declaration",
+    "record_declaration",
+    "annotation_type_declaration",
     // Python and Bash
     "function_definition",
     "class_definition",
@@ -130,6 +134,8 @@ const CONTAINERS: &[&str] = &[
     "class_declaration",
     "abstract_class_declaration",
     "interface_declaration",
+    "enum_declaration",
+    "record_declaration",
     "class_definition",
     "class_specifier",
     "struct_specifier",

@@ -7,6 +7,7 @@
 //! so the cost follows the number of items rather than the size of the file.
 
 mod go;
+mod java;
 mod javascript;
 mod python;
 mod rust;
@@ -63,6 +64,7 @@ pub(crate) fn find(language: &str, root: ts::Node<'_>, rope: &Rope) -> Vec<Runna
         "JavaScript" | "TypeScript" | "TSX" => javascript::find(root, rope),
         "Python" => python::find(root, rope),
         "Go" => go::find(root, rope),
+        "Java" => java::find(root, rope),
         _ => Vec::new(),
     }
 }

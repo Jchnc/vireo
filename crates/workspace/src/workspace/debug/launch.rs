@@ -141,6 +141,7 @@ pub(in crate::workspace) fn launch_for(
         Setup::Python { .. } => Err("Python tests cannot be debugged yet.".to_owned()),
         Setup::JavaScript { .. } => Err("JavaScript cannot be debugged yet.".to_owned()),
         Setup::Go { .. } => Err("Go cannot be debugged yet.".to_owned()),
+        Setup::Java { .. } => Err("Java cannot be debugged yet.".to_owned()),
     }
 }
 

@@ -434,6 +434,27 @@ fn f() {
     }
 
     #[test]
+    fn java_classes_methods_imports_and_catches_fold() {
+        let text = "import java.util.List;
+import java.util.Map;
+
+class A {
+    void f() {
+        try {
+            run();
+        } catch (Exception e) {
+            log(e);
+        }
+    }
+}
+";
+        assert_eq!(
+            tree_ranges("Java", text),
+            [(0, 1), (3, 11), (4, 10), (5, 6), (7, 9)]
+        );
+    }
+
+    #[test]
     fn python_bodies_fold_under_their_header() {
         let text = "\
 def f(a):
