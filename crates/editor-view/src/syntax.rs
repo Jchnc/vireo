@@ -118,6 +118,15 @@ impl SyntaxState {
     }
 }
 
+/// Frees a tree that nothing uses any more off the UI thread: that of a large
+/// file takes tens of milliseconds to free, which a frame cannot spare each
+/// time the tree is replaced after a keystroke.
+fn retire(old: Option<Parsed>, cx: &mut App) {
+    if let Some(old) = old {
+        cx.background_spawn(async move { drop(old) }).detach();
+    }
+}
+
 /// Where the highlights of the line at `start..end` stop: a line is colored
 /// only up to [`MAX_COLORED_BYTES`] characters, and asking for the colors of
 /// the rest of a minified file's one line would cost more than the whole
@@ -357,23 +366,25 @@ impl EditorView {
             let (syntax, rope, runnables) = (syntax.clone(), rope.clone(), runnables.clone());
             move |peer, cx| {
                 peer.set_runnables(runnables.clone(), version);
-                peer.syntax.parsed = Some(Parsed {
+                let old = peer.syntax.parsed.replace(Parsed {
                     syntax: syntax.clone(),
                     rope: rope.clone(),
                     version,
                 });
+                retire(old, cx);
                 peer.syntax.generation += 1;
                 cx.notify();
             }
         });
         self.set_runnables(runnables, version);
         let state = &mut self.syntax;
-        state.parsed = Some(Parsed {
+        let old = state.parsed.replace(Parsed {
             syntax,
             rope,
             version,
         });
         state.generation += 1;
+        retire(old, cx);
         self.schedule_fold_ranges(cx);
     }
 
