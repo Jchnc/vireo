@@ -47,7 +47,7 @@ pub(super) struct ServerKey {
     pub(super) language: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ServerStatus {
     Starting,
     Ready,
@@ -67,6 +67,23 @@ struct Server {
     remote: bool,
     /// When it was started, to tell one that fails at once from one that ran a while.
     started: Instant,
+}
+
+impl Server {
+    /// What to show of the server's state: one that has answered `initialize` is ready even if
+    /// it has sent nothing since, as a server with nothing to report never does.
+    fn shown_status(&self) -> ServerStatus {
+        shown_status(self.status, self.handle.capabilities().is_some())
+    }
+}
+
+/// `status` as it is shown, given whether the server has answered `initialize`.
+fn shown_status(status: ServerStatus, initialized: bool) -> ServerStatus {
+    if status == ServerStatus::Starting && initialized {
+        ServerStatus::Ready
+    } else {
+        status
+    }
 }
 
 /// What looking for a language's server on a host found.
@@ -1286,7 +1303,7 @@ impl Workspace {
         let warnings = level_count(crate::problems_panel::Level::Warning) + task_warnings;
         let activity = self.lsp.servers.values().find_map(|server| {
             let name = server.handle.name();
-            match server.status {
+            match server.shown_status() {
                 ServerStatus::Starting => Some(format!("{name}: starting")),
                 ServerStatus::Exited => None,
                 ServerStatus::Ready => server
@@ -1417,7 +1434,23 @@ fn go_to_local_definition(
 
 #[cfg(test)]
 mod progress_tests {
-    use super::progress_text;
+    use super::{ServerStatus, progress_text, shown_status};
+
+    #[test]
+    fn a_server_that_answered_initialize_is_not_shown_as_starting() {
+        assert_eq!(
+            shown_status(ServerStatus::Starting, false),
+            ServerStatus::Starting
+        );
+        assert_eq!(
+            shown_status(ServerStatus::Starting, true),
+            ServerStatus::Ready
+        );
+        assert_eq!(
+            shown_status(ServerStatus::Exited, true),
+            ServerStatus::Exited
+        );
+    }
 
     #[test]
     fn progress_keeps_short_messages_and_drops_paths() {

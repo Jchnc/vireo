@@ -70,6 +70,30 @@ pub(crate) struct QuickItem {
     pub actions: Vec<QuickAction>,
 }
 
+/// The items for choices of which one is in use, each given as its label and whether it is the
+/// one in use: that one says "Current", and its place is what [`QuickInputOptions::highlighted`]
+/// takes, so the list opens on it.
+pub(crate) fn items_with_current(
+    choices: impl IntoIterator<Item = (SharedString, bool)>,
+) -> (Vec<QuickItem>, Option<usize>) {
+    let mut current = None;
+    let items = choices
+        .into_iter()
+        .enumerate()
+        .map(|(at, (label, in_use))| {
+            if in_use {
+                current.get_or_insert(at);
+            }
+            QuickItem {
+                label,
+                detail: if in_use { "Current" } else { "" }.into(),
+                ..QuickItem::default()
+            }
+        })
+        .collect();
+    (items, current)
+}
+
 /// A button of a row, see [`QuickItem::actions`].
 #[derive(Clone)]
 pub(crate) struct QuickAction {
@@ -712,6 +736,19 @@ mod tests {
             detail: detail.to_owned().into(),
             ..QuickItem::default()
         }
+    }
+
+    #[test]
+    fn the_choice_in_use_says_so_and_is_the_one_to_open_on() {
+        let (items, current) = items_with_current([
+            ("LF".into(), false),
+            ("CRLF".into(), true),
+            ("CR".into(), false),
+        ]);
+        assert_eq!(current, Some(1));
+        let details: Vec<_> = items.iter().map(|item| item.detail.to_string()).collect();
+        assert_eq!(details, ["", "Current", ""]);
+        assert_eq!(items_with_current([("LF".into(), false)]).1, None);
     }
 
     #[test]

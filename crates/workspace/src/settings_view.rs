@@ -837,6 +837,8 @@ impl SettingsView {
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let target = self.target;
+        // A search lists settings of every page, so no page is the one shown.
+        let searching = !self.query.read(cx).value().trim().is_empty();
         let pages = Page::ALL
             .into_iter()
             .enumerate()
@@ -849,7 +851,7 @@ impl SettingsView {
                 ("settings-page", index),
                 page.icon(),
                 page.title(),
-                page == self.page,
+                page == self.page && !searching,
                 &theme,
             )
             .on_click(select)

@@ -29,7 +29,7 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 use crate::actions::{CloseExplain, ExplainError, KEY_CONTEXT as WORKSPACE_CONTEXT};
 use crate::breadcrumbs;
 use crate::keybindings::with_shortcut;
-use crate::markdown_preview::{CopySelection, Ctx, plain_text, render_block};
+use crate::markdown_preview::{CopySelection, Ctx, code_spans, render_block};
 use crate::problems_panel::Level;
 use vireo_ui::zoom::zoomed;
 
@@ -395,20 +395,17 @@ impl ExplainPanel {
                     cx.emit(ExplainEvent::Open(place.clone()));
                 }))
         });
+        // A flat quote: the severity's color in a slim bar beside the message, no box around it.
         h_flex()
             .items_stretch()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(Hsla::from(color(cx.vireo_theme().colors.surface)))
-            .overflow_hidden()
-            .child(div().flex_none().w(zoomed(3.0)).bg(tone))
+            .gap_3()
+            .child(div().flex_none().w(zoomed(2.0)).rounded_full().bg(tone))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_2()
-                    .p_3()
+                    .py_0p5()
                     .child(
                         h_flex()
                             .gap_2()
@@ -419,11 +416,10 @@ impl ExplainPanel {
                                     .mt(px(3.0))
                                     .child(Icon::new(icon).with_size(px(14.0)).text_color(tone)),
                             )
-                            .child(div().flex_1().min_w_0().child(plain_text(
+                            .child(div().flex_1().min_w_0().child(code_spans::text(
                                 &subject.message,
                                 ctx,
                                 "xmessage",
-                                theme.font_family.clone(),
                                 theme.foreground,
                             ))),
                     )

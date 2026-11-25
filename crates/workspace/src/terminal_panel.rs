@@ -1,6 +1,6 @@
 //! The integrated terminal: a shell drawn in a panel below the editor.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -19,7 +19,7 @@ use vireo_ui::gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font,
     FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction,
-    ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, SharedString,
+    ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText, Task, TextRun,
     UnderlineStyle, Window, canvas, div, font, px, rgb,
 };
@@ -146,6 +146,12 @@ pub(crate) struct TerminalPanel {
     hover: Option<HoverLink>,
     /// The find bar, while it is open.
     find: Option<FindBar>,
+    /// Scrolls the shells' chips in the header when there are more than fit.
+    chips: ScrollHandle,
+    /// The active shell and its label when the chips were last scrolled to show it, so that
+    /// scrolling them by hand is left alone; a shell is named by its program some moments after it
+    /// starts, which widens its chip.
+    revealed: RefCell<Option<(usize, SharedString)>>,
 }
 
 impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
@@ -185,6 +191,8 @@ impl TerminalPanel {
             pointer: None,
             hover: None,
             find: None,
+            chips: ScrollHandle::new(),
+            revealed: RefCell::new(None),
         };
         this.add_session(cx);
         this
@@ -655,30 +663,52 @@ impl TerminalPanel {
                 .tooltip(tip)
         };
         let active = self.active;
-        let chips: Vec<_> = session_labels(&self.sessions)
+        let labels = session_labels(&self.sessions);
+        // The chips give way to the buttons, and scroll when there are more than fit, to the active
+        // one when it or its label changes.
+        let shown = labels.get(active).map(|label| (active, label.clone()));
+        if *self.revealed.borrow() != shown {
+            self.chips.scroll_to_item(active);
+            *self.revealed.borrow_mut() = shown;
+        }
+        let chips: Vec<_> = labels
             .into_iter()
             .enumerate()
             .map(|(index, label)| Self::session_chip(index, label, index == active, cx))
             .collect();
         let extra = h_flex()
+            .min_w_0()
             .gap_1()
-            .children(chips)
-            .child(div().w(zoomed(6.0)))
             .child(
-                button("terminal-new", Lucide::Plus, "New Terminal (Ctrl+Shift+`)").on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.add_session(cx);
-                        window.focus(&this.focus_handle, cx);
-                    }),
-                ),
+                h_flex()
+                    .id("terminal-chips")
+                    .min_w_0()
+                    .gap_1()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.chips)
+                    .children(chips),
             )
+            .child(div().flex_none().w(zoomed(6.0)))
             .child(
-                button("terminal-restart", Lucide::RotateCcw, "Restart")
-                    .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
-            )
-            .child(
-                button("terminal-kill", Lucide::Trash, "Kill Terminal")
-                    .on_click(cx.listener(|this, _, _, cx| this.close_session(this.active, cx))),
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .child(
+                        button("terminal-new", Lucide::Plus, "New Terminal (Ctrl+Shift+`)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.add_session(cx);
+                                window.focus(&this.focus_handle, cx);
+                            })),
+                    )
+                    .child(
+                        button("terminal-restart", Lucide::RotateCcw, "Restart")
+                            .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
+                    )
+                    .child(
+                        button("terminal-kill", Lucide::Trash, "Kill Terminal").on_click(
+                            cx.listener(|this, _, _, cx| this.close_session(this.active, cx)),
+                        ),
+                    ),
             )
             .into_any_element();
         bottom_tabs::header(

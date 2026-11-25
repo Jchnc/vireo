@@ -48,7 +48,7 @@ use crate::group_actions::{
     SplitRight, ToggleTabGroup,
 };
 use crate::keybindings::shortcut;
-use crate::quick_input::{QuickInputOptions, QuickItem};
+use crate::quick_input::{QuickInputOptions, QuickItem, items_with_current};
 use crate::shortcuts::{self, Command as ShortcutCommand};
 
 /// Commands remembered as recently used in the palette.
@@ -486,21 +486,16 @@ impl Workspace {
         let mut names: Vec<String> = registry.names().map(str::to_owned).collect();
         names.sort_by_key(|name| name.to_lowercase());
         names.insert(0, "Plain Text".to_owned());
-        let items = names
-            .iter()
-            .map(|name| QuickItem {
-                label: name.clone().into(),
-                detail: if current.as_deref().unwrap_or("Plain Text") == name {
-                    "Current".into()
-                } else {
-                    "".into()
-                },
-                ..QuickItem::default()
-            })
-            .collect();
+        let (items, highlighted) = items_with_current(names.iter().map(|name| {
+            (
+                name.clone().into(),
+                current.as_deref().unwrap_or("Plain Text") == name,
+            )
+        }));
         let options = QuickInputOptions {
             placeholder: "Select a language mode".into(),
             items,
+            highlighted,
             ..QuickInputOptions::default()
         };
         self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
@@ -533,21 +528,17 @@ impl Workspace {
             ("Indent Using Tabs: 8", false, 8),
         ];
         let settings = editor.read(cx).editor().settings().clone();
-        let items = choices
-            .iter()
-            .map(|(label, spaces, width)| QuickItem {
-                label: (*label).into(),
-                detail: if settings.insert_spaces == *spaces && settings.tab_width == *width {
-                    "Current".into()
-                } else {
-                    "".into()
-                },
-                ..QuickItem::default()
-            })
-            .collect();
+        let (items, highlighted) =
+            items_with_current(choices.iter().map(|(label, spaces, width)| {
+                (
+                    (*label).into(),
+                    settings.insert_spaces == *spaces && settings.tab_width == *width,
+                )
+            }));
         let options = QuickInputOptions {
             placeholder: "Select indentation".into(),
             items,
+            highlighted,
             ..QuickInputOptions::default()
         };
         self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
@@ -579,21 +570,15 @@ impl Workspace {
         };
         let current = editor.read(cx).editor().buffer().line_ending();
         let choices = [("LF", LineEnding::Lf), ("CRLF", LineEnding::CrLf)];
-        let items = choices
-            .iter()
-            .map(|(label, ending)| QuickItem {
-                label: (*label).into(),
-                detail: if *ending == current {
-                    "Current".into()
-                } else {
-                    "".into()
-                },
-                ..QuickItem::default()
-            })
-            .collect();
+        let (items, highlighted) = items_with_current(
+            choices
+                .iter()
+                .map(|(label, ending)| ((*label).into(), *ending == current)),
+        );
         let options = QuickInputOptions {
             placeholder: "Select the line ending used when saving".into(),
             items,
+            highlighted,
             ..QuickInputOptions::default()
         };
         self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
