@@ -555,6 +555,10 @@ impl Workspace {
             editor.update(cx, |view, cx| view.set_path(Some(path), cx));
             self.lsp_open(&editor, window, cx);
             self.load_git_base(&editor, cx);
+            // What it was blamed for belongs to the old name.
+            if editor.read(cx).has_blame() {
+                self.load_blame(&editor, cx);
+            }
         }
         self.sync_window_title(window, cx);
         cx.notify();
