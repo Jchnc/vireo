@@ -45,7 +45,7 @@ use crate::group::{Axis, Entry, Group, GroupId, TabGroupId};
 use crate::group_actions::SplitRight;
 use crate::keybindings::with_shortcut;
 use crate::settings::{self, TabStyle};
-use crate::workspace::{TabKey, Workspace, file_name, is_dirty};
+use crate::workspace::{TabKey, Workspace, file_name, is_dirty, open_on_double_click};
 use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::menu::ContextMenuExt as _;
 use vireo_ui::zoom::zoomed;
@@ -542,7 +542,7 @@ fn drop_bar(x: f32, color: Hsla, metrics: &Metrics) -> impl IntoElement {
 }
 
 /// The empty stretch after the last tab, where a file dropped opens in the
-/// group.
+/// group and a double click opens a new Untitled file.
 fn strip_end(
     group: GroupId,
     axis: Axis,
@@ -551,7 +551,7 @@ fn strip_end(
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     let highlight = theme.list_active.opacity(0.5);
-    div()
+    let end = div()
         .id(("tab-strip-end", group.get()))
         .flex_1()
         .when(axis == Axis::Horizontal, |el| {
@@ -571,7 +571,9 @@ fn strip_end(
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
             let files = this.open_dropped_folders(paths.paths(), window, cx);
             this.open_files_in(files, group, window, cx);
-        }))
+        }));
+    // A double click here opens a new Untitled file.
+    open_on_double_click(end, group, cx)
 }
 
 /// Buttons at the right end of a tab bar for the group's active file.

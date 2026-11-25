@@ -507,9 +507,9 @@ impl Default for WorkbenchSettings {
 pub enum TabStyle {
     /// Low flat tabs: the selected one merges with the editor below, the
     /// rest are muted text; tab groups are underlined.
-    #[default]
     Compact,
-    /// Rounded pills on a calm strip; tab groups are tinted capsules.
+    /// Small rounded pills on a calm strip; tab groups are tinted capsules.
+    #[default]
     Pills,
     /// Flat tabs side by side with separators; tab groups are underlined.
     Classic,
@@ -1100,10 +1100,11 @@ mod tests {
     }
 
     #[test]
-    fn tabs_are_pills_unless_set_to_classic() {
-        assert_eq!(Settings::default().workbench.tab_style, TabStyle::Compact);
-        let pills = Settings::parse(r#"{ "workbench": { "tab_style": "pills" } }"#).expect("valid");
-        assert_eq!(pills.workbench.tab_style, TabStyle::Pills);
+    fn tabs_are_pills_unless_set_to_compact_or_classic() {
+        assert_eq!(Settings::default().workbench.tab_style, TabStyle::Pills);
+        let compact =
+            Settings::parse(r#"{ "workbench": { "tab_style": "compact" } }"#).expect("valid");
+        assert_eq!(compact.workbench.tab_style, TabStyle::Compact);
         let classic =
             Settings::parse(r#"{ "workbench": { "tab_style": "classic" } }"#).expect("valid");
         assert_eq!(classic.workbench.tab_style, TabStyle::Classic);

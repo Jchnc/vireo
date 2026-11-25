@@ -1,9 +1,9 @@
 //! The welcome page, shown while nothing is open: the folders opened lately,
 //! the commands to start with and, along the foot, a tip.
 //!
-//! It is Vireo's own: the name set large with the bird perched over it, a
-//! faint wash of the accent behind, and the recent folders as the main part
-//! of the page, beside a quiet list of commands (see [`brand`]). A narrow page
+//! It is Vireo's own: the name set large with the bird perched over it on
+//! the flat color of the editor, and the recent folders as the main part of
+//! the page, beside a quiet list of commands (see [`brand`]). A narrow page
 //! stacks the same parts.
 //!
 //! Everything it draws is read from memory. The recent folders, with the
@@ -33,8 +33,8 @@ use vireo_ui::gpui::{
 use vireo_ui::zoom::zoomed;
 
 use self::commands::Style;
-use super::Workspace;
 use super::recent::{Folder, now};
+use super::{Workspace, open_on_double_click};
 
 /// Widest the page grows with two columns, and with one.
 const WIDE_PAGE: f32 = 920.0;
@@ -116,6 +116,7 @@ impl Workspace {
         let recents = Self::render_recent(&recent, selected, width, wide, cx);
         let content = if wide {
             let side = v_flex()
+                .block_mouse_except_scroll()
                 .flex_none()
                 .w(zoomed(SIDE_COLUMN))
                 .gap_8()
@@ -125,10 +126,18 @@ impl Workspace {
                 .items_start()
                 .gap(zoomed(72.0))
                 .child(side)
-                .child(div().flex_1().min_w_0().pt(zoomed(6.0)).child(recents))
+                .child(
+                    div()
+                        .block_mouse_except_scroll()
+                        .flex_1()
+                        .min_w_0()
+                        .pt(zoomed(6.0))
+                        .child(recents),
+                )
                 .into_any_element()
         } else {
             v_flex()
+                .block_mouse_except_scroll()
                 .gap_8()
                 .child(brand)
                 .child(self.render_commands(Style::Row, cx))
@@ -143,30 +152,34 @@ impl Workspace {
             .when(!tip_list.is_empty(), |el| {
                 el.child(self.render_tip(&tip_list, cx))
             });
+        let scroller = div()
+            .id("welcome")
+            .size_full()
+            .overflow_y_scroll()
+            .track_focus(&self.welcome.focus)
+            .key_context("Welcome")
+            .on_key_down(cx.listener(Self::welcome_key_down))
+            .child(
+                v_flex()
+                    .min_h_full()
+                    .items_center()
+                    .justify_center()
+                    .py(zoomed(32.0))
+                    .px(px(if compact { 20.0 } else { 40.0 }))
+                    .child(page),
+            );
+        // What the page draws takes its own clicks; double-clicking the
+        // space around it opens a new Untitled file.
         div()
             .relative()
             .size_full()
             .overflow_hidden()
             .bg(vireo_ui::color(cx.vireo_theme().colors.editor_background))
-            .child(brand::backdrop(cx))
-            .child(
-                div()
-                    .id("welcome")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_focus(&self.welcome.focus)
-                    .key_context("Welcome")
-                    .on_key_down(cx.listener(Self::welcome_key_down))
-                    .child(
-                        v_flex()
-                            .min_h_full()
-                            .items_center()
-                            .justify_center()
-                            .py(zoomed(32.0))
-                            .px(px(if compact { 20.0 } else { 40.0 }))
-                            .child(page),
-                    ),
-            )
+            .child(open_on_double_click(
+                scroller,
+                self.area.groups.focused(),
+                cx,
+            ))
     }
 
     /// The folders opened lately, as rows the keyboard can walk; `wide` sets
@@ -222,6 +235,8 @@ impl Workspace {
         let group = SharedString::from("welcome-tip");
         h_flex()
             .group(group.clone())
+            .block_mouse_except_scroll()
+            .self_start()
             .items_center()
             .gap_3()
             .child(

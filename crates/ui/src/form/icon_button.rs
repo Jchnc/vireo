@@ -24,6 +24,10 @@ const ROW_SIDE: f32 = 20.0;
 const TAB_SIDE: f32 = 16.0;
 const TAB_ICON: f32 = 12.0;
 
+/// The same in a pill, which is lower still.
+const PILL_SIDE: f32 = 14.0;
+const PILL_ICON: f32 = 10.0;
+
 /// Where the button sits, which decides its side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fit {
@@ -33,6 +37,8 @@ enum Fit {
     Row,
     /// In a tab, which is shorter still.
     Tab,
+    /// In a pill, the lowest tab.
+    Pill,
     /// Inside a field of that size, clear of its border.
     Inside(FieldSize),
 }
@@ -43,6 +49,7 @@ impl Fit {
             Self::Alone(size) => size.height(),
             Self::Row => ROW_SIDE,
             Self::Tab => TAB_SIDE,
+            Self::Pill => PILL_SIDE,
             Self::Inside(size) => size.inner_button(),
         }
     }
@@ -52,6 +59,7 @@ impl Fit {
             Self::Alone(size) => size.icon(),
             Self::Row => 13.0,
             Self::Tab => TAB_ICON,
+            Self::Pill => PILL_ICON,
             Self::Inside(size) => size.icon() - 1.0,
         }
     }
@@ -177,6 +185,13 @@ impl IconButton {
         self
     }
 
+    /// The smallest button, 14 px, for the close button of a pill.
+    #[must_use]
+    pub fn pill(mut self) -> Self {
+        self.fit = Fit::Pill;
+        self
+    }
+
     /// Fits inside a field of `size`, clear of its border.
     #[must_use]
     pub fn inside(mut self, size: FieldSize) -> Self {
@@ -257,7 +272,7 @@ impl RenderOnce for IconButton {
                 foreground: theme.foreground,
                 // Rows and tabs already tint under the pointer, so their
                 // buttons step one shade further to stay visible on them.
-                hover: if matches!(self.fit, Fit::Row | Fit::Tab) {
+                hover: if matches!(self.fit, Fit::Row | Fit::Tab | Fit::Pill) {
                     theme.list_active
                 } else {
                     theme.list_hover
@@ -273,7 +288,9 @@ impl RenderOnce for IconButton {
         // what holds them.
         let radius = match self.fit {
             Fit::Alone(_) => theme.radius,
-            Fit::Row | Fit::Tab | Fit::Inside(_) => (theme.radius - px(2.0)).max(px(2.0)),
+            Fit::Row | Fit::Tab | Fit::Pill | Fit::Inside(_) => {
+                (theme.radius - px(2.0)).max(px(2.0))
+            }
         };
         let ring = theme.ring;
         let disabled = self.disabled;
@@ -341,6 +358,7 @@ mod tests {
         assert!((Fit::Alone(FieldSize::Medium).side() - 28.0).abs() < f32::EPSILON);
         assert!((Fit::Row.side() - ROW_SIDE).abs() < f32::EPSILON);
         assert!(Fit::Tab.side() < Fit::Row.side() && Fit::Tab.icon() < Fit::Row.icon());
+        assert!(Fit::Pill.side() < Fit::Tab.side() && Fit::Pill.icon() < Fit::Tab.icon());
         assert!(Fit::Inside(FieldSize::Medium).side() < FieldSize::Medium.height());
         assert!(Fit::Inside(FieldSize::Medium).icon() < Fit::Alone(FieldSize::Medium).icon());
     }

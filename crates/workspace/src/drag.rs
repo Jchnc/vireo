@@ -141,7 +141,7 @@ impl Render for TabChip {
         let metrics = style.metrics();
         let pills = style == TabStyle::Pills;
         let (surface, ring) = if pills {
-            (pill_surface(theme), theme.primary.opacity(0.6))
+            (pill_surface(theme), theme.primary.opacity(0.5))
         } else {
             (theme.tab_active, theme.border)
         };
@@ -167,16 +167,16 @@ impl Render for TabChip {
             .items_center()
             .gap_1p5()
             .h(zoomed(metrics.tab))
-            .px_3()
+            .px(px(if pills { 9.0 } else { 12.0 }))
             .when(!pills, |el| el.when_some(self.width, Styled::w))
             .rounded(radius)
             .border_1()
             .border_color(ring)
             .bg(surface)
             .text_color(theme.tab_active_foreground)
-            .text_size(zoomed(12.5))
+            .text_size(zoomed(if pills { 12.0 } else { 12.5 }))
             .shadow_lg()
-            .child(icon.glyph().with_size(px(14.0)).text_color(icon_color))
+            .child(icon.glyph().with_size(px(13.0)).text_color(icon_color))
             .child(
                 div()
                     .min_w_0()
@@ -192,8 +192,8 @@ impl Render for TabChip {
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .min_w(zoomed(18.0))
-                        .h(zoomed(18.0))
+                        .min_w(zoomed(16.0))
+                        .h(zoomed(16.0))
                         .px_1()
                         .rounded_full()
                         .bg(theme.primary)

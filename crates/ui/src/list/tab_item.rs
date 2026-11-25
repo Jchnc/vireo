@@ -24,6 +24,11 @@ const SLOT: f32 = 16.0;
 /// Size of the dirty dot.
 const DOT: f32 = 7.0;
 
+/// The same in a pill, which is lower: the slot, the dot and the label.
+const PILL_SLOT: f32 = 14.0;
+const PILL_DOT: f32 = 6.0;
+const PILL_TEXT: f32 = 12.0;
+
 /// Size of the icon before a label.
 const ICON: f32 = 13.0;
 
@@ -41,7 +46,7 @@ const CHIP_MAX_WIDTH: f32 = 180.0;
 const QUIET_ICON: f32 = 0.7;
 
 /// Height of a pill.
-pub const PILL_HEIGHT: f32 = 24.0;
+pub const PILL_HEIGHT: f32 = 22.0;
 /// Corner radius of a pill tab: a rounded rectangle rather than a capsule,
 /// which keeps labels square to the strip.
 pub const PILL_RADIUS: f32 = 5.0;
@@ -84,8 +89,8 @@ const LIFT_LIGHT: f32 = 0.7;
 
 /// How much accent the selected pill of a focused group is tinted with, and
 /// how strong its ring is.
-const PILL_FOCUS_FILL: f32 = 0.10;
-const PILL_FOCUS_RING: f32 = 0.6;
+const PILL_FOCUS_FILL: f32 = 0.05;
+const PILL_FOCUS_RING: f32 = 0.5;
 
 /// The same for a pill picked together with others.
 const PILL_MARK_FILL: f32 = 0.16;
@@ -535,6 +540,7 @@ impl RenderOnce for TabItem {
         let close = closable.clone().map(|handler| {
             close_slot(
                 &self.id,
+                shape == TabShape::Pill,
                 close_shows_at_rest(selected && shape != TabShape::Row, self.dirty),
                 self.dirty.then_some(look.dot),
                 handler,
@@ -685,14 +691,13 @@ fn shaped(
         TabShape::Pill => base
             .h(zoomed(PILL_HEIGHT))
             .max_w(zoomed(PILL_MAX_WIDTH))
-            .pl(px(9.0))
-            .pr(px(3.0))
-            .gap(px(5.0))
+            .pl(px(7.0))
+            .pr(px(2.0))
+            .gap(px(4.0))
             .rounded(px(PILL_RADIUS))
             .border_1()
             .border_color(border)
-            .text_size(zoomed(TEXT))
-            .when(selected, Styled::shadow_sm),
+            .text_size(zoomed(PILL_TEXT)),
         TabShape::Row => base
             .w_full()
             .h(zoomed(ROW_HEIGHT))
@@ -706,10 +711,17 @@ fn shaped(
 
 /// The slot at the end of a closable tab: the close button, which shows
 /// at rest when `at_rest` and under the pointer, and the dirty dot in
-/// `dot` color, which gives way to the button under the pointer.
-fn close_slot(id: &ElementId, at_rest: bool, dot: Option<Hsla>, close: CloseHandler) -> Div {
-    let button = IconButton::new((id.clone(), "close"), IconName::X)
-        .tab()
+/// `dot` color, which gives way to the button under the pointer. A `pill`
+/// has a smaller one.
+fn close_slot(
+    id: &ElementId,
+    pill: bool,
+    at_rest: bool,
+    dot: Option<Hsla>,
+    close: CloseHandler,
+) -> Div {
+    let button = IconButton::new((id.clone(), "close"), IconName::X);
+    let button = if pill { button.pill() } else { button.tab() }
         .tooltip("Close")
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
@@ -718,7 +730,7 @@ fn close_slot(id: &ElementId, at_rest: bool, dot: Option<Hsla>, close: CloseHand
     div()
         .relative()
         .flex_none()
-        .size(zoomed(SLOT))
+        .size(zoomed(if pill { PILL_SLOT } else { SLOT }))
         .child(
             div()
                 .absolute()
@@ -736,7 +748,12 @@ fn close_slot(id: &ElementId, at_rest: bool, dot: Option<Hsla>, close: CloseHand
                     .items_center()
                     .justify_center()
                     .group_hover(GROUP, Styled::invisible)
-                    .child(div().size(zoomed(DOT)).rounded_full().bg(color)),
+                    .child(
+                        div()
+                            .size(zoomed(if pill { PILL_DOT } else { DOT }))
+                            .rounded_full()
+                            .bg(color),
+                    ),
             )
         })
 }

@@ -13,6 +13,7 @@ mod dnd;
 mod documents;
 mod editor_area;
 mod editor_menu;
+mod empty_space;
 mod env_values;
 mod explain;
 mod extension_requests;
@@ -89,6 +90,7 @@ use vireo_ui::confirm::{Choice, Prompt, alert, confirm};
 use vireo_ui::{Press, ResizeHandle};
 
 use self::documents::{Closed, Documents};
+pub(crate) use self::empty_space::open_on_double_click;
 use self::git::Git;
 use self::graph_tab::CommitGraphTab;
 use self::groups::EditorArea;

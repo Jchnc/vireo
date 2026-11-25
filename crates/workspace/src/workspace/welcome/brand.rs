@@ -1,23 +1,13 @@
-//! What makes the page Vireo's own: the bird perched over the name, a
-//! hairline branch under it that fades away, and behind everything a wash of
-//! the accent that thins out from the top corner, with the bird again, very
-//! faint, in the bottom one. All of it is drawn from the colors of the theme,
-//! so it follows a theme change.
+//! What makes the page Vireo's own: the bird perched over the name, in the
+//! accent color of the theme, on the flat surface of the editor. Nothing
+//! else is drawn behind the page, so it follows a theme change and stays calm.
 
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use vireo_ui::gpui::{
-    Context, FontWeight, IntoElement, ParentElement as _, Styled as _, div, linear_color_stop,
-    linear_gradient, px,
-};
+use vireo_ui::gpui::{Context, FontWeight, IntoElement, ParentElement as _, Styled as _, div};
 use vireo_ui::zoom::zoomed;
 
 use crate::workspace::Workspace;
-
-/// How wide the branch under the name is.
-const BRANCH: f32 = 168.0;
-/// Side of the faint bird in the corner.
-const WATERMARK: f32 = 440.0;
 
 /// What to show for the version: development builds carry no number.
 pub(super) fn version_label(version: &str) -> String {
@@ -72,18 +62,7 @@ pub(super) fn render(compact: bool, cx: &Context<Workspace>) -> impl IntoElement
         .child(name(48.0))
         .child(
             div()
-                .mt(zoomed(10.0))
-                .h(px(1.0))
-                .w(zoomed(BRANCH))
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(primary.opacity(0.85), 0.0),
-                    linear_color_stop(primary.opacity(0.0), 1.0),
-                )),
-        )
-        .child(
-            div()
-                .mt(zoomed(12.0))
+                .mt(zoomed(14.0))
                 .text_size(zoomed(14.0))
                 .text_color(theme.foreground.opacity(0.82))
                 .child("A fast, native code editor."),
@@ -93,28 +72,6 @@ pub(super) fn render(compact: bool, cx: &Context<Workspace>) -> impl IntoElement
                 .text_size(zoomed(12.0))
                 .text_color(muted)
                 .child(version),
-        )
-}
-
-/// The layer behind the page, as large as its parent, which must clip it.
-pub(super) fn backdrop(cx: &Context<Workspace>) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let (primary, foreground) = (theme.primary, theme.foreground);
-    div()
-        .absolute()
-        .size_full()
-        .bg(linear_gradient(
-            158.0,
-            linear_color_stop(primary.opacity(0.11), 0.0),
-            linear_color_stop(primary.opacity(0.0), 0.62),
-        ))
-        .child(
-            div()
-                .absolute()
-                .right(zoomed(-84.0))
-                .bottom(zoomed(-96.0))
-                .text_color(foreground.opacity(0.02))
-                .child(Icon::new(IconName::Bird).with_size(zoomed(WATERMARK))),
         )
 }
 

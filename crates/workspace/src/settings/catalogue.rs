@@ -636,10 +636,10 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Tabs",
         title: "Tab Style",
-        description: "Compact is a low strip of flat tabs where the selected one merges with the editor; pills are rounded tabs on a calm strip; classic has flat tabs with separators.",
+        description: "Pills are small rounded tabs on a calm strip; compact is a low strip of flat tabs where the selected one merges with the editor; classic has flat tabs with separators.",
         kind: Kind::Enum(&[
-            ("compact", "Compact"),
             ("pills", "Pills"),
+            ("compact", "Compact"),
             ("classic", "Classic"),
         ]),
     },

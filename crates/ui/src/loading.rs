@@ -16,8 +16,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, App, Hsla, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StyleRefinement, Styled, Transformation, Window, div, linear_color_stop,
-    linear_gradient, percentage, px, relative,
+    SharedString, StyleRefinement, Styled, Transformation, Window, div, percentage, px, relative,
 };
 
 use crate::zoom::zoomed;
@@ -25,11 +24,8 @@ use crate::zoom::zoomed;
 /// How long a turn of the spinner takes.
 const TURN: Duration = Duration::from_millis(900);
 
-/// How long the highlight of a skeleton takes to cross it.
-const SWEEP: Duration = Duration::from_millis(1600);
-
-/// The width of the highlight, as a share of the block it crosses.
-const HIGHLIGHT: f32 = 0.55;
+/// How long a skeleton takes to brighten and dim once.
+const PULSE: Duration = Duration::from_millis(1600);
 
 /// A small ring that turns, for a wait that has no shape: connecting, a command running.
 ///
@@ -143,7 +139,7 @@ impl RenderOnce for Loading {
     }
 }
 
-/// A block standing where something will be, with a highlight that sweeps across it.
+/// A block standing where something will be, whose flat tone brightens and dims gently.
 ///
 /// A block is as wide as its parent and as tall as a line of text unless it is given a
 /// size, and it follows the corners of whatever it is given.
@@ -194,31 +190,21 @@ fn tones(foreground: Hsla) -> (Hsla, Hsla) {
     (foreground.opacity(0.08), foreground.opacity(0.07))
 }
 
+/// How bright the layer over a skeleton is `turn` of the way through a
+/// pulse, from nothing to full and back, easing at both ends.
+fn wave(turn: f32) -> f32 {
+    0.5 - 0.5 * (std::f32::consts::TAU * turn).cos()
+}
+
 impl RenderOnce for Skeleton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (base, glow) = tones(cx.theme().foreground);
-        let clear = Hsla { a: 0.0, ..glow };
-        // Each half fades from or into nothing, so the highlight has no edges.
-        let half = |from: Hsla, to: Hsla| {
-            div().w(relative(0.5)).h_full().bg(linear_gradient(
-                90.0,
-                linear_color_stop(from, 0.0),
-                linear_color_stop(to, 1.0),
-            ))
-        };
-        let highlight = div()
-            .absolute()
-            .top_0()
-            .h_full()
-            .w(relative(HIGHLIGHT))
-            .flex()
-            .child(half(clear, glow))
-            .child(half(glow, clear))
-            .with_animation(
-                "sweep",
-                Animation::new(SWEEP).repeat_synced(),
-                |highlight, sweep| highlight.left(relative(-HIGHLIGHT + (1.0 + HIGHLIGHT) * sweep)),
-            );
+        // A flat layer over the block that comes and goes, so nothing has edges.
+        let highlight = div().absolute().inset_0().bg(glow).with_animation(
+            "pulse",
+            Animation::new(PULSE).repeat_synced(),
+            |highlight, turn| highlight.opacity(wave(turn)),
+        );
         div()
             .relative()
             .flex_none()
@@ -378,6 +364,13 @@ mod tests {
         assert!((lead_side(12.0) - 10.0).abs() < f32::EPSILON);
         assert!((lead_side(24.0) - 13.2).abs() < 1e-4);
         assert!((lead_side(80.0) - 20.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_pulse_starts_and_ends_dim_and_is_brightest_halfway() {
+        assert!(wave(0.0).abs() < 1e-6 && wave(1.0).abs() < 1e-6);
+        assert!((wave(0.5) - 1.0).abs() < 1e-6);
+        assert!((0..=20_u8).all(|step| (0.0..=1.0).contains(&wave(f32::from(step) / 20.0))));
     }
 
     #[test]
