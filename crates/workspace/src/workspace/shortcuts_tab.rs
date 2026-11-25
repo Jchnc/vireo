@@ -156,6 +156,7 @@ impl Workspace {
                 self.open_keybindings_file(&OpenKeybindingsFile, window, cx);
             }
             ShortcutsEvent::Export(text) => Self::export_shortcuts(text.clone(), window, cx),
+            ShortcutsEvent::Moved => self.request_nav_sync(cx),
         }
     }
 

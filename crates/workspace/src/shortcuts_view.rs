@@ -41,6 +41,8 @@ pub(crate) enum ShortcutsEvent {
     OpenFile,
     /// Save this Markdown document where the user chooses.
     Export(String),
+    /// What the search field says changed, which is part of where the user is.
+    Moved,
 }
 
 /// What the list shows.
@@ -100,6 +102,7 @@ impl ShortcutsView {
         });
         let search = cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                cx.emit(ShortcutsEvent::Moved);
                 cx.notify();
             }
         });
@@ -125,6 +128,23 @@ impl ShortcutsView {
     pub(crate) fn set_rows(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
         self.conflicts = shortcuts::conflicts(&rows);
         self.rows = rows;
+        cx.notify();
+    }
+
+    /// What was typed in the search field: where the user is in the tab.
+    pub(crate) fn search(&self, cx: &App) -> String {
+        self.query.read(cx).value().to_string()
+    }
+
+    /// Shows the list searched for `search`, as the user left it.
+    pub(crate) fn show_search(
+        &mut self,
+        search: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.query
+            .update(cx, |state, cx| state.set_value(search, window, cx));
         cx.notify();
     }
 
