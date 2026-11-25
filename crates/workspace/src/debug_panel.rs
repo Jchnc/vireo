@@ -382,7 +382,7 @@ impl Render for DebugPanel {
 }
 
 impl DebugPanel {
-    /// The card at the top: what the session is doing, the configuration, and the buttons
+    /// The block at the top: what the session is doing, the configuration, and the buttons
     /// that start and stop it.
     fn render_launch(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -411,14 +411,10 @@ impl DebugPanel {
             .tooltip("Open launch.json")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::EditLaunch)));
         v_flex()
-            .mx_2()
+            .mx_3()
             .mt_2()
-            .p_1p5()
+            .mb_1()
             .gap_1p5()
-            .rounded(theme.radius + px(2.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary.opacity(0.5))
             .child(self.render_status(&theme, edit_launch))
             .child(
                 Button::new("debug-config", config)

@@ -7,6 +7,7 @@
 //! tinted and its target shown in a chip, as browsers show it. A header names
 //! the file and closes the preview.
 
+pub(crate) mod code_spans;
 pub(crate) mod toggle;
 
 use std::cell::Cell;
@@ -735,13 +736,7 @@ pub(crate) fn render_block(block: &Block, ctx: &Ctx, id: &str, cx: &App) -> AnyE
 }
 
 /// Selectable text in one font and color.
-pub(crate) fn plain_text(
-    text: &str,
-    ctx: &Ctx,
-    id: &str,
-    family: SharedString,
-    fill: Hsla,
-) -> AnyElement {
+fn plain_text(text: &str, ctx: &Ctx, id: &str, family: SharedString, fill: Hsla) -> AnyElement {
     let run = TextRun {
         len: text.len(),
         font: font(family),
