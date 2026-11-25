@@ -49,6 +49,7 @@ Everything that can be measured without a window is, by benchmarks and timing te
 | Follow 10k inlay hints through 1,000 edits | one frame | 0.35 ms |
 | Highlights of one new row, Rust or JSON | one frame | 5 to 15 µs |
 | Highlights of a whole viewport, 50k-line Rust or 5 MB JSON | not per frame | 0.17 to 0.9 ms |
+| Highlights of the first 4 KiB of the one line of 3 MB of minified JavaScript, and of all of it | one frame, and never | 1.1 ms and 0.89 s |
 | Parse 50k lines of Rust, in the background | background | 172 ms |
 | Reparse after one character, 50k lines of Rust or 5 MB JSON, in the background | background | 39 and 20 ms |
 | The same in 50k lines of Rust that sit in modules, in the background | background | 1.5 ms, where one flat list took 22 ms in the same run |
@@ -84,6 +85,19 @@ The trigram index (`search::IndexHandle`) holds, for each text file under the fo
 The performance overlay (Developer: Toggle Performance Overlay) is a view that exists only while shown. It times a frame from `Workspace::render` to the last element it paints, matches each key with the frame that follows it, and reads the time the editors spent in layout and paint from `editor_view::probe`, a counter that adds up only while the overlay is on; hidden, the cost is one relaxed load per editor phase and one `Option` check per frame.
 
 Started with `VIREO_PERF` set, a window shows the overlay from the start, and with `VIREO_LOG=debug` the overlay writes a `vireo::perf` line twice a second while the window draws: how many frames it drew, their median, 95th percentile and worst time, and the longest a key waited. A window that draws nothing writes nothing, so a quiet one is a silent log. It is how a run is measured without a hand on the window.
+
+What the window costs is measured in a release build with the overlay's log, by driving a window of its own with the folders and files named below; the frames are the whole of `Workspace::render` to the last paint, as the overlay times them.
+
+| In a window | Budget | Measured |
+| --- | --- | --- |
+| A frame while scrolling the preview of 3,000 sections, 15,000 blocks | one frame | 2.2 to 3.9 ms; drawing every block took 620 to 930 ms and 1 GB |
+| A frame of the Source Control panel with 4,000 changes | one frame | 2.9 ms; the commit box's counts took 32 to 47 ms of each |
+| A frame while scrolling the 264 keyboard shortcuts | one frame | 3.1 to 4.2 ms, where 24 to 54 ms were needed |
+| The frame of a key in a file that is one line of 3 MB | one frame | 2.4 ms median, 59 ms at worst; it was 1.1 to 1.3 s |
+| A frame scrolling, and typing in, 100k lines of Rust | one frame | 2.0 and 2.6 ms, 8.7 ms at worst |
+| Processor time for a server's diagnostics, 4 in each of 1,500 files | background | 1.2 to 1.3 s; it was 6.5 to 8 s |
+| A spinner in the status bar for 4 s | a few frames a second | 14 a second and 0.19 s of processor time; it was 160 and 1.0 s |
+| Idle, nothing shown | none | 0.3 to 0.7% of a core, a frame for the cursor to blink |
 
 A reparse is incremental: the edit reaches the old tree, which is reused, and tree-sitter reports one changed range. What remains of its cost grows with the number of siblings of the edited node, since each of them is shifted and reduced again, not with the size of the file: a flat list of thousands of items costs as much as the file is long, the same code in modules a fraction of that. It happens in the background and the colors of the old tree follow the text meanwhile, so it is bounded rather than fixable here. Injected languages are only parsed again for hosts that have an injection query, which Rust has not.
 
