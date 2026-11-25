@@ -411,6 +411,10 @@ impl Workspace {
             }
         })
         .detach();
+        // The element that had the focus left the window, such as the welcome page or a
+        // dialog that closed: with nothing focused no workspace shortcut would reach us.
+        cx.on_focus_lost(window, |this, window, cx| this.focus_active(window, cx))
+            .detach();
         cx.observe_global_in::<Layers>(window, Self::layers_changed)
             .detach();
         Self::watch_updates(window, cx);
