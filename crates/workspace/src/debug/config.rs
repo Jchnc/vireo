@@ -24,7 +24,7 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use vireo_dap::LaunchConfig;
 
-use crate::keymap;
+use crate::jsonc;
 
 /// Name of the file, in the folder of the project's own files.
 pub(crate) const FILE: &str = "launch.json";
@@ -77,7 +77,7 @@ struct File {
 /// Reads the file, ignoring a byte order mark.
 pub(crate) fn parse(text: &str) -> Parsed {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let file: File = match serde_json::from_str(&keymap::lenient_json(text)) {
+    let file: File = match serde_json::from_str(&jsonc::lenient_json(text)) {
         Ok(file) => file,
         Err(error) => {
             return Parsed {

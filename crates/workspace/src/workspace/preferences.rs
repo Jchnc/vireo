@@ -186,13 +186,13 @@ impl Workspace {
     /// Writes the switch `key` into the settings file, so a choice made from
     /// a button outlives the session.
     pub(super) fn save_flag(key: &str, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        Self::save_setting(key, serde_json::Value::Bool(on), window, cx);
+        Self::save_setting(key, &serde_json::Value::Bool(on), window, cx);
     }
 
     /// Writes `value` as the setting `key` into the settings file.
     pub(super) fn save_setting(
         key: &str,
-        value: serde_json::Value,
+        value: &serde_json::Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

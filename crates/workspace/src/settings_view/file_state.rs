@@ -170,7 +170,7 @@ mod tests {
         let mut state = FileState::new(Target::Folder);
         state.load(Target::Folder, None);
         let spec = crate::settings::catalogue::spec("editor.tab_size").expect("listed");
-        state.document.set(spec, serde_json::json!(4));
+        state.document.set(spec, &serde_json::json!(4));
         let text = state.write(Target::Folder, &path).expect("written");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), text);
         assert_eq!(state.known.as_deref(), Some(text.as_str()));

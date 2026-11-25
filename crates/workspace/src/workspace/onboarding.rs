@@ -266,7 +266,7 @@ impl Onboarding {
         workspace.update(cx, |workspace, cx| {
             workspace.apply_setting(
                 TOGGLES[index].key,
-                (TOGGLES[index].saved)(on),
+                &(TOGGLES[index].saved)(on),
                 |settings| (TOGGLES[index].set)(settings, on),
                 window,
                 cx,
@@ -293,7 +293,7 @@ impl Onboarding {
         workspace.update(cx, |workspace, cx| {
             workspace.apply_setting(
                 "workbench.tab_position",
-                json!(name),
+                &json!(name),
                 |settings| settings.workbench.tab_position = value,
                 window,
                 cx,
@@ -310,7 +310,7 @@ impl Onboarding {
         workspace.update(cx, |workspace, cx| {
             workspace.apply_setting(
                 "workbench.icon_theme",
-                json!(name),
+                &json!(name),
                 |settings| name.clone_into(&mut settings.workbench.icon_theme),
                 window,
                 cx,
@@ -693,7 +693,7 @@ impl Workspace {
     pub(super) fn apply_setting(
         &mut self,
         key: &str,
-        value: Value,
+        value: &Value,
         change: impl Fn(&mut Settings),
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -758,7 +758,7 @@ mod tests {
                 let mut document = settings::document::Document::default();
                 document.set(
                     catalogue::spec(toggle.key).expect("listed"),
-                    (toggle.saved)(on),
+                    &(toggle.saved)(on),
                 );
                 let read = Settings::parse(&document.to_text()).expect("the file is valid");
                 assert_eq!((toggle.get)(&read), on, "{}", toggle.key);

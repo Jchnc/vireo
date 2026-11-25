@@ -25,7 +25,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use super::{Group, MatcherKind, Source, Task};
-use crate::keymap;
+use crate::jsonc;
 
 /// The folder in the project that holds Vireo's own files.
 pub(crate) const DIR: &str = ".vireo";
@@ -129,7 +129,7 @@ struct Entry {
 /// folder, which relative folders are taken from.
 pub(crate) fn parse(text: &str, root: &Path) -> Parsed {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let file: File = match serde_json::from_str(&keymap::lenient_json(text)) {
+    let file: File = match serde_json::from_str(&jsonc::lenient_json(text)) {
         Ok(file) => file,
         Err(err) => {
             return Parsed {

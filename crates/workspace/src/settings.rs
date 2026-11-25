@@ -12,8 +12,10 @@ use vireo_ui::gpui::{App, Global, Window};
 
 pub(crate) mod catalogue;
 pub(crate) mod document;
+mod edit;
 pub(crate) mod editorconfig;
 pub(crate) mod layers;
+mod scan;
 
 const SETTINGS_FILE: &str = layers::FILE_NAME;
 
@@ -725,13 +727,14 @@ pub fn settings_path() -> Option<PathBuf> {
 }
 
 impl Settings {
-    /// Parses the text of a user's settings file; the error names the line.
-    /// A byte order mark, which some editors write, is ignored, and so are
-    /// the `"[language]"` blocks, which only apply to the editors of a
-    /// language.
+    /// Parses the text of a user's settings file. Comments, trailing commas, a
+    /// byte order mark and dotted keys are fine, a key that is not right is
+    /// left out, and so are the `"[language]"` blocks, which only apply to the
+    /// editors of a language. The error is for a file that is not JSON, and
+    /// names the line.
     pub fn parse(text: &str) -> Result<Self, String> {
         let analysis = layers::analyze(text, layers::Origin::User);
-        match analysis.error(text) {
+        match analysis.error() {
             Some(error) => Err(error),
             None => Ok(analysis.layer.settings()),
         }
@@ -882,13 +885,22 @@ mod tests {
         assert_eq!(settings.editor.tab_size, 2);
     }
 
+    /// Whether the settings file `text` has a key that is left out.
+    fn rejected(text: &str) -> bool {
+        layers::analyze(text, layers::Origin::User).ignored() > 0
+    }
+
     #[test]
-    fn unknown_keys_are_errors() {
-        let err = Settings::parse(r#"{ "editor": { "tab_sise": 2 } }"#).expect_err("typo");
-        assert!(err.contains("tab_sise"), "{err}");
+    fn unknown_keys_are_left_out_and_reported_without_losing_the_file() {
+        let text = r#"{ "editor": { "tab_sise": 2, "word_wrap": "on" } }"#;
+        let analysis = layers::analyze(text, layers::Origin::User);
+        assert!(analysis.problems[0].message.contains("tab_sise"));
+        let settings = Settings::parse(text).expect("only a key is wrong");
+        assert!(settings.editor.word_wrap.is_on());
+        assert_eq!(settings.editor.tab_size, 4);
         assert!(Settings::parse(r#"{ "files": { "auto_save": "after_delay" } }"#).is_ok());
-        let wrapped = Settings::parse(r#"{ "editor": { "word_wrap": "on" } }"#).expect("valid");
-        assert!(wrapped.editor.word_wrap.is_on());
+        // A file that is not JSON is the one mistake that loses the file.
+        assert!(Settings::parse(r#"{ "editor": { "tab_size": } }"#).is_err());
     }
 
     #[test]
@@ -900,7 +912,7 @@ mod tests {
         let formatted =
             Settings::parse(r#"{ "editor": { "format_on_paste": true } }"#).expect("valid");
         assert!(formatted.editor.format_on_paste);
-        assert!(Settings::parse(r#"{ "editor": { "smart_paste": "off" } }"#).is_err());
+        assert!(rejected(r#"{ "editor": { "smart_paste": "off" } }"#));
     }
 
     #[test]
@@ -908,14 +920,14 @@ mod tests {
         assert!(Settings::default().editor.inlay_hints.is_on());
         let off = Settings::parse(r#"{ "editor": { "inlay_hints": "off" } }"#).expect("valid");
         assert!(!off.editor.inlay_hints.is_on());
-        assert!(Settings::parse(r#"{ "editor": { "inlay_hints": "maybe" } }"#).is_err());
+        assert!(rejected(r#"{ "editor": { "inlay_hints": "maybe" } }"#));
     }
 
     #[test]
     fn appearance_keys_default_to_the_current_look() {
         let defaults = Settings::default().editor;
         assert_eq!(defaults.appearance(), Appearance::default());
-        let tuned = Settings::parse(
+        let mut tuned = Settings::parse(
             r#"{ "editor": {
                 "cursor_style": "block",
                 "cursor_blinking": false,
@@ -925,9 +937,7 @@ mod tests {
                 "indent_guides": false,
                 "folding": false,
                 "sticky_scroll": true,
-                "sticky_scroll_max_lines": 99,
                 "minimap": true,
-                "minimap_scale": 9,
                 "inline_diagnostics": "all",
                 "diagnostic_line_highlight": false,
                 "run_buttons": false,
@@ -936,8 +946,11 @@ mod tests {
             } }"#,
         )
         .expect("valid")
-        .editor
-        .appearance();
+        .editor;
+        // A file does not take values out of range, but a menu or a button might set them.
+        tuned.sticky_scroll_max_lines = 99;
+        tuned.minimap_scale = 9;
+        let tuned = tuned.appearance();
         assert_eq!(
             tuned,
             Appearance {
@@ -966,7 +979,7 @@ mod tests {
             r#"{ "editor": { "render_whitespace": "some" } }"#,
             r#"{ "editor": { "inline_diagnostics": "warning" } }"#,
         ] {
-            assert!(Settings::parse(bad).is_err(), "{bad}");
+            assert!(rejected(bad), "{bad}");
         }
     }
 
@@ -985,7 +998,9 @@ mod tests {
             let parsed = Settings::parse(&text).expect("valid");
             assert_eq!(parsed.editor.snippet_suggestions, expected);
         }
-        assert!(Settings::parse(r#"{ "editor": { "snippet_suggestions": "top" } }"#).is_err());
+        assert!(rejected(
+            r#"{ "editor": { "snippet_suggestions": "top" } }"#
+        ));
     }
 
     #[test]
@@ -1014,8 +1029,8 @@ mod tests {
 
         let partial = Settings::parse(r#"{ "terminal": { "scrollback": 1 } }"#).expect("valid");
         assert_eq!(partial.terminal.cursor_style, TerminalCursorStyle::Block);
-        assert!(Settings::parse(r#"{ "terminal": { "cursor": "bar" } }"#).is_err());
-        assert!(Settings::parse(r#"{ "terminal": { "cursor_style": "beam" } }"#).is_err());
+        assert!(rejected(r#"{ "terminal": { "cursor": "bar" } }"#));
+        assert!(rejected(r#"{ "terminal": { "cursor_style": "beam" } }"#));
     }
 
     #[test]
@@ -1040,7 +1055,7 @@ mod tests {
         assert!(tasks.clear_terminal);
         let partial = Settings::parse(r#"{ "tasks": { "clear_terminal": true } }"#).expect("valid");
         assert!(partial.tasks.auto_detect);
-        assert!(Settings::parse(r#"{ "tasks": { "autodetect": true } }"#).is_err());
+        assert!(rejected(r#"{ "tasks": { "autodetect": true } }"#));
     }
 
     #[test]
@@ -1048,8 +1063,8 @@ mod tests {
         assert!(Settings::default().git.autofetch);
         let off = Settings::parse(r#"{ "git": { "autofetch": false } }"#).expect("valid");
         assert!(!off.git.autofetch);
-        assert!(Settings::parse(r#"{ "git": { "autofetch": "no" } }"#).is_err());
-        assert!(Settings::parse(r#"{ "git": { "auto_fetch": true } }"#).is_err());
+        assert!(rejected(r#"{ "git": { "autofetch": "no" } }"#));
+        assert!(rejected(r#"{ "git": { "auto_fetch": true } }"#));
     }
 
     #[test]
@@ -1058,7 +1073,7 @@ mod tests {
         let off = Settings::parse(r#"{ "git": { "inline_blame": false } }"#).expect("valid");
         assert!(!off.git.inline_blame);
         assert!(off.git.autofetch);
-        assert!(Settings::parse(r#"{ "git": { "inline_blame": "yes" } }"#).is_err());
+        assert!(rejected(r#"{ "git": { "inline_blame": "yes" } }"#));
     }
 
     #[test]
@@ -1088,8 +1103,8 @@ mod tests {
 
         let off = Settings::parse(r#"{ "update": { "channel": "none" } }"#).expect("valid");
         assert_eq!(off.update.channel, vireo_update::Channel::Off);
-        assert!(Settings::parse(r#"{ "update": { "channel": "nightly" } }"#).is_err());
-        assert!(Settings::parse(r#"{ "update": { "url": "x" } }"#).is_err());
+        assert!(rejected(r#"{ "update": { "channel": "nightly" } }"#));
+        assert!(rejected(r#"{ "update": { "url": "x" } }"#));
     }
 
     #[test]
@@ -1111,8 +1126,8 @@ mod tests {
         assert!(!tuned.local_history.enabled);
         assert_eq!(tuned.local_history.max_entries, 5);
         assert_eq!(tuned.local_history.max_file_size_kb, 1024);
-        assert!(Settings::parse(r#"{ "local_history": { "max_entries": -1 } }"#).is_err());
-        assert!(Settings::parse(r#"{ "local_history": { "max_age": 3 } }"#).is_err());
+        assert!(rejected(r#"{ "local_history": { "max_entries": -1 } }"#));
+        assert!(rejected(r#"{ "local_history": { "max_age": 3 } }"#));
     }
 
     #[test]
@@ -1134,9 +1149,9 @@ mod tests {
         );
         let off = Settings::parse(r#"{ "search": { "index": false } }"#).expect("valid");
         assert_eq!(off.search.index_limits(), None);
-        assert!(Settings::parse(r#"{ "search": { "index": "yes" } }"#).is_err());
-        assert!(Settings::parse(r#"{ "search": { "index_max_size_mb": -1 } }"#).is_err());
-        assert!(Settings::parse(r#"{ "search": { "indexing": true } }"#).is_err());
+        assert!(rejected(r#"{ "search": { "index": "yes" } }"#));
+        assert!(rejected(r#"{ "search": { "index_max_size_mb": -1 } }"#));
+        assert!(rejected(r#"{ "search": { "indexing": true } }"#));
     }
 
     #[test]
@@ -1148,8 +1163,8 @@ mod tests {
         let classic =
             Settings::parse(r#"{ "workbench": { "tab_style": "classic" } }"#).expect("valid");
         assert_eq!(classic.workbench.tab_style, TabStyle::Classic);
-        assert!(Settings::parse(r#"{ "workbench": { "tab_style": "flat" } }"#).is_err());
-        assert!(Settings::parse(r#"{ "workbench": { "tabstyle": "pills" } }"#).is_err());
+        assert!(rejected(r#"{ "workbench": { "tab_style": "flat" } }"#));
+        assert!(rejected(r#"{ "workbench": { "tabstyle": "pills" } }"#));
     }
 
     #[test]
@@ -1158,7 +1173,7 @@ mod tests {
         let side =
             Settings::parse(r#"{ "workbench": { "tab_position": "side" } }"#).expect("valid");
         assert_eq!(side.workbench.tab_position, TabPosition::Side);
-        assert!(Settings::parse(r#"{ "workbench": { "tab_position": "left" } }"#).is_err());
+        assert!(rejected(r#"{ "workbench": { "tab_position": "left" } }"#));
     }
 
     #[test]
@@ -1166,7 +1181,7 @@ mod tests {
         assert_eq!(Settings::default().workbench.icon_theme, "Vireo");
         let named = Settings::parse(r#"{ "workbench": { "icon_theme": "Mine" } }"#).expect("valid");
         assert_eq!(named.workbench.icon_theme, "Mine");
-        assert!(Settings::parse(r#"{ "workbench": { "icon_theme": 3 } }"#).is_err());
+        assert!(rejected(r#"{ "workbench": { "icon_theme": 3 } }"#));
     }
 
     #[test]
@@ -1175,7 +1190,7 @@ mod tests {
         let still =
             Settings::parse(r#"{ "workbench": { "reduce_motion": true } }"#).expect("valid");
         assert!(still.workbench.reduce_motion);
-        assert!(Settings::parse(r#"{ "workbench": { "reduce_motion": "yes" } }"#).is_err());
+        assert!(rejected(r#"{ "workbench": { "reduce_motion": "yes" } }"#));
     }
 
     #[test]
@@ -1184,7 +1199,7 @@ mod tests {
         let shown =
             Settings::parse(r#"{ "workbench": { "scrollbars": "always" } }"#).expect("valid");
         assert_eq!(shown.workbench.scrollbars, Scrollbars::Always);
-        assert!(Settings::parse(r#"{ "workbench": { "scrollbars": "never" } }"#).is_err());
+        assert!(rejected(r#"{ "workbench": { "scrollbars": "never" } }"#));
     }
 
     #[test]
@@ -1192,7 +1207,7 @@ mod tests {
         assert!(Settings::default().workbench.view_rail);
         let off = Settings::parse(r#"{ "workbench": { "view_rail": false } }"#).expect("valid");
         assert!(!off.workbench.view_rail);
-        assert!(Settings::parse(r#"{ "workbench": { "view_rail": "no" } }"#).is_err());
+        assert!(rejected(r#"{ "workbench": { "view_rail": "no" } }"#));
     }
 
     #[test]
@@ -1200,7 +1215,7 @@ mod tests {
         assert!(Settings::default().workbench.file_icons);
         let off = Settings::parse(r#"{ "workbench": { "file_icons": false } }"#).expect("valid");
         assert!(!off.workbench.file_icons);
-        assert!(Settings::parse(r#"{ "workbench": { "file_icons": "yes" } }"#).is_err());
+        assert!(rejected(r#"{ "workbench": { "file_icons": "yes" } }"#));
     }
 
     #[test]

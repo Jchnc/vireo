@@ -1,18 +1,25 @@
-//! The settings file as JSON the settings editor reads and writes by path.
+//! The settings file as the settings editor reads and writes it, by key.
 //!
-//! Only values that differ from the defaults are kept, and everything else
-//! the file holds is left as it was. A folder's file is the exception: it
-//! overrides the user's settings, not the defaults, so what it sets is kept
-//! even when it equals a default.
+//! The file is kept as the text the person wrote, and a change touches only
+//! the setting that changed: its comments, the order of its keys and whether it
+//! writes `"editor": { "font_size": 14 }` or `"editor.font_size": 14` stay as
+//! they were. Only values that differ from the defaults are written, and
+//! everything else the file holds is left as it was. A folder's file is the
+//! exception: it overrides the user's settings, not the defaults, so what it
+//! sets is kept even when it equals a default.
 
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::catalogue::SettingSpec;
-use super::{Settings, layers};
+use super::layers::{self, Layer, Origin};
+use super::{Settings, edit};
+
+/// What the text of a file that holds no settings is.
+const BLANK: &str = "{}\n";
 
 /// The defaults as JSON, for lookups by dotted key.
 pub(super) fn defaults() -> &'static Value {
@@ -38,48 +45,13 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// Removes the value at `path` from `object`, and the objects it leaves
-/// empty on the way.
-fn remove(object: &mut Map<String, Value>, path: &[&str]) {
-    let Some((first, rest)) = path.split_first() else {
-        return;
-    };
-    if rest.is_empty() {
-        object.remove(*first);
-        return;
-    }
-    if let Some(Value::Object(child)) = object.get_mut(*first) {
-        remove(child, rest);
-        if child.is_empty() {
-            object.remove(*first);
-        }
-    }
-}
-
-/// Puts `value` at `path` in `object`, creating the objects on the way.
-fn insert(object: &mut Map<String, Value>, path: &[&str], value: Value) {
-    let Some((first, rest)) = path.split_first() else {
-        return;
-    };
-    if rest.is_empty() {
-        object.insert((*first).to_owned(), value);
-        return;
-    }
-    let child = object
-        .entry((*first).to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !child.is_object() {
-        *child = Value::Object(Map::new());
-    }
-    if let Value::Object(child) = child {
-        insert(child, rest, value);
-    }
-}
-
 /// The contents of a settings file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
-    root: Map<String, Value>,
+    /// The file's text, which a change edits in place.
+    text: String,
+    /// What the text sets, as far as it is in order.
+    layer: Layer,
     /// Whether values equal to the default stay in the file: those of a
     /// folder's file, which override the user's settings.
     explicit: bool,
@@ -88,7 +60,8 @@ pub struct Document {
 impl Default for Document {
     fn default() -> Self {
         Self {
-            root: Map::new(),
+            text: BLANK.to_owned(),
+            layer: Layer::default(),
             explicit: false,
         }
     }
@@ -96,13 +69,11 @@ impl Default for Document {
 
 impl Document {
     /// Reads a settings file; blank text is an empty file. The error is the
-    /// one the editor reports when the file is saved.
+    /// one the editor reports when the file is saved: that it is not JSON.
+    /// Keys that are not right do not stop the file from being read, and a
+    /// change leaves them as they are.
     pub fn parse(text: &str) -> Result<Self, String> {
-        if text.trim().is_empty() {
-            return Ok(Self::default());
-        }
-        Settings::parse(text)?;
-        Self::of_object(text, false)
+        Self::read(text, false)
     }
 
     /// Reads a folder's settings file: what it sets is kept in the file even
@@ -110,27 +81,39 @@ impl Document {
     /// that are not settings, or that a folder may not set, are kept as they
     /// are rather than refused, as the window ignores them too.
     pub fn parse_folder(text: &str) -> Result<Self, String> {
+        Self::read(text, true)
+    }
+
+    fn read(text: &str, explicit: bool) -> Result<Self, String> {
         if text.trim().is_empty() {
             return Ok(Self {
-                explicit: true,
+                explicit,
                 ..Self::default()
             });
         }
-        let analysis = layers::analyze(text, layers::Origin::Folder);
-        match analysis.error(text) {
+        let analysis = layers::analyze(text, Self::origin(explicit));
+        match analysis.error() {
             Some(error) => Err(error),
-            None => Self::of_object(text, true),
+            None => Ok(Self {
+                text: text.to_owned(),
+                layer: analysis.layer,
+                explicit,
+            }),
         }
     }
 
-    /// The object `text` holds, which is known to be valid JSON.
-    fn of_object(text: &str, explicit: bool) -> Result<Self, String> {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        match serde_json::from_str(text) {
-            Ok(Value::Object(root)) => Ok(Self { root, explicit }),
-            Ok(_) => Err("the settings file must hold an object".to_owned()),
-            Err(err) => Err(err.to_string()),
+    fn origin(explicit: bool) -> Origin {
+        if explicit {
+            Origin::Folder
+        } else {
+            Origin::User
         }
+    }
+
+    /// Takes in the text a change made.
+    fn changed(&mut self, text: String) {
+        self.layer = layers::analyze(&text, Self::origin(self.explicit)).layer;
+        self.text = text;
     }
 
     /// The value the file gives `spec`, or its default.
@@ -141,11 +124,9 @@ impl Document {
             .unwrap_or(Value::Null)
     }
 
-    /// The value the file gives `spec`, when it gives one.
+    /// The value the file gives `spec`, when it gives one that is in order.
     pub fn explicit(&self, spec: &SettingSpec) -> Option<&Value> {
-        let mut parts = spec.key.split('.');
-        let first = self.root.get(parts.next()?)?;
-        parts.try_fold(first, |value, part| value.get(part))
+        self.layer.get(spec.key)
     }
 
     /// Whether the file sets `spec` to something other than its default; a
@@ -158,35 +139,33 @@ impl Document {
 
     /// Sets `spec`. A value equal to the default is removed from the file
     /// instead, with any object it leaves empty; not from a folder's file.
-    pub fn set(&mut self, spec: &SettingSpec, value: Value) {
-        let path: Vec<&str> = spec.key.split('.').collect();
-        match default_of(spec.key) {
-            Some(default) if !self.explicit && same(&value, default) => {
-                remove(&mut self.root, &path);
+    pub fn set(&mut self, spec: &SettingSpec, value: &Value) {
+        let text = match default_of(spec.key) {
+            Some(default) if !self.explicit && same(value, default) => {
+                edit::remove(&self.text, spec.key)
             }
-            _ => insert(&mut self.root, &path, value),
-        }
+            _ => edit::set(&self.text, spec.key, value),
+        };
+        self.changed(text);
     }
 
     /// Takes `spec` back to its default, or to the user's setting in a
     /// folder's file.
     pub fn reset(&mut self, spec: &SettingSpec) {
-        let path: Vec<&str> = spec.key.split('.').collect();
-        remove(&mut self.root, &path);
+        let text = edit::remove(&self.text, spec.key);
+        self.changed(text);
     }
 
-    /// The file as text: two-space indent and a final newline.
+    /// The file as text: the text that was read with the changes made to it.
     pub fn to_text(&self) -> String {
-        let mut text = serde_json::to_string_pretty(&self.root).unwrap_or_else(|_| "{}".to_owned());
-        text.push('\n');
-        text
+        self.text.clone()
     }
 }
 
 /// Writes `value` as the setting `spec` into the settings file at `path`,
-/// which is created when there is none. The rest of the file is kept; a file
-/// that has mistakes is left alone and the error says what they are.
-pub fn save_value(path: &Path, spec: &SettingSpec, value: Value) -> Result<(), String> {
+/// which is created when there is none. The rest of the file is kept, comments
+/// and all; a file that is not JSON is left alone and the error says where.
+pub fn save_value(path: &Path, spec: &SettingSpec, value: &Value) -> Result<(), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
@@ -225,8 +204,8 @@ mod tests {
     #[test]
     fn values_that_differ_are_written_and_found_again() {
         let mut document = Document::default();
-        document.set(spec("editor.tab_size"), json!(2));
-        document.set(spec("files.auto_save"), json!("after_delay"));
+        document.set(spec("editor.tab_size"), &json!(2));
+        document.set(spec("files.auto_save"), &json!("after_delay"));
         assert_eq!(
             document.to_text(),
             "{\n  \"editor\": {\n    \"tab_size\": 2\n  },\n  \"files\": {\n    \"auto_save\": \"after_delay\"\n  }\n}\n"
@@ -243,10 +222,10 @@ mod tests {
             r#"{ "editor": { "tab_size": 2 }, "window": { "restore_session": false } }"#,
         )
         .expect("valid");
-        document.set(spec("editor.tab_size"), json!(4));
+        document.set(spec("editor.tab_size"), &json!(4));
         assert_eq!(
             document.to_text(),
-            "{\n  \"window\": {\n    \"restore_session\": false\n  }\n}\n"
+            "{ \"window\": { \"restore_session\": false } }"
         );
         document.reset(spec("window.restore_session"));
         assert_eq!(document.to_text(), "{}\n");
@@ -256,42 +235,33 @@ mod tests {
     fn whole_and_fractional_spellings_of_a_default_are_one_value() {
         let mut document = Document::parse(r#"{ "editor": { "font_size": 14 } }"#).expect("valid");
         assert!(document.is_modified(spec("editor.font_size")));
-        document.set(spec("editor.font_size"), json!(0.0));
+        document.set(spec("editor.font_size"), &json!(0.0));
         assert_eq!(document.to_text(), "{}\n");
-        let explicit = Document::parse(r#"{ "editor": { "tab_size": 4.0 } }"#);
-        // The file is valid JSON but not valid settings: a size is whole.
-        assert!(explicit.is_err());
+        // A size is whole: the value is left out, as a mistake in the file is,
+        // and is not a setting the file has.
+        let fractional = Document::parse(r#"{ "editor": { "tab_size": 4.5 } }"#).expect("read");
+        assert!(!fractional.is_modified(spec("editor.tab_size")));
+        assert!(fractional.explicit(spec("editor.tab_size")).is_none());
     }
 
     #[test]
-    fn other_values_of_the_file_are_kept() {
-        // Unknown keys are mistakes to the editor, but the document must
-        // still hold on to them rather than drop them from a file.
-        let mut document = Document {
-            root: json!({ "editor": { "tab_sise": 2, "tab_size": 8 }, "extra": [1, 2] })
-                .as_object()
-                .cloned()
-                .expect("an object"),
-            explicit: false,
-        };
-        document.set(spec("editor.tab_size"), json!(4));
-        document.set(spec("editor.breadcrumbs"), json!(false));
+    fn what_the_file_has_that_is_not_a_setting_is_kept() {
+        // Unknown keys are mistakes the window reports, but writing a setting
+        // must leave them where they are.
+        let text = r#"{ "editor": { "tab_sise": 2, "tab_size": 8 }, "extra": [1, 2] }"#;
+        let mut document = Document::parse(text).expect("read");
+        document.set(spec("editor.tab_size"), &json!(4));
+        document.set(spec("editor.breadcrumbs"), &json!(false));
         assert_eq!(
-            document.root,
-            json!({
-                "editor": { "tab_sise": 2, "breadcrumbs": false },
-                "extra": [1, 2]
-            })
-            .as_object()
-            .cloned()
-            .expect("an object")
+            document.to_text(),
+            r#"{ "editor": { "tab_sise": 2, "breadcrumbs": false }, "extra": [1, 2] }"#
         );
     }
 
     #[test]
     fn a_folders_file_keeps_values_that_equal_the_default() {
         let mut document = Document::parse_folder("").expect("blank is empty");
-        document.set(spec("editor.tab_size"), json!(4));
+        document.set(spec("editor.tab_size"), &json!(4));
         assert!(document.is_modified(spec("editor.tab_size")));
         assert_eq!(
             document.to_text(),
@@ -318,43 +288,86 @@ mod tests {
         let text = r#"{ "editor": { "tab_size": 6, "tab_sise": 3 }, "window": { "zoom": 1.5 } }"#;
         let mut document = Document::parse_folder(text).expect("only keys are wrong");
         assert_eq!(document.explicit(spec("editor.tab_size")), Some(&json!(6)));
-        document.set(spec("editor.word_wrap"), json!("on"));
+        document.set(spec("editor.word_wrap"), &json!("on"));
         let written = document.to_text();
         // What the window ignores is left in the file.
         assert!(
             written.contains("tab_sise") && written.contains("zoom"),
             "{written}"
         );
-        // The user's own file refuses the same text.
-        assert!(Document::parse(text).is_err());
+        // The user's file reads the same text the same way.
+        assert!(Document::parse(text).is_ok());
         assert!(Document::parse_folder("{ \"editor\": ").is_err());
         assert!(Document::parse_folder("[]").is_err());
     }
 
     #[test]
-    fn a_byte_order_mark_does_not_stop_a_file_from_opening() {
+    fn a_byte_order_mark_does_not_stop_a_file_from_opening_and_stays() {
         let text = "\u{feff}{ \"editor\": { \"tab_size\": 2 } }";
-        let user = Document::parse(text).expect("valid");
+        let mut user = Document::parse(text).expect("valid");
         assert!(user.is_modified(spec("editor.tab_size")));
         assert!(Document::parse_folder(text).is_ok());
+        user.set(spec("editor.tab_size"), &json!(3));
+        assert_eq!(
+            user.to_text(),
+            "\u{feff}{ \"editor\": { \"tab_size\": 3 } }"
+        );
     }
 
     #[test]
     fn language_blocks_of_the_file_are_kept() {
         let text = r#"{ "[rust]": { "editor": { "tab_size": 2 } } }"#;
         let mut document = Document::parse(text).expect("valid");
-        document.set(spec("editor.word_wrap"), json!("on"));
+        document.set(spec("editor.word_wrap"), &json!("on"));
         let written = document.to_text();
         assert!(written.contains("\"[rust]\""), "{written}");
         assert!(Document::parse(&written).is_ok());
+        // The setting of the language is not the file's: it is not read as one.
+        assert!(!document.is_modified(spec("editor.tab_size")));
     }
 
     #[test]
-    fn mistakes_in_the_file_are_reported_like_the_editor_does() {
+    fn only_a_file_that_is_not_json_is_refused() {
         assert!(Document::parse("{ \"editor\": ").is_err());
         assert!(Document::parse("[]").is_err());
-        let err = Document::parse(r#"{ "editor": { "tab_sise": 2 } }"#).expect_err("typo");
-        assert!(err.contains("tab_sise"), "{err}");
+        let err = Document::parse("{\n  // note\n  \"editor\" 1\n}").expect_err("not JSON");
+        assert!(err.contains("at line 3 column"), "{err}");
+        // A typo is a mistake the window reports, not one that locks the file.
+        assert!(Document::parse(r#"{ "editor": { "tab_sise": 2 } }"#).is_ok());
+    }
+
+    #[test]
+    fn a_dotted_or_commented_file_reads_and_keeps_its_form() {
+        let text = "// mine\n{\n  \"window.zoom\": 1.5, // bigger\n  \"editor\": { \"minimap\": true },\n}\n";
+        let mut document = Document::parse(text).expect("valid");
+        assert_eq!(document.value(spec("window.zoom")), json!(1.5));
+        assert!(document.is_modified(spec("editor.minimap")));
+        document.set(spec("window.zoom"), &json!(1.2));
+        document.set(spec("editor.tab_size"), &json!(2));
+        assert_eq!(
+            document.to_text(),
+            "// mine\n{\n  \"window.zoom\": 1.2, // bigger\n  \"editor\": { \"minimap\": true, \"tab_size\": 2 },\n}\n"
+        );
+        // Back to the default, and the line goes with its comment.
+        document.set(spec("window.zoom"), &json!(1.0));
+        assert_eq!(
+            document.to_text(),
+            "// mine\n{\n  \"editor\": { \"minimap\": true, \"tab_size\": 2 },\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_setting_with_a_wrong_value_is_replaced_by_the_new_one() {
+        let mut document =
+            Document::parse(r#"{ "editor.tab_size": "wide", "editor.minimap": true }"#)
+                .expect("read");
+        assert_eq!(document.value(spec("editor.tab_size")), json!(4));
+        document.set(spec("editor.tab_size"), &json!(2));
+        assert_eq!(
+            document.to_text(),
+            r#"{ "editor.tab_size": 2, "editor.minimap": true }"#
+        );
+        assert_eq!(document.value(spec("editor.tab_size")), json!(2));
     }
 
     #[test]
@@ -364,7 +377,7 @@ mod tests {
         let docs = spec("editor.completion_docs");
 
         // No file yet: it is created with that setting alone.
-        save_value(&path, docs, json!(false)).expect("saved");
+        save_value(&path, docs, &json!(false)).expect("saved");
         let text = std::fs::read_to_string(&path).expect("written");
         assert_eq!(
             text,
@@ -376,7 +389,7 @@ mod tests {
             r#"{ "editor": { "tab_size": 2 }, "git": { "autofetch": false } }"#,
         )
         .expect("written");
-        save_value(&path, docs, json!(false)).expect("saved");
+        save_value(&path, docs, &json!(false)).expect("saved");
         let settings =
             Settings::parse(&std::fs::read_to_string(&path).expect("read")).expect("valid");
         assert_eq!(settings.editor.tab_size, 2);
@@ -384,30 +397,43 @@ mod tests {
         assert!(!settings.editor.completion_docs);
 
         // The default is not written down: the key goes away.
-        save_value(&path, docs, json!(true)).expect("saved");
+        save_value(&path, docs, &json!(true)).expect("saved");
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(!text.contains("completion_docs"), "{text}");
         assert!(text.contains("tab_size"), "{text}");
     }
 
     #[test]
-    fn a_file_with_mistakes_is_not_overwritten() {
+    fn saving_a_value_leaves_comments_typos_and_the_way_keys_are_written() {
         let dir = tempfile::tempdir().expect("a directory");
         let path = dir.path().join("settings.json");
-        let broken = r#"{ "editor": { "tab_sise": 2 } }"#;
+        let before = "{\n  // my setup\n  \"editor.font_size\": 14, // readable\n  \"editr\": { \"tab_size\": 2 },\n  \"window.zoom\": 9,\n}\n";
+        std::fs::write(&path, before).expect("written");
+        save_value(&path, spec("editor.tab_size"), &json!(2)).expect("saved");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "{\n  // my setup\n  \"editor.font_size\": 14, // readable\n  \"editr\": { \"tab_size\": 2 },\n  \"window.zoom\": 9,\n  \"editor.tab_size\": 2,\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_json_is_not_overwritten() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("settings.json");
+        let broken = "{ \"editor\": { \"tab_size\": } }";
         std::fs::write(&path, broken).expect("written");
-        let err = save_value(&path, spec("editor.tab_size"), json!(8)).expect_err("a typo");
-        assert!(err.contains("tab_sise"), "{err}");
+        let err = save_value(&path, spec("editor.tab_size"), &json!(8)).expect_err("broken");
+        assert!(err.contains("line 1"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), broken);
     }
 
     #[test]
     fn every_catalogue_value_survives_a_round_trip() {
         let mut document = Document::default();
-        document.set(spec("editor.font_family"), json!("Fira Code"));
-        document.set(spec("editor.font_size"), json!(13.5));
-        document.set(spec("editor.line_height"), json!(1.4));
-        document.set(spec("editor.inlay_hints"), json!("off"));
+        document.set(spec("editor.font_family"), &json!("Fira Code"));
+        document.set(spec("editor.font_size"), &json!(13.5));
+        document.set(spec("editor.line_height"), &json!(1.4));
+        document.set(spec("editor.inlay_hints"), &json!("off"));
         let text = document.to_text();
         let settings = Settings::parse(&text).expect("the editor accepts it");
         assert_eq!(settings.editor.font_family, "Fira Code");

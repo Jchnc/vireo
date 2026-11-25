@@ -69,11 +69,11 @@ pub(crate) fn take_startup_problems(cx: &mut App) -> Vec<String> {
 /// Replaces the key map with the defaults and the entries in `text` on
 /// top. Returns what was wrong with entries, which are left out.
 pub(crate) fn reload(text: &str, cx: &mut App) -> Vec<String> {
-    let names: HashSet<&str> = cx.all_action_names().iter().copied().collect();
+    let names = keymap::Names(cx.all_action_names().iter().copied().collect());
     let Parsed {
         entries,
         mut problems,
-    } = keymap::parse(text, |name| names.contains(name));
+    } = keymap::parse(text, &names);
     let defaults = &cx.global::<Defaults>().0;
     let mut bindings: Vec<KeyBinding> = defaults
         .iter()
@@ -207,7 +207,7 @@ pub(crate) fn bound(cx: &App) -> Vec<Bound> {
 /// The commands the entries of the key bindings file in `text` bind or
 /// remove keys of.
 pub(crate) fn touched(text: &str) -> HashSet<String> {
-    keymap::parse(text, |_| true)
+    keymap::parse(text, &keymap::AnyCommand)
         .entries
         .into_iter()
         .filter_map(|entry| match entry.op {
@@ -252,7 +252,7 @@ mod tests {
     }
 
     fn entries(text: &str) -> Vec<Entry> {
-        keymap::parse(text, |_| true).entries
+        keymap::parse(text, &keymap::AnyCommand).entries
     }
 
     fn pressed(keymap: &Keymap, keys: &'static str) -> Vec<&'static str> {

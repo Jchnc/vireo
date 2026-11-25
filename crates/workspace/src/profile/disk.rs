@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::{Appearance, Profile, Section, join_icon_theme, split_icon_theme};
-use crate::keymap;
 use crate::settings::document::default_of;
-use crate::settings::layers::{self, Origin, Severity};
+use crate::settings::layers::{self, Origin};
+use crate::{jsonc, keymap};
 
 /// Name of the folder of the configuration that holds the backups.
 const BACKUPS: &str = "backups";
@@ -340,7 +340,7 @@ fn lenient_object(text: &str, name: &str) -> Result<Map<String, Value>, String> 
     if text.trim().is_empty() {
         return Ok(Map::new());
     }
-    match serde_json::from_str(&keymap::lenient_json(text)) {
+    match serde_json::from_str(&jsonc::lenient_json(text)) {
         Ok(Value::Object(object)) => Ok(object),
         Ok(_) => Err(format!("{name} does not hold an object.")),
         Err(err) => Err(format!("{name} is not valid JSON: {err}.")),
@@ -350,7 +350,7 @@ fn lenient_object(text: &str, name: &str) -> Result<Map<String, Value>, String> 
 /// The key bindings file as its list of entries.
 fn lenient_list(text: &str, name: &str) -> Result<Vec<Value>, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    match serde_json::from_str(&keymap::lenient_json(text)) {
+    match serde_json::from_str(&jsonc::lenient_json(text)) {
         Ok(Value::Array(entries)) => Ok(entries.into_iter().filter(Value::is_object).collect()),
         Ok(_) => Err(format!("{name} does not hold a list.")),
         Err(err) => Err(format!("{name} is not valid JSON: {err}.")),
@@ -374,7 +374,7 @@ pub(crate) fn is_snippet_name(name: &str) -> bool {
 
 /// The settings of a profile that Vireo can use, and a line for each that it
 /// cannot: a key it does not know or a value of the wrong kind. The settings
-/// file is refused as a whole for such a key, so they are left out.
+/// file ignores such a key, so it is left out of the profile.
 pub(crate) fn vet_settings(settings: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
     let mut usable = Map::new();
     let mut left_out = Vec::new();
@@ -421,7 +421,7 @@ fn is_section(path: &[String]) -> bool {
     matches!(default_of(&own.join(".")), Some(Value::Object(_)))
 }
 
-/// Why the settings file would refuse the setting at `path`, if it would.
+/// Why the settings file would ignore the setting at `path`, if it would.
 fn refusal(path: &[String], value: &Value) -> Option<String> {
     let nested = path.iter().rev().fold(
         value.clone(),
@@ -430,7 +430,7 @@ fn refusal(path: &[String], value: &Value) -> Option<String> {
     layers::analyze(&nested.to_string(), Origin::User)
         .problems
         .into_iter()
-        .find(|problem| problem.severity == Severity::Error)
+        .next()
         .map(|problem| problem.message)
 }
 
