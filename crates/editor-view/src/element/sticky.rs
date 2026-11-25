@@ -7,7 +7,7 @@ use vireo_editor_core::Point as BufferPoint;
 use vireo_ui::gpui::{
     App, Bounds, ContentMask, Context, CursorStyle, DispatchPhase, Focusable as _, Hitbox,
     HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ShapedLine,
-    Window, fill, linear_color_stop, linear_gradient, point, px, size,
+    Window, fill, point, px, size,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
@@ -21,9 +21,6 @@ use crate::lines::{ShapedRow, TextStyle};
 use crate::sticky::{Stack, pins_by_kind};
 use crate::view::{BAR_THICKNESS, EditorView};
 
-/// Height of the shade that the band casts on the text.
-const SHADE_HEIGHT: f32 = 4.0;
-const SHADE_OPACITY: f32 = 0.2;
 const BORDER_HEIGHT: f32 = 1.0;
 
 /// What the view keeps of sticky scroll between frames.
@@ -61,7 +58,6 @@ struct Palette {
     background: Hsla,
     border: Hsla,
     hover: Hsla,
-    shade: Hsla,
     hint: Hsla,
     pill: Hsla,
 }
@@ -70,8 +66,6 @@ struct Palette {
 pub(super) struct Headers {
     /// Where the band shows, its height less the push.
     bounds: Bounds<Pixels>,
-    /// The frame, which the shade is kept in.
-    area: Bounds<Pixels>,
     line_height: Pixels,
     text_left: Pixels,
     origin_x: Pixels,
@@ -176,26 +170,6 @@ impl Sticky {
             ),
             headers.palette.border,
         ));
-        window.with_content_mask(
-            Some(ContentMask {
-                bounds: headers.area,
-            }),
-            |window| {
-                let shade = Bounds::new(
-                    bounds.bottom_left(),
-                    size(bounds.size.width, px(SHADE_HEIGHT)),
-                );
-                let from = headers.palette.shade;
-                window.paint_quad(fill(
-                    shade,
-                    linear_gradient(
-                        180.0,
-                        linear_color_stop(from, 0.0),
-                        linear_color_stop(from.opacity(0.0), 1.0),
-                    ),
-                ));
-            },
-        );
     }
 }
 
@@ -265,12 +239,6 @@ impl EditorView {
             background: Hsla::from(color(colors.editor_background)),
             border: Hsla::from(color(colors.border)),
             hover: Hsla::from(color(colors.hover)),
-            shade: Hsla {
-                h: 0.0,
-                s: 0.0,
-                l: 0.0,
-                a: SHADE_OPACITY,
-            },
             hint: muted.opacity(HINT_OPACITY),
             pill: pill_background(muted),
         };
@@ -298,7 +266,6 @@ impl EditorView {
         let height = px(stack.height() * grid.line_height);
         Some(Headers {
             bounds: Bounds::new(grid.bounds.origin, size(grid.bounds.size.width, height)),
-            area: grid.bounds,
             line_height: px(grid.line_height),
             text_left: grid.bounds.left() + px(grid.gutter),
             origin_x: grid.origin_x,

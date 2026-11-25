@@ -14,13 +14,13 @@ use vireo_ui::gpui::{
 use super::dnd::Payload;
 use super::env_values;
 use super::groups::{Divider, DropTarget, Spot, TabKey};
-use super::{Workspace, is_markdown};
+use super::{Workspace, is_markdown, open_on_double_click};
 use vireo_ui::{Edge, Press, ResizeHandle};
 
 use crate::actions::GoToFile;
 use crate::breadcrumbs::Trailing;
 use crate::drag::{DraggedFile, DraggedTab};
-use crate::group::{Axis, Group, Node, Side, Split, Zone};
+use crate::group::{Axis, Group, GroupId, Node, Side, Split, Zone};
 use crate::keybindings::shortcut;
 use crate::settings::{self, TabPosition};
 use crate::{breadcrumbs, explain_panel, markdown_preview, tab_bar};
@@ -284,7 +284,7 @@ fn render_body(
     }
     .unwrap_or_else(|| {
         if workspace.group_count() > 1 {
-            render_placeholder(cx)
+            render_placeholder(id, cx)
         } else {
             workspace.render_empty(width, cx).into_any_element()
         }
@@ -469,14 +469,16 @@ fn render_preview(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<
     )
 }
 
-/// What a group with no tab shows while others hold files.
-fn render_placeholder(cx: &mut Context<Workspace>) -> AnyElement {
+/// What a group with no tab shows while others hold files; a double click
+/// on its empty space opens a new Untitled file in it.
+fn render_placeholder(group: GroupId, cx: &mut Context<Workspace>) -> AnyElement {
     let theme = cx.theme().clone();
     let hint = shortcut(&GoToFile, cx).map_or_else(
         || "Open a file, or drag a tab here".to_owned(),
         |keys| format!("Open a file with {keys}, or drag a tab here"),
     );
-    div()
+    let space = div()
+        .id(("group-placeholder", group.get()))
         .size_full()
         .flex()
         .items_center()
@@ -484,8 +486,8 @@ fn render_placeholder(cx: &mut Context<Workspace>) -> AnyElement {
         .bg(vireo_ui::color(cx.vireo_theme().colors.editor_background))
         .text_size(zoomed(12.5))
         .text_color(theme.muted_foreground)
-        .child(hint)
-        .into_any_element()
+        .child(div().block_mouse_except_scroll().child(hint));
+    open_on_double_click(space, group, cx).into_any_element()
 }
 
 /// What a drop in `zone` does, as the label of its highlight; `copy` when

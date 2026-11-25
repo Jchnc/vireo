@@ -28,8 +28,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Animation, AnimationExt as _, App, AppContext as _, Context, Div, ElementId, Entity,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    Stateful, StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, ease_out_quint,
-    linear_color_stop, linear_gradient, px,
+    Stateful, StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, ease_out_quint, px,
 };
 use vireo_ui::zoom::zoomed;
 
@@ -590,7 +589,7 @@ impl Onboarding {
 impl Render for Onboarding {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (primary, radius) = (theme.primary, theme.radius_lg);
+        let radius = theme.radius_lg;
         let step = self.step;
         let body = match step {
             Step::Theme => Self::render_themes(cx).into_any_element(),
@@ -615,19 +614,6 @@ impl Render for Onboarding {
             .w_full()
             .overflow_hidden()
             .rounded(radius)
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(zoomed(200.0))
-                    .bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(primary.opacity(0.11), 0.0),
-                        linear_color_stop(primary.opacity(0.0), 1.0),
-                    )),
-            )
             .child(self.render_header(cx))
             .child(
                 div()
