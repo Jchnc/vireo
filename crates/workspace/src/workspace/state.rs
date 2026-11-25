@@ -269,14 +269,21 @@ impl Workspace {
         }
     }
 
-    /// Lays the window out as it was when it was last used.
+    /// Lays the window out as `layout` says; with none, as the window used last was, without the
+    /// tabs it had open.
     pub(super) fn restore_layout(
         &mut self,
         layout: Option<Layout>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(layout) = layout.or_else(|| self.remembered_state().layout.clone()) else {
+        let remembered = || {
+            self.remembered_state()
+                .layout
+                .clone()
+                .map(Layout::without_tabs)
+        };
+        let Some(layout) = layout.or_else(remembered) else {
             return;
         };
         self.sidebar.visible = layout.sidebar_visible;

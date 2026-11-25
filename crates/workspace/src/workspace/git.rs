@@ -224,15 +224,27 @@ impl Workspace {
         let id = self.doc_id(editor);
         let editor = editor.clone();
         let task = cx.spawn(async move |this, cx| {
-            let base = cx
-                .background_spawn(async move {
-                    let repo = Repository::discover(path.parent()?).ok().flatten()?;
-                    repo.head_text(&path).ok().flatten()
-                })
+            let committed = cx
+                .background_spawn(async move { Committed::of(&path) })
                 .await;
-            let _ = this.update(cx, |this, cx| {
-                this.git.bases.insert(id, base.map(Arc::from));
-                this.diff_now(&editor, cx);
+            let _ = this.update(cx, |this, cx| match committed {
+                Committed::Text(text) => {
+                    this.git.bases.insert(id, Some(Arc::from(text)));
+                    this.diff_now(&editor, cx);
+                }
+                Committed::New => {
+                    this.git.bases.insert(id, None);
+                    this.diff_now(&editor, cx);
+                }
+                // A file outside every repository, such as one a rename moved there, has nothing
+                // to be compared with: it is not "new", and no change is drawn for it.
+                Committed::Outside => {
+                    this.git.bases.remove(&id);
+                    editor.update(cx, |view, cx| {
+                        let version = view.editor().buffer().version();
+                        view.set_diff(version, Arc::from(""), Vec::new(), cx);
+                    });
+                }
             });
         });
         self.git.diff_tasks.insert(id, task);
@@ -316,4 +328,44 @@ fn gutter_hunks(base: &str, current: &str) -> Vec<Hunk> {
             }
         })
         .collect()
+}
+
+/// What `HEAD` holds of a file.
+#[derive(Debug, PartialEq, Eq)]
+enum Committed {
+    /// No repository holds the file at all.
+    Outside,
+    /// Its repository has no committed text of it, as for a file new to it.
+    New,
+    /// The committed text.
+    Text(String),
+}
+
+impl Committed {
+    fn of(path: &Path) -> Self {
+        let Some(repo) = path
+            .parent()
+            .and_then(|dir| Repository::discover(dir).ok().flatten())
+        else {
+            return Self::Outside;
+        };
+        repo.head_text(path)
+            .ok()
+            .flatten()
+            .map_or(Self::New, Self::Text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_outside_every_repository_has_no_committed_text_to_compare_with() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, "{}").expect("a file");
+        assert_eq!(Committed::of(&file), Committed::Outside);
+        assert_eq!(Committed::of(Path::new("/")), Committed::Outside);
+    }
 }

@@ -54,31 +54,64 @@ impl File {
     }
 }
 
-/// Tells what became of a settings file that was read: the mistake that
-/// keeps it from being used, the keys that are left out, or with
-/// `applied` what took effect.
+/// What a settings file that was read is told of.
+#[derive(Debug, PartialEq, Eq)]
+enum Notice {
+    /// The mistake that keeps the file from being used.
+    Mistake {
+        title: &'static str,
+        message: String,
+    },
+    /// The keys that are left out, one line each.
+    Ignored { title: String, lines: Vec<String> },
+    /// What took effect.
+    Applied(String),
+}
+
+impl Notice {
+    /// What there is to tell of `result`: the mistake that keeps the file from being used, the
+    /// keys that are left out, or with `applied` what took effect. A file this window wrote
+    /// itself is `own_change`: the keys it leaves out were told when the file was read, and
+    /// telling them again at every change, of the zoom for one, would pile the notices up.
+    fn of(
+        file: File,
+        result: Result<Analysis, String>,
+        applied: Option<&str>,
+        own_change: bool,
+    ) -> Option<Self> {
+        match result {
+            Err(error) => Some(Self::Mistake {
+                title: file.mistake(),
+                message: format!("{error}. The settings in effect before stay in effect."),
+            }),
+            Ok(analysis) if analysis.ignored() > 0 => (!own_change).then(|| Self::Ignored {
+                title: format!("{} has settings that are ignored", file.name()),
+                lines: ignored_lines(&analysis, file == File::Workspace),
+            }),
+            Ok(_) => applied.map(|applied| Self::Applied(applied.to_owned())),
+        }
+    }
+
+    fn toast(self) -> Toast {
+        match self {
+            Self::Mistake { title, message } => Toast::error(message).title(title),
+            Self::Ignored { title, lines } => Toast::warning(lines.join("\n")).title(title),
+            Self::Applied(applied) => Toast::success(applied),
+        }
+    }
+}
+
+/// Tells what became of a settings file that was read; see [`Notice::of`].
 fn report(
     file: File,
     result: Result<Analysis, String>,
     applied: Option<&str>,
+    own_change: bool,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    match result {
-        Err(error) => {
-            let message = format!("{error}. The settings in effect before stay in effect.");
-            notify(Toast::error(message).title(file.mistake()), window, cx);
-        }
-        Ok(analysis) if analysis.ignored() > 0 => {
-            let title = format!("{} has settings that are ignored", file.name());
-            let lines = ignored_lines(&analysis, file == File::Workspace);
-            notify(Toast::warning(lines.join("\n")).title(title), window, cx);
-        }
-        Ok(_) => {
-            if let Some(applied) = applied {
-                notify(Toast::success(applied.to_owned()), window, cx);
-            }
-        }
+    if let Some(notice) = Notice::of(file, result, applied, own_change) {
+        notify(notice.toast(), window, cx);
     }
 }
 
@@ -175,7 +208,7 @@ impl Workspace {
     /// the first window to open says so, once.
     pub(super) fn report_startup_settings(window: &mut Window, cx: &mut Context<Self>) {
         if let Some(result) = layers::take_startup_report(cx) {
-            report(File::User, result, None, window, cx);
+            report(File::User, result, None, false, window, cx);
         }
     }
 
@@ -234,7 +267,7 @@ impl Workspace {
         let settings = saved.settings.clone();
         let result = layers::apply_workspace_settings(&file, &settings, cx);
         if !settings.is_empty() {
-            report(File::Workspace, result, None, window, cx);
+            report(File::Workspace, result, None, false, window, cx);
         }
     }
 
@@ -297,7 +330,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let result = layers::apply_user_file(text, cx);
-        report(File::User, result, Some(applied), window, cx);
+        report(File::User, result, Some(applied), false, window, cx);
         self.take_in_settings_files(true, cx);
         self.settings_files_applied(window, cx);
     }
@@ -311,7 +344,7 @@ impl Workspace {
     ) {
         let text = settings_path().and_then(|path| std::fs::read_to_string(path).ok());
         let result = layers::apply_user_file(text.as_deref(), cx);
-        report(File::User, result, None, window, cx);
+        report(File::User, result, None, true, window, cx);
         self.take_in_settings_files(true, cx);
         self.settings_files_applied(window, cx);
     }
@@ -332,7 +365,7 @@ impl Workspace {
             ),
             (Target::Folder, None) => return,
         };
-        report(file, result, None, window, cx);
+        report(file, result, None, true, window, cx);
         self.take_in_settings_files(true, cx);
         self.apply_settings_everywhere(window, cx);
     }
@@ -368,7 +401,7 @@ impl Workspace {
         // A folder without a file has nothing to report.
         if text.is_some() {
             let applied = announce.then_some("Folder settings applied.");
-            report(File::Folder, result, applied, window, cx);
+            report(File::Folder, result, applied, false, window, cx);
         }
     }
 
@@ -526,5 +559,31 @@ mod tests {
             ignored_lines(&analysis, true)[1],
             "`window.zoom` must be between 0.5 and 2, not 9."
         );
+    }
+
+    #[test]
+    fn keys_left_out_are_not_told_again_when_this_window_changed_the_file() {
+        let analysis = || layers::analyze("{ \"editor.tab_sise\": 2 }", Origin::User);
+        // Read from disk, the file is told of.
+        let told = Notice::of(File::User, Ok(analysis()), None, false);
+        assert!(matches!(
+            told,
+            Some(Notice::Ignored { ref title, ref lines })
+                if title == "settings.json has settings that are ignored" && lines.len() == 1
+        ));
+        // Written by this window, as the zoom is, it is not: the notices would pile up.
+        assert_eq!(Notice::of(File::User, Ok(analysis()), None, true), None);
+        // What took effect and what went wrong are told either way.
+        let clean = || layers::analyze("{}", Origin::User);
+        assert_eq!(
+            Notice::of(File::User, Ok(clean()), Some("Settings applied."), true),
+            Some(Notice::Applied("Settings applied.".to_owned()))
+        );
+        assert_eq!(Notice::of(File::User, Ok(clean()), None, true), None);
+        let broken = Notice::of(File::User, Err("not JSON".to_owned()), None, true);
+        assert!(matches!(
+            broken,
+            Some(Notice::Mistake { message, .. }) if message.starts_with("not JSON.")
+        ));
     }
 }

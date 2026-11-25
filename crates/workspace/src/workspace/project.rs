@@ -534,7 +534,7 @@ impl Workspace {
     }
 
     /// Moves open tabs along with a renamed file or folder.
-    fn follow_rename(
+    pub(super) fn follow_rename(
         &mut self,
         from: &Path,
         to: &Path,
@@ -555,6 +555,10 @@ impl Workspace {
             editor.update(cx, |view, cx| view.set_path(Some(path), cx));
             self.lsp_open(&editor, window, cx);
             self.load_git_base(&editor, cx);
+            // What it was blamed for belongs to the old name.
+            if editor.read(cx).has_blame() {
+                self.load_blame(&editor, cx);
+            }
         }
         self.sync_window_title(window, cx);
         cx.notify();
@@ -609,6 +613,8 @@ impl Workspace {
         project
             .panel
             .update(cx, |panel, cx| panel.apply_changes(changes, cx));
+
+        self.follow_external_renames(changes, window, cx);
 
         // Files changed by other programs are reloaded unless they have
         // unsaved edits, which win until the user saves or reverts.

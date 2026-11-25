@@ -20,15 +20,26 @@ impl Workspace {
             return;
         };
         let id = editor.entity_id();
+        let (version, size, has_blame) = {
+            let buffer = view.editor().buffer();
+            (buffer.version(), buffer.len(), view.has_blame())
+        };
         // A file git does not know has no history.
-        let buffer = view.editor().buffer();
-        if self.is_new_to_git(editor)
-            || buffer.len() > MAX_BLAME_BYTES
-            || self.git_root(cx).is_none()
-        {
+        if self.is_new_to_git(editor) {
+            // What it was blamed for under another name is not its history: a rename gave it none.
+            if has_blame {
+                let blame = Blame {
+                    version,
+                    ..Blame::default()
+                };
+                editor.update(cx, |view, cx| view.set_blame(blame, cx));
+            }
             return;
         }
-        let (version, text) = (buffer.version(), buffer.encode());
+        if size > MAX_BLAME_BYTES || self.git_root(cx).is_none() {
+            return;
+        }
+        let text = editor.read(cx).editor().buffer().encode();
         let editor = editor.clone();
         let task = cx.spawn(async move |_, cx| {
             let read = cx
