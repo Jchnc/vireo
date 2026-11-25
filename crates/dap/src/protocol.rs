@@ -70,7 +70,7 @@ impl Source {
 /// What the adapter can do, which it says when it is initialized. Only the parts Vireo acts on
 /// are read.
 #[expect(clippy::struct_excessive_bools, reason = "the protocol's own flags")]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Capabilities {
     /// Whether the editor has to say, with `configurationDone`, that it is done setting up.
@@ -89,6 +89,41 @@ pub struct Capabilities {
     pub supports_evaluate_for_hovers: bool,
     /// Whether the adapter can restart the session by itself.
     pub supports_restart_request: bool,
+    /// Whether the adapter can say what an exception is, when the program stops on one.
+    pub supports_exception_info_request: bool,
+    /// The kinds of exceptions the program can be made to stop on.
+    pub exception_breakpoint_filters: Vec<ExceptionFilter>,
+}
+
+impl Capabilities {
+    /// What is known once the adapter has reported `update`, which names only what changed.
+    #[must_use]
+    pub fn updated(&self, update: &Value) -> Self {
+        let mut known = serde_json::to_value(self).unwrap_or(Value::Null);
+        if let (Some(known), Some(update)) = (known.as_object_mut(), update.as_object()) {
+            known.extend(
+                update
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone())),
+            );
+        }
+        serde_json::from_value(known).unwrap_or_else(|_| self.clone())
+    }
+}
+
+/// A kind of exception the program can stop on, such as the ones nobody catches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExceptionFilter {
+    /// What `setExceptionBreakpoints` calls it.
+    pub filter: String,
+    /// What people call it.
+    pub label: String,
+    /// A longer explanation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether it is on unless the editor says otherwise.
+    #[serde(default)]
+    pub default: bool,
 }
 
 /// What the editor tells the adapter about itself when it starts.
@@ -226,6 +261,59 @@ request!(
     "setBreakpoints",
     SetBreakpointsArguments,
     SetBreakpointsBody
+);
+
+/// The kinds of exceptions the program stops on.
+#[derive(Debug, Clone, Serialize)]
+pub struct SetExceptionBreakpointsArguments {
+    /// The `filter` of each kind that is on.
+    pub filters: Vec<String>,
+}
+
+request!(
+    /// Replaces the kinds of exceptions the program stops on.
+    SetExceptionBreakpoints,
+    "setExceptionBreakpoints",
+    SetExceptionBreakpointsArguments,
+    NoBody
+);
+
+/// What an exception is, as the adapter tells it once the program stopped on it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExceptionInfoBody {
+    /// The kind of exception, such as its class.
+    #[serde(default)]
+    pub exception_id: String,
+    /// What it says, for people.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// More: the message and where it was raised.
+    #[serde(default)]
+    pub details: Option<ExceptionDetails>,
+}
+
+/// The parts of an exception.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExceptionDetails {
+    /// What the exception says.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// Its class.
+    #[serde(default)]
+    pub type_name: Option<String>,
+    /// Where it was raised, as the language prints it.
+    #[serde(default)]
+    pub stack_trace: Option<String>,
+}
+
+request!(
+    /// Says what the exception the thread stopped on is.
+    ExceptionInfo,
+    "exceptionInfo",
+    ThreadArguments,
+    ExceptionInfoBody
 );
 
 /// A thread of the program.
@@ -602,6 +690,8 @@ pub enum Event {
     Breakpoint(BreakpointEvent),
     /// A thread started or ended.
     Thread(ThreadEvent),
+    /// The adapter can do more, or less, than it said: only what changed is in the update.
+    Capabilities(Value),
     /// The adapter process is gone; nothing more comes.
     AdapterExited {
         /// Its exit code, when it ended by itself.
@@ -628,6 +718,7 @@ impl Event {
             "terminated" => Self::Terminated,
             "breakpoint" => Self::Breakpoint(read(name, body)?),
             "thread" => Self::Thread(read(name, body)?),
+            "capabilities" => Self::Capabilities(body.get("capabilities")?.clone()),
             _ => return None,
         })
     }
@@ -698,6 +789,34 @@ mod tests {
             serde_json::to_value(&conditional).unwrap_or_default(),
             json!({"line": 3, "condition": "i > 2", "hitCondition": ">5"})
         );
+    }
+
+    #[test]
+    fn a_capabilities_event_changes_only_what_it_names() {
+        let known = Capabilities {
+            supports_conditional_breakpoints: true,
+            exception_breakpoint_filters: vec![ExceptionFilter {
+                filter: "cpp_throw".to_owned(),
+                label: "C++: on throw".to_owned(),
+                description: None,
+                default: true,
+            }],
+            ..Capabilities::default()
+        };
+        let event = Event::parse(
+            "capabilities",
+            json!({"capabilities": {"exceptionBreakpointFilters": [
+                {"filter": "rust_panic", "label": "Rust: on panic", "default": true}]}}),
+        );
+        let Some(Event::Capabilities(update)) = event else {
+            panic!("a capabilities event");
+        };
+
+        let now = known.updated(&update);
+
+        assert!(now.supports_conditional_breakpoints);
+        assert_eq!(now.exception_breakpoint_filters.len(), 1);
+        assert_eq!(now.exception_breakpoint_filters[0].filter, "rust_panic");
     }
 
     #[test]

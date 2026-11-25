@@ -93,6 +93,7 @@ impl AdapterKind {
             program,
             args,
             cwd: None,
+            env: Vec::new(),
             connection,
         }
     }

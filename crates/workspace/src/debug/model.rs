@@ -45,12 +45,18 @@ pub(crate) struct FrameInfo {
     pub name: String,
     /// Where it is in the code, when the code is a file.
     pub place: Option<Place>,
-    /// Whether it is a frame of a library, which is drawn dimmer.
+    /// Whether it is a frame of a library or of code without a file to show, which is drawn
+    /// dimmer.
     pub subtle: bool,
 }
 
 impl FrameInfo {
     pub(crate) fn of(frame: &StackFrame) -> Self {
+        let place_is_none = frame
+            .source
+            .as_ref()
+            .and_then(|source| source.path.as_ref())
+            .is_none();
         let place = frame
             .source
             .as_ref()
@@ -64,7 +70,7 @@ impl FrameInfo {
             id: frame.id,
             name: frame.name.clone(),
             place,
-            subtle: frame.presentation_hint.as_deref() == Some("subtle"),
+            subtle: frame.presentation_hint.as_deref() == Some("subtle") || place_is_none,
         }
     }
 }
@@ -163,8 +169,10 @@ impl Variables {
     }
 
     /// Takes the variables that `reference` stands for.
-    pub(crate) fn set(&mut self, reference: i64, variables: Vec<Variable>) {
+    pub(crate) fn set(&mut self, reference: i64, mut variables: Vec<Variable>) {
         self.asked.remove(&reference);
+        // The groups of what the language adds to a value, which come first, are a footnote.
+        variables.sort_by_key(is_group);
         self.read.insert(reference, variables);
     }
 
@@ -173,8 +181,12 @@ impl Variables {
         self.set(reference, Vec::new());
     }
 
+    /// Whether the scope shows its variables: the first does, unless reading it is slow, and
+    /// the others, such as globals and registers, are for those who look for them.
+    /// What the user opened or closed against that is kept.
     fn scope_open(&self, scope: &ScopeInfo) -> bool {
-        scope.expensive == self.flipped.contains(&scope.name)
+        let by_default = !scope.expensive && self.scopes.first() == Some(scope);
+        by_default != self.flipped.contains(&scope.name)
     }
 
     /// Opens or closes the row `key`.
@@ -251,6 +263,50 @@ impl Variables {
             }
         }
     }
+}
+
+/// What a value looks like, which decides the color it is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValueKind {
+    /// Text in quotes.
+    Text,
+    Number,
+    /// A word the language reserves for a value, such as `true` or `None`.
+    Keyword,
+    /// Anything else: an object, a list, an address.
+    Plain,
+}
+
+impl ValueKind {
+    /// What `value`, as an adapter words it, is.
+    pub(crate) fn of(value: &str) -> Self {
+        let value = value.trim();
+        if value.starts_with(['"', '\'']) {
+            Self::Text
+        } else if matches!(
+            value,
+            "true" | "false" | "True" | "False" | "None" | "null" | "nullptr" | "nil" | "undefined"
+        ) {
+            Self::Keyword
+        } else if value.parse::<f64>().is_ok()
+            || value.strip_prefix("0x").is_some_and(|digits| {
+                !digits.is_empty() && digits.chars().all(|c| c.is_ascii_hexdigit())
+            })
+        {
+            Self::Number
+        } else {
+            Self::Plain
+        }
+    }
+}
+
+/// Whether `variable` only groups others, as `debugpy`'s "special variables" do: it has no
+/// value of its own, only children.
+pub(crate) fn is_group(variable: &Variable) -> bool {
+    variable.variables_reference > 0
+        && variable.value.is_empty()
+        && variable.type_name.as_deref().is_none_or(str::is_empty)
+        && variable.name.ends_with(" variables")
 }
 
 /// Starts the key of a scope's row.
@@ -375,6 +431,74 @@ mod tests {
 
         assert_eq!(variables.missing(), [200]);
         assert_eq!(names(&variables.rows()), ["Locals", "Registers", " ..."]);
+    }
+
+    #[test]
+    fn only_the_first_scope_is_open_until_another_is_asked_for() {
+        let mut variables = Variables::default();
+        let scope = |name: &str, reference| ScopeInfo {
+            name: name.to_owned(),
+            reference,
+            expensive: false,
+        };
+        // What CodeLLDB lists, none of it marked as slow to read.
+        variables.set_scopes(vec![
+            scope("Local", 1),
+            scope("Static", 2),
+            scope("Registers", 3),
+        ]);
+
+        assert_eq!(variables.missing(), [1]);
+        variables.toggle("scope:Static");
+        assert_eq!(variables.missing(), [2]);
+    }
+
+    #[test]
+    fn a_frame_without_a_file_is_dimmed_like_those_of_libraries() {
+        let frame = |source: Option<&str>, hint: Option<&str>| StackFrame {
+            id: 1,
+            name: "f".to_owned(),
+            source: source.map(|path| vireo_dap::protocol::Source::file(PathBuf::from(path))),
+            line: 3,
+            column: 1,
+            presentation_hint: hint.map(str::to_owned),
+        };
+
+        assert!(!FrameInfo::of(&frame(Some("/p/main.rs"), None)).subtle);
+        assert!(FrameInfo::of(&frame(None, None)).subtle);
+        assert!(FrameInfo::of(&frame(Some("/p/lib.rs"), Some("subtle"))).subtle);
+    }
+
+    #[test]
+    fn a_value_is_told_by_how_it_is_written() {
+        let kind = ValueKind::of;
+
+        assert_eq!(kind("'demo'"), ValueKind::Text);
+        assert_eq!(kind("\"square\""), ValueKind::Text);
+        assert_eq!(kind("42"), ValueKind::Number);
+        assert_eq!(kind("-1.5e3"), ValueKind::Number);
+        assert_eq!(kind("0x7ff6"), ValueKind::Number);
+        assert_eq!(kind("None"), ValueKind::Keyword);
+        assert_eq!(kind("true"), ValueKind::Keyword);
+        assert_eq!(kind("{x:0, y:0}"), ValueKind::Plain);
+        assert_eq!(kind("[1, 2, 3]"), ValueKind::Plain);
+        assert_eq!(kind(""), ValueKind::Plain);
+    }
+
+    #[test]
+    fn the_groups_a_language_adds_go_after_the_variables() {
+        let mut variables = Variables::default();
+        variables.set_scopes(vec![locals()]);
+        variables.missing();
+        let mut group = variable("special variables", 7);
+        group.value = String::new();
+
+        variables.set(100, vec![group, variable("x", 0), variable("y", 0)]);
+
+        assert_eq!(
+            names(&variables.rows()),
+            ["Locals", " x", " y", " special variables"]
+        );
     }
 
     #[test]

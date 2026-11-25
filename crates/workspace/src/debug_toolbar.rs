@@ -1,11 +1,12 @@
-//! The toolbar that floats over the editors while a program is debugged: continue or pause,
-//! the three ways to step, restart and stop.
+//! The toolbar that floats over the editors while a program is debugged: what the program is
+//! doing, continue or pause, the three ways to step, restart and stop.
 
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex};
 use vireo_ui::gpui::{
-    Action, App, Div, Hsla, IntoElement, ParentElement as _, Styled as _, div, px,
+    Action, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _, div, px,
 };
 use vireo_ui::zoom::zoomed;
 
@@ -35,6 +36,27 @@ fn button(
         Some(tint) => button.text_color(tint),
         None => button,
     }
+}
+
+/// What the program is doing, as a dot and a word, which keep their width so that the buttons
+/// beside them do not move when the word changes.
+fn state(phase: Phase, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let (color, word) = match phase {
+        Phase::Stopped => (theme.warning, "Paused"),
+        Phase::Running => (theme.success, "Running"),
+        Phase::Starting | Phase::Idle => (theme.primary, "Starting"),
+    };
+    h_flex()
+        .w(zoomed(72.0))
+        .pl_2()
+        .gap_1p5()
+        .items_center()
+        .text_size(zoomed(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.muted_foreground)
+        .child(div().size(zoomed(6.0)).flex_none().rounded_full().bg(color))
+        .child(word)
 }
 
 /// A thin rule between the groups of buttons.
@@ -76,7 +98,11 @@ pub(crate) fn toolbar(phase: Phase, (left, top): (f32, f32), cx: &App) -> impl I
         .border_1()
         .border_color(theme.border)
         .bg(theme.popover)
-        .shadow_md()
+        .shadow_sm()
+        // A click on the toolbar is not a click on the code under it.
+        .occlude()
+        .child(state(phase, cx))
+        .child(divider(cx))
         .child(button(
             "debug-go",
             go_icon,
@@ -92,7 +118,7 @@ pub(crate) fn toolbar(phase: Phase, (left, top): (f32, f32), cx: &App) -> impl I
             IconName::RedoDot,
             "Step Over",
             &StepOver,
-            Some(theme.primary),
+            None,
             stopped,
             cx,
         ))
@@ -101,7 +127,7 @@ pub(crate) fn toolbar(phase: Phase, (left, top): (f32, f32), cx: &App) -> impl I
             IconName::ArrowDownToDot,
             "Step Into",
             &StepInto,
-            Some(theme.primary),
+            None,
             stopped,
             cx,
         ))
@@ -110,7 +136,7 @@ pub(crate) fn toolbar(phase: Phase, (left, top): (f32, f32), cx: &App) -> impl I
             IconName::ArrowUpFromDot,
             "Step Out",
             &StepOut,
-            Some(theme.primary),
+            None,
             stopped,
             cx,
         ))
@@ -120,7 +146,7 @@ pub(crate) fn toolbar(phase: Phase, (left, top): (f32, f32), cx: &App) -> impl I
             IconName::RotateCcw,
             "Restart",
             &RestartDebugging,
-            Some(theme.success),
+            None,
             true,
             cx,
         ))

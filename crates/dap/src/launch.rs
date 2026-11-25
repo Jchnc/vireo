@@ -64,7 +64,7 @@ pub struct LaunchConfig {
     /// The process to attach to, for the LLDB adapters.
     #[serde(default)]
     pub pid: Option<u32>,
-    /// The host of the program to attach to, for `debugpy`.
+    /// The host of the program to attach to, for `debugpy`; this machine by default.
     #[serde(default)]
     pub host: Option<String>,
     /// The port of the program to attach to, for `debugpy`.
@@ -136,6 +136,17 @@ impl LaunchConfig {
         self
     }
 
+    /// Where the program's own debug server listens, for a Python program that is attached
+    /// to: `debugpy --listen` speaks the protocol itself, so no adapter is started for it.
+    pub fn server_address(&self) -> Option<(String, u16)> {
+        let python = self.adapters().ok()? == [AdapterKind::DebugPy];
+        let port = self
+            .port
+            .filter(|_| python && self.request == RequestKind::Attach)?;
+        let host = self.host.as_deref().unwrap_or("127.0.0.1");
+        Some((host.to_owned(), port))
+    }
+
     /// The arguments of the `launch` or `attach` request for `adapter`.
     pub fn arguments(&self, adapter: AdapterKind) -> Result<Value, DapError> {
         let missing = |what: &str| {
@@ -176,13 +187,12 @@ impl LaunchConfig {
                 }
             }
             (AdapterKind::DebugPy, RequestKind::Attach) => {
-                let Some(port) = self.port else {
+                // The program's own debug server is reached directly, by `server_address`.
+                if self.port.is_none() {
                     return missing("port");
-                };
+                }
                 set("type", json!("python"));
                 set("request", json!("attach"));
-                let host = self.host.as_deref().unwrap_or("127.0.0.1");
-                set("connect", json!({"host": host, "port": port}));
             }
             (_, RequestKind::Attach) => {
                 let Some(pid) = self.pid else {
@@ -273,11 +283,13 @@ mod tests {
             42
         );
         assert!(lldb.arguments(AdapterKind::DebugPy).is_err());
-        let python = config(r#"{"name": "A", "request": "attach", "port": 5678}"#);
+        let python =
+            config(r#"{"name": "A", "type": "debugpy", "request": "attach", "port": 5678}"#);
         let arguments = python.arguments(AdapterKind::DebugPy).expect("arguments");
+        assert_eq!(arguments["request"], "attach");
         assert_eq!(
-            arguments["connect"],
-            json!({"host": "127.0.0.1", "port": 5678})
+            python.server_address(),
+            Some(("127.0.0.1".to_owned(), 5678))
         );
         assert!(
             config(r#"{"name": "A"}"#)

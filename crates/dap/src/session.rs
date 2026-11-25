@@ -12,7 +12,8 @@ use serde_json::Value;
 
 use crate::protocol::{
     Attach, Breakpoint, Capabilities, ConfigurationDone, Initialize, InitializeArguments, Launch,
-    SetBreakpoints, SetBreakpointsArguments, Source,
+    SetBreakpoints, SetBreakpointsArguments, SetExceptionBreakpoints,
+    SetExceptionBreakpointsArguments, Source,
 };
 use crate::{Breakpoints, Client, DapError};
 
@@ -27,6 +28,8 @@ pub struct Plan {
     pub attach: bool,
     /// The breakpoints to start with.
     pub breakpoints: Breakpoints,
+    /// The kinds of exceptions to stop on; the ones the adapter has on by default when absent.
+    pub exception_filters: Option<Vec<String>>,
 }
 
 /// What the adapter made of the start.
@@ -63,12 +66,22 @@ pub async fn start(client: &Client, plan: Plan) -> Result<Started, DapError> {
             }
         }
     }
+    // What the adapter can do may have changed while the program was being launched.
+    let capabilities = client.capabilities();
     let mut placed = Vec::new();
     for path in plan.breakpoints.files() {
         match set_breakpoints(client, path, &plan.breakpoints).await {
             Ok(answers) => placed.push((path.to_path_buf(), answers)),
             // Breakpoints that cannot be set are no reason not to debug.
             Err(error) => tracing::warn!(%error, path = %path.display(), "breakpoints not set"),
+        }
+    }
+    if !capabilities.exception_breakpoint_filters.is_empty() {
+        let filters = plan
+            .exception_filters
+            .unwrap_or_else(|| default_exception_filters(&capabilities));
+        if let Err(error) = set_exception_breakpoints(client, filters).await {
+            tracing::warn!(%error, "exception breakpoints not set");
         }
     }
     if capabilities.supports_configuration_done_request {
@@ -94,4 +107,24 @@ pub fn set_breakpoints(
         breakpoints: breakpoints.requests(path),
     });
     async move { Ok(call.await?.breakpoints) }
+}
+
+/// Tells the adapter which kinds of exceptions the program stops on.
+pub fn set_exception_breakpoints(
+    client: &Client,
+    filters: Vec<String>,
+) -> impl Future<Output = Result<(), DapError>> + Send + use<> {
+    let call =
+        client.request::<SetExceptionBreakpoints>(&SetExceptionBreakpointsArguments { filters });
+    async move { call.await.map(drop) }
+}
+
+/// The kinds of exceptions the adapter stops on unless it is told otherwise.
+pub fn default_exception_filters(capabilities: &Capabilities) -> Vec<String> {
+    capabilities
+        .exception_breakpoint_filters
+        .iter()
+        .filter(|filter| filter.default)
+        .map(|filter| filter.filter.clone())
+        .collect()
 }

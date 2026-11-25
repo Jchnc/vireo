@@ -12,9 +12,10 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
 use vireo_ui::zoom::zoomed;
+use vireo_ui::{ActiveVireoTheme as _, color};
 
-use super::{BreakpointRow, DebugEvent, DebugPanel, Section, note, watch_field};
-use crate::debug::model::{FrameInfo, Phase, Row, Watched};
+use super::{BreakpointRow, DebugEvent, DebugPanel, ExceptionRow, Section, note, watch_field};
+use crate::debug::model::{FrameInfo, Phase, Row, ValueKind, Watched, is_group};
 use crate::scm_panel::section_title;
 
 /// How far each level of the variables is set in.
@@ -31,8 +32,29 @@ fn indent(depth: usize) -> f32 {
     depth * INDENT
 }
 
+/// The color a value is drawn in: the editor's own for text, numbers and the words a language
+/// reserves, and the muted one for the rest.
+fn value_color(value: &str, theme: &Theme, cx: &Context<DebugPanel>) -> Hsla {
+    let key = match ValueKind::of(value) {
+        ValueKind::Text => "string",
+        ValueKind::Number => "number",
+        ValueKind::Keyword => "constant",
+        ValueKind::Plain => return theme.muted_foreground,
+    };
+    cx.vireo_theme()
+        .syntax
+        .get(key)
+        .and_then(|style| style.color)
+        .map_or(theme.muted_foreground, |ink| Hsla::from(color(ink)))
+}
+
 /// The name of a variable and its value, which gives way first.
-fn name_and_value(name: &str, value: &str, theme: &Theme, error: bool) -> impl IntoElement + use<> {
+fn name_and_value(
+    name: &str,
+    value: &str,
+    name_color: Hsla,
+    value_color: Hsla,
+) -> impl IntoElement + use<> {
     h_flex()
         .gap_1p5()
         .min_w_0()
@@ -40,7 +62,7 @@ fn name_and_value(name: &str, value: &str, theme: &Theme, error: bool) -> impl I
             div()
                 .flex_none()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.foreground)
+                .text_color(name_color)
                 .child(name.to_owned()),
         )
         .child(
@@ -49,11 +71,7 @@ fn name_and_value(name: &str, value: &str, theme: &Theme, error: bool) -> impl I
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .text_color(if error {
-                    theme.danger
-                } else {
-                    theme.muted_foreground
-                })
+                .text_color(value_color)
                 .child(value.to_owned()),
         )
 }
@@ -143,8 +161,12 @@ impl DebugPanel {
                     .label(name_and_value(
                         &variable.name,
                         &variable.value,
-                        theme,
-                        false,
+                        if is_group(variable) {
+                            theme.muted_foreground
+                        } else {
+                            theme.foreground
+                        },
+                        value_color(&variable.value, theme, cx),
                     ));
                 if let Some(type_name) = &variable.type_name {
                     listed = listed.detail(type_name.clone()).detail_end();
@@ -239,10 +261,20 @@ impl DebugPanel {
             Watched::Value { text, .. } => (text.clone(), false),
             Watched::Failed(message) => (message.clone(), true),
         };
+        let value_ink = if error {
+            theme.danger
+        } else {
+            value_color(&value, theme, cx)
+        };
         let listed = ListRow::new(("debug-watch", at))
             .w_full()
             .disclosure(Disclosure::Leaf)
-            .label(name_and_value(&watch.expression, &value, theme, error))
+            .label(name_and_value(
+                &watch.expression,
+                &value,
+                theme.foreground,
+                value_ink,
+            ))
             .actions([row_button("debug-remove-watch", IconName::X, "Remove")
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(DebugEvent::RemoveWatch(at))))]);
         match &watch.value {
@@ -393,13 +425,29 @@ impl DebugPanel {
         let open = self.is_open(Section::Breakpoints);
         let mut body: Vec<AnyElement> = Vec::new();
         if open {
-            if self.breakpoints.is_empty() {
+            if self.breakpoints.is_empty() && self.exceptions.is_empty() {
                 body.push(
                     note(
                         &theme,
                         "Click in the gutter beside a line number to add one.",
                     )
                     .into_any_element(),
+                );
+            }
+            body.extend(
+                self.exceptions
+                    .iter()
+                    .enumerate()
+                    .map(|(at, row)| Self::exception_row(at, row, &theme, cx)),
+            );
+            if !self.exceptions.is_empty() && !self.breakpoints.is_empty() {
+                body.push(
+                    div()
+                        .h(zoomed(1.0))
+                        .mx_3()
+                        .my_1()
+                        .bg(theme.border.opacity(0.6))
+                        .into_any_element(),
                 );
             }
             body.extend(
@@ -418,6 +466,39 @@ impl DebugPanel {
                 cx,
             ))
             .children(body)
+            .into_any_element()
+    }
+
+    /// A kind of exception the program can stop on, which a click turns on or off.
+    fn exception_row(
+        at: usize,
+        row: &ExceptionRow,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let filter = row.filter.clone();
+        let (icon, color) = if row.enabled {
+            (IconName::TriangleAlert, theme.warning)
+        } else {
+            (IconName::CircleDashed, theme.muted_foreground)
+        };
+        ListRow::new(("debug-exception", at))
+            .w_full()
+            .disclosure(Disclosure::Leaf)
+            .icon(icon)
+            .icon_color(color)
+            .label(
+                div()
+                    .text_color(if row.enabled {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(row.label.clone()),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(DebugEvent::ToggleException(filter.clone()));
+            }))
             .into_any_element()
     }
 

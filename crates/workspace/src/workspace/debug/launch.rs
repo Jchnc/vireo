@@ -360,10 +360,17 @@ impl Workspace {
         };
         let (sink, traffic) = traffic_log();
         let path = config.adapter_path.clone().map(PathBuf::from);
+        let server = config.server_address();
         let log = self.forward_traffic(traffic, cx);
         cx.spawn_in(window, async move |this, cx| {
             let connected = cx
-                .background_spawn(async move { connect(&kinds, path.as_deref(), sink) })
+                .background_spawn(async move {
+                    match server {
+                        Some((host, port)) => Client::connect_tcp(&host, port, Some(sink))
+                            .map(|(client, events)| (client, events, AdapterKind::DebugPy)),
+                        None => connect(&kinds, path.as_deref(), sink),
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.debug_connected(id, &config, connected, log, window, cx);
@@ -426,6 +433,7 @@ impl Workspace {
             arguments,
             attach: config.request == vireo_dap::RequestKind::Attach,
             breakpoints: self.debug.breakpoints.clone(),
+            exception_filters: self.debug.exception_filters.clone(),
         });
         match plan {
             Ok(plan) => self.attach_session(id, (client, events), plan, log, window, cx),

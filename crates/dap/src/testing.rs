@@ -34,6 +34,9 @@ pub(crate) struct Script {
     pub hang_evaluate: bool,
     /// Ends the connection when it sees `evaluate`, as a crashing adapter does.
     pub crash_on_evaluate: bool,
+    /// Offers exceptions to stop on, the uncaught ones by default, and says more is possible
+    /// while the program is launched.
+    pub exceptions: bool,
 }
 
 /// What the fake adapter was sent, as `command` names and `arguments`.
@@ -138,6 +141,23 @@ pub(crate) fn connect(script: Script) -> (Client, Events, Fake, Arc<Mutex<Vec<St
     (client, events, fake, traffic)
 }
 
+/// What the fake adapter says it can do.
+fn capabilities_of(script: &Script) -> Value {
+    json!({
+        "supportsConfigurationDoneRequest": true,
+        "supportsConditionalBreakpoints": true,
+        "supportsCancelRequest": !script.no_cancel,
+        "exceptionBreakpointFilters": if script.exceptions {
+            json!([
+                {"filter": "raised", "label": "Raised Exceptions", "default": false},
+                {"filter": "uncaught", "label": "Uncaught Exceptions", "default": true},
+            ])
+        } else {
+            json!([])
+        },
+    })
+}
+
 fn run(script: &Script, peer: &mut Peer, seen: &Mutex<Vec<Value>>) {
     let mut held_launch = None;
     let mut next_id = 0;
@@ -146,21 +166,21 @@ fn run(script: &Script, peer: &mut Peer, seen: &Mutex<Vec<Value>>) {
             seen.push(request.clone());
         }
         match request["command"].as_str().unwrap_or_default() {
-            "initialize" => peer.respond(
-                &request,
-                json!({
-                    "supportsConfigurationDoneRequest": true,
-                    "supportsConditionalBreakpoints": true,
-                    "supportsCancelRequest": !script.no_cancel,
-                }),
-            ),
+            "initialize" => peer.respond(&request, capabilities_of(script)),
             "launch" | "attach" if script.fail_launch => {
                 peer.fail(&request, "the program does not exist");
             }
             "launch" | "attach" => {
                 held_launch = Some(request);
+                if script.exceptions {
+                    peer.event(
+                        "capabilities",
+                        json!({"capabilities": {"supportsExceptionInfoRequest": true}}),
+                    );
+                }
                 peer.event("initialized", Value::Null);
             }
+            "setExceptionBreakpoints" => peer.respond(&request, json!({})),
             "setBreakpoints" => {
                 let lines = request["arguments"]["breakpoints"].as_array().map_or_else(
                     Vec::new,
@@ -234,6 +254,7 @@ fn plan(breakpoints: Breakpoints) -> Plan {
         arguments: json!({"program": "demo"}),
         attach: false,
         breakpoints,
+        exception_filters: None,
     }
 }
 
@@ -281,6 +302,69 @@ fn the_handshake_sends_breakpoints_before_the_program_runs() {
     }
     assert_eq!(seen[0], Event::Initialized);
     assert!(matches!(&seen[1], Event::Stopped(stop) if stop.reason == "entry"));
+    client.close(true);
+}
+
+/// The `filters` of every `setExceptionBreakpoints` the fake was sent.
+fn exception_requests(fake: &Fake) -> Vec<Value> {
+    let received = fake.received.lock().expect("lock").clone();
+    received
+        .iter()
+        .filter(|message| message["command"] == "setExceptionBreakpoints")
+        .map(|message| message["arguments"]["filters"].clone())
+        .collect()
+}
+
+#[test]
+fn the_exceptions_an_adapter_stops_on_by_default_are_turned_on_before_the_program_runs() {
+    let (client, _events, fake, _) = connect(Script {
+        exceptions: true,
+        ..Script::default()
+    });
+
+    let started = block_on(session::start(&client, plan(some_breakpoints()))).expect("started");
+
+    assert_eq!(
+        fake.commands(),
+        [
+            "initialize",
+            "launch",
+            "setBreakpoints",
+            "setExceptionBreakpoints",
+            "configurationDone"
+        ]
+    );
+    assert_eq!(exception_requests(&fake), [json!(["uncaught"])]);
+    // What the adapter said while launching is known by the time the handshake ends.
+    assert!(started.capabilities.supports_exception_info_request);
+    assert_eq!(started.capabilities.exception_breakpoint_filters.len(), 2);
+    client.close(true);
+}
+
+#[test]
+fn the_exceptions_that_were_chosen_replace_the_defaults() {
+    let (client, _events, fake, _) = connect(Script {
+        exceptions: true,
+        ..Script::default()
+    });
+    let chosen = Plan {
+        exception_filters: Some(vec!["raised".to_owned(), "uncaught".to_owned()]),
+        ..plan(Breakpoints::default())
+    };
+
+    block_on(session::start(&client, chosen)).expect("started");
+
+    assert_eq!(exception_requests(&fake), [json!(["raised", "uncaught"])]);
+    client.close(true);
+}
+
+#[test]
+fn an_adapter_with_no_exceptions_to_offer_is_not_asked_about_them() {
+    let (client, _events, fake, _) = connect(Script::default());
+
+    block_on(session::start(&client, plan(Breakpoints::default()))).expect("started");
+
+    assert_eq!(exception_requests(&fake), Vec::<Value>::new());
     client.close(true);
 }
 
@@ -439,6 +523,7 @@ fn an_adapter_that_is_not_installed_is_reported_by_name() {
         program: PathBuf::from("vireo-no-such-adapter"),
         args: Vec::new(),
         cwd: None,
+        env: Vec::new(),
         connection: crate::Connection::Stdio,
     };
 

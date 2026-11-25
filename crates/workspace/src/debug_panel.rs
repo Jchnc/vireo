@@ -58,6 +58,8 @@ pub(crate) enum DebugEvent {
         line: usize,
         enabled: bool,
     },
+    /// Turn a kind of exception, which the adapter names, on or off.
+    ToggleException(String),
     /// Take every breakpoint away.
     RemoveAllBreakpoints,
     /// Turn every breakpoint on or off.
@@ -117,6 +119,15 @@ impl BreakpointRow {
     }
 }
 
+/// A kind of exception the program can stop on, as the list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExceptionRow {
+    /// What the adapter calls it.
+    pub filter: String,
+    pub label: String,
+    pub enabled: bool,
+}
+
 pub(crate) struct DebugPanel {
     phase: Phase,
     /// Why the program is stopped, or what the session is doing.
@@ -132,6 +143,7 @@ pub(crate) struct DebugPanel {
     watch_input: Entity<InputState>,
     adding_watch: bool,
     breakpoints: Vec<BreakpointRow>,
+    exceptions: Vec<ExceptionRow>,
     folded: HashSet<Section>,
     /// How far the sections are scrolled.
     scroll: ScrollHandle,
@@ -176,6 +188,7 @@ impl DebugPanel {
             watch_input,
             adding_watch: false,
             breakpoints: Vec::new(),
+            exceptions: Vec::new(),
             folded: HashSet::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -213,6 +226,19 @@ impl DebugPanel {
     pub(crate) fn set_config(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         self.config = name;
         cx.notify();
+    }
+
+    pub(crate) fn set_exceptions(&mut self, rows: Vec<ExceptionRow>, cx: &mut Context<Self>) {
+        self.exceptions = rows;
+        cx.notify();
+    }
+
+    /// Words the status line anew, while the program is stopped.
+    pub(crate) fn set_status(&mut self, status: String, cx: &mut Context<Self>) {
+        if self.phase == Phase::Stopped {
+            self.status = Some(status);
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_breakpoints(&mut self, rows: Vec<BreakpointRow>, cx: &mut Context<Self>) {
@@ -457,12 +483,11 @@ impl DebugPanel {
                     }),
             )
             .child(
+                // What an exception says may need a second line.
                 div()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
+                    .line_clamp(2)
                     .font_weight(FontWeight::MEDIUM)
                     .child(text),
             )
