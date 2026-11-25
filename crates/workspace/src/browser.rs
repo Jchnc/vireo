@@ -91,6 +91,8 @@ pub(crate) enum BrowserEvent {
     NewTab(String),
     /// The page closed itself.
     Close,
+    /// The page is somewhere else now, which a session keeps.
+    Navigated,
 }
 
 /// How far the web view is.
@@ -283,6 +285,7 @@ impl BrowserView {
                 if !self.address.focus_handle(cx).is_focused(window) {
                     self.show_address(window, cx);
                 }
+                cx.emit(BrowserEvent::Navigated);
             }
             Event::Title(title) => self.title = title,
             Event::Favicon(png) => {

@@ -25,6 +25,7 @@ use crate::group_actions::{
     CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup, FocusPreviousGroup,
     JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup, SplitDown, SplitRight,
 };
+use crate::session::{Page, page_index};
 use crate::tab_bar::TabStrip;
 
 /// Where tabs land: in editor group `group`, before its tab at `index`, in
@@ -665,12 +666,13 @@ impl Workspace {
             .collect()
     }
 
-    /// Opens the files of `shape` in groups laid out as it says. A file
-    /// that cannot be opened leaves its place, and a group left without
-    /// files goes.
+    /// Opens the files of `shape` in groups laid out as it says, and the
+    /// `pages` its markers stand for. A file that cannot be opened leaves
+    /// its place, and a group left without tabs goes.
     pub(super) fn reopen_groups(
         &mut self,
         shape: &Shape<PathBuf>,
+        pages: &[Page],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -678,24 +680,58 @@ impl Workspace {
         self.area.strips.clear();
         let focused = self.focused_group();
         let ids = self.area.groups.ids();
-        for (id, (files, _)) in ids.iter().zip(shape.groups()) {
-            for file in files {
-                self.reopen_file(file, *id, window, cx);
+        // The web page each group showed, which opens at once.
+        let mut shown_pages: Vec<(GroupId, TabKey)> = Vec::new();
+        for (id, (files, active)) in ids.iter().zip(shape.groups()) {
+            for (at, file) in files.iter().enumerate() {
+                let Some(page) = page_index(file) else {
+                    self.reopen_file(file, *id, window, cx);
+                    continue;
+                };
+                match pages.get(page) {
+                    Some(Page::Browser { url }) => {
+                        self.area.groups.focus(*id);
+                        let key = TabKey::Browser(self.open_browser(Some(url.clone()), window, cx));
+                        if at == active {
+                            shown_pages.push((*id, key));
+                        }
+                    }
+                    Some(Page::Scratch(item)) => {
+                        self.reopen_scratch(item, (*id, at, at == active), window, cx);
+                    }
+                    None => {}
+                }
             }
         }
         let tab_groups = shape.tab_groups();
         for (at, (id, (files, active))) in ids.iter().zip(shape.groups()).enumerate() {
             let positions = self.positions_of_files(*id, files, cx);
+            let shown_page = shown_pages
+                .iter()
+                .find(|(group, _)| group == id)
+                .map(|(_, key)| *key);
             if let Some(group) = self.area.groups.get_mut(*id) {
                 group.tab_groups = TabGroups::from_positions(
                     group.tabs.len(),
                     tab_groups.get(at).copied().unwrap_or_default(),
                     &positions,
                 );
-                group.active = active.min(group.tabs.len().saturating_sub(1));
+                // Tabs that did not open moved the others from where the shape counted them.
+                let showing = shown_page
+                    .and_then(|key| group.tabs.iter().position(|tab| *tab == key))
+                    .or_else(|| positions.get(active).copied().flatten())
+                    .unwrap_or(active);
+                group.active = showing.min(group.tabs.len().saturating_sub(1));
                 group.activate(group.active);
             }
-            self.close_group_if_empty(*id);
+            // A todo list or a drawing takes a moment to be read, so its group is not empty yet.
+            let waiting = files.iter().any(|file| {
+                page_index(file)
+                    .is_some_and(|page| matches!(pages.get(page), Some(Page::Scratch(_))))
+            });
+            if !waiting {
+                self.close_group_if_empty(*id);
+            }
         }
         if !self.area.groups.focus(focused) {
             let first = self.area.groups.ids()[0];
