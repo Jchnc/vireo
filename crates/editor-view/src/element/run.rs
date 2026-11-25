@@ -2,8 +2,7 @@
 //! shows how the last run went.
 
 use std::collections::HashSet;
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::Duration;
 
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::{
@@ -29,7 +28,7 @@ const IDLE_OPACITY: f32 = 0.5;
 const HOVER_OPACITY: f32 = 0.16;
 const HOVER_RADIUS: f32 = 4.0;
 /// Milliseconds a spinner takes to turn once.
-const SPIN_MILLIS: u128 = 900;
+const SPIN: Duration = Duration::from_millis(900);
 
 /// One button's icon.
 struct Icon {
@@ -76,17 +75,15 @@ impl RunButtons {
             }
         }
         if moving {
-            window.request_animation_frame();
+            // At the pace of every loop, not of the display; see `motion`.
+            vireo_ui::motion::keep_looping(window, cx);
         }
     }
 }
 
 /// The rotation of a spinner in `bounds` at this moment, around its center.
 fn spin(bounds: Bounds<Pixels>, window: &Window) -> TransformationMatrix {
-    static START: OnceLock<Instant> = OnceLock::new();
-    let elapsed = START.get_or_init(Instant::now).elapsed().as_millis();
-    #[expect(clippy::cast_precision_loss, reason = "a fraction of a turn")]
-    let turn = (elapsed % SPIN_MILLIS) as f32 / SPIN_MILLIS as f32;
+    let turn = vireo_ui::motion::turn(SPIN);
     let scale = window.scale_factor();
     let center = bounds.center();
     TransformationMatrix::unit()

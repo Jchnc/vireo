@@ -4,8 +4,69 @@
 //! GPUI's animations already hold still when [`reduce_motion`](gpui_kit::App::reduce_motion)
 //! is on, which the `workbench.reduce_motion` setting turns on for the whole application: a
 //! switch then jumps to its new state and a spinner stops turning.
+//!
+//! What goes round and round, a spinner or the pulse of a skeleton, is drawn at
+//! [`LOOP_FPS`] frames a second instead of at the rate of the display. GPUI draws the
+//! whole window for each frame of an animation, so a ring that turns at 144 Hz takes a
+//! third of a core for as long as it is shown, where twenty turns of it look the same.
 
-use gpui_kit::{Hsla, Rgba, SpringConfig};
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use gpui_kit::{App, Hsla, Rgba, SpringConfig, Window, WindowId};
+
+/// How many times a second what loops is drawn.
+pub const LOOP_FPS: u64 = 20;
+
+/// The time between two frames of what loops.
+const LOOP_STEP: Duration = Duration::from_millis(1000 / LOOP_FPS);
+
+/// How far through a loop of `period` it is, `elapsed` after it began: a share from 0 up
+/// to 1, in whole steps of the frame, so that what loops stands still between two frames.
+#[must_use]
+pub fn turn_at(elapsed: Duration, period: Duration) -> f32 {
+    let step = LOOP_STEP.as_millis();
+    let millis = elapsed.as_millis() / step * step;
+    let period = period.as_millis().max(1);
+    let into = u16::try_from(millis % period).unwrap_or(u16::MAX);
+    f32::from(into) / f32::from(u16::try_from(period).unwrap_or(u16::MAX))
+}
+
+/// How far through a loop of `period` it is now. Every loop that has the same period is at
+/// the same place, so spinners turn together.
+#[must_use]
+pub fn turn(period: Duration) -> f32 {
+    static BEGAN: OnceLock<Instant> = OnceLock::new();
+    turn_at(BEGAN.get_or_init(Instant::now).elapsed(), period)
+}
+
+/// Draws `window` again at the next frame of what loops, for something that is drawn now and
+/// has to keep turning. Called for each such thing in each frame, it asks once.
+pub fn keep_looping(window: &Window, cx: &App) {
+    static WAITING: Mutex<Option<HashSet<WindowId>>> = Mutex::new(None);
+    if cx.reduce_motion() {
+        return;
+    }
+    let handle = window.window_handle();
+    let id = handle.window_id();
+    let first = WAITING
+        .lock()
+        .is_ok_and(|mut waiting| waiting.get_or_insert_with(HashSet::new).insert(id));
+    if !first {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(LOOP_STEP).await;
+        if let Ok(mut waiting) = WAITING.lock()
+            && let Some(waiting) = waiting.as_mut()
+        {
+            waiting.remove(&id);
+        }
+        let _ = handle.update(cx, |_, window, _| window.refresh());
+    })
+    .detach();
+}
 
 /// The spring that moves a knob, a thumb or a highlight to where it belongs: quick, and
 /// settling with the smallest overshoot.
@@ -33,6 +94,36 @@ mod tests {
     use gpui_kit::{hsla, rgb};
 
     use super::*;
+
+    #[test]
+    fn a_loop_stands_still_between_two_frames_and_wraps_at_its_period() {
+        let turn = Duration::from_millis(900);
+        let at = |millis| turn_at(Duration::from_millis(millis), turn);
+        assert!((at(0) - 0.0).abs() < 1e-6);
+        // Frames are 50 ms apart: nothing moves before the next one.
+        assert!((at(49) - 0.0).abs() < 1e-6);
+        assert!((at(50) - 50.0 / 900.0).abs() < 1e-6);
+        assert!((at(99) - at(50)).abs() < 1e-6);
+        // Half way through, and around again.
+        assert!((at(450) - 0.5).abs() < 1e-6);
+        assert!((at(900) - 0.0).abs() < 1e-6);
+        assert!((at(1350) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_loop_has_whole_frames_when_its_period_is_a_whole_number_of_them() {
+        // A spinner's turn of 900 ms has 18 frames, a skeleton's pulse of 1,600 ms has 32.
+        for period in [900_u64, 1600] {
+            let frames: HashSet<u32> = (0..period)
+                .map(|millis| {
+                    let turn = Duration::from_millis(period);
+                    turn_at(Duration::from_millis(millis), turn).to_bits()
+                })
+                .collect();
+            let count = u64::try_from(frames.len()).expect("a few frames");
+            assert_eq!(count, period / 50, "{period}");
+        }
+    }
 
     #[test]
     fn the_ends_of_a_mix_are_its_colors() {
