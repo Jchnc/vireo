@@ -276,12 +276,13 @@ impl Suite {
             .map(|(_, project)| project.clone())
             .unwrap_or_default();
         let mut declared: Vec<TestCase> = Vec::new();
+        let mut ids: HashSet<String> = HashSet::new();
         for event in events {
             if let What::Declared(case) = &event.what {
                 let mut case = (**case).clone();
                 case.project.clone_from(&project);
                 self.like_siblings(&mut case);
-                if !declared.iter().any(|other| other.id() == case.id()) {
+                if ids.insert(case.id()) {
                     declared.push(case);
                 }
             }
@@ -289,7 +290,6 @@ impl Suite {
         if declared.is_empty() {
             return None;
         }
-        let ids: HashSet<String> = declared.iter().map(TestCase::id).collect();
         let units: HashSet<(&str, &str, &str)> = declared
             .iter()
             .map(|case| (case.runner, case.project.as_str(), case.unit.as_str()))
@@ -799,5 +799,27 @@ mod tests {
         assert_eq!(name(suite.declared_as(&all, "test:x", 5)), Some("adds"));
         assert_eq!(name(suite.declared_as(&all, "test:x", 6)), None);
         assert_eq!(suite.declared_as(&[], "test:x", 5), None);
+    }
+
+    #[test]
+    fn a_run_that_declares_thousands_of_tests_is_taken_in_without_comparing_each_pair() {
+        let known: Vec<TestCase> = (0..2_000)
+            .map(|n| case("c", "", &["t"], &format!("known {n}")))
+            .collect();
+        let suite = Suite::new(known.clone(), &Suite::default());
+        // The tests the listing knew, and 8,000 more that a table of cases makes, each said twice.
+        let events: Vec<Event> = (0..8_000)
+            .map(|n| declared("c", &format!("made {n}")))
+            .chain(known.into_iter().map(Event::declared))
+            .chain((0..8_000).map(|n| declared("c", &format!("made {n}"))))
+            .collect();
+
+        let started = std::time::Instant::now();
+        let found = suite.with_declared(&events).expect("new tests");
+        let took = started.elapsed();
+        eprintln!("10,000 declared tests, twice: {took:?}");
+
+        assert_eq!(found.len(), 10_000);
+        assert!(took < Duration::from_secs(2), "{took:?}");
     }
 }
