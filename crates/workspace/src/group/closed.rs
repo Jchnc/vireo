@@ -24,6 +24,8 @@ pub(crate) enum Page {
     Settings,
     Commits,
     Shortcuts,
+    /// A web page, by its address.
+    Browser(String),
 }
 
 /// The tab group a closed tab was in, with what it takes to make the group
@@ -221,6 +223,7 @@ mod tests {
                 Page::Settings => "settings".to_owned(),
                 Page::Commits => "commits".to_owned(),
                 Page::Shortcuts => "shortcuts".to_owned(),
+                Page::Browser(url) => format!("browser {url}"),
             })
             .collect()
     }

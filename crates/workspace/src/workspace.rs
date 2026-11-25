@@ -1,6 +1,7 @@
 mod blame;
 mod bottom;
 mod branches;
+mod browser_tab;
 mod cloning;
 mod commands;
 mod completion;
@@ -28,6 +29,7 @@ mod groups;
 mod history;
 mod hunks;
 mod inlays;
+mod links;
 mod local_history;
 mod lsp;
 mod menu_bar;
@@ -92,12 +94,14 @@ use vireo_ui::gpui::{
 use vireo_ui::confirm::{Choice, Prompt, alert, confirm};
 use vireo_ui::{Press, ResizeHandle};
 
+use self::browser_tab::BrowserTab;
 use self::documents::{Closed, Documents};
 pub(crate) use self::empty_space::open_on_double_click;
 use self::git::Git;
 use self::graph_tab::CommitGraphTab;
 use self::groups::EditorArea;
 pub(crate) use self::groups::TabKey;
+pub(crate) use self::links::init as init_links;
 use self::lsp::Lsp;
 pub(crate) use self::lsp::LspSummary;
 use self::outline::Outlines;
@@ -239,6 +243,10 @@ pub struct Workspace {
     settings: Option<SettingsTab>,
     /// The keyboard shortcuts tab, while it is open.
     shortcuts: Option<ShortcutsTab>,
+    /// The browser tabs, in the order they were opened.
+    browsers: Vec<BrowserTab>,
+    /// When each server a terminal announced was last offered, by port.
+    offered_servers: std::collections::HashMap<u16, std::time::Instant>,
     /// The settings of this window: the user's with those of its folder over
     /// them, and what a menu or a button changed since.
     window_settings: Settings,
@@ -341,6 +349,8 @@ impl Workspace {
             comparing: None,
             settings: None,
             shortcuts: None,
+            browsers: Vec::new(),
+            offered_servers: std::collections::HashMap::new(),
             window_settings: settings::settings(cx),
             files_settings: settings::settings(cx),
             settings_folders: Vec::new(),
@@ -851,6 +861,11 @@ impl Workspace {
             window.focus(&handle, cx);
             return;
         }
+        if let Some(browser) = self.active_browser() {
+            let handle = browser.focus_handle(cx);
+            window.focus(&handle, cx);
+            return;
+        }
         match self.active_editor() {
             Some(editor) => {
                 let handle = editor.focus_handle(cx);
@@ -910,6 +925,8 @@ impl Workspace {
             parts.push("Commits".to_owned());
         } else if self.shortcuts_active() {
             parts.push("Keyboard Shortcuts".to_owned());
+        } else if let Some(browser) = self.active_browser() {
+            parts.push(browser.read(cx).title());
         }
         if let Some(name) = self.folder_name() {
             parts.push(name);
@@ -1132,6 +1149,8 @@ impl Workspace {
             self.close_commit_graph(window, cx);
         } else if self.shortcuts_active() {
             self.close_shortcuts(window, cx);
+        } else if let Some(id) = self.active_browser().map(Entity::entity_id) {
+            self.close_browser(id, window, cx);
         } else if let Some(editor) = self.active_editor().cloned() {
             self.close_item(&editor, window, cx);
         }
@@ -1617,6 +1636,8 @@ impl Workspace {
             .on_action(cx.listener(Self::restart_to_update))
             .on_action(cx.listener(Self::show_update))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::new_browser_tab))
+            .on_action(cx.listener(Self::open_in_browser))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
@@ -1696,6 +1717,7 @@ impl Render for Workspace {
         // Sizes in rems, such as the padding and gaps of the rows, follow the zoom.
         window.set_rem_size(vireo_ui::zoom::rem_size());
         self.sync_panel(cx);
+        self.hide_unseen_browsers(cx);
         self.crumbs.measure_with(window);
         self.watch_layout(cx);
         let title = self.render_title(cx);

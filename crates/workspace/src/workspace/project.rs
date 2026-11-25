@@ -606,6 +606,7 @@ impl Workspace {
             self.update_index(root, cx);
         }
         self.project_files_changed(changes, window, cx);
+        self.browsers_files_changed(changes, cx);
         self.refresh_git_of(root, cx);
         let Some(project) = self.project_at(root) else {
             return;

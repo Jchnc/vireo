@@ -817,7 +817,7 @@ impl Workspace {
             .iter()
             .any(|scheme| target.starts_with(scheme))
         {
-            cx.open_url(target);
+            vireo_ui::link::open(target, cx);
             return;
         }
         if let Some(offset) = target

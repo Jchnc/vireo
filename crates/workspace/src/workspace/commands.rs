@@ -21,11 +21,11 @@ use crate::actions::{
     FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull, GitPush, GitStash, GitStashApply,
     GitStashBranch, GitStashDrop, GitStashIncludeUntracked, GitStashKeepIndex, GitStashPop,
     GitStashShowChanges, GitStashStaged, GitSync, GoToFile, GoToLine, GoToSymbolInFile,
-    GoToSymbolInWorkspace, InsertSnippet, NavigateBack, NavigateForward, NewFile, NewTerminal,
-    NewWindow, NextProblem, NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder,
-    OpenFolderInNewWindow, OpenFolderSettingsJson, OpenKeybindingsFile, OpenSettings,
-    OpenSettingsJson, OpenWorkspaceFile, PauseDebugging, PreviousProblem, PreviousTab,
-    RefreshExplorer, RefreshTests, ReloadExtensions, RemoveAllBreakpoints,
+    GoToSymbolInWorkspace, InsertSnippet, NavigateBack, NavigateForward, NewBrowserTab, NewFile,
+    NewTerminal, NewWindow, NextProblem, NextTab, Open, OpenChanges, OpenExtensionsFolder,
+    OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson, OpenInBrowser, OpenKeybindingsFile,
+    OpenSettings, OpenSettingsJson, OpenWorkspaceFile, PauseDebugging, PreviousProblem,
+    PreviousTab, RefreshExplorer, RefreshTests, ReloadExtensions, RemoveAllBreakpoints,
     RemoveFolderFromWorkspace, ResetZoom, RestartDebugging, RestartLanguageServers, RestartTask,
     RestartToUpdate, RevealActiveFile, RunAllTests, RunBuildTask, RunFailedTests, RunTask,
     RunTestTask, Save, SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme, SelectIndentation,
@@ -240,6 +240,8 @@ fn workbench_commands() -> Vec<Command> {
         ),
         command!("Extensions: Open Extensions Folder", OpenExtensionsFolder),
         command!("Extensions: Reload Extensions", ReloadExtensions),
+        command!("Browser: New Tab", NewBrowserTab),
+        command!("Browser: Open Active File in Browser", OpenInBrowser),
         command!("Tabs: Close Tab", CloseTab),
         command!("Tabs: Close Other Tabs", CloseOtherTabs),
         command!("Tabs: Close Tabs to the Right", CloseTabsToRight),
@@ -783,6 +785,13 @@ impl Workspace {
         if !self.area.groups.is_locked(&TabKey::Shortcuts) {
             self.close_shortcuts_in(batch, window, cx);
         }
+        let browsers: Vec<_> = self
+            .browsers
+            .iter()
+            .map(|tab| TabKey::Browser(tab.view.entity_id()))
+            .filter(|key| !self.area.groups.is_locked(key))
+            .collect();
+        self.close_browsers_in(batch, &browsers, window, cx);
         let all = self.tabs().cloned().collect();
         let all = self.without_locked(all);
         self.close_many_then(batch, all, then, window, cx);

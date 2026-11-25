@@ -141,7 +141,7 @@ impl Body {
             None,
             Rc::new(|url, _, cx| {
                 if url.starts_with("https://") || url.starts_with("http://") {
-                    cx.open_url(url);
+                    vireo_ui::link::open(url, cx);
                 }
             }),
             Rc::new(|_, _, _| {}),
@@ -192,7 +192,7 @@ impl Body {
                 row.child(
                     Button::new("update-notes-web", "Open in Browser")
                         .size(FieldSize::Large)
-                        .on_click(move |_, _, cx| cx.open_url(&link)),
+                        .on_click(move |_, _, cx| vireo_ui::link::open(&link, cx)),
                 )
             })
             .child(

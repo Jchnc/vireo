@@ -8,8 +8,8 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use vireo_remote::RemoteFs;
 use vireo_terminal::{
-    Key, Modifiers, SelectionKind, Snapshot, TermColor, Terminal, TerminalEvent, TerminalOptions,
-    ViewportPoint,
+    Key, Modifiers, OutputReader, SelectionKind, Snapshot, TermColor, Terminal, TerminalEvent,
+    TerminalOptions, ViewportPoint,
 };
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName as Lucide;
@@ -66,6 +66,10 @@ pub(crate) fn init(cx: &mut App) {
     find::init(cx);
 }
 
+/// The most rows of output read for the addresses of servers at a time; a program that prints
+/// more than this at once has none that matters in the rest.
+const SERVER_SCAN_ROWS: usize = 400;
+
 /// What the panel asks of the workspace.
 pub(crate) enum TerminalPanelEvent {
     /// The kill button was used: the shell should end.
@@ -87,6 +91,8 @@ pub(crate) enum TerminalPanelEvent {
     /// The task `key` ended, with its exit code when known; it printed no
     /// more than was reported.
     TaskExited { key: String, code: Option<i32> },
+    /// A server of this computer announced itself in the output of a terminal.
+    ServerStarted(vireo_webview::dev_server::DevServer),
     /// The tab of the task `key` was closed, which ended it.
     TaskClosed { key: String },
     /// The task `key` was asked to run again from its terminal.
@@ -110,6 +116,8 @@ struct Session {
     /// What the session is called when it runs a program of a debugger, whatever the program
     /// titles its window.
     label: Option<SharedString>,
+    /// How far the output was read for the addresses of servers.
+    servers: OutputReader,
     _events: Task<()>,
 }
 
@@ -383,6 +391,7 @@ impl TerminalPanel {
             size: (0, 0),
             task: None,
             label: None,
+            servers: OutputReader::default(),
             _events: Task::ready(()),
         };
         match spawned {
@@ -402,6 +411,7 @@ impl TerminalPanel {
                     );
                     session.size = self.size;
                 }
+                session.servers = terminal.output_reader();
                 session.terminal = Some(terminal);
             }
             Err(err) => {
@@ -432,6 +442,11 @@ impl TerminalPanel {
                             happened = Some(tasks::Happened::Exited(code));
                         }
                     }
+                    if output {
+                        for server in this.announced_servers(id) {
+                            cx.emit(TerminalPanelEvent::ServerStarted(server));
+                        }
+                    }
                     if output && shown {
                         this.schedule_find_refresh(cx);
                     }
@@ -449,6 +464,23 @@ impl TerminalPanel {
             _events: events,
             ..session
         }
+    }
+
+    /// The servers of this computer that session `id` has printed the address of since it was
+    /// last asked.
+    fn announced_servers(&mut self, id: u64) -> Vec<vireo_webview::dev_server::DevServer> {
+        let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) else {
+            return Vec::new();
+        };
+        let Some(terminal) = &session.terminal else {
+            return Vec::new();
+        };
+        let output = terminal.read_output(&mut session.servers, SERVER_SCAN_ROWS, false);
+        output
+            .lines
+            .iter()
+            .flat_map(|line| vireo_webview::dev_server::find(line))
+            .collect()
     }
 
     /// Replaces the shown shell with a fresh one; a task runs again.

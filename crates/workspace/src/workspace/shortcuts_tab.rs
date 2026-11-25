@@ -138,6 +138,7 @@ impl Workspace {
 
     /// Hands the tab the keys now in effect, after they changed.
     pub(super) fn refresh_shortcuts(&self, cx: &mut Context<Self>) {
+        self.refresh_browser_chords(cx);
         if let Some(tab) = &self.shortcuts {
             let rows = Self::shortcut_rows(cx);
             tab.view.update(cx, |view, cx| view.set_rows(rows, cx));
