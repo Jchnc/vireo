@@ -66,6 +66,16 @@ pub use tasks::cargo_task::run as run_cargo_task;
 pub use windows::{open_requested, open_startup_windows};
 pub use workspace::Workspace;
 
+/// How long the end of the application waits for the debug adapters to end.
+const ADAPTER_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Ends the debug adapters that still run, once the application has quit: the ones whose end
+/// the closing of a window began, which the end of the process would cut short, and those of a
+/// session that was open. Waits for them, but not for long.
+pub fn end_debug_adapters() {
+    vireo_dap::end_adapters(ADAPTER_GRACE);
+}
+
 /// Registers workspace and editor key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
     windows::init(cx);

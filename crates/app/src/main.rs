@@ -101,6 +101,8 @@ fn main() -> Result<()> {
             });
         });
     });
+    // The adapters of the debugger end with the application, however it quit.
+    vireo_workspace::end_debug_adapters();
     Ok(())
 }
 

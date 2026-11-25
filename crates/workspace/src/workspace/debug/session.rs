@@ -242,6 +242,7 @@ impl Workspace {
             mut tasks,
         } = opened;
         let attach = plan.attach;
+        client.set_attached(attach);
         let Some(known) = self.session_mut(session) else {
             client.close(!attach);
             return;
