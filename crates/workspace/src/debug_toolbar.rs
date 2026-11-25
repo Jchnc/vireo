@@ -121,6 +121,7 @@ pub(crate) fn toolbar(
         .shadow_sm()
         // A click on the toolbar is not a click on the code under it.
         .occlude()
+        .child(vireo_ui::occlusion::occluder(zoomed(16.0)))
         .child(state(phase, cx))
         .children(target.map(|name| target_name(name, cx)))
         .child(divider(cx))

@@ -32,6 +32,7 @@ vireo-terminal = { path = "crates/terminal" }
 vireo-theme = { path = "crates/theme" }
 vireo-ui = { path = "crates/ui" }
 vireo-update = { path = "crates/update", default-features = false }
+vireo-webview = { path = "crates/webview" }
 vireo-workspace = { path = "crates/workspace" }
 
 anyhow = "1.0.104"
@@ -47,6 +48,7 @@ thiserror = "2.0.21"
 tempfile = "3.27.0"
 futures = "0.3.34"
 gpui-kit = "=0.10.0"
+raw-window-handle = "0.6.2"
 ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 unicode-segmentation = "1.13.3"
 unicode-width = "0.2.3"

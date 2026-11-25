@@ -71,6 +71,8 @@ actions!(
         OpenFolderSettingsJson,
         OpenKeybindingsFile,
         ShowKeybindings,
+        NewBrowserTab,
+        OpenInBrowser,
         ExportSettings,
         ImportSettings,
         ResetSettings,

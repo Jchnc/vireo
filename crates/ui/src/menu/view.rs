@@ -24,9 +24,9 @@ use super::{
     CONTEXT, CloseSubmenu, Confirm, Dismiss, Lookup, NextStop, OpenSubmenu, PreviousStop,
     SelectFirst, SelectLast, SelectNext, SelectPrevious, ShortcutLookup,
 };
-use crate::Shortcut;
 use crate::tip::{self, Tip};
 use crate::zoom::zoomed;
+use crate::{Shortcut, occlusion};
 
 const MIN_WIDTH: f32 = 220.0;
 const MAX_WIDTH: f32 = 380.0;
@@ -786,6 +786,20 @@ fn submenu(child: &Child, row: Bounds<Pixels>) -> impl IntoElement + use<> {
     .with_priority(gpui_kit::base::POPUP_PRIORITY)
 }
 
+/// An element that measures the menu, which the pointer logic of its parent needs, and tells a
+/// web page below it that it is covered.
+fn measure(frame: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            frame.set(bounds);
+            occlusion::report(window, cx, bounds, zoomed(8.0));
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 impl Render for MenuView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -806,7 +820,9 @@ impl Render for MenuView {
             .id("menu")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &SelectNext, window, cx| this.select(true, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &SelectNext, window, cx| this.select(true, window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &SelectPrevious, window, cx| this.select(false, window, cx)),
             )
@@ -858,7 +874,9 @@ impl Render for MenuView {
             .max_w(zoomed(MAX_WIDTH))
             .max_h(tallest)
             .when_some(self.width, |menu, width| {
-                menu.w(zoomed(width)).min_w(zoomed(width)).max_w(zoomed(width))
+                menu.w(zoomed(width))
+                    .min_w(zoomed(width))
+                    .max_w(zoomed(width))
             })
             .p(zoomed(PADDING))
             .bg(theme.popover)
@@ -868,12 +886,7 @@ impl Render for MenuView {
             .border_color(theme.border)
             .rounded(zoomed(8.0))
             .shadow(shadow(theme.is_dark()))
-            // Measures the menu, which the pointer logic of its parent needs.
-            .child(
-                canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
+            .child(measure(measured))
             .child(
                 div()
                     .id("menu-rows")

@@ -256,7 +256,7 @@ impl Render for ExplainPanel {
             None,
             Rc::new(move |url, _, cx| {
                 if url.starts_with("https://") || url.starts_with("http://") {
-                    cx.open_url(url);
+                    vireo_ui::link::open(url, cx);
                 }
             }),
             Rc::new(|_, _, _| {}),
@@ -462,7 +462,7 @@ impl ExplainPanel {
                         .icon(Lucide::ExternalLink)
                         .kind(ButtonKind::Primary)
                         .size(FieldSize::Small)
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                        .on_click(move |_, _, cx| vireo_ui::link::open(&url, cx)),
                 )
             })
             .child(
@@ -481,7 +481,7 @@ impl ExplainPanel {
                             ButtonKind::Primary
                         })
                         .size(FieldSize::Small)
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                        .on_click(move |_, _, cx| vireo_ui::link::open(&url, cx)),
                 )
             })
     }

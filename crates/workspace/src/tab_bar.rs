@@ -39,6 +39,7 @@ pub(crate) use self::strip::TabStrip;
 use self::style::{BORDER, Capsule, Mark};
 pub(crate) use self::style::{Metrics, stack_depth};
 use crate::actions::OpenChanges;
+use crate::browser::BrowserView;
 use crate::drag::{DraggedFile, DraggedTab, DraggedTabGroup, TabChip};
 use crate::file_icons;
 use crate::group::{Axis, Entry, Group, GroupId, TabGroupId};
@@ -279,7 +280,8 @@ fn tab_child(
             cx,
         )
         .into_any_element(),
-        None => render_view_tab(
+        None => render_other_tab(
+            workspace,
             ViewTab {
                 group,
                 index,
@@ -290,8 +292,7 @@ fn tab_child(
                 styling,
             },
             cx,
-        )
-        .into_any_element(),
+        ),
     };
     if listed {
         let kind = Kind::Tab {
@@ -723,7 +724,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
             let (name, icon) = label.unwrap_or(("Scratchpad".into(), Lucide::NotebookPen));
             (name, icon, "scratch-tab")
         }
-        TabKey::Settings | TabKey::Editor(_) => {
+        TabKey::Settings | TabKey::Editor(_) | TabKey::Browser(_) => {
             ("Settings".into(), Lucide::Settings, "settings-tab")
         }
     };
@@ -746,7 +747,9 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
             TabKey::Commits => this.close_commit_graph(window, cx),
             TabKey::Shortcuts => this.close_shortcuts(window, cx),
             TabKey::Scratch(entity) => this.close_scratch(entity, window, cx),
-            TabKey::Settings | TabKey::Editor(_) => this.close_settings(window, cx),
+            TabKey::Settings | TabKey::Editor(_) | TabKey::Browser(_) => {
+                this.close_settings(window, cx);
+            }
         }))
         .on_drag(
             DraggedTab {
@@ -754,6 +757,68 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
                 key,
                 keys: carried,
                 label,
+                width: styling.width,
+            },
+            drag_chip(cx),
+        )
+}
+
+/// The tab of a view that is not a file: a web page, or one of the views of the workspace.
+fn render_other_tab(
+    workspace: &Workspace,
+    tab: ViewTab,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    match workspace.browser_for(tab.key) {
+        Some(view) => render_browser_tab(tab, view, cx).into_any_element(),
+        None => render_view_tab(tab, cx).into_any_element(),
+    }
+}
+
+/// The tab of a web page: its title, with its icon in front, or a spinner while it loads.
+fn render_browser_tab(
+    tab: ViewTab,
+    view: &Entity<BrowserView>,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement + use<> {
+    let ViewTab {
+        group,
+        index,
+        key,
+        carried,
+        is_active,
+        styling,
+        ..
+    } = tab;
+    let (title, favicon, loading) = {
+        let page = view.read(cx);
+        (
+            SharedString::from(page.title()),
+            page.favicon().cloned(),
+            page.is_loading(),
+        )
+    };
+    let shown = tab_icon(FileIcon::plain(Lucide::Globe), Lucide::Globe, styling, cx);
+    let click = click_tab(group, index, key);
+    let id = view.entity_id();
+    TabItem::new(("browser-tab", id.as_u64()))
+        .label(title.clone())
+        .selected(is_active)
+        .map(|tab| apply(tab, styling, shown))
+        .favicon(favicon)
+        .busy(loading)
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            click(this, event, window, cx);
+        }))
+        .on_close(cx.listener(move |this, (), window, cx| {
+            this.close_browser(id, window, cx);
+        }))
+        .on_drag(
+            DraggedTab {
+                group,
+                key,
+                keys: carried,
+                label: title,
                 width: styling.width,
             },
             drag_chip(cx),

@@ -735,6 +735,7 @@ impl Render for QuickInput {
             )
             .children(list)
             .children(remember)
+            .child(vireo_ui::occlusion::occluder(zoomed(8.0)))
     }
 }
 

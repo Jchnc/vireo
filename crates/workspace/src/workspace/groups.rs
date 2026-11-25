@@ -58,6 +58,8 @@ pub(crate) enum TabKey {
     Shortcuts,
     /// A todo list or a drawing of the scratchpad, by the view that shows it.
     Scratch(EntityId),
+    /// A web page; there may be any number of them.
+    Browser(EntityId),
 }
 
 /// A place in the editor area whose size is measured as it is drawn.
@@ -228,6 +230,7 @@ impl Workspace {
             TabKey::Commits => self.show_commit_graph_tab(window, cx),
             TabKey::Shortcuts => self.show_shortcuts(window, cx),
             TabKey::Scratch(id) => self.show_scratch_tab(id, window, cx),
+            TabKey::Browser(_) => self.show_browser(group, window, cx),
             TabKey::Editor(_) => self.focus_group(group, window, cx),
         }
     }
@@ -602,6 +605,11 @@ impl Workspace {
             self.close_shortcuts_in(batch, window, cx);
         }
         self.close_scratch_tabs(batch, &scratch, window, cx);
+        let browsers = self
+            .group(id)
+            .map(|group| group.tabs.clone())
+            .unwrap_or_default();
+        self.close_browsers_in(batch, &browsers, window, cx);
         self.close_group_if_empty(id);
         let editors = self.without_locked(self.group_editors(id));
         if editors.is_empty() {

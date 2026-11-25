@@ -37,6 +37,7 @@ vireo-terminal.workspace = true
 vireo-theme.workspace = true
 vireo-ui.workspace = true
 vireo-update = { workspace = true, features = ["http"] }
+vireo-webview.workspace = true
 which.workspace = true
 
 [dev-dependencies]

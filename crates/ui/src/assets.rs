@@ -219,6 +219,13 @@ icon_assets!(
         ZoomIn,
         ZoomOut,
         X,
+        Smartphone,
+        Tablet,
+        Laptop,
+        Monitor,
+        RotateCw,
+        Zap,
+        Scaling,
     ]
 );
 

@@ -14,6 +14,7 @@ mod file_icon;
 pub mod focus;
 pub mod form;
 mod keys;
+pub mod link;
 pub mod list;
 pub mod loading;
 pub mod menu;
@@ -41,6 +42,7 @@ pub use file_icon::{
     set_file_language, update_icon_themes,
 };
 pub use gpui_kit as gpui;
+pub use gpui_kit::base::occlusion;
 pub use keys::{KeySize, Shortcut};
 pub use resize_handle::{Edge, Press, ResizeHandle, follow_pointer};
 pub use scrollbar::{popup_scrollbar, scrolled, show_scrollbars_always};
@@ -62,4 +64,16 @@ pub fn application() -> Application {
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     menu::init(cx);
+}
+
+/// The handle of the operating system's window behind `window`, as the
+/// number the platform names it by: the `HWND` on Windows. `None` where
+/// the window has no such handle.
+pub fn native_window(window: &gpui_kit::Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        #[cfg(windows)]
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
 }

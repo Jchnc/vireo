@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use vireo_editor_view::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Whitespace};
 use vireo_theme::IconThemeRegistry;
 use vireo_ui::gpui::{App, Global, Window};
+use vireo_webview::route::{LinkPolicy, LocalPolicy};
 
 pub(crate) mod catalogue;
 pub(crate) mod comment_tags;
@@ -489,6 +490,10 @@ pub struct UpdateSettings {
 /// How the workbench around the editors looks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each switch is a setting of its own in the settings file"
+)]
 pub struct WorkbenchSettings {
     /// `compact`, `pills` or `classic`.
     pub tab_style: TabStyle,
@@ -514,6 +519,16 @@ pub struct WorkbenchSettings {
     pub accent_color: String,
     /// `subtle` or `bold`: how much of the window the accent color marks.
     pub accent_intensity: AccentIntensity,
+    /// Where a link opens: `ask`, `vireo` or `system`.
+    pub open_links: LinkPolicy,
+    /// Where a link to this computer, such as `localhost`, opens: `same`,
+    /// `ask`, `vireo` or `system`.
+    pub open_local_links: LocalPolicy,
+    /// Offer to open a development server in the browser when a terminal
+    /// prints its address.
+    pub detect_dev_servers: bool,
+    /// Reload the browser tabs when a file of the folder changes.
+    pub browser_live_reload: bool,
 }
 
 impl Default for WorkbenchSettings {
@@ -528,6 +543,10 @@ impl Default for WorkbenchSettings {
             reduce_motion: false,
             accent_color: String::new(),
             accent_intensity: AccentIntensity::default(),
+            open_links: LinkPolicy::default(),
+            open_local_links: LocalPolicy::default(),
+            detect_dev_servers: true,
+            browser_live_reload: false,
         }
     }
 }
