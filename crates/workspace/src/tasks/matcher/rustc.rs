@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{Finding, LineMatcher, Severity};
+use super::{Finding, LineMatcher, Related, Severity};
 
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -50,6 +50,8 @@ static PANIC_OLD: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 struct Header {
+    /// `error`, `warning`, `note` or `help`.
+    level: String,
     severity: Severity,
     code: Option<String>,
     message: String,
@@ -59,9 +61,12 @@ struct Header {
 pub(super) struct Rustc {
     /// A header whose arrow has not come yet.
     header: Option<Header>,
-    /// A diagnostic and the notes that follow it, which lines to come may
-    /// still add to.
+    /// A diagnostic, which lines to come may still add to. The notes that
+    /// follow it are places it points at, not problems of their own.
     pending: Vec<Finding>,
+    /// Whether the last arrow was a note's, so that its carets say nothing
+    /// of the diagnostic.
+    in_note: bool,
     /// Whether the carets of the last one's span were seen.
     measured: bool,
     /// A panic whose message is on the next line.
@@ -89,10 +94,15 @@ impl Rustc {
     fn flush(&mut self, out: &mut Vec<Finding>) {
         out.append(&mut self.pending);
         self.measured = false;
+        self.in_note = false;
     }
 
     /// The carets under the span tell how long it is and add what they say.
     fn measure(&mut self, carets: usize, label: &str) {
+        self.measured = true;
+        if self.in_note {
+            return;
+        }
         let Some(pending) = self.pending.last_mut() else {
             return;
         };
@@ -104,7 +114,6 @@ impl Rustc {
             pending.message.push('\n');
             pending.message.push_str(label);
         }
-        self.measured = true;
     }
 }
 
@@ -129,6 +138,7 @@ impl LineMatcher for Rustc {
                 self.flush(out);
             }
             self.header = Some(Header {
+                level: found["level"].to_owned(),
                 severity,
                 code: found.name("code").map(|code| code.as_str().to_owned()),
                 message: found["message"].to_owned(),
@@ -137,12 +147,25 @@ impl LineMatcher for Rustc {
         }
         if let Some(found) = ARROW.captures(line) {
             if let Some(header) = self.header.take() {
-                self.pending.push(Finding {
-                    severity: header.severity,
-                    code: header.code,
-                    message: header.message,
-                    ..finding(&found["path"], &found["line"], &found["column"])
-                });
+                let place = finding(&found["path"], &found["line"], &found["column"]);
+                // A note or help is a place its diagnostic points at, as in
+                // cargo's JSON, not a problem of its own.
+                self.in_note = header.severity == Severity::Info && !self.pending.is_empty();
+                if let (true, Some(parent)) = (self.in_note, self.pending.first_mut()) {
+                    parent.related.push(Related {
+                        path: place.path,
+                        line: place.line,
+                        column: place.column,
+                        message: format!("{}: {}", header.level, header.message),
+                    });
+                } else {
+                    self.pending.push(Finding {
+                        severity: header.severity,
+                        code: header.code,
+                        message: header.message,
+                        ..place
+                    });
+                }
                 self.measured = false;
             }
             return;
@@ -250,33 +273,60 @@ mod tests {
     }
 
     #[test]
-    fn clippy_adds_notes_with_their_own_places_and_the_lint_as_the_code() {
+    fn clippy_notes_are_places_of_their_diagnostic_and_the_lint_is_its_code() {
         let found = found(include_str!("../fixtures/cargo_clippy_plain.txt"));
 
         let places: Vec<_> = found
             .iter()
             .map(|finding| (finding.line, finding.column, finding.severity))
             .collect();
+        // The note "same as this" is not a problem of its own.
         assert_eq!(
             places,
             [
                 (6, 13, Severity::Warning),
-                (6, 28, Severity::Info),
                 (11, 14, Severity::Warning),
                 (10, 17, Severity::Warning),
             ]
         );
         assert_eq!(found[0].headline(), "this `if` has identical blocks");
         assert_eq!(found[0].code.as_deref(), Some("clippy::if_same_then_else"));
-        assert_eq!(found[1].headline(), "same as this");
-        assert_eq!(found[1].code, None);
+        let notes: Vec<_> = found[0]
+            .related
+            .iter()
+            .map(|place| (place.line, place.column, place.message.as_str()))
+            .collect();
+        assert_eq!(notes, [(6, 28, "note: same as this")]);
+        // Its carets measure the note's span, not the diagnostic's.
+        assert_eq!(found[0].end_column, Some(22));
         assert_eq!(
-            found[2].code.as_deref(),
+            found[1].code.as_deref(),
             Some("clippy::needless_range_loop")
         );
-        assert_eq!(found[3].code.as_deref(), Some("clippy::useless_vec"));
+        assert_eq!(found[2].code.as_deref(), Some("clippy::useless_vec"));
         // The label of the carets, which clippy fills with a suggestion.
-        assert!(found[3].message.contains("you can use an array directly"));
+        assert!(found[2].message.contains("you can use an array directly"));
+    }
+
+    #[test]
+    fn a_note_with_no_diagnostic_before_it_stays_a_finding() {
+        let found = found("note: defined here\n --> src/lib.rs:3:1\n");
+
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].severity, Severity::Info);
+    }
+
+    #[test]
+    fn a_note_of_the_next_diagnostic_does_not_join_the_one_before() {
+        let output = "warning: first\n --> a.rs:1:1\n\nwarning: second\n --> a.rs:5:1\n\
+                      note: because\n --> a.rs:7:1\n";
+
+        let found = found(output);
+
+        assert_eq!(found.len(), 2, "{found:#?}");
+        assert_eq!(found[0].related, []);
+        assert_eq!(found[1].related.len(), 1);
+        assert_eq!(found[1].related[0].message, "note: because");
     }
 
     #[test]

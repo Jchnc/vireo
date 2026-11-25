@@ -29,7 +29,9 @@ use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use super::project::ProjectSource;
+use super::tasks::shown_path;
 use crate::actions::RestartLanguageServers;
+use crate::tasks::merge::{self, notes};
 
 /// Text versions kept per document so late diagnostics can be placed on
 /// the text they were computed for.
@@ -1048,24 +1050,42 @@ impl Workspace {
             .map_or(PositionEncoding::Utf16, |server| {
                 server.handle.position_encoding()
             });
-        let problems = diagnostics
+        let root = self.root_for(&path);
+        let problems = notes::group(diagnostics, uri)
             .iter()
-            .map(|d| crate::problems_panel::Problem {
-                level: match severity(d.severity) {
-                    Severity::Error => crate::problems_panel::Level::Error,
-                    Severity::Warning => crate::problems_panel::Level::Warning,
-                    Severity::Information | Severity::Hint => crate::problems_panel::Level::Info,
-                },
-                message: d.message.clone(),
-                source: d.source.clone(),
-                code: d.code.as_ref().map(code_text),
-                code_url: d
-                    .code_description
-                    .as_ref()
-                    .map(|description| description.href.as_str().to_owned()),
-                range: d.range,
-                encoding,
-                related: Vec::new(),
+            .map(|grouped| {
+                let d = grouped.head;
+                crate::problems_panel::Problem {
+                    level: match severity(d.severity) {
+                        Severity::Error => crate::problems_panel::Level::Error,
+                        Severity::Warning => crate::problems_panel::Level::Warning,
+                        Severity::Information | Severity::Hint => {
+                            crate::problems_panel::Level::Info
+                        }
+                    },
+                    message: d.message.clone(),
+                    source: d.source.clone(),
+                    code: d.code.as_ref().map(code_text),
+                    code_url: d
+                        .code_description
+                        .as_ref()
+                        .map(|description| description.href.as_str().to_owned()),
+                    range: d.range,
+                    encoding,
+                    related: grouped
+                        .places(&path)
+                        .into_iter()
+                        .map(|place| {
+                            let shown = shown_place(&place, root);
+                            crate::problems_panel::Related {
+                                message: place.message,
+                                path: place.path,
+                                position: place.position,
+                                place: shown,
+                            }
+                        })
+                        .collect(),
+                }
             })
             .collect();
         self.lsp.problems.insert(path.clone(), problems);
@@ -1074,7 +1094,7 @@ impl Workspace {
             .insert(path.clone(), diagnostics.to_vec());
         let all = self.all_problems();
         self.refresh_problems(all, cx);
-        self.apply_diagnostics(key, &path, version, diagnostics, cx);
+        self.apply_diagnostics(key, (uri, &path), version, diagnostics, cx);
         // What a task reported that the server now shows too is left to it.
         let editors: Vec<_> = self
             .hosts()
@@ -1169,7 +1189,7 @@ impl Workspace {
     fn apply_diagnostics(
         &mut self,
         key: &ServerKey,
-        path: &Path,
+        (uri, path): (&lsp_types::Uri, &Path),
         version: Option<i32>,
         diagnostics: &[lsp_types::Diagnostic],
         cx: &mut Context<Self>,
@@ -1194,19 +1214,30 @@ impl Workspace {
             let (_, buffer_version, rope) = version
                 .and_then(|version| document.versions.iter().find(|(v, ..)| *v == version))
                 .unwrap_or_else(|| document.latest());
-            let converted = diagnostics
+            let root = self.root_for(path);
+            let converted = notes::group(diagnostics, uri)
                 .iter()
-                .map(|diagnostic| Diagnostic {
-                    range: lsp_range_to_offsets(rope, diagnostic.range, encoding),
-                    severity: severity(diagnostic.severity),
-                    message: diagnostic.message.clone(),
-                    source: diagnostic.source.clone(),
-                    code: diagnostic.code.as_ref().map(code_text),
-                    code_url: diagnostic
-                        .code_description
-                        .as_ref()
-                        .map(|description| description.href.as_str().to_owned()),
-                    details: DiagnosticDetails::default(),
+                .map(|grouped| {
+                    let diagnostic = grouped.head;
+                    Diagnostic {
+                        range: lsp_range_to_offsets(rope, diagnostic.range, encoding),
+                        severity: severity(diagnostic.severity),
+                        message: diagnostic.message.clone(),
+                        source: diagnostic.source.clone(),
+                        code: diagnostic.code.as_ref().map(code_text),
+                        code_url: diagnostic
+                            .code_description
+                            .as_ref()
+                            .map(|description| description.href.as_str().to_owned()),
+                        details: DiagnosticDetails {
+                            related: grouped
+                                .places(path)
+                                .iter()
+                                .map(|place| related_place(place, root))
+                                .collect(),
+                            ..DiagnosticDetails::default()
+                        },
+                    }
                 })
                 .collect();
             let buffer_version = *buffer_version;
@@ -1221,7 +1252,8 @@ impl Workspace {
         self.lsp.problems.get(path).map_or(&[], Vec::as_slice)
     }
 
-    /// Every problem the language servers and the tasks reported, by file.
+    /// Every problem the language servers and the tasks reported, by file. What both report is
+    /// listed once, with the places either points at.
     pub(super) fn all_problems(&self) -> Vec<(PathBuf, Vec<crate::problems_panel::Problem>)> {
         let mut files: BTreeMap<PathBuf, Vec<crate::problems_panel::Problem>> = self
             .lsp
@@ -1229,8 +1261,8 @@ impl Workspace {
             .iter()
             .map(|(path, problems)| (path.clone(), problems.clone()))
             .collect();
-        for (path, problems) in self.task_problems() {
-            files.entry(path).or_default().extend(problems);
+        for (path, problems) in self.reported_problems() {
+            merge::absorb(files.entry(path).or_default(), problems);
         }
         files.into_iter().collect()
     }
@@ -1275,6 +1307,30 @@ impl Workspace {
             branch: None,
             task: None,
         }
+    }
+}
+
+/// Where `place` is as people read it: `src/main.rs:10:16`, from `root` when it is inside it.
+fn shown_place(place: &notes::Place, root: Option<&Path>) -> String {
+    format!(
+        "{}:{}:{}",
+        shown_path(&place.path.to_string_lossy(), root),
+        place.position.line + 1,
+        place.position.character + 1
+    )
+}
+
+/// `place` as the editor lists it under a diagnostic, linking to where it is.
+fn related_place(place: &notes::Place, root: Option<&Path>) -> vireo_editor_view::RelatedPlace {
+    vireo_editor_view::RelatedPlace {
+        message: place.message.clone(),
+        place: shown_place(place, root),
+        target: format!(
+            "{}#L{},{}",
+            place.path.display(),
+            place.position.line + 1,
+            place.position.character + 1
+        ),
     }
 }
 
