@@ -10022,6 +10022,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-scratchpad"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tiny-skia",
+ "tracing",
+ "ttf-parser",
+ "vireo-fs",
+]
+
+[[package]]
 name = "vireo-search"
 version = "0.0.0"
 dependencies = [
@@ -10122,6 +10135,7 @@ dependencies = [
  "vireo-platform",
  "vireo-project",
  "vireo-remote",
+ "vireo-scratchpad",
  "vireo-search",
  "vireo-terminal",
  "vireo-theme",
