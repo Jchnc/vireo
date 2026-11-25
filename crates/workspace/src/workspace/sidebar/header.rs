@@ -80,7 +80,7 @@ impl Workspace {
             })
     }
 
-    /// The five views as plain small icons spread along the width of the
+    /// The views as plain small icons spread along the width of the
     /// sidebar, and the settings after them, for the header of a sidebar
     /// without a rail, which has no gear at its foot. The view showing has an
     /// accent mark along the foot of its cell, as the tabs of the strip

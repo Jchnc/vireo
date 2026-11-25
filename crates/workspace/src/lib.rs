@@ -38,6 +38,7 @@ mod project_panel;
 mod quick_input;
 mod roots;
 mod scm_panel;
+mod scratchpad;
 mod search_panel;
 mod session;
 mod settings;
@@ -96,6 +97,7 @@ pub fn init(cx: &mut App) {
     commit_graph::init(cx);
     markdown_preview::init(cx);
     explain_panel::init(cx);
+    scratchpad::init(cx);
     quick_input::init(cx);
     terminal_panel::init(cx);
     // Last, so that every default binding is in place to override.

@@ -121,6 +121,11 @@ actions!(
         ToggleTestWatch,
         RefreshTests,
         ShowDebug,
+        ShowScratchpad,
+        CaptureIdea,
+        NewScratchNote,
+        NewScratchTodoList,
+        NewScratchDrawing,
         StartDebugging,
         StopDebugging,
         RestartDebugging,
@@ -289,6 +294,8 @@ fn bind_debugging(cx: &mut App, context: Option<&str>) {
         KeyBinding::new("shift-f11", StepOut, context),
         KeyBinding::new("f9", ToggleBreakpoint, context),
         KeyBinding::new(secondary!("alt-d"), ShowDebug, context),
+        KeyBinding::new(secondary!("alt-s"), ShowScratchpad, context),
+        KeyBinding::new(secondary!("alt-n"), CaptureIdea, context),
         KeyBinding::new(secondary!("shift-y"), ToggleDebugConsole, context),
     ]);
 }

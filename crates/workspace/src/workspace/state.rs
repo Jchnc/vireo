@@ -251,6 +251,7 @@ impl Workspace {
                 SidebarView::SourceControl => SidebarPane::SourceControl,
                 SidebarView::Testing => SidebarPane::Testing,
                 SidebarView::Debug => SidebarPane::Debug,
+                SidebarView::Scratchpad => SidebarPane::Scratchpad,
             },
             bottom: self.bottom.map(|tab| match tab {
                 Tab::Problems => BottomPane::Problems,
@@ -324,6 +325,7 @@ impl Workspace {
             SidebarPane::SourceControl => SidebarView::SourceControl,
             SidebarPane::Testing => SidebarView::Testing,
             SidebarPane::Debug => SidebarView::Debug,
+            SidebarPane::Scratchpad => SidebarView::Scratchpad,
         };
         self.preview_share = layout.preview_share;
         self.diff_share = layout.diff_share;

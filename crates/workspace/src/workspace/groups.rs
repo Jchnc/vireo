@@ -56,6 +56,8 @@ pub(crate) enum TabKey {
     Commits,
     /// The keyboard shortcuts editor.
     Shortcuts,
+    /// A todo list or a drawing of the scratchpad, by the view that shows it.
+    Scratch(EntityId),
 }
 
 /// A place in the editor area whose size is measured as it is drawn.
@@ -225,6 +227,7 @@ impl Workspace {
             TabKey::Settings => self.show_settings(window, cx),
             TabKey::Commits => self.show_commit_graph_tab(window, cx),
             TabKey::Shortcuts => self.show_shortcuts(window, cx),
+            TabKey::Scratch(id) => self.show_scratch_tab(id, window, cx),
             TabKey::Editor(_) => self.focus_group(group, window, cx),
         }
     }
@@ -575,6 +578,19 @@ impl Workspace {
             closable(TabKey::Commits),
             closable(TabKey::Shortcuts),
         );
+        let scratch: Vec<TabKey> = self
+            .group(id)
+            .map(|group| {
+                group
+                    .tabs
+                    .iter()
+                    .copied()
+                    .filter(|key| {
+                        matches!(key, TabKey::Scratch(_)) && !self.area.groups.is_locked(key)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let batch = self.area.closed.begin();
         if settings {
             self.close_settings_in(batch, window, cx);
@@ -585,6 +601,7 @@ impl Workspace {
         if shortcuts {
             self.close_shortcuts_in(batch, window, cx);
         }
+        self.close_scratch_tabs(batch, &scratch, window, cx);
         self.close_group_if_empty(id);
         let editors = self.without_locked(self.group_editors(id));
         if editors.is_empty() {

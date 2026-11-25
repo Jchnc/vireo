@@ -120,6 +120,8 @@ struct ViewTab {
     index: usize,
     key: TabKey,
     carried: Vec<TabKey>,
+    /// What a todo list or a drawing is called, with its icon.
+    label: Option<(SharedString, Lucide)>,
     is_active: bool,
     styling: Styling,
 }
@@ -283,6 +285,7 @@ fn tab_child(
                 index,
                 key,
                 carried,
+                label: workspace.scratch_label(key, cx),
                 is_active,
                 styling,
             },
@@ -705,18 +708,34 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
         index,
         key,
         carried,
+        label,
         is_active,
         styling,
     } = tab;
     let (name, icon, id) = match key {
-        TabKey::Commits => ("Commits", Lucide::GitGraph, "commits-tab"),
-        TabKey::Shortcuts => ("Keyboard Shortcuts", Lucide::Keyboard, "shortcuts-tab"),
-        TabKey::Settings | TabKey::Editor(_) => ("Settings", Lucide::Settings, "settings-tab"),
+        TabKey::Commits => ("Commits".into(), Lucide::GitGraph, "commits-tab"),
+        TabKey::Shortcuts => (
+            "Keyboard Shortcuts".into(),
+            Lucide::Keyboard,
+            "shortcuts-tab",
+        ),
+        TabKey::Scratch(_) => {
+            let (name, icon) = label.unwrap_or(("Scratchpad".into(), Lucide::NotebookPen));
+            (name, icon, "scratch-tab")
+        }
+        TabKey::Settings | TabKey::Editor(_) => {
+            ("Settings".into(), Lucide::Settings, "settings-tab")
+        }
     };
-    let label = SharedString::from(name);
+    let label: SharedString = name;
+    // Todo lists and drawings come in numbers, so the id tells them apart.
+    let element_id = match key {
+        TabKey::Scratch(entity) => entity.as_u64(),
+        _ => u64::from(group.get()),
+    };
     let shown = tab_icon(FileIcon::plain(icon), icon, styling, cx);
     let click = click_tab(group, index, key);
-    TabItem::new((id, group.get()))
+    TabItem::new((id, element_id))
         .label(label.clone())
         .selected(is_active)
         .map(|tab| apply(tab, styling, shown))
@@ -726,6 +745,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
         .on_close(cx.listener(move |this, (), window, cx| match key {
             TabKey::Commits => this.close_commit_graph(window, cx),
             TabKey::Shortcuts => this.close_shortcuts(window, cx),
+            TabKey::Scratch(entity) => this.close_scratch(entity, window, cx),
             TabKey::Settings | TabKey::Editor(_) => this.close_settings(window, cx),
         }))
         .on_drag(

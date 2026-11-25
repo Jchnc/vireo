@@ -366,6 +366,7 @@ pub(crate) enum SidebarPane {
     SourceControl,
     Testing,
     Debug,
+    Scratchpad,
 }
 
 /// The view the bottom panel shows.

@@ -19,6 +19,7 @@ use crate::actions::{
 };
 use crate::project_panel::{self, ProjectPanel};
 use crate::scm_panel::{self, ScmEvent, ScmPanel};
+use crate::scratchpad::{self, Library};
 use crate::search_panel::{self, SearchPanel};
 use crate::testing_panel;
 use crate::view_state::{SIDEBAR_WIDTH, SIDEBAR_WIDTH_DEFAULT};
@@ -36,6 +37,7 @@ pub(super) enum SidebarView {
     SourceControl,
     Testing,
     Debug,
+    Scratchpad,
 }
 
 /// The Source Control panel of one folder.
@@ -217,6 +219,14 @@ impl Workspace {
                 let handle = self.debug.panel.focus_handle(cx);
                 window.focus(&handle, cx);
             }
+            SidebarView::Scratchpad => {
+                // Showing it reads the files again, for another window may have changed them.
+                self.sync_scratch_project(cx);
+                self.scratch.library.update(cx, Library::refresh);
+                self.scratch
+                    .panel
+                    .update(cx, |panel, cx| panel.focus_search(window, cx));
+            }
         }
     }
 
@@ -305,6 +315,7 @@ impl Workspace {
             (SidebarView::SourceControl, _) => "SOURCE CONTROL".into(),
             (SidebarView::Testing, _) => "TESTING".into(),
             (SidebarView::Debug, _) => "RUN AND DEBUG".into(),
+            (SidebarView::Scratchpad, _) => "SCRATCHPAD".into(),
         }
     }
 
@@ -325,6 +336,7 @@ impl Workspace {
                 .active_project(cx)
                 .map(|project| testing_panel::tools(&project.tests.panel))
                 .unwrap_or_default(),
+            (SidebarView::Scratchpad, _) => scratchpad::tools(&self.scratch.panel),
             _ => Vec::new(),
         };
         let header = self.render_sidebar_header(title, tools, cx);
@@ -335,6 +347,7 @@ impl Workspace {
                 no_folder(&theme, cx).into_any_element()
             }
             SidebarView::Debug => self.debug.panel.clone().into_any_element(),
+            SidebarView::Scratchpad => self.scratch.panel.clone().into_any_element(),
             // Source Control reads "no repository" for itself without a folder.
             SidebarView::SourceControl if self.projects.is_empty() => div().into_any_element(),
             view => self.render_sections(view, cx),

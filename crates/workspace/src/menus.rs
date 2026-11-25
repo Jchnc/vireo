@@ -25,12 +25,12 @@ use crate::actions::{
     RemoveFolderFromWorkspace, ResetZoom, RestartDebugging, RestartTask, RestartToUpdate,
     RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs,
     SaveWorkspaceAs, SelectIconTheme, SelectTheme, ShowAbout, ShowDebug, ShowExplorer,
-    ShowKeybindings, ShowOnboarding, ShowReplace, ShowSearch, ShowSourceControl, ShowTaskOutput,
-    ShowTesting, StartDebugging, StepInto, StepOut, StepOver, StopDebugging, SwitchWindow,
-    TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole,
-    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
-    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleWordWrap, ZoomIn,
-    ZoomOut,
+    ShowKeybindings, ShowOnboarding, ShowReplace, ShowScratchpad, ShowSearch, ShowSourceControl,
+    ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver, StopDebugging,
+    SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint,
+    ToggleDebugConsole, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
+    ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
 use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
@@ -72,6 +72,7 @@ pub(crate) enum Mark {
     SourceControl,
     Testing,
     Debug,
+    Scratchpad,
     Terminal,
     Problems,
     DebugConsole,
@@ -324,6 +325,7 @@ const VIEW: &[Node] = &[
             .when(When::Folder),
     ),
     Node::Item(command!("Run and Debug", ShowDebug).marked(Mark::Debug)),
+    Node::Item(command!("Scratchpad", ShowScratchpad).marked(Mark::Scratchpad)),
     Node::Item(command!("Problems", ToggleProblems).marked(Mark::Problems)),
     Node::Item(command!("Debug Console", ToggleDebugConsole).marked(Mark::DebugConsole)),
     Node::Item(command!("Terminal", ToggleTerminal).marked(Mark::Terminal)),
@@ -472,9 +474,12 @@ impl Facts {
             Mark::StickyScroll => editor.sticky_scroll,
             Mark::Breadcrumbs => editor.breadcrumbs,
             Mark::InlayHints => editor.inlay_hints.is_on(),
-            Mark::Explorer | Mark::Search | Mark::SourceControl | Mark::Testing | Mark::Debug => {
-                self.sidebar == Some(mark)
-            }
+            Mark::Explorer
+            | Mark::Search
+            | Mark::SourceControl
+            | Mark::Testing
+            | Mark::Debug
+            | Mark::Scratchpad => self.sidebar == Some(mark),
             Mark::Terminal | Mark::Problems | Mark::DebugConsole => self.panel == Some(mark),
         }
     }

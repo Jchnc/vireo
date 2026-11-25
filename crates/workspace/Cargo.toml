@@ -31,6 +31,7 @@ vireo-palette-tools.workspace = true
 vireo-platform.workspace = true
 vireo-project.workspace = true
 vireo-remote.workspace = true
+vireo-scratchpad.workspace = true
 vireo-search.workspace = true
 vireo-terminal.workspace = true
 vireo-theme.workspace = true
