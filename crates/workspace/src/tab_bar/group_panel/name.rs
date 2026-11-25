@@ -46,7 +46,7 @@ impl NameField {
                 window,
                 move |_, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
-                        enter.close(window, cx);
+                        Self::close_later(enter.clone(), window, cx);
                     }
                 },
             );
@@ -65,7 +65,14 @@ impl NameField {
         let original = self.original.clone();
         self.input
             .update(cx, |state, cx| state.set_value(original, window, cx));
-        self.closer.close(window, cx);
+        Self::close_later(self.closer.clone(), window, cx);
+    }
+
+    /// Closes the panel once what is being done with the field is over: closing it gives the
+    /// group the name typed, which reads the field, and the field cannot be read while it is
+    /// still handling the key that closes the panel.
+    fn close_later(closer: Closer, window: &mut Window, cx: &mut App) {
+        window.defer(cx, move |window, cx| closer.close(window, cx));
     }
 
     /// What is typed.
