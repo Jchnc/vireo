@@ -8,7 +8,7 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _};
 use vireo_ui::gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
-    ModifiersChangedEvent, ParentElement as _, Styled as _, WeakEntity, Window, div, px,
+    ModifiersChangedEvent, ParentElement as _, Styled as _, WeakEntity, Window, div,
 };
 use vireo_ui::menu::{Build, MenuBar};
 
@@ -118,7 +118,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .size(zoomed(LOGO_SIZE))
-            .rounded(px(5.0))
+            .rounded(zoomed(5.0))
             .bg(theme.primary)
             .text_color(theme.primary_foreground)
             .child(Icon::new(IconName::Bird).with_size(zoomed(LOGO_SIZE - 6.0)))

@@ -7,7 +7,7 @@ use crate::zoom::zoomed;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
-    Window, div, px, transparent_black,
+    Window, div, transparent_black,
 };
 
 /// How large the caps are drawn.
@@ -133,21 +133,21 @@ impl RenderOnce for Shortcut {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(height * 0.35))
+            .gap(zoomed(height * 0.35))
             .children(self.strokes.into_iter().map(|keys| {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(3.0))
+                    .gap(zoomed(3.0))
                     .children(keys.into_iter().map(|key| {
                         let cap = div()
                             .h(zoomed(cap_height))
                             .min_w(zoomed(height))
-                            .px(px(pad))
+                            .px(zoomed(pad))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(4.0))
+                            .rounded(zoomed(4.0))
                             .border_1()
                             .border_color(edge)
                             .bg(face)
@@ -157,9 +157,11 @@ impl RenderOnce for Shortcut {
                             .text_color(label)
                             .child(key);
                         match lip {
-                            Some(lip) => {
-                                div().rounded(px(4.0)).bg(lip).pb(px(lip_depth)).child(cap)
-                            }
+                            Some(lip) => div()
+                                .rounded(zoomed(4.0))
+                                .bg(lip)
+                                .pb(zoomed(lip_depth))
+                                .child(cap),
                             None => div().child(cap),
                         }
                     }))

@@ -6,7 +6,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, px,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
 };
 
 use super::frame::DISABLED_OPACITY;
@@ -148,7 +148,7 @@ impl RenderOnce for SegmentedControl {
         let theme = cx.theme().clone();
         let size = self.size;
         let radius = theme.radius;
-        let inner_radius = (radius - px(INSET)).max(px(2.0));
+        let inner_radius = (radius - zoomed(INSET)).max(zoomed(2.0));
         let mut track = div()
             .id(self.id.clone())
             .flex()

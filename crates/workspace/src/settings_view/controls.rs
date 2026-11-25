@@ -25,8 +25,10 @@ const RESET_SLOT: f32 = 24.0;
 /// Text size of rows and controls.
 const TEXT: f32 = 13.0;
 
-/// Corner radius of the cards.
-const CARD_RADIUS: Pixels = px(8.0);
+/// Corner radius of the cards, at the zoom now.
+fn card_radius() -> Pixels {
+    zoomed(8.0)
+}
 
 /// The title and summary at the top of a page.
 pub(crate) fn page_header(
@@ -70,7 +72,7 @@ pub(crate) fn group_title(title: &'static str, theme: &Theme) -> Div {
 pub(super) fn group_card(rows: Vec<AnyElement>, theme: &Theme) -> Div {
     let mut card = v_flex()
         .w_full()
-        .rounded(CARD_RADIUS)
+        .rounded(card_radius())
         .border_1()
         .border_color(theme.border)
         .bg(theme.secondary);
@@ -92,17 +94,17 @@ pub(super) fn note_row(icon: Lucide, text: impl Into<SharedString>, theme: &Them
         .py_2()
         .gap_2p5()
         .items_start()
-        .rounded(CARD_RADIUS)
+        .rounded(card_radius())
         .border_1()
         .border_color(theme.primary.opacity(0.28))
         .bg(theme.primary.opacity(0.07))
         .text_size(zoomed(12.5))
-        .line_height(px(18.0))
+        .line_height(zoomed(18.0))
         .text_color(theme.foreground.opacity(0.85))
         .child(
             div()
                 .flex_none()
-                .pt(px(2.0))
+                .pt(zoomed(2.0))
                 .child(Icon::new(icon).size(zoomed(14.0)).text_color(theme.primary)),
         )
         .child(div().flex_1().min_w_0().child(text.into()))
@@ -342,8 +344,8 @@ impl SettingRow {
             .px_4()
             .py_3()
             .text_size(zoomed(TEXT))
-            .when(self.first, |el| el.rounded_t(CARD_RADIUS - px(1.0)))
-            .when(self.last, |el| el.rounded_b(CARD_RADIUS - px(1.0)))
+            .when(self.first, |el| el.rounded_t(card_radius() - px(1.0)))
+            .when(self.last, |el| el.rounded_b(card_radius() - px(1.0)))
             .hover(move |style| style.bg(hover))
             .when(self.modified, |el| {
                 el.child(modified_dot(id, self.modified_tip, theme))
@@ -356,7 +358,7 @@ impl SettingRow {
                     .child(title)
                     .child(description),
             )
-            .child(div().flex_none().pt(px(4.0)).child(control))
+            .child(div().flex_none().pt(zoomed(4.0)).child(control))
             .into_any_element()
     }
 }
@@ -367,8 +369,8 @@ fn modified_dot(id: &'static str, tip: &'static str, theme: &Theme) -> impl Into
     let dot = div()
         .id(id.clone())
         .absolute()
-        .left(px(6.0))
-        .top(px(18.0))
+        .left(zoomed(6.0))
+        .top(zoomed(18.0))
         .size(zoomed(6.0))
         .rounded_full()
         .bg(theme.primary);

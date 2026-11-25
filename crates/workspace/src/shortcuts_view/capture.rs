@@ -9,7 +9,7 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Theme, h_flex, v_flex};
 use vireo_ui::gpui::{
     AnyElement, AppContext as _, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled, Subscription, Window,
-    div, hsla, px,
+    div, hsla,
 };
 use vireo_ui::zoom::zoomed;
 
@@ -332,7 +332,7 @@ impl ShortcutsView {
                     .items_center()
                     .justify_center()
                     .gap_2()
-                    .rounded(px(10.0))
+                    .rounded(zoomed(10.0))
                     .border_1()
                     .border_color(if armed { theme.primary } else { theme.border })
                     .bg(if armed {
@@ -427,7 +427,7 @@ impl ShortcutsView {
             v_flex()
                 .gap_2()
                 .p_3()
-                .rounded(px(8.0))
+                .rounded(zoomed(8.0))
                 .border_1()
                 .border_color(warning.opacity(0.4))
                 .bg(warning.opacity(0.09))

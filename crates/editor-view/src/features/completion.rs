@@ -29,7 +29,7 @@ pub use self::resolve::ResolvedCompletion;
 pub(super) use self::snippet::Snippet;
 use super::word_at;
 use crate::view::{EditorEvent, EditorView};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{self, zoomed};
 
 const MENU_ROWS: usize = 10;
 const MENU_ROW_HEIGHT: f32 = 24.0;
@@ -350,18 +350,21 @@ impl EditorView {
         let Some(layout) = self.layout else {
             return Vec::new();
         };
+        // The places are worked out in the sizes the interface is written in, and scaled after.
+        let scale = zoom::factor();
         let size = window.viewport_size();
         let viewport = Viewport {
-            width: size.width.as_f32(),
-            height: size.height.as_f32(),
+            width: zoom::unscale(size.width.as_f32()),
+            height: zoom::unscale(size.height.as_f32()),
         };
         let line = Line {
-            x: line.x.as_f32(),
-            y: line.y.as_f32(),
-            height: layout.line_height,
+            x: zoom::unscale(line.x.as_f32()),
+            y: zoom::unscale(line.y.as_f32()),
+            height: zoom::unscale(layout.line_height),
         };
         let place = place_menu(line, (MENU_WIDTH, self.menu_height()), viewport);
-        let at = point(px(place.frame.x), px(place.frame.y));
+        let frame = place.scaled(scale).frame;
+        let at = point(px(frame.x), px(frame.y));
         let mut popups = vec![self.render_menu(at, cx)];
         let docs = self.features.menu.as_ref().is_some_and(|menu| menu.docs);
         if docs && self.appearance.completion_docs {
@@ -372,12 +375,12 @@ impl EditorView {
                 .as_ref()
                 .and_then(CompletionMenu::selected_item)
                 .and_then(|item| colors(item.kind));
-            popups.extend(self.render_panel(place_panel(place, viewport), tint, cx));
+            popups.extend(self.render_panel(place_panel(place, viewport).scaled(scale), tint, cx));
         }
         popups
     }
 
-    /// Height of the completion menu for its current items.
+    /// Height of the completion menu for its current items, before the zoom.
     pub(super) fn menu_height(&self) -> f32 {
         let rows = self
             .features
@@ -395,7 +398,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let mono = cx.theme().mono_font_family.clone();
+        let mono = self.code_font(cx);
         let Some(menu) = self.features.menu.as_ref() else {
             return div().into_any_element();
         };
@@ -439,25 +442,25 @@ impl EditorView {
             }),
         )
         .track_scroll(&scroll)
-        .h(px(height - 8.0));
+        .h(zoomed(height - 8.0));
 
         deferred(
             anchored()
                 .position(position)
-                .snap_to_window_with_margin(px(8.0))
+                .snap_to_window_with_margin(zoomed(8.0))
                 .child(
                     div()
                         .id("completion-menu")
                         .occlude()
-                        .w(px(MENU_WIDTH))
-                        .h(px(height))
+                        .w(zoomed(MENU_WIDTH))
+                        .h(zoomed(height))
                         // The same inset all round, so that the selected row's highlight
                         // stands off the border on both sides.
                         .p_1()
                         .bg(theme.popover)
                         .border_1()
                         .border_color(theme.border)
-                        .rounded(px(6.0))
+                        .rounded(zoomed(6.0))
                         .shadow_lg()
                         .font_family(mono)
                         .text_size(zoomed(13.0))

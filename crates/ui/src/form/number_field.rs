@@ -92,7 +92,7 @@ impl RenderOnce for NumberField {
             zoomed(if size == FieldSize::Small { 8.0 } else { 10.0 }),
         );
         let input = bare_input(&self.input, size, None, self.disabled)
-            .px(px(size.inset()))
+            .px(zoomed(size.inset()))
             .text_align(TextAlign::Right);
         let stepper = NumberInput::new(&self.input)
             .disabled(self.disabled)

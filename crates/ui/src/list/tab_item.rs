@@ -542,7 +542,7 @@ impl RenderOnce for TabItem {
             .bg(look.background)
             .when(marked, |el| el.bg(marked_background))
             .hover(move |style| style.bg(hover).text_color(hover_text));
-        let base = shaped(base, shape, selected, closable.is_some(), &look, theme);
+        let base = shaped(base, shape, (selected, closable.is_some()), &look, theme);
         // A hue, when the file has one, otherwise what a pill's icon always had.
         let hue = self
             .file_icon
@@ -591,8 +591,8 @@ impl RenderOnce for TabItem {
 fn row_mark(color: Hsla) -> Div {
     div()
         .absolute()
-        .left(px(MARK_INSET))
-        .top(px((ROW_HEIGHT - MARK_LENGTH) / 2.0))
+        .left(zoomed(MARK_INSET))
+        .top(zoomed((ROW_HEIGHT - MARK_LENGTH) / 2.0))
         .w(zoomed(MARK_WIDTH))
         .h(zoomed(MARK_LENGTH))
         .rounded_full()
@@ -605,8 +605,8 @@ fn cap(color: Hsla) -> Div {
     div()
         .absolute()
         .top_0()
-        .left(px(COMPACT_RADIUS))
-        .right(px(COMPACT_RADIUS))
+        .left(zoomed(COMPACT_RADIUS))
+        .right(zoomed(COMPACT_RADIUS))
         .h(zoomed(CAP_THICKNESS))
         .rounded_b_full()
         .bg(color)
@@ -616,18 +616,21 @@ fn cap(color: Hsla) -> Div {
 fn shaped(
     base: Stateful<Div>,
     shape: TabShape,
-    selected: bool,
-    closable: bool,
+    (selected, closable): (bool, bool),
     look: &Look,
     theme: &Theme,
 ) -> Stateful<Div> {
     let border = look.border;
+    // A tab without a close button has the room of one at its end, so its label does not sit
+    // against the edge.
+    let end =
+        |closable_end: f32, plain_end: f32| zoomed(if closable { closable_end } else { plain_end });
     match shape {
         TabShape::Bar => base
             .h_full()
-            .pl(px(10.0))
-            .pr(px(4.0))
-            .gap(px(6.0))
+            .pl(zoomed(10.0))
+            .pr(zoomed(4.0))
+            .gap(zoomed(6.0))
             .text_size(zoomed(TEXT))
             .border_r_1()
             .border_color(theme.border)
@@ -638,10 +641,10 @@ fn shaped(
         TabShape::Compact => base
             .h_full()
             .max_w(zoomed(PILL_MAX_WIDTH))
-            .pl(px(10.0))
-            .pr(px(4.0))
-            .gap(px(6.0))
-            .rounded_t(px(COMPACT_RADIUS))
+            .pl(zoomed(10.0))
+            .pr(zoomed(4.0))
+            .gap(zoomed(6.0))
+            .rounded_t(zoomed(COMPACT_RADIUS))
             .text_size(zoomed(TEXT))
             // As the classic tab, the selected one has no bottom border so
             // it opens onto the content; the padding stands in for it.
@@ -652,28 +655,27 @@ fn shaped(
             .h(zoomed(FieldSize::Small.height()))
             .max_w(zoomed(CHIP_MAX_WIDTH))
             .pl_2()
-            .pr_0p5()
+            .pr(end(2.0, 8.0))
             .gap_1()
             .rounded(theme.radius)
             .text_size(zoomed(12.0)),
         TabShape::Pill => base
             .h(zoomed(PILL_HEIGHT))
             .max_w(zoomed(PILL_MAX_WIDTH))
-            .pl(px(7.0))
-            // The close slot brings its own space; a pill without one is as wide at both ends.
-            .pr(px(if closable { 2.0 } else { 7.0 }))
-            .gap(px(4.0))
-            .rounded(px(PILL_RADIUS))
+            .pl(zoomed(7.0))
+            .pr(end(2.0, 7.0))
+            .gap(zoomed(4.0))
+            .rounded(zoomed(PILL_RADIUS))
             .border_1()
             .border_color(border)
             .text_size(zoomed(PILL_TEXT)),
         TabShape::Row => base
             .w_full()
             .h(zoomed(ROW_HEIGHT))
-            .pl(px(14.0))
-            .pr(px(4.0))
-            .gap(px(6.0))
-            .rounded(px(PILL_RADIUS))
+            .pl(zoomed(14.0))
+            .pr(zoomed(4.0))
+            .gap(zoomed(6.0))
+            .rounded(zoomed(PILL_RADIUS))
             .text_size(zoomed(TEXT)),
     }
 }

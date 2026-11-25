@@ -170,7 +170,7 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (family, font_size) = Metrics::wanted(settings.font_size, cx);
+        let (family, font_size) = Metrics::wanted(settings.font_size, window, cx);
         let mut this = Self {
             sessions: Vec::new(),
             active: 0,
@@ -954,7 +954,7 @@ fn text_lines(
 impl TerminalPanel {
     /// Measures the cells again when the font or its size changed.
     fn sync_metrics(&mut self, window: &Window, cx: &App) {
-        let (family, font_size) = Metrics::wanted(self.settings.font_size, cx);
+        let (family, font_size) = Metrics::wanted(self.settings.font_size, window, cx);
         if !self.metrics.is_for(&family, font_size) {
             self.metrics = Metrics::measure(family, font_size, window);
             // Every shell is told the new cell size when it is next fitted.

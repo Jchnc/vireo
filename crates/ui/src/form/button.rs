@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, div, px,
+    StyleRefinement, Styled, Window, div,
 };
 
 use super::frame::DISABLED_OPACITY;
@@ -262,9 +262,9 @@ impl RenderOnce for Button {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(px(self.size.gap()))
+            .gap(zoomed(self.size.gap()))
             .h(zoomed(self.size.height()))
-            .px(px(self.size.inset() + 4.0))
+            .px(zoomed(self.size.inset() + 4.0))
             .rounded(theme.radius)
             .border_1()
             .border_color(paint.border)

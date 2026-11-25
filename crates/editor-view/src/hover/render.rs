@@ -76,14 +76,20 @@ pub(crate) struct Painter {
 }
 
 impl Painter {
-    pub(crate) fn new(scope: &'static str, on_link: OnLink, cx: &App) -> Self {
+    /// `mono_font` is the family of the code in the popup, which is the editor's.
+    pub(crate) fn new(
+        scope: &'static str,
+        mono_font: SharedString,
+        on_link: OnLink,
+        cx: &App,
+    ) -> Self {
         let theme = cx.theme();
         let colors = &cx.vireo_theme().colors;
         let to_hsla = |value| Hsla::from(color(value));
         Self {
             scope,
             ui_font: theme.font_family.clone(),
-            mono_font: theme.mono_font_family.clone(),
+            mono_font,
             text: theme.popover_foreground,
             muted: theme.muted_foreground,
             border: theme.border,
@@ -156,7 +162,7 @@ impl Painter {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(GAP))
+                    .gap(zoomed(GAP))
                     .children(
                         diagnostics
                             .iter()
@@ -198,7 +204,7 @@ impl Painter {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(GAP))
+                    .gap(zoomed(GAP))
                     .children(group)
                     .into_any_element(),
             );
@@ -222,7 +228,7 @@ impl Painter {
         };
         div()
             .text_size(zoomed(SMALL_SIZE))
-            .line_height(px(SMALL_SIZE * 1.5))
+            .line_height(zoomed(SMALL_SIZE * 1.5))
             .child(self.text_element(text, vec![run], Vec::new(), false))
             .into_any_element()
     }
@@ -294,12 +300,12 @@ impl Painter {
         div()
             .flex()
             .items_start()
-            .gap(px(8.0))
+            .gap(zoomed(8.0))
             .child(
                 div()
                     .flex_none()
-                    .mt(px(3.0))
-                    .child(Icon::new(icon).with_size(px(14.0)).text_color(tone)),
+                    .mt(zoomed(3.0))
+                    .child(Icon::new(icon).with_size(zoomed(14.0)).text_color(tone)),
             )
             .child(
                 div()
@@ -307,7 +313,7 @@ impl Painter {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(zoomed(2.0))
                     .child(self.inline(&message, None, false))
                     .when(!origin.is_empty(), |el| {
                         el.child(
@@ -315,7 +321,7 @@ impl Painter {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(8.0))
+                                .gap(zoomed(8.0))
                                 .child(self.linked_line(&origin, &links))
                                 .when(diagnostic.code.is_some(), |row| {
                                     row.child(self.explain_button(index))
@@ -331,13 +337,18 @@ impl Painter {
                     .children(details.notes.iter().map(|note| self.note_line(note)))
                     .when(!details.fixes.is_empty(), |el| {
                         el.child(
-                            div().flex().flex_col().gap(px(4.0)).mt(px(4.0)).children(
-                                details
-                                    .fixes
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(fix, item)| self.fix_row(index, fix, &item.title)),
-                            ),
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(zoomed(4.0))
+                                .mt(zoomed(4.0))
+                                .children(
+                                    details
+                                        .fixes
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(fix, item)| self.fix_row(index, fix, &item.title)),
+                                ),
                         )
                     }),
             )
@@ -356,7 +367,7 @@ impl Painter {
         };
         div()
             .text_size(zoomed(12.0))
-            .line_height(px(17.0))
+            .line_height(zoomed(17.0))
             .child(self.text_element(
                 text,
                 origin_runs(text, links, run, self.muted, self.link),
@@ -379,8 +390,8 @@ impl Painter {
     /// A remark of the tool, such as `help: consider borrowing here`.
     fn note_line(&self, note: &str) -> AnyElement {
         div()
-            .text_size(px(12.0))
-            .line_height(px(17.0))
+            .text_size(zoomed(12.0))
+            .line_height(zoomed(17.0))
             .child(self.inline(&message_inline(note), None, false))
             .into_any_element()
     }
@@ -391,12 +402,12 @@ impl Painter {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(zoomed(8.0))
             .child(
                 div()
                     .min_w_0()
-                    .text_size(px(12.0))
-                    .line_height(px(17.0))
+                    .text_size(zoomed(12.0))
+                    .line_height(zoomed(17.0))
                     .child(self.inline(&message_inline(title), None, false)),
             )
             .child(self.chip(
@@ -433,17 +444,17 @@ impl Painter {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(4.0))
-            .h(px(20.0))
-            .px(px(7.0))
-            .rounded(px(5.0))
+            .gap(zoomed(4.0))
+            .h(zoomed(20.0))
+            .px(zoomed(7.0))
+            .rounded(zoomed(5.0))
             .cursor_pointer()
             .text_size(zoomed(11.5))
             .text_color(tint)
             .bg(tint.opacity(0.1))
             .hover(move |style| style.bg(tint.opacity(0.2)))
             .active(move |style| style.bg(tint.opacity(0.28)))
-            .child(Icon::new(icon).with_size(px(12.0)).text_color(tint))
+            .child(Icon::new(icon).with_size(zoomed(12.0)).text_color(tint))
             .child(label)
             .on_click(move |_, window, cx| on_link(&target, window, cx))
             .into_any_element()
@@ -461,7 +472,7 @@ impl Painter {
                 };
                 div()
                     .text_size(zoomed(size))
-                    .line_height(px(size * 1.4))
+                    .line_height(zoomed(size * 1.4))
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(*level >= 5, |el| el.text_color(self.muted))
                     .child(self.inline(content, Some(FontWeight::SEMIBOLD), true))
@@ -473,7 +484,7 @@ impl Painter {
             Block::List { start, items, .. } => div()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(zoomed(4.0))
                 .children(items.iter().enumerate().map(|(index, item)| {
                     let number = start.map(|start| start + index as u64);
                     self.item(item, number, cx)
@@ -502,9 +513,9 @@ impl Painter {
             strikethrough: None,
         };
         div()
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(6.0))
+            .px(zoomed(10.0))
+            .py(zoomed(6.0))
+            .rounded(zoomed(6.0))
             .bg(self.code_background)
             .text_size(zoomed(CODE_SIZE))
             .child(self.text_element(text, vec![run], Vec::new(), false))
@@ -535,12 +546,12 @@ impl Painter {
         // cut off with no way to read the rest.
         div()
             .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(6.0))
+            .px(zoomed(10.0))
+            .py(zoomed(8.0))
+            .rounded(zoomed(6.0))
             .bg(self.code_background)
             .text_size(zoomed(CODE_SIZE))
-            .line_height(px(CODE_SIZE * 1.5))
+            .line_height(zoomed(CODE_SIZE * 1.5))
             .whitespace_normal()
             .child(self.text_element(code, runs, Vec::new(), false))
             .into_any_element()
@@ -602,9 +613,9 @@ impl Painter {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .pl(px(10.0))
-            .border_l(px(3.0))
+            .gap(zoomed(6.0))
+            .pl(zoomed(10.0))
+            .border_l(zoomed(3.0))
             .border_color(tone.unwrap_or(self.border))
             .when(tone.is_none(), |el| el.text_color(self.muted))
             .when_some(alert.zip(tone), |el, (kind, tone)| {
@@ -626,17 +637,17 @@ impl Painter {
     fn item(&self, item: &ListItem, number: Option<u64>, cx: &App) -> AnyElement {
         let marker: AnyElement = match (item.task, number) {
             (Some(checked), _) => div()
-                .mt(px(3.0))
-                .size(px(13.0))
+                .mt(zoomed(3.0))
+                .size(zoomed(13.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(3.0))
+                .rounded(zoomed(3.0))
                 .border_1()
                 .border_color(if checked { self.accent } else { self.border })
                 .when(checked, |el| {
                     el.bg(self.accent)
-                        .child(Icon::new(IconName::Check).with_size(px(10.0)))
+                        .child(Icon::new(IconName::Check).with_size(zoomed(10.0)))
                 })
                 .into_any_element(),
             (None, Some(number)) => div()
@@ -651,11 +662,11 @@ impl Painter {
         div()
             .flex()
             .items_start()
-            .gap(px(6.0))
+            .gap(zoomed(6.0))
             .child(
                 div()
                     .flex_none()
-                    .w(px(20.0))
+                    .w(zoomed(20.0))
                     .flex()
                     .justify_end()
                     .child(marker),
@@ -666,7 +677,7 @@ impl Painter {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(zoomed(4.0))
                     .children(item.blocks.iter().map(|block| self.block(block, cx))),
             )
             .into_any_element()
@@ -680,9 +691,9 @@ impl Painter {
                 let align = alignments.get(column).copied().unwrap_or(Align::None);
                 div()
                     .flex_1()
-                    .min_w(px(48.0))
-                    .px(px(8.0))
-                    .py(px(4.0))
+                    .min_w(zoomed(48.0))
+                    .px(zoomed(8.0))
+                    .py(zoomed(4.0))
                     .when(column + 1 < columns, |el| {
                         el.border_r_1().border_color(self.border)
                     })
@@ -704,7 +715,7 @@ impl Painter {
             .w_full()
             .border_1()
             .border_color(self.border)
-            .rounded(px(6.0))
+            .rounded(zoomed(6.0))
             .overflow_hidden()
             .child(
                 row(header, true)

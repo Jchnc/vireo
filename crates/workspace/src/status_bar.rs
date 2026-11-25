@@ -4,7 +4,6 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action, AnyElement, App, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div,
-    px,
 };
 use vireo_ui::list::StatusItem;
 use vireo_ui::loading::Spinner;
@@ -81,7 +80,7 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
     let count = |icon: IconName, count: usize, color| {
         h_flex()
             .gap_1()
-            .child(Icon::new(icon).with_size(px(13.0)).text_color(color))
+            .child(Icon::new(icon).with_size(zoomed(13.0)).text_color(color))
             .child(count.to_string())
     };
     let branch = summary.branch.as_ref().map(|branch| {
@@ -190,7 +189,7 @@ fn sync_button(branch: &BranchSummary, cx: &App) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
     let publish = branch.upstream.is_none();
     StatusItem::new("sync")
-        .child(branch_summary::sync_icon(branch, px(13.0), muted))
+        .child(branch_summary::sync_icon(branch, zoomed(13.0), muted))
         .children(branch_summary::counts(branch, muted))
         .tooltip(branch.tooltip())
         .on_click(move |_, window, cx| {

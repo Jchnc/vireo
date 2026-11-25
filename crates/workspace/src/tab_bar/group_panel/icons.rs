@@ -6,7 +6,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    Subscription, Window, div,
 };
 use vireo_ui::tip;
 
@@ -125,7 +125,7 @@ impl Render for IconGrid {
                     .items_center()
                     .justify_center()
                     .size(zoomed(CELL))
-                    .rounded(px(8.0))
+                    .rounded(zoomed(8.0))
                     .border_1()
                     .border_color(if on_cursor {
                         ring
@@ -140,7 +140,7 @@ impl Render for IconGrid {
                         let strong = theme.popover_foreground;
                         cell.hover(move |style| style.bg(hover).text_color(strong))
                     })
-                    .child(Icon::new(glyph).with_size(px(ICON)))
+                    .child(Icon::new(glyph).with_size(zoomed(ICON)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         window.focus(&this.focus, cx);
                         this.choose(at, cx);
@@ -153,14 +153,14 @@ impl Render for IconGrid {
             .map(|_| {
                 div()
                     .flex()
-                    .gap(px(GAP))
+                    .gap(zoomed(GAP))
                     .children(cells.by_ref().take(COLUMNS).collect::<Vec<_>>())
             })
             .collect();
         div()
             .id("tab-group-icons")
             .w_full()
-            .py(px(4.0))
+            .py(zoomed(4.0))
             .key_context(CHOICES_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &MoveLeft, _, cx| this.move_cursor(Step::Left, cx)))
@@ -172,12 +172,12 @@ impl Render for IconGrid {
             .on_action(cx.listener(|this, _: &Pick, _, cx| this.choose(this.cursor, cx)))
             .flex()
             .flex_col()
-            .gap(px(GAP))
+            .gap(zoomed(GAP))
             .child(caption(
                 "Icon",
                 Some(choice(cell_of(icon)).map_or("None", GroupIcon::label)),
                 theme.muted_foreground,
             ))
-            .child(div().flex().flex_col().gap(px(GAP)).children(rows))
+            .child(div().flex().flex_col().gap(zoomed(GAP)).children(rows))
     }
 }

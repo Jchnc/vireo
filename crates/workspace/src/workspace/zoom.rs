@@ -30,7 +30,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        vireo_ui::set_editor_font_offset(0.0, cx);
+        vireo_ui::set_editor_font_offset(0.0, window, cx);
         Self::zoom_window(1.0, window, cx);
     }
 
@@ -49,10 +49,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Makes the text of every editor a point larger or smaller, for this session.
-    pub(super) fn zoom_editor_font(inward: bool, cx: &mut Context<Self>) {
+    /// Makes the text of every editor in this window a point larger or smaller, for this session.
+    pub(super) fn zoom_editor_font(inward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let step = if inward { FONT_STEP } else { -FONT_STEP };
-        vireo_ui::set_editor_font_offset(vireo_ui::editor_font_offset(cx) + step, cx);
+        let offset = vireo_ui::editor_font_offset(window, cx) + step;
+        vireo_ui::set_editor_font_offset(offset, window, cx);
         cx.notify();
     }
 }

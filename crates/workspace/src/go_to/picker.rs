@@ -18,8 +18,8 @@ use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     ParentElement as _, Render, ScrollStrategy, StatefulInteractiveElement as _, Styled,
-    StyledText, Subscription, Task, UniformListScrollHandle, Window, actions, div, px, relative,
-    rgb, uniform_list,
+    StyledText, Subscription, Task, UniformListScrollHandle, Window, actions, div, relative, rgb,
+    uniform_list,
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::loading::Loading;
@@ -688,8 +688,8 @@ impl GoTo {
             .flex_none()
             .items_end()
             .justify_between()
-            .px(px(FieldSize::Medium.inset() + 2.0))
-            .pb(px(3.0))
+            .px(zoomed(FieldSize::Medium.inset() + 2.0))
+            .pb(zoomed(3.0))
             .text_size(zoomed(10.5))
             .font_weight(FontWeight::SEMIBOLD)
             .child(
@@ -744,7 +744,7 @@ impl GoTo {
         if hit.tag.is_some() || hit.keys.is_some() {
             row = row.trailing(
                 h_flex()
-                    .gap(px(8.0))
+                    .gap(zoomed(8.0))
                     .items_center()
                     .children(
                         hit.tag
@@ -838,8 +838,8 @@ impl GoTo {
                 .w_full()
                 .h(zoomed(FOOTER_HEIGHT))
                 .flex_none()
-                .px(px(12.0))
-                .gap(px(14.0))
+                .px(zoomed(12.0))
+                .gap(zoomed(14.0))
                 .items_center()
                 .border_t_1()
                 .border_color(theme.border)
@@ -848,7 +848,7 @@ impl GoTo {
                 .text_color(theme.muted_foreground)
                 .children(self.hints().into_iter().map(|(keys, what)| {
                     h_flex()
-                        .gap(px(6.0))
+                        .gap(zoomed(6.0))
                         .items_center()
                         .child(Shortcut::new(keys).subtle())
                         .child(what)
@@ -923,8 +923,8 @@ fn swatch(color: [u8; 3], border: Hsla) -> impl IntoElement {
     let hex = (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue);
     div()
         .flex_none()
-        .size(px(15.0))
-        .rounded(px(4.0))
+        .size(zoomed(15.0))
+        .rounded(zoomed(4.0))
         .border_1()
         .border_color(border)
         .bg(rgb(hex))
@@ -972,9 +972,9 @@ impl Render for GoTo {
         let mode = mode_name(query.mode).map(|name| {
             div()
                 .flex_none()
-                .mr(px(12.0))
-                .px(px(8.0))
-                .py(px(2.0))
+                .mr(zoomed(12.0))
+                .px(zoomed(8.0))
+                .py(zoomed(2.0))
                 .rounded_full()
                 .bg(chip)
                 .text_size(zoomed(10.5))
@@ -1046,7 +1046,7 @@ impl Render for GoTo {
             .w(zoomed(WIDTH))
             .max_w(relative(0.94))
             .overflow_hidden()
-            .rounded(px(10.0))
+            .rounded(zoomed(10.0))
             .border_1()
             .border_color(border)
             .bg(popover)
@@ -1062,7 +1062,7 @@ impl Render for GoTo {
                     .child(div().flex_1().min_w_0().child(input))
                     .children(mode),
             )
-            .child(div().w_full().p(px(LIST_INSET)).child(body))
+            .child(div().w_full().p(zoomed(LIST_INSET)).child(body))
             .children(footer)
     }
 }

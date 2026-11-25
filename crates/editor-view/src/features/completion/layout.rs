@@ -1,6 +1,7 @@
 //! Where the completion menu and its panel go in the window.
 //!
-//! Plain numbers in, plain numbers out: the menu hangs under the line being
+//! Plain numbers in, plain numbers out, in the sizes the interface is written in; a zoomed window
+//! scales the places that come out, and unscales the window and the line that go in: the menu hangs under the line being
 //! typed, or over it when the window ends first, and the panel goes beside
 //! it where there is room, else on the side of the menu that is away from
 //! the line. The menu never covers what is being typed, and neither does the
@@ -29,6 +30,16 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    /// The frame `by` times as large and as far from the origin.
+    fn scaled(self, by: f32) -> Self {
+        Self {
+            x: self.x * by,
+            y: self.y * by,
+            width: self.width * by,
+            height: self.height * by,
+        }
+    }
+
     fn right(self) -> f32 {
         self.x + self.width
     }
@@ -58,6 +69,16 @@ pub(super) struct Line {
 pub(super) struct MenuPlace {
     pub frame: Frame,
     pub above_line: bool,
+}
+
+impl MenuPlace {
+    /// The place `by` times as large, for a window that is zoomed.
+    pub(super) fn scaled(self, by: f32) -> Self {
+        Self {
+            frame: self.frame.scaled(by),
+            ..self
+        }
+    }
 }
 
 /// Under the line when the menu fits there, otherwise over it; the menu
@@ -107,6 +128,19 @@ pub(super) struct PanelPlace {
     /// The panel hangs from its bottom edge, so that it grows away from the
     /// line being typed.
     pub grows_up: bool,
+}
+
+impl PanelPlace {
+    /// The place `by` times as large, for a window that is zoomed.
+    pub(super) fn scaled(self, by: f32) -> Self {
+        Self {
+            x: self.x * by,
+            y: self.y * by,
+            width: self.width * by,
+            max_height: self.max_height * by,
+            ..self
+        }
+    }
 }
 
 /// Where the panel of `menu` goes. Beside the menu when the window has room
@@ -169,6 +203,22 @@ mod tests {
 
     fn line(x: f32, y: f32) -> Line {
         Line { x, y, height: 20.0 }
+    }
+
+    #[test]
+    fn a_zoomed_window_has_the_places_scaled_and_the_layout_unchanged() {
+        // The same window and line in the sizes the interface is written in: at twice the zoom the
+        // places come out twice as large, and nowhere else than where they are at zoom one.
+        let menu = place_menu(line(300.0, 100.0), MENU, WINDOW);
+        let panel = place_panel(menu, WINDOW);
+        let (big_menu, big_panel) = (menu.scaled(2.0), panel.scaled(2.0));
+        assert_eq!(big_menu.frame.x, menu.frame.x * 2.0);
+        assert_eq!(big_menu.frame.height, MENU.1 * 2.0);
+        assert_eq!(big_menu.above_line, menu.above_line);
+        assert_eq!(big_panel.x, panel.x * 2.0);
+        assert_eq!(big_panel.width, PANEL_WIDTH * 2.0);
+        assert_eq!(big_panel.side, panel.side);
+        assert_eq!(big_panel.grows_up, panel.grows_up);
     }
 
     #[test]

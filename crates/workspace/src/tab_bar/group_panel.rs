@@ -14,7 +14,6 @@ mod name;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::{
     App, FontWeight, Hsla, IntoElement, ParentElement as _, Styled as _, WeakEntity, Window, div,
-    px,
 };
 use vireo_ui::menu::{Menu, MenuItem, Section};
 
@@ -38,7 +37,7 @@ fn caption(title: &'static str, value: Option<&'static str>, muted: Hsla) -> imp
         .items_center()
         .justify_between()
         .h(zoomed(20.0))
-        .px(px(8.0))
+        .px(zoomed(8.0))
         .text_size(zoomed(10.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(muted)

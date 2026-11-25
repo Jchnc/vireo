@@ -9,6 +9,7 @@
 mod assets;
 pub mod columns;
 pub mod confirm;
+mod editor_font;
 mod file_icon;
 pub mod focus;
 pub mod form;
@@ -30,6 +31,9 @@ pub mod tool_strip;
 pub mod zoom;
 
 pub use assets::Assets;
+pub use editor_font::{
+    EditorFont, editor_font, editor_font_offset, set_editor_font_offset, set_window_fonts,
+};
 pub use file_icon::{
     FileIcon, FileLanguage, INTENSITY as FILE_ICON_INTENSITY, active_icon_theme_name,
     icon_theme_names, icon_theme_samples, install_icon_themes, select_icon_theme,
@@ -42,9 +46,8 @@ pub use scrollbar::{popup_scrollbar, scrolled, show_scrollbars_always};
 pub use selectable_text::{LinkHover, OnLink, OnLinkHover, SelectableText};
 pub use theme::{ActiveVireoTheme, FontOverrides, apply_theme, color, window_background};
 pub use theme_state::{
-    active_theme_name, editor_font_offset, install_themes, save_theme, saved_theme,
-    select_default_theme, select_theme, set_editor_font_offset, set_font_overrides, set_zoom,
-    theme_named, theme_names, update_themes,
+    active_theme_name, install_themes, save_theme, saved_theme, select_default_theme, select_theme,
+    set_font_overrides, set_zoom, theme_named, theme_names, update_themes,
 };
 
 use gpui_kit::{App, Application};

@@ -3,6 +3,9 @@
 //! One canvas lies over the whole list and paints the rows in view, so a line runs unbroken
 //! from one row into the next whatever the rows are made of, and the cost of a frame follows
 //! the number of rows on screen, not the length of the history.
+//!
+//! Every size here is as the interface writes it, before the zoom; the painter scales them where
+//! they meet the screen.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -16,6 +19,7 @@ use vireo_ui::gpui::{
     point, px, quad, size,
 };
 use vireo_ui::gpui::{ParentElement as _, PathBuilder};
+use vireo_ui::zoom::{self, zoomed};
 
 /// Height of a row of the list, which the rows of the graph follow.
 pub(super) const ROW_HEIGHT: f32 = FieldSize::Medium.height();
@@ -77,8 +81,8 @@ fn lane_x(lane: u16) -> f32 {
     MARGIN + LANE_WIDTH * (f32::from(lane.min(MAX_LANES - 1)) + 0.5)
 }
 
-/// The rows a list `height` tall shows when scrolled `offset` pixels down, with the distance
-/// of the first row's top from the top of the list (zero or less).
+/// The rows a list `height` tall shows when scrolled `offset` down, with the distance of the
+/// first row's top from the top of the list (zero or less).
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -125,7 +129,7 @@ impl Node {
     }
 }
 
-/// The row nearest the top of a list scrolled down `scrolled` pixels.
+/// The row nearest the top of a list scrolled down `scrolled`.
 pub(super) fn row_at(scrolled: f32) -> usize {
     #[expect(
         clippy::cast_possible_truncation,
@@ -136,8 +140,8 @@ pub(super) fn row_at(scrolled: f32) -> usize {
     row
 }
 
-/// The canvas that paints the lanes over a list: `width` wide, from `left` of the list's own
-/// left edge, as tall as the list. `colors` are the lane colors in the palette's order.
+/// The canvas that paints the lanes over a list: `width` wide, from `left` pixels of the list's
+/// own left edge, as tall as the list. `colors` are the lane colors in the palette's order.
 pub(super) fn overlay(
     lanes: SharedLanes,
     scroll: UniformListScrollHandle,
@@ -150,7 +154,7 @@ pub(super) fn overlay(
         .top_0()
         .bottom_0()
         .left(px(left))
-        .w(px(width))
+        .w(zoomed(width))
         .child(
             canvas(
                 |_, _, _| (),
@@ -170,19 +174,25 @@ fn paint(
     bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
-    let (rows, first_top) = visible_rows(-offset, bounds.size.height.as_f32(), lanes.rows.len());
+    let scale = zoom::factor();
+    let (rows, first_top) = visible_rows(
+        zoom::unscale(-offset),
+        zoom::unscale(bounds.size.height.as_f32()),
+        lanes.rows.len(),
+    );
     window.with_content_mask(Some(vireo_ui::gpui::ContentMask { bounds }), |window| {
-        let mut top = bounds.top() + px(first_top);
+        let mut top = bounds.top() + px(first_top * scale);
         for at in rows {
             let origin = point(bounds.left(), top);
-            top += px(ROW_HEIGHT);
+            top += px(ROW_HEIGHT * scale);
             let row = &lanes.rows[at];
-            paint_lines(window, row, origin, colors);
+            paint_lines(window, row, origin, scale, colors);
             paint_node(
                 window,
                 row,
                 Node::of(row, lanes.head == Some(at)),
                 origin,
+                scale,
                 colors,
             );
         }
@@ -195,21 +205,23 @@ fn color_of(colors: &[Hsla; PALETTE as usize], index: u8) -> Hsla {
 }
 
 /// Strokes the lines of one row, a path to each color. They end at the circle of the node, so
-/// a ring stays empty inside, and meet it going straight up or down.
+/// a ring stays empty inside, and meet it going straight up or down. `scale` is the zoom.
 fn paint_lines(
     window: &mut Window,
     row: &GraphRow,
     origin: Point<Pixels>,
+    scale: f32,
     colors: &[Hsla; PALETTE as usize],
 ) {
     let mut paths: Vec<Option<PathBuilder>> = (0..PALETTE).map(|_| None).collect();
-    let x = |lane: u16| origin.x + px(lane_x(lane));
+    let x = |lane: u16| origin.x + px(lane_x(lane) * scale);
     let (top, bottom, middle) = (
         origin.y,
-        origin.y + px(ROW_HEIGHT),
-        origin.y + px(ROW_HEIGHT / 2.0),
+        origin.y + px(ROW_HEIGHT * scale),
+        origin.y + px(ROW_HEIGHT / 2.0 * scale),
     );
-    let (above, below) = (middle - px(NODE_RADIUS), middle + px(NODE_RADIUS));
+    let node = px(NODE_RADIUS * scale);
+    let (above, below) = (middle - node, middle + node);
     for edge in &row.edges {
         let (color, from, to) = match *edge {
             Edge::Pass { lane, color } => (color, point(x(lane), top), point(x(lane), bottom)),
@@ -217,7 +229,7 @@ fn paint_lines(
             Edge::Fork { to, color } => (color, point(x(row.lane), below), point(x(to), bottom)),
         };
         let path = paths[usize::from(color % PALETTE)]
-            .get_or_insert_with(|| PathBuilder::stroke(px(STROKE)));
+            .get_or_insert_with(|| PathBuilder::stroke(px(STROKE * scale)));
         path.move_to(from);
         if from.x == to.x {
             path.line_to(to);
@@ -240,19 +252,23 @@ fn paint_node(
     row: &GraphRow,
     node: Node,
     origin: Point<Pixels>,
+    scale: f32,
     colors: &[Hsla; PALETTE as usize],
 ) {
     let color = color_of(colors, row.color);
     let center = point(
-        origin.x + px(lane_x(row.lane)),
-        origin.y + px(ROW_HEIGHT / 2.0),
+        origin.x + px(lane_x(row.lane) * scale),
+        origin.y + px(ROW_HEIGHT / 2.0 * scale),
     );
     let circle = |radius: f32, fill: Hsla, border: f32, border_color: Hsla| {
         quad(
-            Bounds::centered_at(center, size(px(radius * 2.0), px(radius * 2.0))),
-            Corners::all(px(radius)),
+            Bounds::centered_at(
+                center,
+                size(px(radius * 2.0 * scale), px(radius * 2.0 * scale)),
+            ),
+            Corners::all(px(radius * scale)),
             fill,
-            Edges::all(px(border)),
+            Edges::all(px(border * scale)),
             border_color,
             BorderStyle::Solid,
         )

@@ -13,7 +13,7 @@ use vireo_git::Change;
 use vireo_ui::form::IconButton;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _};
-use vireo_ui::gpui::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, px};
+use vireo_ui::gpui::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div};
 
 use super::{ScmEvent, ScmPanel, row_button};
 use vireo_ui::zoom::zoomed;
@@ -80,7 +80,7 @@ impl ScmPanel {
         let theme = cx.theme();
         match self.conflicts_left(change) {
             0 => Icon::new(IconName::Check)
-                .with_size(px(13.0))
+                .with_size(zoomed(13.0))
                 .text_color(theme.success)
                 .into_any_element(),
             left => div()

@@ -3,6 +3,7 @@
 use std::ops::RangeInclusive;
 
 use vireo_ui::gpui::{Context, IntoElement};
+use vireo_ui::zoom;
 use vireo_ui::{Edge, Press, ResizeHandle, follow_pointer};
 
 use super::{CommitGraph, CommitGraphEvent};
@@ -43,9 +44,9 @@ impl CommitGraph {
             cx.entity().downgrade(),
             |this: &mut Self, pointer, bounds, cx| {
                 let height = height_at(
-                    pointer.y.as_f32(),
-                    bounds.bottom().as_f32(),
-                    bounds.size.height.as_f32(),
+                    zoom::unscale(pointer.y.as_f32()),
+                    zoom::unscale(bounds.bottom().as_f32()),
+                    zoom::unscale(bounds.size.height.as_f32()),
                     &COMMIT_DETAILS_HEIGHT,
                 );
                 this.set_details_height(height, cx);

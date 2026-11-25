@@ -108,8 +108,8 @@ pub(super) fn popup(
         anchored()
             .attach(trigger, Anchor::BottomCenter)
             .anchor(Anchor::TopCenter)
-            .offset(point(px(0.0), px(GAP)))
-            .snap_to_window_with_margin(px(MARGIN))
+            .offset(point(px(0.0), zoomed(GAP)))
+            .snap_to_window_with_margin(zoomed(MARGIN))
             .child(
                 div()
                     .id("tip")
@@ -122,7 +122,7 @@ pub(super) fn popup(
                     .text_color(theme.popover_foreground)
                     .border_1()
                     .border_color(theme.border)
-                    .rounded(px(6.0))
+                    .rounded(zoomed(6.0))
                     .shadow_md()
                     .cursor_text()
                     // The trigger's text style is inherited, and a status

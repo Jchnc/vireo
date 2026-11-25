@@ -15,7 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div,
 };
 use vireo_theme::Color;
 
@@ -274,8 +274,8 @@ impl From<Toast> for Notification {
         let notification = Notification::new()
             .content(move |_, _, cx| toast.content(cx))
             .autohide(!sticky)
-            .py(px(vertical))
-            .px(px(horizontal))
+            .py(zoomed(vertical))
+            .px(zoomed(horizontal))
             .gap_0();
         match name {
             Some(named) => named(notification),

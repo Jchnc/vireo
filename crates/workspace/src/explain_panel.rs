@@ -327,7 +327,7 @@ impl ExplainPanel {
         h_flex()
             .flex_none()
             .h(zoomed(breadcrumbs::HEIGHT))
-            .pl(px(HEADER_INSET))
+            .pl(zoomed(HEADER_INSET))
             .pr_1()
             .gap_1p5()
             .items_center()
@@ -336,7 +336,7 @@ impl ExplainPanel {
             .text_size(zoomed(12.0))
             .child(
                 Icon::new(Lucide::Lightbulb)
-                    .with_size(px(13.0))
+                    .with_size(zoomed(13.0))
                     .text_color(ctx.link),
             )
             .child(
@@ -386,7 +386,7 @@ impl ExplainPanel {
                 .id("explain-place")
                 .flex_none()
                 .px_1()
-                .rounded(px(4.0))
+                .rounded(zoomed(4.0))
                 .cursor_pointer()
                 .text_color(link)
                 .hover(move |style| style.bg(link.opacity(0.14)))
@@ -411,10 +411,9 @@ impl ExplainPanel {
                             .gap_2()
                             .items_start()
                             .child(
-                                div()
-                                    .flex_none()
-                                    .mt(px(3.0))
-                                    .child(Icon::new(icon).with_size(px(14.0)).text_color(tone)),
+                                div().flex_none().mt(zoomed(3.0)).child(
+                                    Icon::new(icon).with_size(zoomed(14.0)).text_color(tone),
+                                ),
                             )
                             .child(div().flex_1().min_w_0().child(code_spans::text(
                                 &subject.message,
@@ -430,7 +429,7 @@ impl ExplainPanel {
                             .justify_between()
                             .gap_x_3()
                             .gap_y_1()
-                            .pl(px(22.0))
+                            .pl(zoomed(22.0))
                             .text_size(zoomed(12.0))
                             .text_color(theme.muted_foreground)
                             .child(
@@ -505,7 +504,7 @@ fn origin_note(origin: &Origin, ctx: &Ctx) -> impl IntoElement + use<> {
         .items_center()
         .text_size(zoomed(11.5))
         .text_color(ctx.theme.muted_foreground)
-        .child(Icon::new(icon).with_size(px(12.0)))
+        .child(Icon::new(icon).with_size(zoomed(12.0)))
         .child(lead)
         .children(command.map(|command| {
             div()

@@ -13,7 +13,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     IntoElement, ParentElement as _, Render, ScrollStrategy, Styled as _, Subscription,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    UniformListScrollHandle, Window, div, uniform_list,
 };
 use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
@@ -354,7 +354,7 @@ impl Render for DebugConsole {
                         .border_color(theme.border)
                         .child(
                             Icon::new(IconName::ChevronRight)
-                                .with_size(px(14.0))
+                                .with_size(zoomed(14.0))
                                 .text_color(theme.muted_foreground),
                         )
                         .child(

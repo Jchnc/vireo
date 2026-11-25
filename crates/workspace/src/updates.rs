@@ -28,7 +28,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Action as _, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     Global, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div,
 };
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::toast::Toast;
@@ -418,9 +418,9 @@ pub(crate) fn pill(cx: &App) -> Option<AnyElement> {
         .id("update-pill")
         .flex_none()
         .items_center()
-        .gap(px(5.0))
+        .gap(zoomed(5.0))
         .h(zoomed(20.0))
-        .px(px(8.0))
+        .px(zoomed(8.0))
         .rounded_full()
         .border_1()
         .border_color(tone.opacity(0.34))

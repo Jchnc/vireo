@@ -15,7 +15,7 @@ use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     AnyElement, App, Context, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Point, SharedString, Styled as _, StyledText, Window,
-    anchored, deferred, div, font, point, px,
+    anchored, deferred, div, font, point,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
@@ -522,24 +522,24 @@ impl EditorView {
                 )]
             })
             .unwrap_or_default();
-        let mono = cx.theme().mono_font_family.clone();
+        let mono = self.code_font(cx);
         deferred(
             anchored()
                 .position(origin)
-                .offset(point(px(-8.0), px(-34.0)))
-                .snap_to_window_with_margin(px(8.0))
+                .offset(point(zoomed(-8.0), zoomed(-34.0)))
+                .snap_to_window_with_margin(zoomed(8.0))
                 .child(
                     div()
                         .id("signature-help")
                         .occlude()
-                        .max_w(px(POPUP_MAX_WIDTH))
+                        .max_w(zoomed(POPUP_MAX_WIDTH))
                         .px_2()
                         .py_1()
                         .bg(theme.popover)
                         .text_color(theme.popover_foreground)
                         .border_1()
                         .border_color(theme.border)
-                        .rounded(px(6.0))
+                        .rounded(zoomed(6.0))
                         .shadow_md()
                         .font(font(mono))
                         .text_size(zoomed(12.5))

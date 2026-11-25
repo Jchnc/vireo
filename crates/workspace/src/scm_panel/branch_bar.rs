@@ -6,7 +6,7 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::{
     Action, AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
 };
 use vireo_ui::list::StatusItem;
 use vireo_ui::tip::{Tip, Tipped};
@@ -41,7 +41,7 @@ impl ScmPanel {
             )
             .child(
                 Icon::new(IconName::ChevronDown)
-                    .with_size(px(11.0))
+                    .with_size(zoomed(11.0))
                     .flex_none()
                     .text_color(muted),
             )
@@ -140,12 +140,12 @@ fn sync_count(
             .px_1()
             .gap_0p5()
             .items_center()
-            .rounded(px(4.0))
+            .rounded(zoomed(4.0))
             .text_size(zoomed(11.0))
             .text_color(color)
             .cursor_pointer()
             .hover(move |style| style.bg(color.opacity(0.14)))
-            .child(Icon::new(icon).with_size(px(11.0)))
+            .child(Icon::new(icon).with_size(zoomed(11.0)))
             .child(count.to_string())
             .on_click(move |_, window, cx| window.dispatch_action(action(), cx)),
     )
@@ -166,7 +166,7 @@ fn sync_button(branch: &BranchSummary, color: Hsla) -> Option<AnyElement> {
             .px_0()
             .w(zoomed(FieldSize::Small.height()))
             .justify_center()
-            .child(sync_icon(branch, px(14.0), color))
+            .child(sync_icon(branch, zoomed(14.0), color))
             .tooltip(Tip::new(branch.tooltip()))
             .on_click(move |_, window, cx| {
                 if busy {

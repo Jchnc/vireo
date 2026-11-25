@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
-    div, px,
+    div,
 };
 
 use super::size::FieldSize;
@@ -289,7 +289,7 @@ impl RenderOnce for IconButton {
         let radius = match self.fit {
             Fit::Alone(_) => theme.radius,
             Fit::Row | Fit::Tab | Fit::Pill | Fit::Inside(_) => {
-                (theme.radius - px(2.0)).max(px(2.0))
+                (theme.radius - zoomed(2.0)).max(zoomed(2.0))
             }
         };
         let ring = theme.ring;

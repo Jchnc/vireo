@@ -18,7 +18,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, Context, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    Window, div,
 };
 use vireo_ui::tip::{Tip, Tipped};
 
@@ -195,7 +195,7 @@ pub(crate) fn trailing_button(
         .size(FieldSize::Small)
         .h(zoomed(BUTTON_HEIGHT))
         .px_2()
-        .rounded(px(4.0))
+        .rounded(zoomed(4.0))
         .text_size(zoomed(11.5));
     match lit {
         Some(color) => button
@@ -211,7 +211,7 @@ fn bar(theme: &Theme, background: Hsla) -> Div {
         .flex_none()
         .w_full()
         .h(zoomed(HEIGHT))
-        .px(px(MARGIN))
+        .px(zoomed(MARGIN))
         .overflow_hidden()
         .bg(background)
         .text_size(zoomed(TEXT_SIZE))
@@ -321,7 +321,7 @@ fn frame(id: impl Into<ElementId>) -> Stateful<Div> {
         .h(zoomed(SEGMENT_HEIGHT))
         .px_1()
         .gap_1()
-        .rounded(px(SEGMENT_RADIUS))
+        .rounded(zoomed(SEGMENT_RADIUS))
 }
 
 fn separator(theme: &Theme) -> impl IntoElement + use<> {
@@ -331,7 +331,7 @@ fn separator(theme: &Theme) -> impl IntoElement + use<> {
         .flex()
         .justify_center()
         .text_color(theme.muted_foreground.opacity(0.6))
-        .child(Icon::new(Lucide::ChevronRight).with_size(px(12.0)))
+        .child(Icon::new(Lucide::ChevronRight).with_size(zoomed(12.0)))
 }
 
 /// How a segment is drawn besides its content.
@@ -379,7 +379,7 @@ fn render_segment(
             el.child(
                 glyph
                     .icon
-                    .with_size(px(12.0))
+                    .with_size(zoomed(12.0))
                     .text_color(glyph.color.unwrap_or(muted)),
             )
         })

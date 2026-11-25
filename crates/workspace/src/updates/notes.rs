@@ -13,7 +13,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     App, AppContext as _, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div,
 };
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color, popup_scrollbar};
@@ -109,8 +109,8 @@ impl Body {
         h_flex()
             .items_center()
             .gap_4()
-            .px(px(INSET))
-            .pt(px(INSET))
+            .px(zoomed(INSET))
+            .pt(zoomed(INSET))
             .pb_3()
             .child(Self::badge(cx))
             .child(
@@ -156,7 +156,7 @@ impl Body {
                     .max_h(zoomed(NOTES_MAX_HEIGHT))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px(px(INSET))
+                    .px(zoomed(INSET))
                     .py_4()
                     .gap_3()
                     .text_color(theme.foreground)
@@ -180,7 +180,7 @@ impl Body {
         let theme = cx.theme();
         let link = self.link.clone();
         h_flex()
-            .px(px(INSET))
+            .px(zoomed(INSET))
             .py_3p5()
             .gap_2()
             .justify_end()

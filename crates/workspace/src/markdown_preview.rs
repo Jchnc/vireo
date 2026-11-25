@@ -508,7 +508,7 @@ impl Render for MarkdownPreview {
             .flex()
             .flex_col()
             .gap_3()
-            .pt(px(TOP_PADDING))
+            .pt(zoomed(TOP_PADDING))
             .pb_6()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
@@ -562,7 +562,7 @@ impl MarkdownPreview {
         h_flex()
             .flex_none()
             .h(zoomed(breadcrumbs::HEIGHT))
-            .pl(px(HEADER_INSET))
+            .pl(zoomed(HEADER_INSET))
             .pr_1()
             .gap_1p5()
             .items_center()
@@ -571,7 +571,7 @@ impl MarkdownPreview {
             .text_size(zoomed(12.0))
             .child(
                 Icon::new(Lucide::BookOpenText)
-                    .with_size(px(13.0))
+                    .with_size(zoomed(13.0))
                     .text_color(accent),
             )
             .child(
@@ -620,14 +620,14 @@ fn link_chip(url: &SharedString, ctx: &Ctx) -> impl IntoElement + use<> {
     let theme = &ctx.theme;
     h_flex()
         .absolute()
-        .left(px(12.0))
-        .bottom(px(12.0))
+        .left(zoomed(12.0))
+        .bottom(zoomed(12.0))
         .max_w(relative(0.9))
         .gap_1p5()
         .items_center()
         .px_2()
         .py_1()
-        .rounded(px(6.0))
+        .rounded(zoomed(6.0))
         .border_1()
         .border_color(theme.border)
         .bg(theme.popover)
@@ -636,7 +636,7 @@ fn link_chip(url: &SharedString, ctx: &Ctx) -> impl IntoElement + use<> {
         .text_color(theme.popover_foreground)
         .child(
             Icon::new(link_icon(url))
-                .with_size(px(12.0))
+                .with_size(zoomed(12.0))
                 .text_color(ctx.link),
         )
         .child(
@@ -697,7 +697,7 @@ pub(crate) fn render_block(block: &Block, ctx: &Ctx, id: &str, cx: &App) -> AnyE
             .into_any_element(),
         Block::Html { html, .. } => div()
             .p_2()
-            .rounded(px(4.0))
+            .rounded(zoomed(4.0))
             .bg(ctx.code_background)
             .text_size(zoomed(12.5))
             .child(plain_text(
@@ -726,7 +726,7 @@ pub(crate) fn render_block(block: &Block, ctx: &Ctx, id: &str, cx: &App) -> AnyE
                 // A file that is gone, or not an image, shows its description.
                 Some(path) => img(path)
                     .max_w_full()
-                    .rounded(px(4.0))
+                    .rounded(zoomed(4.0))
                     .with_fallback(described)
                     .into_any_element(),
                 None => described(),
@@ -801,7 +801,7 @@ fn render_code(language: Option<&str>, code: &str, ctx: &Ctx, id: &str, cx: &App
         .w_full()
         .overflow_x_scroll()
         .p_3()
-        .rounded(px(6.0))
+        .rounded(zoomed(6.0))
         .bg(ctx.code_background)
         .border_1()
         .border_color(ctx.theme.border)
@@ -842,7 +842,7 @@ fn render_quote(
         .gap_2()
         .pl_3()
         .py_1()
-        .border_l(px(3.0))
+        .border_l(zoomed(3.0))
         .border_color(tone.unwrap_or(theme.border))
         .when(tone.is_none(), |el| el.text_color(theme.muted_foreground))
         .when_some(alert.zip(tone), |el, (kind, tone)| {
@@ -871,18 +871,18 @@ fn render_item(
     let theme = &ctx.theme;
     let gutter: AnyElement = match (item.task, marker) {
         (Some(checked), _) => div()
-            .mt(px(4.0))
+            .mt(zoomed(4.0))
             .size(zoomed(14.0))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(3.0))
+            .rounded(zoomed(3.0))
             .border_1()
             .border_color(if checked { theme.primary } else { theme.border })
             .when(checked, |el| {
                 el.bg(theme.primary).child(
                     Icon::new(IconName::Check)
-                        .with_size(px(11.0))
+                        .with_size(zoomed(11.0))
                         .text_color(theme.primary_foreground),
                 )
             })
@@ -1022,7 +1022,7 @@ fn render_table(
         .w_full()
         .border_1()
         .border_color(theme.border)
-        .rounded(px(4.0))
+        .rounded(zoomed(4.0))
         .overflow_hidden()
         .child(header_row)
         .children(body)

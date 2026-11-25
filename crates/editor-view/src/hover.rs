@@ -28,6 +28,7 @@ use crate::actions::{
 };
 use crate::features::{Diagnostic, word_at};
 use vireo_ui::popup::{Delay, Pointer, Step, Sticky, types_text};
+use vireo_ui::zoom::zoomed;
 
 use crate::popup::{card, copy_selection};
 use crate::view::{EditorEvent, EditorView};
@@ -596,7 +597,7 @@ impl EditorView {
                 let _ = view.update(cx, |this, cx| this.open_link(target, window, cx));
             }
         });
-        let sections = Painter::new("hover-text", on_link, cx).sections(
+        let sections = Painter::new("hover-text", self.code_font(cx), on_link, cx).sections(
             &hover.diagnostics,
             &hover.shown_content(),
             cx,
@@ -626,13 +627,13 @@ impl EditorView {
             anchored()
                 .attach(line, Anchor::BottomLeft)
                 .anchor(Anchor::TopLeft)
-                .offset(point(px(-8.0), px(2.0)))
-                .snap_to_window_with_margin(px(8.0))
+                .offset(point(zoomed(-8.0), zoomed(2.0)))
+                .snap_to_window_with_margin(zoomed(8.0))
                 .child(
                     card(("hover-popup", serial), cx)
                         .track_focus(&focus)
-                        .max_w(px(POPUP_MAX_WIDTH))
-                        .max_h(px(POPUP_MAX_HEIGHT))
+                        .max_w(zoomed(POPUP_MAX_WIDTH))
+                        .max_h(zoomed(POPUP_MAX_HEIGHT))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| this.hover_pressed(window, cx)),
@@ -653,12 +654,12 @@ impl EditorView {
                                 .id(("hover-scroll", serial))
                                 .track_scroll(&self.features.hover.scroll)
                                 .overflow_y_scroll()
-                                .max_h(px(POPUP_MAX_HEIGHT - 2.0))
-                                .px(px(12.0))
-                                .py(px(10.0))
+                                .max_h(zoomed(POPUP_MAX_HEIGHT - 2.0))
+                                .px(zoomed(12.0))
+                                .py(zoomed(10.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(8.0))
+                                .gap(zoomed(8.0))
                                 .children(sections),
                         ),
                 ),

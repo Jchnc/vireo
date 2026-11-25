@@ -5,6 +5,11 @@
 //! pixels, through [`zoomed`], and the font sizes of the theme, which
 //! [`crate::apply_theme`] reads from it. Sizes in rems follow the rem size of
 //! each window, which [`rem_size`] gives.
+//!
+//! What is laid out by arithmetic, as a table of columns is, works in the sizes as they are
+//! written and scales them where they meet the screen: [`zoomed`] to draw them and [`unscale`]
+//! for the pointer and for what was measured on screen. State that the user changes, such as the
+//! width of a column, is kept in those sizes, so that it means the same at every zoom.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -46,6 +51,12 @@ pub fn scale(size: f32) -> f32 {
     size * factor()
 }
 
+/// `size` pixels on screen as the sizes of the interface are written, before the zoom: the
+/// inverse of [`scale`], for turning what the pointer or a measurement says back into them.
+pub fn unscale(size: f32) -> f32 {
+    size / factor()
+}
+
 /// A size in pixels at the zoom now, for the heights, widths and text of what zooms.
 pub fn zoomed(size: f32) -> Pixels {
     px(scale(size))
@@ -68,6 +79,7 @@ mod tests {
         assert!((set(stepped(1.0, true)) - 1.1).abs() < f32::EPSILON);
         assert!((zoomed(10.0).as_f32() - 11.0).abs() < 0.001);
         assert!((rem_size().as_f32() - 17.6).abs() < 0.001);
+        assert!((unscale(scale(40.0)) - 40.0).abs() < 0.001);
         assert!((set(stepped(1.1, false)) - 1.0).abs() < f32::EPSILON);
         assert!((set(9.0) - MAX).abs() < f32::EPSILON);
         assert!((set(0.0) - MIN).abs() < f32::EPSILON);

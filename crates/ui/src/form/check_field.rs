@@ -5,7 +5,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, px,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
 };
 use std::rc::Rc;
 
@@ -110,7 +110,7 @@ impl RenderOnce for CheckField {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(3.0))
+            .rounded(zoomed(3.0))
             .border_1()
             .border_color(if checked { primary } else { border })
             .when(checked, |el| {
@@ -128,13 +128,13 @@ impl RenderOnce for CheckField {
             .group(group)
             .flex()
             .items_center()
-            .gap(px(self.size.gap() + 2.0))
+            .gap(zoomed(self.size.gap() + 2.0))
             // Room for the focus ring around the box and its label, taken
             // back by the margin so the checkbox sits where it did.
-            .px(px(RING_ROOM))
-            .mx(px(-RING_ROOM))
-            .py(px(2.0))
-            .rounded(px(4.0))
+            .px(zoomed(RING_ROOM))
+            .mx(zoomed(-RING_ROOM))
+            .py(zoomed(2.0))
+            .rounded(zoomed(4.0))
             .text_size(zoomed(self.size.text()))
             .text_color(theme.muted_foreground)
             .when(disabled, |el| el.opacity(DISABLED_OPACITY))

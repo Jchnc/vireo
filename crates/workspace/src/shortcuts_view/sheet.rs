@@ -6,7 +6,7 @@ use vireo_ui::gpui::component::scroll::ScrollableElement as _;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Theme, h_flex, v_flex};
 use vireo_ui::gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled, div, px,
+    StatefulInteractiveElement as _, Styled, div,
 };
 use vireo_ui::zoom::zoomed;
 
@@ -58,7 +58,7 @@ impl ShortcutsView {
             .px_10()
             .py_9()
             .gap_7()
-            .rounded(px(14.0))
+            .rounded(zoomed(14.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.secondary)

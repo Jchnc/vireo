@@ -7,7 +7,7 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::{
     AnyElement, Context, Div, FontWeight, Hsla, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, div,
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::tip::{Tip, Tipped};
@@ -89,14 +89,14 @@ impl ScmPanel {
             .child(
                 h_flex()
                     .h(zoomed(FieldSize::Small.height()))
-                    .px(px(6.0))
+                    .px(zoomed(6.0))
                     .gap_1p5()
                     .items_center()
                     .text_size(zoomed(12.0))
                     .text_color(theme.muted_foreground)
                     .child(
                         Icon::new(IconName::CircleCheck)
-                            .with_size(px(13.0))
+                            .with_size(zoomed(13.0))
                             .text_color(theme.success.opacity(0.85)),
                     )
                     .child("Working tree clean"),
@@ -132,7 +132,7 @@ pub(crate) fn state_card(
                 .border_1()
                 .border_color(tone.opacity(0.28))
                 .bg(tone.opacity(0.12))
-                .child(Icon::new(icon).with_size(px(22.0)).text_color(tone)),
+                .child(Icon::new(icon).with_size(zoomed(22.0)).text_color(tone)),
         )
         .child(
             div()
