@@ -1,21 +1,25 @@
 //! `go test`: the tests of a Go module.
 //!
 //! Tests are listed with `go test -list`, which prints the test names of
-//! each package followed by the package's own line. A run prints the
-//! events of `go test -json`, one JSON object a line, as the tests happen.
+//! each package followed by the package's own line. A run is `go test -v`,
+//! whose output is what people read in the terminal and what the Test
+//! Explorer takes each test's outcome from: `go test -json` would fill the
+//! terminal with one JSON object a line.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use serde::Deserialize;
+use regex::Regex;
 
 use super::exec::{Options, capture_with};
 use super::locate::Finder;
 use super::model::{Event, Failure, Group, GroupKind, Place, Status, TestCase};
 use super::runner::{self, Error, OutputParser, Selection, TestRunner};
 use super::walk;
-use crate::tasks::Task;
+use crate::tasks::{Task, ansi};
 
 const ID: &str = "go";
 
@@ -69,7 +73,7 @@ impl TestRunner for GoTest {
     }
 
     fn command(&self, _: &Path, selection: &Selection<'_>) -> Task {
-        let mut args: Vec<String> = ["test", "-json"].map(str::to_owned).to_vec();
+        let mut args: Vec<String> = ["test", "-v"].map(str::to_owned).to_vec();
         let mut packages: Vec<&str> = selection
             .cases
             .iter()
@@ -99,10 +103,10 @@ impl TestRunner for GoTest {
     }
 
     fn parser(&self, dir: &Path) -> Box<dyn OutputParser> {
-        Box::new(Events {
+        Box::new(Verbose {
             dir: dir.to_path_buf(),
             module: module_path(dir),
-            ..Events::default()
+            ..Verbose::default()
         })
     }
 }
@@ -204,94 +208,135 @@ fn cases_of(
         .collect()
 }
 
-/// An event of `go test -json`.
-#[derive(Deserialize)]
-struct Line {
-    #[serde(rename = "Action", default)]
-    action: String,
-    #[serde(rename = "Package", default)]
-    package: String,
-    #[serde(rename = "Test", default)]
-    test: Option<String>,
-    #[serde(rename = "Elapsed", default)]
-    elapsed: Option<f64>,
-    #[serde(rename = "Output", default)]
-    output: Option<String>,
+/// `--- FAIL: TestSub/case (0.01s)`, indented as deep as the test is
+/// nested.
+static RESULT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?P<indent>\s*)--- (?P<verdict>PASS|FAIL|SKIP): (?P<name>\S+) \((?P<seconds>[0-9.]+)s\)",
+    )
+    .expect("valid pattern")
+});
+/// `=== RUN   TestAdd`: a test starts, or goes on after others ran.
+static MARKER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^=== (?:RUN|NAME|CONT|PAUSE)\s+(?P<name>\S+)").expect("valid pattern")
+});
+/// The line that ends a package's output: `ok  example.com/demo  0.003s`,
+/// `FAIL  example.com/demo  0.01s`, `FAIL  example.com/demo [build failed]`
+/// and `?   example.com/demo/cmd  [no test files]`. A terminal turns the
+/// tabs Go prints into spaces.
+static PACKAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?P<verdict>ok|FAIL|\?)\s+(?P<package>\S+)\s+(?:[0-9.]+s|\(cached\)|\[[^\]]*\])")
+        .expect("valid pattern")
+});
+
+/// A top-level test of the package being read, which ended.
+struct Done {
+    name: String,
+    status: Status,
+    took: Option<Duration>,
+    /// What it printed, in the order it did.
+    printed: Vec<String>,
 }
 
-/// Reads the output of `go test -json`. Lines that the terminal broke in
-/// two are put together again.
+/// Reads the output of `go test -v`, which is what a person reads too.
+///
+/// Go prints the output of a package together and ends it with the
+/// package's own line, so what the tests of a package did is told when that
+/// line comes: only then is it known which package they belong to.
 #[derive(Default)]
-struct Events {
+struct Verbose {
     dir: PathBuf,
     module: Option<String>,
-    /// The start of a line that did not parse yet.
-    partial: String,
-    /// What each running test printed, by its name.
-    output: std::collections::HashMap<(String, String), Vec<String>>,
+    /// The tests of the package being read that ended.
+    done: Vec<Done>,
+    /// What the tests that still run printed, by name.
+    printed: HashMap<String, Vec<String>>,
+    /// The test whose output the lines go on to be: the one that started or
+    /// went on last. A test's own line is followed by the lines of its
+    /// subtests, and a panic comes after it.
+    focus: Option<String>,
 }
 
-impl OutputParser for Events {
+impl OutputParser for Verbose {
     fn feed(&mut self, line: &str) -> Vec<Event> {
+        let line = ansi::strip(line);
         let line = line.trim_end();
-        if line.starts_with('{') {
-            self.partial.clear();
+        if let Some(found) = PACKAGE.captures(line) {
+            return self.end_package(&found["package"], &found["verdict"], line);
         }
-        if !self.partial.is_empty() || line.starts_with('{') {
-            self.partial.push_str(line);
-        }
-        let Ok(event) = serde_json::from_str::<Line>(&self.partial) else {
-            // Anything that is not the start of an object is not an event.
-            if self.partial.len() > 64_000 {
-                self.partial.clear();
+        if let Some(found) = RESULT.captures(line) {
+            // A subtest is shown by its parent.
+            if found["indent"].is_empty() {
+                let name = found["name"].to_owned();
+                let seconds: f64 = found["seconds"].parse().unwrap_or(-1.0);
+                self.done.push(Done {
+                    status: match &found["verdict"] {
+                        "PASS" => Status::Passed,
+                        "FAIL" => Status::Failed,
+                        _ => Status::Skipped,
+                    },
+                    took: (seconds.is_finite() && seconds >= 0.0)
+                        .then(|| Duration::from_secs_f64(seconds)),
+                    printed: self.printed.remove(&name).unwrap_or_default(),
+                    name: name.clone(),
+                });
+                self.focus = Some(name);
             }
             return Vec::new();
-        };
-        self.partial.clear();
-        self.event(event)
+        }
+        if let Some(found) = MARKER.captures(line) {
+            let top = found["name"].split('/').next().unwrap_or_default();
+            self.focus = Some(top.to_owned());
+            return Vec::new();
+        }
+        let framework =
+            matches!(line.trim(), "PASS" | "FAIL" | "") || line.starts_with("exit status ");
+        if let (false, Some(name)) = (framework, self.focus.clone()) {
+            self.printed_by(&name).push(line.to_owned());
+        }
+        Vec::new()
     }
 
     fn finish(&mut self) -> Vec<Event> {
+        // The line of the package never came: the run was cut short, and
+        // there is no telling which package the tests are of.
+        self.done.clear();
+        self.printed.clear();
         Vec::new()
     }
 }
 
-impl Events {
-    fn event(&mut self, event: Line) -> Vec<Event> {
-        let Some(test) = event.test else {
-            return Vec::new();
-        };
-        let key = (event.package.clone(), test.clone());
-        match event.action.as_str() {
-            "output" => {
-                if let Some(text) = event.output {
-                    self.output.entry(key).or_default().push(text);
-                }
-                Vec::new()
-            }
-            "pass" | "fail" | "skip" => {
-                // Subtests are not in the tree: their parents report them.
-                if test.contains('/') {
-                    self.output.remove(&key);
-                    return Vec::new();
-                }
-                let status = match event.action.as_str() {
-                    "pass" => Status::Passed,
-                    "fail" => Status::Failed,
-                    _ => Status::Skipped,
-                };
-                let took = event
-                    .elapsed
-                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-                    .map(Duration::from_secs_f64);
-                let printed = self.output.remove(&key).unwrap_or_default();
-                let failure =
-                    (status == Status::Failed).then(|| self.failure(&event.package, &printed));
-                let name = format!("{}::{test}", event.package);
-                Event::ended(name, status, took, failure)
-            }
-            _ => Vec::new(),
+impl Verbose {
+    /// What the test `name` printed, whether it ended or not.
+    fn printed_by(&mut self, name: &str) -> &mut Vec<String> {
+        match self.done.iter().rposition(|done| done.name == name) {
+            Some(at) => &mut self.done[at].printed,
+            None => self.printed.entry(name.to_owned()).or_default(),
         }
+    }
+
+    /// The package `package` ended, as `verdict` says: what its tests did.
+    fn end_package(&mut self, package: &str, verdict: &str, line: &str) -> Vec<Event> {
+        let tests = std::mem::take(&mut self.done);
+        self.printed.clear();
+        self.focus = None;
+        // A package that did not build ran nothing.
+        if verdict == "?" || line.contains("[build failed]") || line.contains("[setup failed]") {
+            return Vec::new();
+        }
+        tests
+            .into_iter()
+            .flat_map(|done| {
+                let failure =
+                    (done.status == Status::Failed).then(|| self.failure(package, &done.printed));
+                Event::ended(
+                    format!("{package}::{}", done.name),
+                    done.status,
+                    done.took,
+                    failure,
+                )
+            })
+            .collect()
     }
 
     /// Why a test failed: the lines it printed that are not the framework's
@@ -299,14 +344,9 @@ impl Events {
     fn failure(&self, package: &str, printed: &[String]) -> Failure {
         let lines: Vec<&str> = printed
             .iter()
-            .flat_map(|text| text.lines())
-            .map(str::trim)
+            .map(|text| text.trim())
             .filter(|line| {
-                !line.is_empty()
-                    && !line.starts_with("=== ")
-                    && !line.starts_with("--- ")
-                    && !line.starts_with("FAIL")
-                    && !line.starts_with("PASS")
+                !line.is_empty() && !line.starts_with("=== ") && !line.starts_with("--- ")
             })
             .collect();
         let folder = package_dir(&self.dir, self.module.as_deref(), package);
@@ -343,23 +383,27 @@ mod tests {
     /// and one without tests, written after Go's documentation.
     const LIST: &str = "TestAdd\nTestSubtract\nok  \texample.com/demo\t0.003s\n?   \texample.com/demo/cmd\t[no test files]\nTestParse\nok  \texample.com/demo/text\t0.002s\n";
 
-    /// What `go test -json` prints for a run of `example.com/demo`, written
-    /// after Go's documentation.
-    const RUN: &str = r#"{"Time":"2026-11-24T10:00:00Z","Action":"start","Package":"example.com/demo"}
-{"Time":"2026-11-24T10:00:00Z","Action":"run","Package":"example.com/demo","Test":"TestAdd"}
-{"Time":"2026-11-24T10:00:00Z","Action":"output","Package":"example.com/demo","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
-{"Time":"2026-11-24T10:00:00Z","Action":"output","Package":"example.com/demo","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n"}
-{"Time":"2026-11-24T10:00:00Z","Action":"pass","Package":"example.com/demo","Test":"TestAdd","Elapsed":0}
-{"Time":"2026-11-24T10:00:00Z","Action":"run","Package":"example.com/demo","Test":"TestSubtract"}
-{"Time":"2026-11-24T10:00:00Z","Action":"output","Package":"example.com/demo","Test":"TestSubtract","Output":"=== RUN   TestSubtract\n"}
-{"Time":"2026-11-24T10:00:00Z","Action":"output","Package":"example.com/demo","Test":"TestSubtract","Output":"    math_test.go:14: got 3, want 2\n"}
-{"Time":"2026-11-24T10:00:00Z","Action":"output","Package":"example.com/demo","Test":"TestSubtract","Output":"--- FAIL: TestSubtract (0.01s)\n"}
-{"Time":"2026-11-24T10:00:00Z","Action":"fail","Package":"example.com/demo","Test":"TestSubtract","Elapsed":0.01}
-{"Time":"2026-11-24T10:00:00Z","Action":"run","Package":"example.com/demo","Test":"TestSub/case"}
-{"Time":"2026-11-24T10:00:00Z","Action":"skip","Package":"example.com/demo","Test":"TestSub/case","Elapsed":0}
-{"Time":"2026-11-24T10:00:00Z","Action":"output","Package":"example.com/demo","Output":"FAIL\n"}
-{"Time":"2026-11-24T10:00:00Z","Action":"fail","Package":"example.com/demo","Elapsed":0.02}
-"#;
+    /// What `go test -v ./...` prints for a module with two packages that
+    /// have tests and one that has none, written after Go's documentation.
+    const RUN: &str = include_str!("fixtures/go-verbose.txt");
+
+    /// The events of the lines of `output`.
+    fn read(output: &str) -> Vec<Event> {
+        let mut parser = Verbose::default();
+        let mut events: Vec<Event> = output.lines().flat_map(|line| parser.feed(line)).collect();
+        events.extend(parser.finish());
+        events
+    }
+
+    fn finished(events: &[Event]) -> Vec<(&str, Status)> {
+        events
+            .iter()
+            .filter_map(|event| match &event.what {
+                What::Finished(status) => Some((event.name.as_str(), *status)),
+                _ => None,
+            })
+            .collect()
+    }
 
     #[test]
     fn the_names_before_a_package_line_are_its_tests() {
@@ -410,23 +454,17 @@ mod tests {
     }
 
     #[test]
-    fn the_events_tell_each_test_and_why_one_failed() {
-        let mut events = Events::default();
+    fn the_output_tells_each_test_by_package_and_why_one_failed() {
+        let all = read(RUN);
 
-        let all: Vec<Event> = RUN.lines().flat_map(|line| events.feed(line)).collect();
-
-        let finished: Vec<(&str, Status)> = all
-            .iter()
-            .filter_map(|event| match &event.what {
-                What::Finished(status) => Some((event.name.as_str(), *status)),
-                _ => None,
-            })
-            .collect();
         assert_eq!(
-            finished,
+            finished(&all),
             [
                 ("example.com/demo::TestAdd", Status::Passed),
                 ("example.com/demo::TestSubtract", Status::Failed),
+                ("example.com/demo::TestTable", Status::Passed),
+                ("example.com/demo::TestSlow", Status::Skipped),
+                ("example.com/demo/text::TestParse", Status::Passed),
             ]
         );
         let failure = all.iter().find_map(|event| match &event.what {
@@ -443,16 +481,111 @@ mod tests {
     }
 
     #[test]
-    fn an_event_the_terminal_broke_in_two_is_put_together() {
-        let mut events = Events::default();
-        let line = r#"{"Action":"pass","Package":"p","Test":"TestX","Elapsed":0.5}"#;
-        let (first, second) = line.split_at(30);
+    fn a_tests_outcome_is_told_when_its_package_ends() {
+        let mut parser = Verbose::default();
+        let lines: Vec<&str> = RUN.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| line.starts_with("FAIL\t"))
+            .expect("the line of the first package");
 
-        assert_eq!(events.feed(first), []);
-        let rest = events.feed(second);
+        let before: Vec<Event> = lines[..at]
+            .iter()
+            .flat_map(|line| parser.feed(line))
+            .collect();
+        let at_the_end = parser.feed(lines[at]);
 
-        assert_eq!(rest[0].name, "p::TestX");
-        assert_eq!(events.feed("not json"), []);
+        assert_eq!(before, []);
+        assert_eq!(finished(&at_the_end).len(), 4, "{at_the_end:#?}");
+    }
+
+    #[test]
+    fn the_terminal_shows_spaces_where_go_printed_tabs() {
+        let output = RUN.replace('\t', "  ");
+
+        assert_eq!(finished(&read(&output)), finished(&read(RUN)));
+        assert_eq!(finished(&read(&output)).len(), 5);
+    }
+
+    #[test]
+    fn tests_that_run_in_parallel_keep_their_own_output() {
+        let output = "\
+=== RUN   TestA
+=== PAUSE TestA
+=== RUN   TestB
+=== PAUSE TestB
+=== CONT  TestA
+=== CONT  TestB
+=== NAME  TestA
+    a_test.go:3: a is wrong
+=== NAME  TestB
+    b_test.go:7: b is wrong
+--- FAIL: TestA (0.00s)
+--- FAIL: TestB (0.00s)
+FAIL
+FAIL\texample.com/demo\t0.01s
+";
+
+        let events = read(output);
+
+        let messages: Vec<(&str, &str)> = events
+            .iter()
+            .filter_map(|event| match &event.what {
+                What::Failure(failure) => Some((event.name.as_str(), failure.message.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                ("example.com/demo::TestA", "a_test.go:3: a is wrong"),
+                ("example.com/demo::TestB", "b_test.go:7: b is wrong"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_panic_after_a_failed_test_is_why_it_failed() {
+        let output = "\
+=== RUN   TestBoom
+--- FAIL: TestBoom (0.00s)
+panic: index out of range [3] with length 3 [recovered]
+\tpanic: index out of range [3] with length 3
+FAIL\texample.com/demo\t0.01s
+";
+
+        let events = read(output);
+
+        let failure = events
+            .iter()
+            .find_map(|event| match &event.what {
+                What::Failure(failure) => Some(failure),
+                _ => None,
+            })
+            .expect("a failure");
+        assert!(
+            failure.message.starts_with("panic: index out of range"),
+            "{failure:?}"
+        );
+    }
+
+    #[test]
+    fn a_package_that_did_not_build_or_was_cut_short_tells_nothing() {
+        assert_eq!(
+            read("# example.com/demo\nFAIL\texample.com/demo [build failed]\n"),
+            []
+        );
+        assert_eq!(read("=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\n"), []);
+    }
+
+    #[test]
+    fn a_cached_result_is_a_result() {
+        let output = "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nPASS\nok  \texample.com/demo\t(cached)\n";
+
+        assert_eq!(
+            finished(&read(output)),
+            [("example.com/demo::TestAdd", Status::Passed)]
+        );
     }
 
     #[test]
@@ -478,8 +611,8 @@ mod tests {
 
         assert_eq!(
             some.args,
-            ["test", "-json", "-run", "^(?:TestAdd)$", "example.com/demo"]
+            ["test", "-v", "-run", "^(?:TestAdd)$", "example.com/demo"]
         );
-        assert_eq!(all.args, ["test", "-json", "./..."]);
+        assert_eq!(all.args, ["test", "-v", "./..."]);
     }
 }
