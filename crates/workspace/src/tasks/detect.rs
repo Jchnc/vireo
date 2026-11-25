@@ -80,7 +80,7 @@ pub(crate) fn detect_in(folder: &dyn Folder, auto: bool) -> Detected {
         detected.problems = parsed
             .problems
             .into_iter()
-            .map(|problem| format!("{}/{}: {problem}", config::DIR, config::FILE))
+            .map(|problem| format!("{}/{}: {}", config::DIR, config::FILE, problem.located()))
             .collect();
     }
     if auto {
@@ -515,7 +515,10 @@ mod tests {
 
         assert_eq!(detected.tasks, []);
         assert_eq!(detected.problems.len(), 1);
-        assert!(detected.problems[0].starts_with(".vireo/tasks.json: \"Docs\": "));
+        assert_eq!(
+            detected.problems[0],
+            ".vireo/tasks.json: missing field `command` at line 1 column 23"
+        );
     }
 
     #[test]

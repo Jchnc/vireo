@@ -4,6 +4,7 @@ mod branches;
 mod cloning;
 mod commands;
 mod completion;
+mod config_files;
 mod copies;
 mod crumbs;
 mod debug;
@@ -447,7 +448,7 @@ impl Workspace {
             EditorEvent::Changed => {
                 self.keep_diff_tab_if_shown(editor);
                 self.sync_settings_guard(cx);
-                self.sync_settings_diagnostics(editor, cx);
+                self.sync_config_diagnostics(editor, cx);
                 self.schedule_auto_save(editor, window, cx);
                 self.lsp_changed(editor, cx);
                 self.schedule_outline(editor, window, cx);
@@ -565,7 +566,7 @@ impl Workspace {
         self.schedule_outline(&view, window, cx);
         self.load_git_base(&view, cx);
         self.apply_editor_settings(&view, window, cx);
-        self.sync_settings_diagnostics(&view, cx);
+        self.sync_config_diagnostics(&view, cx);
         self.restore_file_state(&view, cx);
         self.apply_task_diagnostics(&view, cx);
         self.apply_run_states(&view, cx);

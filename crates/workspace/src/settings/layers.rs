@@ -25,7 +25,9 @@ use super::catalogue::{Kind, Scope, scope_of, spec};
 use super::document::{default_of, defaults};
 use super::editorconfig::{self, Charset, EndOfLine, Properties};
 use super::scan::{Member, Scan, scan};
-use crate::jsonc::{self, line_and_column};
+pub(crate) use crate::config_problems::{Problem, Severity};
+use crate::config_problems::{plain_message, syntax_error};
+use crate::jsonc;
 use crate::suggest;
 
 /// The folder of a project that holds its own files.
@@ -48,52 +50,6 @@ pub enum Origin {
     /// A folder's file, which anyone who made the folder wrote: the keys that
     /// belong to the window or that run programs are left out.
     Folder,
-}
-
-/// How serious a [`Problem`] is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Severity {
-    /// The file cannot be read at all: it is not JSON.
-    Error,
-    /// Something in the file is ignored, and the rest is used.
-    Warning,
-}
-
-/// Something wrong in a settings file, and where.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Problem {
-    /// Byte range of the key or value in the text.
-    pub range: Range<usize>,
-    /// Whether the file is rejected or the key only left out.
-    pub severity: Severity,
-    /// What is wrong, in a sentence.
-    pub message: String,
-    /// The line where it starts, counted from 1.
-    pub line: usize,
-    /// The column where it starts, counted from 1 in characters.
-    pub column: usize,
-}
-
-impl Problem {
-    /// A problem at `range` of `text`.
-    fn new(text: &str, range: Range<usize>, severity: Severity, message: String) -> Self {
-        let (line, column) = line_and_column(text, range.start);
-        Self {
-            range,
-            severity,
-            message,
-            line,
-            column,
-        }
-    }
-
-    /// The message with its place: `message at line 3 column 5`.
-    pub fn located(&self) -> String {
-        format!(
-            "{} at line {} column {}",
-            self.message, self.line, self.column
-        )
-    }
 }
 
 /// The value at the dotted `key` of `map`.
@@ -335,15 +291,10 @@ pub fn analyze(text: &str, origin: Origin) -> Analysis {
             );
         }
         Err(err) => {
-            let at = jsonc::offset_of(&clean, err.line(), err.column());
-            let end = clean[at..].chars().next().map_or(at, |c| at + c.len_utf8());
-            let message = err.to_string();
-            let message = message
-                .split(" at line ")
-                .next()
-                .unwrap_or(&message)
-                .to_owned();
-            return failure(at..end, message);
+            return Analysis {
+                layer: Layer::default(),
+                problems: vec![syntax_error(text, &clean, &err)],
+            };
         }
     }
     let found = scan(&clean);
@@ -475,7 +426,8 @@ impl Checker<'_> {
             return;
         };
         if let Err(err) = serde_json::from_value::<Settings>(nested(key, value.clone())) {
-            self.warn(member.value.clone(), format!("`{key}`: {err}"));
+            let message = plain_message(&err.to_string());
+            self.warn(member.value.clone(), format!("`{key}`: {message}"));
             return;
         }
         if let Some(message) = out_of_range(key, &value) {
@@ -1216,6 +1168,39 @@ mod tests {
         assert_eq!(folder_file.problems.len(), 2);
         assert_eq!(folder_file.layer.settings().editor.tab_size, 3);
         assert!((folder_file.layer.settings().window.zoom - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_kind_is_told_short() {
+        let text = "{\n  \"editor.tab_size\": \"wide\",\n  \"window.zoom\": \"big\",\n  \"files.auto_save\": 3,\n  \"editor.word_wrap\": \"sometimes\"\n}";
+        let analysis = analyze(text, Origin::User);
+        let found: Vec<(&str, &str)> = analysis
+            .problems
+            .iter()
+            .map(|problem| (&text[problem.range.clone()], problem.message.as_str()))
+            .collect();
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert_eq!(
+            found[0],
+            (
+                "\"wide\"",
+                "`editor.tab_size`: expected a whole number, found a string"
+            )
+        );
+        assert_eq!(
+            found[1],
+            (
+                "\"big\"",
+                "`window.zoom`: expected a number, found a string"
+            )
+        );
+        // Nothing of serde's own wording is left.
+        for (_, message) in &found {
+            assert!(
+                !message.contains("invalid type") && !message.contains("invalid value"),
+                "{message}"
+            );
+        }
     }
 
     #[test]

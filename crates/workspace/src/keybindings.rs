@@ -10,6 +10,7 @@ use vireo_ui::gpui::{
     NoAction,
 };
 
+use crate::config_problems::Problem;
 use crate::keymap::{self, Entry, KEYBINDINGS_FILE, Op, Parsed};
 use crate::shortcuts::{Binding, Bound, Source};
 
@@ -70,10 +71,8 @@ pub(crate) fn take_startup_problems(cx: &mut App) -> Vec<String> {
 /// top. Returns what was wrong with entries, which are left out.
 pub(crate) fn reload(text: &str, cx: &mut App) -> Vec<String> {
     let names = keymap::Names(cx.all_action_names().iter().copied().collect());
-    let Parsed {
-        entries,
-        mut problems,
-    } = keymap::parse(text, &names);
+    let Parsed { entries, problems } = keymap::parse(text, &names);
+    let mut problems: Vec<String> = problems.iter().map(Problem::located).collect();
     let defaults = &cx.global::<Defaults>().0;
     let mut bindings: Vec<KeyBinding> = defaults
         .iter()

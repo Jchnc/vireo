@@ -29,8 +29,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
+use crate::config_problems::{Located, Problem, Severity, syntax_error};
+use crate::json_tree::{self, Field};
 use crate::jsonc::lenient_json;
 
 /// The folder of the snippet files, in the configuration directory.
@@ -156,16 +158,17 @@ impl Library {
             let Some(scope) = scope_of(&name) else {
                 continue;
             };
-            match parse_file(&text) {
-                Ok((snippets, problems)) => {
-                    library.problems.extend(
-                        problems
-                            .into_iter()
-                            .map(|problem| format!("{name}: {problem}")),
-                    );
-                    library.files.push(File { scope, snippets });
-                }
-                Err(problem) => library.problems.push(format!("{name}: {problem}")),
+            let read = read_file(&text);
+            library.problems.extend(
+                read.problems
+                    .iter()
+                    .map(|problem| format!("{name}: {}", problem.located())),
+            );
+            if !read.unreadable() {
+                library.files.push(File {
+                    scope,
+                    snippets: read.snippets,
+                });
             }
         }
         library
@@ -205,27 +208,69 @@ fn scope_of(name: &str) -> Option<Scope> {
     (!stem.is_empty()).then(|| Scope::Language(stem.to_owned()))
 }
 
-/// The snippets of a file's text, and the mistakes in single snippets,
-/// which are left out. The error is a mistake in the file as a whole.
-fn parse_file(text: &str) -> Result<(Vec<UserSnippet>, Vec<String>), String> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let clean = lenient_json(text);
-    if clean.trim().is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+/// What a snippet file's text holds: its snippets, and what is wrong with it.
+#[derive(Debug, Default)]
+struct Read {
+    snippets: Vec<UserSnippet>,
+    /// A [`Severity::Warning`] for each snippet left out, or one
+    /// [`Severity::Error`] when the file as a whole cannot be read.
+    problems: Vec<Problem>,
+}
+
+impl Read {
+    /// Whether the file as a whole cannot be read.
+    fn unreadable(&self) -> bool {
+        self.problems
+            .iter()
+            .any(|problem| problem.severity == Severity::Error)
     }
-    let value: Value = serde_json::from_str(&clean).map_err(|error| error.to_string())?;
-    let Value::Object(entries) = value else {
-        return Err("the file must hold an object of snippets".to_owned());
-    };
-    let mut snippets = Vec::new();
-    let mut problems = Vec::new();
-    for (name, entry) in entries {
-        match snippet(name.clone(), &entry) {
-            Ok(snippet) => snippets.push(snippet),
-            Err(problem) => problems.push(format!("\"{name}\": {problem}")),
+}
+
+/// The snippets of a file's text, and the mistakes in single snippets, which
+/// are left out. Each mistake says where it is in `text`.
+fn read_file(text: &str) -> Read {
+    let clean = lenient_json(text);
+    let mut read = Read::default();
+    if clean.trim().is_empty() {
+        return read;
+    }
+    match serde_json::from_str::<Value>(&clean) {
+        Ok(Value::Object(_)) => {}
+        Ok(_) => {
+            let start = clean.len() - clean.trim_start().len();
+            let message = "the file must hold an object of snippets".to_owned();
+            let range = start..start + 1;
+            read.problems
+                .push(Problem::new(text, range, Severity::Error, message));
+            return read;
+        }
+        Err(err) => {
+            read.problems.push(syntax_error(text, &clean, &err));
+            return read;
         }
     }
-    Ok((snippets, problems))
+    let file = json_tree::parse(&clean);
+    for (index, field) in file.fields().iter().enumerate() {
+        // A name written twice is the later snippet.
+        if file.fields()[index + 1..]
+            .iter()
+            .any(|later| later.name == field.name)
+        {
+            continue;
+        }
+        let value = serde_json::from_str(&clean[field.value.span.clone()]).unwrap_or_default();
+        match snippet(field, &value) {
+            Ok(snippet) => read.snippets.push(snippet),
+            Err(mistake) => read.problems.push(mistake.warning(text)),
+        }
+    }
+    read
+}
+
+/// What is wrong with the snippet file `text`, for marking it where it is
+/// written.
+pub(crate) fn problems_in(text: &str) -> Vec<Problem> {
+    read_file(text).problems
 }
 
 /// A string, or a list of them, as a list of strings.
@@ -240,40 +285,44 @@ fn strings(value: &Value) -> Option<Vec<String>> {
     }
 }
 
-fn snippet(name: String, entry: &Value) -> Result<UserSnippet, String> {
-    let Value::Object(fields) = entry else {
-        return Err("a snippet is an object".to_owned());
+/// The snippet that the member `field` of a file writes, with `value` as its
+/// JSON. A mistake about the snippet is pointed at its name, one about a part
+/// of it at that part.
+fn snippet(field: &Field, value: &Value) -> Result<UserSnippet, Located> {
+    let Value::Object(fields) = value else {
+        return Err(Located::new(field.key.clone(), "a snippet is an object"));
     };
+    let node = &field.value;
     let body = fields
         .get("body")
-        .ok_or_else(|| "it has no body".to_owned())
+        .ok_or_else(|| Located::new(field.key.clone(), "it has no body"))
         .and_then(|body| {
-            strings(body).ok_or_else(|| "the body is text or a list of lines".to_owned())
+            strings(body).ok_or_else(|| {
+                Located::new(node.place("body"), "the body is text or a list of lines")
+            })
         })?
         .join("\n");
-    let prefixes = optional(fields, "prefix", "the prefix is text or a list of them")?;
-    let description = optional(fields, "description", "the description is text")?.join("\n");
-    let scope = optional(fields, "scope", "the scope is text")?
+    let optional = |key: &str, wrong: &str| {
+        fields.get(key).map_or_else(
+            || Ok(Vec::new()),
+            |value| strings(value).ok_or_else(|| Located::new(node.place(key), wrong)),
+        )
+    };
+    let prefixes = optional("prefix", "the prefix is text or a list of them")?;
+    let description = optional("description", "the description is text")?.join("\n");
+    let scope = optional("scope", "the scope is text")?
         .iter()
         .flat_map(|scope| scope.split(','))
         .map(|id| id.trim().to_lowercase())
         .filter(|id| !id.is_empty())
         .collect();
     Ok(UserSnippet {
-        name,
+        name: field.name.clone(),
         prefixes,
         body,
         description,
         scope,
     })
-}
-
-/// The strings of `key`, none when it is missing.
-fn optional(fields: &Map<String, Value>, key: &str, wrong: &str) -> Result<Vec<String>, String> {
-    fields.get(key).map_or_else(
-        || Ok(Vec::new()),
-        |value| strings(value).ok_or_else(|| wrong.to_owned()),
-    )
 }
 
 /// What a new snippet file for `language` starts with: how snippets are
@@ -431,19 +480,71 @@ mod tests {
         assert_eq!(names(&library.for_language(&ids("rust"))), ["good"]);
         assert_eq!(library.problems.len(), 6, "{:?}", library.problems);
         let all = library.problems.join("\n");
-        assert!(
-            all.contains("rust.json: \"no body\": it has no body"),
-            "{all}"
-        );
-        assert!(all.contains("rust.json: \"bad body\""), "{all}");
-        assert!(all.contains("rust.json: \"bad prefix\""), "{all}");
-        assert!(all.contains("rust.json: \"not an object\""), "{all}");
-        assert!(all.contains("go.json: "), "{all}");
-        assert!(
-            all.contains("toml.json: the file must hold an object"),
-            "{all}"
+        assert_eq!(
+            library.problems,
+            [
+                "rust.json: it has no body at line 3 column 21",
+                "rust.json: the body is text or a list of lines at line 4 column 43",
+                "rust.json: the prefix is text or a list of them at line 5 column 47",
+                "rust.json: a snippet is an object at line 6 column 21",
+                "go.json: unexpected end of file at line 1 column 7",
+                "toml.json: the file must hold an object of snippets at line 1 column 1",
+            ]
         );
         assert!(!all.contains("notes.txt"));
+    }
+
+    #[test]
+    fn a_snippet_mistake_is_pointed_at_the_name_or_the_part_that_is_wrong() {
+        let text = r#"{
+            "no body": { "prefix": "n" },
+            "bad body": { "body": 7 },
+            "bad prefix": { "prefix": 1, "body": "x" },
+            "bad scope": { "body": "x", "scope": 5 },
+            "not an object": 5,
+            "good": { "body": "ok" }
+        }"#;
+        let problems = problems_in(text);
+        let found: Vec<(&str, &str)> = problems
+            .iter()
+            .map(|problem| (&text[problem.range.clone()], problem.message.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("\"no body\"", "it has no body"),
+                ("7", "the body is text or a list of lines"),
+                ("1", "the prefix is text or a list of them"),
+                ("5", "the scope is text"),
+                ("\"not an object\"", "a snippet is an object"),
+            ]
+        );
+        assert!(
+            problems
+                .iter()
+                .all(|problem| problem.severity == Severity::Warning)
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_json_is_one_error_and_loads_nothing() {
+        let problems = problems_in("{ \"a\": ");
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].severity, Severity::Error);
+        assert!(problems_in("  \n").is_empty(), "blank");
+        let library = library(&[("rust.json", "{ \"a\": ")]);
+        assert_eq!(library.for_language(&ids("rust")).len(), 0);
+    }
+
+    #[test]
+    fn a_snippet_written_twice_is_the_later_one() {
+        let library = library(&[(
+            "rust.json",
+            r#"{ "a": { "body": "first" }, "b": { "body": "b" }, "a": { "body": "second" } }"#,
+        )]);
+        let found = library.for_language(&ids("rust"));
+        assert_eq!(names(&found), ["b", "a"]);
+        assert_eq!(found[1].body, "second");
     }
 
     #[test]

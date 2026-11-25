@@ -24,7 +24,9 @@ use vireo_ui::gpui::{KeyBindingContextPredicate, Keystroke, Modifiers, Operating
 
 pub(crate) use edit::{Change, apply as apply_changes};
 
-use crate::jsonc::{blank_comments, blank_trailing_commas, code_indices};
+use crate::config_problems::{Located, Problem, Severity, read_entry, syntax_error};
+use crate::json_tree::{self, Node};
+use crate::jsonc::{blank_comments, code_indices, lenient_json};
 use crate::suggest;
 
 /// Name of the file in the configuration folder.
@@ -93,8 +95,8 @@ impl Entry {
 #[derive(Debug, Default)]
 pub(crate) struct Parsed {
     pub entries: Vec<Entry>,
-    /// One message per mistake, naming the line of the entry.
-    pub problems: Vec<String>,
+    /// One mistake per entry left out, with its place in the text.
+    pub problems: Vec<Problem>,
 }
 
 /// The entry as written, before it is checked.
@@ -176,46 +178,68 @@ impl Commands for Names<'_> {
     }
 }
 
-/// Reads the file, ignoring a byte order mark. `commands` says which names are
-/// known actions.
+/// Reads the file, which may have comments, trailing commas and a byte order
+/// mark. `commands` says which names are known actions. Each mistake says where
+/// it is in `text`.
 pub(crate) fn parse(text: &str, commands: &impl Commands) -> Parsed {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let blanked = blank_comments(text);
-    let clean = blank_trailing_commas(&blanked);
-    let values = match serde_json::from_str::<Vec<serde_json::Value>>(&clean) {
-        Ok(values) => values,
+    let clean = lenient_json(text);
+    if clean.trim().is_empty() {
+        return Parsed::default();
+    }
+    let file = match serde_json::from_str::<serde_json::Value>(&clean) {
+        Ok(serde_json::Value::Array(_)) => json_tree::parse(&clean),
+        Ok(_) => {
+            let start = clean.len() - clean.trim_start().len();
+            let range = start..start + 1;
+            let message = "the file must hold a list of key bindings".to_owned();
+            return Parsed {
+                entries: Vec::new(),
+                problems: vec![Problem::new(text, range, Severity::Error, message)],
+            };
+        }
         Err(err) => {
             return Parsed {
                 entries: Vec::new(),
-                problems: vec![format!("The file is not a valid list: {err}")],
+                problems: vec![syntax_error(text, &clean, &err)],
             };
         }
     };
-    let lines = element_lines(&clean);
     let mut parsed = Parsed::default();
-    for (index, value) in values.into_iter().enumerate() {
-        let line = lines.get(index).copied().unwrap_or(1);
-        match entry(value, commands) {
+    for node in file.items() {
+        match entry(&clean, node, commands) {
             Ok(entry) => parsed.entries.push(entry),
-            Err(problem) => parsed.problems.push(format!("Line {line}: {problem}")),
+            Err(mistake) => parsed.problems.push(mistake.warning(text)),
         }
     }
     parsed
 }
 
-fn entry(value: serde_json::Value, commands: &impl Commands) -> Result<Entry, String> {
-    let raw: Raw = serde_json::from_value(value).map_err(|err| err.to_string())?;
+/// The entry `node` of the file `clean`, or what is wrong with it.
+fn entry(clean: &str, node: &Node, commands: &impl Commands) -> Result<Entry, Located> {
+    let raw: Raw = read_entry(clean, node)?;
+    let about = |field: &str| {
+        let range = node.place(field);
+        move |message: String| Located::new(range, message)
+    };
     let command = match raw.command {
-        Command::Missing => return Err("the entry has no \"command\"".to_owned()),
+        Command::Missing => {
+            return Err(Located::new(node.anchor(), "the entry has no \"command\""));
+        }
         Command::Null => None,
         Command::Name(name) => Some(name),
     };
-    let keys = raw.key.as_deref().map(parse_keys).transpose()?;
+    let keys = raw
+        .key
+        .as_deref()
+        .map(parse_keys)
+        .transpose()
+        .map_err(about("key"))?;
     let context = raw
         .context
         .as_deref()
         .map(parse_context)
-        .transpose()?
+        .transpose()
+        .map_err(about("context"))?
         .flatten();
     let known = |name: &str| {
         if commands.knows(name) {
@@ -224,16 +248,22 @@ fn entry(value: serde_json::Value, commands: &impl Commands) -> Result<Entry, St
             let hint = commands
                 .nearest(name)
                 .map_or_else(String::new, |near| format!(" (did you mean \"{near}\"?)"));
-            Err(format!("\"{name}\" is not a command{hint}"))
+            Err(about("command")(format!(
+                "\"{name}\" is not a command{hint}"
+            )))
         }
     };
     let op = match command {
         None if keys.is_some() => Op::Clear,
-        None => return Err("a null command needs a \"key\"".to_owned()),
+        None => {
+            return Err(about("command")(
+                "a null command needs a \"key\"".to_owned(),
+            ));
+        }
         Some(name) => match name.strip_prefix('-') {
             Some(name) => Op::Remove(known(name)?),
             None if keys.is_some() => Op::Bind(known(&name)?),
-            None => return Err(format!("\"{name}\" needs a \"key\"")),
+            None => return Err(about("command")(format!("\"{name}\" needs a \"key\""))),
         },
     };
     Ok(Entry { op, keys, context })
@@ -363,38 +393,6 @@ fn insertion(text: &str) -> Option<Insertion> {
     })
 }
 
-/// The line (from 1) each element of the top-level list starts on.
-fn element_lines(text: &str) -> Vec<usize> {
-    let bytes = text.as_bytes();
-    let mut lines = Vec::new();
-    let mut depth = 0_usize;
-    let mut expecting = false;
-    let mut line = 1;
-    let mut previous = 0;
-    for index in code_indices(bytes) {
-        line += bytes[previous..index].split(|&b| b == b'\n').count() - 1;
-        previous = index;
-        let byte = bytes[index];
-        if byte.is_ascii_whitespace() {
-            continue;
-        }
-        if depth == 1 && expecting && byte != b',' && byte != b']' {
-            lines.push(line);
-            expecting = false;
-        }
-        match byte {
-            b'[' | b'{' => {
-                depth += 1;
-                expecting = depth == 1;
-            }
-            b']' | b'}' => depth = depth.saturating_sub(1),
-            b',' if depth == 1 => expecting = true,
-            _ => {}
-        }
-    }
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,16 +433,65 @@ mod tests {
                     .collect(),
             )
         };
-        let parsed = parse(
-            "[\n  { \"key\": \"ctrl-d\", \"command\": \"editor::DuplicateLine\" },\n  { \"key\": \"ctrl-e\", \"command\": \"nothing::Alike\" },\n  { \"key\": \"ctrl-s\", \"command\": \"workspace::Save\" }\n]",
-            &names(),
-        );
+        let text = "[\n  { \"key\": \"ctrl-d\", \"command\": \"editor::DuplicateLine\" },\n  { \"key\": \"ctrl-e\", \"command\": \"nothing::Alike\" },\n  { \"key\": \"ctrl-s\", \"command\": \"workspace::Save\" }\n]";
+        let parsed = parse(text, &names());
         assert_eq!(parsed.entries.len(), 1);
+        // Each mistake is pointed at the name of the command, where a squiggle
+        // goes.
+        let found: Vec<(&str, usize, &str)> = parsed
+            .problems
+            .iter()
+            .map(|problem| {
+                (
+                    &text[problem.range.clone()],
+                    problem.line,
+                    problem.message.as_str(),
+                )
+            })
+            .collect();
         assert_eq!(
-            parsed.problems,
+            found,
             [
-                "Line 2: \"editor::DuplicateLine\" is not a command (did you mean \"editor::DuplicateLines\"?)",
-                "Line 3: \"nothing::Alike\" is not a command",
+                (
+                    "\"editor::DuplicateLine\"",
+                    2,
+                    "\"editor::DuplicateLine\" is not a command (did you mean \"editor::DuplicateLines\"?)"
+                ),
+                (
+                    "\"nothing::Alike\"",
+                    3,
+                    "\"nothing::Alike\" is not a command"
+                ),
+            ]
+        );
+        assert_eq!(
+            parsed.problems[1].located(),
+            "\"nothing::Alike\" is not a command at line 3 column 33"
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_shift_the_places() {
+        let text = "\u{feff}[{ \"key\": \"f1\", \"command\": \"nope\" }]";
+        let parsed = parse(text, &known);
+        assert_eq!(&text[parsed.problems[0].range.clone()], "\"nope\"");
+        assert_eq!(parsed.problems[0].column, 29);
+    }
+
+    #[test]
+    fn a_wrong_type_is_told_short_at_the_value() {
+        let text = r#"[{ "key": 5, "command": "editor::Undo" }, { "key": "f1", "command": "editor::Undo", "when": "x" }]"#;
+        let parsed = parse(text, &known);
+        let found: Vec<(&str, &str)> = parsed
+            .problems
+            .iter()
+            .map(|problem| (&text[problem.range.clone()], problem.message.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("5", "expected a string, found a number"),
+                ("\"when\"", "unknown field `when`"),
             ]
         );
     }
@@ -491,7 +538,7 @@ mod tests {
         // Slashes inside strings are not comments.
         let parsed = parse(r#"[{ "key": "f1", "command": "http://x" }]"#, &known);
         assert!(
-            parsed.problems[0].contains("http://x"),
+            parsed.problems[0].message.contains("http://x"),
             "{:?}",
             parsed.problems
         );
@@ -505,13 +552,16 @@ mod tests {
         );
         assert_eq!(parsed.entries.len(), 1);
         assert_eq!(parsed.problems.len(), 5, "{:?}", parsed.problems);
-        assert!(parsed.problems[0].starts_with("Line 2:"));
-        assert!(parsed.problems[0].contains("workspace::Nope"));
-        assert!(parsed.problems[1].starts_with("Line 5:"));
-        assert!(parsed.problems[2].starts_with("Line 6:"));
-        assert!(parsed.problems[3].starts_with("Line 7:"));
-        assert!(parsed.problems[3].contains("when"));
-        assert!(parsed.problems[4].starts_with("Line 8:"));
+        let lines: Vec<usize> = parsed.problems.iter().map(|problem| problem.line).collect();
+        assert_eq!(lines, [2, 5, 6, 7, 8]);
+        assert!(parsed.problems[0].message.contains("workspace::Nope"));
+        assert!(parsed.problems[3].message.contains("when"));
+        assert!(
+            parsed
+                .problems
+                .iter()
+                .all(|problem| problem.severity == Severity::Warning)
+        );
     }
 
     #[test]
@@ -519,13 +569,17 @@ mod tests {
         let parsed = parse("[\n  { \"key\": \n]", &known);
         assert_eq!(parsed.entries.len(), 0);
         assert_eq!(parsed.problems.len(), 1);
-        assert!(
-            parsed.problems[0].contains("line 3"),
-            "{:?}",
-            parsed.problems
-        );
+        assert_eq!(parsed.problems[0].line, 3);
+        assert_eq!(parsed.problems[0].severity, Severity::Error);
+        assert_eq!(parsed.problems[0].message, "expected a value");
         assert_eq!(parse("{}", &known).problems.len(), 1);
         assert_eq!(parse("[]", &known).problems.len(), 0);
+        // A file with nothing in it binds nothing, and is no mistake.
+        assert!(parse("", &known).problems.is_empty(), "an empty file");
+        assert!(
+            parse("// nothing yet\n", &known).problems.is_empty(),
+            "a comment"
+        );
     }
 
     #[test]
