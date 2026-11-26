@@ -1,8 +1,8 @@
 //! The buttons a row shows while the pointer is on it.
 
 use gpui_kit::{
-    App, Div, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Stateful,
-    StatefulInteractiveElement as _, Styled, Window, div,
+    App, Div, HitboxBehavior, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, canvas, div,
 };
 
 use crate::form::IconButton;
@@ -63,10 +63,84 @@ fn tray(group: &'static str) -> Stateful<Div> {
         .id("row-actions")
         // A click on a button is not a click on the row it is in.
         .on_click(|_, _, cx| cx.stop_propagation())
+        .flex()
         .flex_none()
         .items_center()
         .gap(zoomed(GAP))
         .pl(zoomed(LEAD))
-        .hidden()
-        .group_hover(group, Styled::flex)
+        .absolute()
+        .invisible()
+        .group_hover(group, take_room)
+}
+
+/// A layer over the row that has a frame drawn again when the pointer comes on the row or
+/// leaves it without moving, which is what scrolling or loading a list under it does.
+///
+/// The room the buttons take is laid out with whether the pointer was on the row at the
+/// last frame, and nothing tells the row that this changed when only what is under the
+/// pointer moved, so the buttons would be drawn out of place until the pointer moved. The
+/// layer sees the two differ and asks for the frame that lays them out right. It must be a
+/// child of the row, which must be positioned.
+pub(super) fn follow_pointer() -> impl IntoElement {
+    canvas(
+        |bounds, window, _| {
+            let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+            // Not yet told of what moved under the pointer: what the layout went by.
+            let laid_out_hovered = hitbox.is_hovered(window);
+            (hitbox, laid_out_hovered)
+        },
+        |_, (hitbox, laid_out_hovered), window, _| {
+            if hitbox.is_hovered(window) != laid_out_hovered {
+                window.request_animation_frame();
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// What a part of a row that is not shown looks like: out of the flow of the row, so that it
+/// takes no room, and out of sight.
+///
+/// It is never `display: none`. Whether the pointer is on a row is only known for sure once
+/// the frame is laid out, so the style the hover gives is not the same when the frame is
+/// prepared as when it is painted when what is under the pointer moves in between, such as a
+/// list that has just loaded. An element that is `display: none` at one and not at the other
+/// is painted without having been prepared, which GPUI does not survive.
+pub(super) fn give_way(style: StyleRefinement) -> StyleRefinement {
+    style.absolute().invisible()
+}
+
+/// What a part of a row looks like once it is shown again: in the flow, taking its room.
+pub(super) fn take_room(style: StyleRefinement) -> StyleRefinement {
+    style.relative().visible()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Position, Visibility};
+
+    use super::*;
+
+    #[test]
+    fn what_gives_way_leaves_the_flow_and_the_sight_of_the_row() {
+        let style = give_way(StyleRefinement::default());
+        assert_eq!(style.position, Some(Position::Absolute));
+        assert_eq!(style.visibility, Some(Visibility::Hidden));
+    }
+
+    #[test]
+    fn what_takes_room_comes_back_into_the_flow_and_sight() {
+        let style = take_room(give_way(StyleRefinement::default()));
+        assert_eq!(style.position, Some(Position::Relative));
+        assert_eq!(style.visibility, Some(Visibility::Visible));
+    }
+
+    /// A hover that changes `display` is painted without being prepared when the pointer
+    /// leaves or enters between the two, which crashed the Testing panel as it loaded.
+    #[test]
+    fn neither_look_changes_the_display() {
+        assert!(give_way(StyleRefinement::default()).display.is_none());
+        assert!(take_room(StyleRefinement::default()).display.is_none());
+    }
 }
