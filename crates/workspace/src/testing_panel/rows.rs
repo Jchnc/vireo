@@ -15,6 +15,7 @@ use vireo_ui::gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
 use vireo_ui::list::{Disclosure, Guides, ListRow, Scope, TREE_GROUP};
 use vireo_ui::loading::Spinner;
 use vireo_ui::scrolled;
+use vireo_ui::sidebar;
 
 use super::{RunRequest, TestEvent, TestPanel};
 use crate::file_icons;
@@ -105,6 +106,7 @@ impl TestPanel {
         let index = *self.rows.get(row)?;
         let node = self.tree.node(index)?.clone();
         let theme = cx.theme().clone();
+        let narrow = sidebar::is_narrow(cx);
         let listed = ListRow::new(("test-row", row))
             .w_full()
             .indent(indent(node.depth))
@@ -113,30 +115,31 @@ impl TestPanel {
             })
             .selected(self.selected.as_deref() == Some(&node.key));
         let row = match node.kind {
-            NodeKind::Test => self.test_row(listed, &node, &theme),
+            NodeKind::Test => self.test_row(listed, &node, narrow, &theme),
             NodeKind::Group(kind) => self.group_row(listed, &node, kind, index, &theme, cx),
         };
         let cases = node.cases.clone();
         let key = node.key.clone();
-        let buttons = [
-            row_button("test-run", IconName::Play, "Run").on_click(cx.listener({
-                let cases = cases.clone();
-                move |_, _, _, cx| {
-                    cx.emit(TestEvent::Run(RunRequest::Cases(cases.clone())));
-                }
-            })),
+        // The output is one click away in the panel's header; a narrow row keeps only the run.
+        let output = (!narrow).then(|| {
             row_button("test-output", IconName::SquareTerminal, "Show Output")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvent::ShowOutput))),
-        ];
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvent::ShowOutput)))
+        });
+        let run = row_button("test-run", IconName::Play, "Run").on_click(cx.listener({
+            let cases = cases.clone();
+            move |_, _, _, cx| {
+                cx.emit(TestEvent::Run(RunRequest::Cases(cases.clone())));
+            }
+        }));
         Some(
-            row.actions(buttons)
+            row.actions(std::iter::once(run).chain(output))
                 .on_click(cx.listener(move |this, _, _, cx| this.click_node(&key, cx)))
                 .into_any_element(),
         )
     }
 
     /// A test: its status as the icon, its time at the end.
-    fn test_row(&self, row: ListRow, node: &Node, theme: &Theme) -> ListRow {
+    fn test_row(&self, row: ListRow, node: &Node, narrow: bool, theme: &Theme) -> ListRow {
         let case = node.cases.start;
         let outcome = self.suite.outcome(case);
         let (icon, color) = look(outcome.status, theme);
@@ -153,8 +156,9 @@ impl TestPanel {
         };
         let row = row.label(node.label.clone());
         match outcome.took {
-            Some(took) => row.detail(took_text(took)).detail_end().keep_detail(),
-            None => row,
+            // The time is what a narrow row gives up first.
+            Some(took) if !narrow => row.detail(took_text(took)).detail_end().keep_detail(),
+            _ => row,
         }
     }
 
@@ -181,6 +185,14 @@ impl TestPanel {
             Disclosure::Expanded
         };
         let row = row.disclosure(disclosure);
+        let narrow = sidebar::is_narrow(cx);
+        // A file is named by its path, which a narrow row cuts down to the file itself.
+        let name = node.label.rsplit('/').next().unwrap_or(&node.label);
+        let label = if narrow && kind == GroupKind::File {
+            name.to_owned()
+        } else {
+            node.label.clone()
+        };
         let row = match kind {
             GroupKind::Tool(id) => {
                 let icon = runner::by_id(id).map_or("tests", |tool| tool.icon());
@@ -188,10 +200,7 @@ impl TestPanel {
             }
             GroupKind::Package => row.icon(IconName::Package).icon_color(tint),
             GroupKind::Module => row.icon(IconName::Boxes).icon_color(tint),
-            GroupKind::File => {
-                let name = node.label.rsplit('/').next().unwrap_or(&node.label);
-                row.file_icon(file_icons::of_name(name, IconName::FileCode, cx))
-            }
+            GroupKind::File => row.file_icon(file_icons::of_name(name, IconName::FileCode, cx)),
         };
         row.label(
             div()
@@ -200,9 +209,9 @@ impl TestPanel {
                 } else {
                     FontWeight::NORMAL
                 })
-                .child(node.label.clone()),
+                .child(label),
         )
-        .trailing(group_tally(&counts, theme))
+        .trailing(group_tally(&counts, narrow, theme))
     }
 
     /// A click on a node: a group folds or unfolds, a test is shown in its
@@ -226,7 +235,7 @@ impl TestPanel {
 
 /// How a group's tests stand: a red count while any failed, a check when
 /// all passed, otherwise how many ran.
-fn group_tally(counts: &Counts, theme: &Theme) -> impl IntoElement + use<> {
+fn group_tally(counts: &Counts, narrow: bool, theme: &Theme) -> impl IntoElement + use<> {
     let muted = theme.muted_foreground;
     let text = |color: Hsla, text: String| {
         div()
@@ -256,7 +265,9 @@ fn group_tally(counts: &Counts, theme: &Theme) -> impl IntoElement + use<> {
                     )
                     .child(text(theme.danger, counts.failed.to_string())),
             )
-            .child(text(muted, format!("{}/{}", counts.done(), counts.total)));
+            .when(!narrow, |tally| {
+                tally.child(text(muted, format!("{}/{}", counts.done(), counts.total)))
+            });
     }
     if counts.done() == 0 {
         return line.child(text(muted.opacity(0.8), counts.total.to_string()));

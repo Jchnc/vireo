@@ -6,7 +6,7 @@ use std::ops::Range;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Hsla, InteractiveElement as _, IntoElement, Styled as _, div, px};
 
-use crate::zoom::zoomed;
+use crate::zoom::factor;
 
 /// Name of the group a tree stands in, so that its guides show up while the
 /// pointer is over it. The element that holds the rows calls
@@ -61,7 +61,7 @@ impl Guides {
         (0..self.levels)
             .map(|level| {
                 #[expect(clippy::cast_precision_loss, reason = "tree depth is small")]
-                let center = start + level as f32 * self.spacing + chevron / 2.0;
+                let left = start + level as f32 * self.spacing;
                 let (rest, hover) = if self.strong == Some(level) {
                     (SCOPE, SCOPE)
                 } else {
@@ -74,13 +74,23 @@ impl Guides {
                     // of the rows above and below join this one.
                     .top(px(-1.0))
                     .bottom(px(-1.0))
-                    .left(px(zoomed(center).as_f32().floor()))
+                    .left(px(column(left, chevron, factor())))
                     .w(px(1.0))
                     .bg(shade(ink, rest))
                     .group_hover(TREE_GROUP, move |line| line.bg(shade(ink, hover)))
             })
             .collect()
     }
+}
+
+/// The pixel, in a row, that a guide takes to run down the middle of a chevron that is `side`
+/// wide and starts `left` in, both at a zoom of one.
+///
+/// A chevron is drawn from the whole pixel its left edge falls in, so the middle is that pixel
+/// and half the side on, which at a fractional zoom is not where the same sum of the scaled
+/// sizes lands.
+fn column(left: f32, side: f32, zoom: f32) -> f32 {
+    ((left * zoom).floor() + side * zoom / 2.0).floor()
 }
 
 /// `ink` at `strength` of its own strength.
@@ -195,6 +205,15 @@ mod tests {
         assert_eq!(Scope::level_in(scope.as_ref(), 3), Some(1));
         assert_eq!(Scope::level_in(scope.as_ref(), 4), None);
         assert_eq!(Scope::level_in(None, 3), None);
+    }
+
+    #[test]
+    fn a_guide_runs_down_the_middle_of_the_chevron_it_belongs_to() {
+        // The chevrons of a small row, which is set in by 6, 14 wide, and by 12 per level.
+        let columns = |zoom: f32| [0.0, 12.0].map(|level| column(6.0 + level, 14.0, zoom));
+        assert_eq!(columns(1.0), [13.0, 25.0]);
+        assert_eq!(columns(1.25), [15.0, 30.0]);
+        assert_eq!(columns(1.5), [19.0, 37.0]);
     }
 
     #[test]

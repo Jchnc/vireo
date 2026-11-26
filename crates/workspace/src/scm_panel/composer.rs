@@ -7,10 +7,10 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_f
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, div,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
 };
 use vireo_ui::menu::{Menu, MenuItem};
-use vireo_ui::sidebar::{INSET, toolbar};
+use vireo_ui::sidebar::{self, INSET, toolbar};
 use vireo_ui::tip::{Tip, Tipped};
 
 use super::message::{self, Blocker, Counts, SubjectHint, SubjectLevel};
@@ -24,12 +24,28 @@ const COMMIT_KEYS: &str = if cfg!(target_os = "macos") {
     "Ctrl+Enter"
 };
 
-/// What the empty message box says, with the key that commits.
-pub(super) fn message_placeholder() -> String {
-    format!("Message ({COMMIT_KEYS} to commit)")
+/// What the empty message box says: with the key that commits, unless the sidebar is too
+/// narrow to hold it.
+pub(super) fn message_placeholder(narrow: bool) -> String {
+    if narrow {
+        "Message".to_owned()
+    } else {
+        format!("Message ({COMMIT_KEYS} to commit)")
+    }
 }
 
 impl ScmPanel {
+    /// Words the placeholder of the message box for the width of the sidebar.
+    pub(super) fn fit_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = message_placeholder(sidebar::is_narrow(cx));
+        if self.placeholder != placeholder {
+            self.message.update(cx, |state, cx| {
+                state.set_placeholder(placeholder.clone(), window, cx);
+            });
+            self.placeholder = placeholder;
+        }
+    }
+
     /// The message box, the line under it and the last error.
     pub(super) fn render_commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let message = self.message.read(cx).value().to_string();

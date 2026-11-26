@@ -22,10 +22,10 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     Window, div, uniform_list,
 };
-use vireo_ui::list::ListRow;
+use vireo_ui::list::{Guides, ListRow, TREE_GROUP};
 use vireo_ui::loading::SkeletonRows;
 use vireo_ui::scrolled;
-use vireo_ui::sidebar::{SectionHeader, controls};
+use vireo_ui::sidebar::{self, SectionHeader, controls};
 use vireo_ui::tool_strip::Tool;
 
 use crate::actions::{GitPush, GitSync};
@@ -37,16 +37,15 @@ mod branch_bar;
 mod composer;
 mod merge;
 mod message;
+mod picked;
 mod stashes;
 mod states;
 
 use message::Counts;
+use picked::{INDENT, Pick};
 pub(crate) use stashes::StashRequest;
 use stashes::{StashRow, Stashes};
 use vireo_ui::zoom::zoomed;
-
-/// How far a file's row is set in under the header of its section.
-const FILE_INDENT: f32 = 12.0;
 
 /// What the panel asks of the workspace.
 pub(crate) enum ScmEvent {
@@ -139,6 +138,8 @@ pub(crate) struct ScmPanel {
     /// The conflicts left in each conflicted file, as saved.
     markers: HashMap<PathBuf, usize>,
     message: Entity<TextareaState>,
+    /// What the empty message box says, which is shorter in a narrow sidebar.
+    placeholder: String,
     amend: bool,
     busy: bool,
     /// The checked out branch and how it stands against its upstream.
@@ -155,6 +156,9 @@ pub(crate) struct ScmPanel {
     /// The stashes, and the section that lists them.
     stashes: Stashes,
     rows: Vec<Row>,
+    /// The file or stash last clicked, and where its row is among [`Self::rows`].
+    picked: Option<Pick>,
+    picked_row: Option<usize>,
     scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
     read_task: Task<()>,
@@ -185,7 +189,7 @@ impl ScmPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(composer::message_placeholder())
+                .placeholder(composer::message_placeholder(false))
                 .auto_grow(1, 8)
         });
         let subscription = cx.subscribe_in(
@@ -209,6 +213,7 @@ impl ScmPanel {
             load: Load::Pending,
             markers: HashMap::new(),
             message,
+            placeholder: composer::message_placeholder(false),
             amend: false,
             busy: false,
             branch: None,
@@ -218,6 +223,8 @@ impl ScmPanel {
             error: None,
             stashes: Stashes::new(window, cx),
             rows: Vec::new(),
+            picked: None,
+            picked_row: None,
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             read_task: Task::ready(()),
@@ -333,6 +340,7 @@ impl ScmPanel {
         );
         rows.extend(self.stashes.rows());
         self.rows = rows;
+        self.find_picked();
     }
 
     fn list(&self, section: Section) -> &[Change] {
@@ -534,16 +542,21 @@ impl ScmPanel {
     }
 
     fn render_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let scope = self.guide_scope(range.end, cx);
         range
-            .filter_map(|index| match self.rows.get(index)? {
-                Row::Header(section, count) => {
-                    Some(self.render_header(index, *section, *count, cx))
+            .filter_map(|index| {
+                let line = self.rows.get(index)?;
+                let guides = picked::guides(index, line.depth(), scope.as_ref(), cx);
+                match line {
+                    Row::Header(section, count) => {
+                        Some(self.render_header(index, *section, *count, cx))
+                    }
+                    Row::File(section, file) => {
+                        let change = self.list(*section).get(*file)?.clone();
+                        Some(self.render_file(index, *section, &change, guides, cx))
+                    }
+                    Row::Stash(row) => self.render_stash_row(index, row, guides, cx),
                 }
-                Row::File(section, file) => {
-                    let change = self.list(*section).get(*file)?.clone();
-                    Some(self.render_file(index, *section, &change, cx))
-                }
-                Row::Stash(row) => self.render_stash_row(index, row, cx),
             })
             .collect()
     }
@@ -605,11 +618,14 @@ impl ScmPanel {
         let path = change.path.clone();
         let deleted = change.kind == FileChange::Deleted;
         let file_path = path.clone();
-        let open_file = (!deleted && section != Section::Conflicts).then(|| {
-            row_button("open-file", IconName::FileText, "Open File").on_click(
-                cx.listener(move |_, _, _, cx| cx.emit(ScmEvent::OpenFile(file_path.clone()))),
-            )
-        });
+        // The row opens the file's changes when clicked; the button for the file itself gives
+        // way, in a narrow sidebar, to the ones that act on the change.
+        let open_file = (!deleted && section != Section::Conflicts && !sidebar::is_narrow(cx))
+            .then(|| {
+                row_button("open-file", IconName::FileText, "Open File").on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(ScmEvent::OpenFile(file_path.clone()))),
+                )
+            });
         let mut actions: Vec<IconButton> = match section {
             Section::Staged => {
                 let mut paths = vec![path.clone()];
@@ -664,6 +680,7 @@ impl ScmPanel {
         index: usize,
         section: Section,
         change: &Change,
+        guides: Option<Guides>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -671,9 +688,12 @@ impl ScmPanel {
         let (name, dir) = self.file_name_and_dir(change);
         let deleted = change.kind == FileChange::Deleted;
         let open_path = change.path.clone();
+        let pick = Pick::File(section, change.path.clone());
         let row = ListRow::new(("scm-file", index))
             .w_full()
-            .indent(FILE_INDENT);
+            .indent(INDENT)
+            .selected(self.is_picked(index))
+            .when_some(guides, ListRow::guides);
         // A conflicted file has its own icon, so it stands out from the changes below it.
         let row = if section == Section::Conflicts {
             row.icon(IconName::GitMergeConflict)
@@ -691,12 +711,15 @@ impl ScmPanel {
                 .when(deleted, vireo_ui::gpui::Styled::line_through)
                 .child(name),
         )
-        .when(!dir.is_empty(), |row| row.detail(dir))
+        .when(!dir.is_empty() && !sidebar::is_narrow(cx), |row| {
+            row.detail(dir)
+        })
         .trailing(trailing)
         .actions(self.file_actions(section, change, cx))
         .clickable(!deleted)
         .when(!deleted, |row| {
-            row.on_click(cx.listener(move |_, _, _, cx| {
+            row.on_click(cx.listener(move |this, _, _, cx| {
+                this.pick(pick.clone(), cx);
                 cx.emit(open_event(section, open_path.clone()));
             }))
         })
@@ -749,10 +772,11 @@ fn row_button(id: &'static str, icon: IconName, tip: &'static str) -> IconButton
 }
 
 impl Render for ScmPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.root.is_none() {
             return Self::render_no_folder().into_any_element();
         }
+        self.fit_placeholder(window, cx);
         if matches!(self.load, Load::NoRepository) {
             return self.render_no_repository(cx);
         }
@@ -767,6 +791,7 @@ impl Render for ScmPanel {
             .px_1(),
             &self.scroll,
         )
+        .group(TREE_GROUP)
         .flex_1();
         v_flex()
             .track_focus(&self.focus_handle)

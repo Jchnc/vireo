@@ -391,6 +391,8 @@ impl Workspace {
             _ => Vec::new(),
         };
         let header = self.render_sidebar_header(title, tools, cx);
+        // The views drop what is secondary from their rows as the sidebar narrows.
+        vireo_ui::sidebar::set_width(self.sidebar.width.as_f32(), cx);
 
         let body: AnyElement = match view {
             SidebarView::Search => self.render_search(),
