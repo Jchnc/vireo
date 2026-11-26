@@ -770,7 +770,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Sidebar",
         title: "View Rail",
-        description: "Switch between Explorer, Search, Source Control, Testing, Run and Debug and Bookmarks from a slim rail along the left edge of the window. Off, the switcher is a row of icons in the sidebar's header.",
+        description: "Switch between the views of the sidebar from a slim rail along the left edge of the window. Off, the switcher is a row of icons in the sidebar's header.",
         kind: Kind::Bool,
     },
     SettingSpec {

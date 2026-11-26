@@ -50,6 +50,7 @@ mod settings;
 mod settings_view;
 mod shortcuts;
 mod shortcuts_view;
+mod sidebar_views;
 mod snippets;
 mod status_bar;
 mod suggest;

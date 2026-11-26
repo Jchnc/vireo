@@ -25,7 +25,7 @@ use crate::scm_panel::{self, ScmEvent, ScmPanel};
 use crate::scratchpad::{self, Library};
 use crate::search_panel::{self, SearchPanel};
 use crate::testing_panel;
-use crate::view_state::{SIDEBAR_WIDTH, SIDEBAR_WIDTH_DEFAULT};
+use crate::view_state::{SIDEBAR_WIDTH, SIDEBAR_WIDTH_DEFAULT, SidebarPane};
 use crate::{local_history, settings};
 use vireo_ui::zoom::{self, zoomed};
 
@@ -43,6 +43,36 @@ pub(super) enum SidebarView {
     Bookmarks,
     Scratchpad,
     Requests,
+}
+
+impl From<SidebarView> for SidebarPane {
+    fn from(view: SidebarView) -> Self {
+        match view {
+            SidebarView::Explorer => Self::Explorer,
+            SidebarView::Search => Self::Search,
+            SidebarView::SourceControl => Self::SourceControl,
+            SidebarView::Testing => Self::Testing,
+            SidebarView::Debug => Self::Debug,
+            SidebarView::Bookmarks => Self::Bookmarks,
+            SidebarView::Scratchpad => Self::Scratchpad,
+            SidebarView::Requests => Self::Requests,
+        }
+    }
+}
+
+impl From<SidebarPane> for SidebarView {
+    fn from(pane: SidebarPane) -> Self {
+        match pane {
+            SidebarPane::Explorer => Self::Explorer,
+            SidebarPane::Search => Self::Search,
+            SidebarPane::SourceControl => Self::SourceControl,
+            SidebarPane::Testing => Self::Testing,
+            SidebarPane::Debug => Self::Debug,
+            SidebarPane::Bookmarks => Self::Bookmarks,
+            SidebarPane::Scratchpad => Self::Scratchpad,
+            SidebarPane::Requests => Self::Requests,
+        }
+    }
 }
 
 /// The Source Control panel of one folder.

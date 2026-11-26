@@ -11,14 +11,14 @@ use vireo_ui::form::FieldSize;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Context, Div, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _, div, px,
+    Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, div, px,
 };
 
 use vireo_ui::tool_strip::{Tool, ToolStrip};
 use vireo_ui::zoom::zoomed;
 
 use super::Workspace;
-use super::switch::{SWITCHES, settings_button};
 use crate::settings;
 use crate::tab_bar;
 
@@ -81,49 +81,46 @@ impl Workspace {
     }
 
     /// The views as plain small icons spread along the width of the
-    /// sidebar, and the settings after them, for the header of a sidebar
-    /// without a rail, which has no gear at its foot. The view showing has an
-    /// accent mark along the foot of its cell, as the tabs of the strip
-    /// have.
-    fn compact_switcher(&self, cx: &mut Context<Self>) -> Div {
+    /// sidebar, for the header of a sidebar without a rail. The view showing
+    /// has an accent mark along the foot of its cell, as the tabs of the
+    /// strip have.
+    fn compact_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let accent = cx.theme().primary;
-        let views = SWITCHES.iter().map(|switch| {
-            let shows = self.sidebar.view == switch.target;
-            div()
-                .relative()
-                .flex_1()
-                .h(zoomed(SWITCHER_HEIGHT))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(switch.button(FieldSize::Small, shows, cx))
-                .when(shows, |slot| {
-                    slot.child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_1_2()
-                            .ml(zoomed(-MARK_WIDTH / 2.0))
-                            .w(zoomed(MARK_WIDTH))
-                            .h(zoomed(MARK_HEIGHT))
-                            .rounded_t(px(MARK_HEIGHT))
-                            .bg(accent),
-                    )
-                })
-        });
-        let views: Vec<_> = views.collect();
-        let settings = div()
-            .flex_1()
-            .h(zoomed(SWITCHER_HEIGHT))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(settings_button(FieldSize::Small, cx));
-        h_flex()
+        let views: Vec<_> = self
+            .shown_switches()
+            .into_iter()
+            .map(|switch| {
+                let shows = self.sidebar.view == switch.target;
+                let cell = div()
+                    .relative()
+                    .flex_1()
+                    .h(zoomed(SWITCHER_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(switch.button(FieldSize::Small, shows, cx))
+                    .when(shows, |slot| {
+                        slot.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_1_2()
+                                .ml(zoomed(-MARK_WIDTH / 2.0))
+                                .w(zoomed(MARK_WIDTH))
+                                .h(zoomed(MARK_HEIGHT))
+                                .rounded_t(px(MARK_HEIGHT))
+                                .bg(accent),
+                        )
+                    });
+                switch.arrangeable(cell, cx)
+            })
+            .collect();
+        let row = h_flex()
+            .id("view-switcher")
             .w_full()
             .flex_none()
             .px_1()
-            .children(views)
-            .child(settings)
+            .children(views);
+        Self::with_views_menu(row, cx)
     }
 }
