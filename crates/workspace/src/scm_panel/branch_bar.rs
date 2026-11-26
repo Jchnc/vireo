@@ -9,6 +9,7 @@ use vireo_ui::gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
 };
 use vireo_ui::list::StatusItem;
+use vireo_ui::sidebar::toolbar;
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 
@@ -48,13 +49,7 @@ impl ScmPanel {
             .tooltip(Tip::new("Switch Branch…").detail(upstream_note(&branch)))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CheckoutBranch), cx));
         Some(
-            h_flex()
-                .flex_none()
-                .px_2()
-                .pt_1p5()
-                .pb_0p5()
-                .gap_1()
-                .items_center()
+            toolbar()
                 .child(chip)
                 .children(sync_counts(&branch, &theme))
                 .child(div().flex_1())

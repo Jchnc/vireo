@@ -10,14 +10,12 @@ use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::Theme;
 use vireo_ui::gpui::{
-    Context, FontWeight, HighlightStyle, IntoElement, StrikethroughStyle, Styled, StyledText,
-    Window, px,
+    Context, FontWeight, HighlightStyle, IntoElement, StrikethroughStyle, StyledText, Window, px,
 };
 
 use super::{
     LineHit, SearchPanel, SearchPanelEvent, Status, plural, thousands, to_display, visible_start,
 };
-use vireo_ui::zoom::zoomed;
 
 // Shown for a line break in a replacement, which cannot take a row of its own.
 const LINE_BREAK: &str = "\u{21b5}";
@@ -295,28 +293,20 @@ impl SearchPanel {
 
     // --- Rendering -------------------------------------------------------
 
-    /// The chevron that shows and hides the replace field, as tall as the
-    /// fields beside it.
-    pub(super) fn render_chevron(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chevron = if self.show_replace {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
-        };
-        // As tall as the query field, so that it stays beside that field when the replace and
-        // filter fields open under it.
-        IconButton::new("toggle-replace", chevron)
-            .w(zoomed(18.0))
-            .h(zoomed(FieldSize::Medium.height()))
+    /// The button that shows and hides the replace field.
+    pub(super) fn render_replace_toggle(&self, cx: &mut Context<Self>) -> IconButton {
+        IconButton::new("toggle-replace", IconName::Replace)
+            .size(FieldSize::Small)
             .tooltip("Toggle Replace")
             .shortcut("Ctrl+Shift+H")
+            .toggled(self.show_replace)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_replace(cx)))
     }
 
     /// The button that replaces everything found, drawn inside the field.
     pub(super) fn render_replace_all(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         IconButton::new("replace-all", IconName::ReplaceAll)
-            .inside(FieldSize::Medium)
+            .inside(FieldSize::Small)
             .tooltip("Replace All")
             .shortcut("Ctrl+Alt+Enter")
             .disabled(!self.can_replace())

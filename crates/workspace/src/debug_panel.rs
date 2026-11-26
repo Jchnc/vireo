@@ -26,7 +26,7 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, actions, div,
 };
 use vireo_ui::scrolled;
-use vireo_ui::sidebar::{EmptyNote, toolbar};
+use vireo_ui::sidebar::{EmptyNote, SummaryLine, controls, toolbar};
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 
@@ -805,9 +805,7 @@ impl DebugPanel {
             .tooltip("Add Launch Configuration")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::AddLaunch)));
         let picker = self.render_picker(active, &theme, cx);
-        v_flex()
-            .flex_none()
-            .pt_1()
+        controls()
             .child(toolbar().child(picker).child(start.size(FieldSize::Small)))
             .child(self.render_status(&theme, [add_launch, edit_launch]))
             .into_any_element()
@@ -881,26 +879,19 @@ impl DebugPanel {
                 self.status.clone().unwrap_or_else(|| "Paused".to_owned()),
             ),
         };
-        toolbar()
-            .gap_1p5()
-            .py_0()
-            .text_size(zoomed(12.0))
-            .text_color(theme.muted_foreground)
-            .child(
+        // What an exception says may need a second line.
+        SummaryLine::new(text)
+            .lead(
                 div()
                     .size(zoomed(7.0))
-                    .flex_none()
                     .rounded_full()
                     .bg(color)
                     .when(self.phase == Phase::Idle, |dot| {
                         dot.bg(color.opacity(0.0)).border_1().border_color(color)
                     }),
             )
-            .child(
-                // What an exception says may need a second line.
-                div().flex_1().min_w_0().line_clamp(2).child(text),
-            )
-            .children(launch)
+            .lines(2)
+            .actions(launch)
     }
 }
 
