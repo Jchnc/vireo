@@ -6,6 +6,7 @@
 //! - `VIREO_TEST_DEBUGPY`: a folder that has `debugpy`, put on the `PYTHONPATH`; not needed
 //!   when `python` imports it already.
 //! - `VIREO_TEST_CODELLDB`: the `codelldb` executable.
+//! - `VIREO_TEST_LLDB_DAP`: the `lldb-dap` executable, of an LLVM or llvm-mingw distribution.
 //! - `VIREO_TEST_JSDEBUG`: js-debug's `dapDebugServer.js`, or the folder of a js-debug-dap
 //!   release that holds it; Node has to be on the `PATH`.
 //! - `VIREO_TEST_RECORD`: a folder that receives the transcript of each session as
@@ -124,9 +125,12 @@ impl Scrub {
             Value::Array(items) => {
                 Value::Array(items.iter().map(|item| self.value(item)).collect())
             }
+            // `lldb-dap` adds statistics of the debugger to what it says, which are large and
+            // change with every run.
             Value::Object(fields) => Value::Object(
                 fields
                     .iter()
+                    .filter(|(name, _)| !name.starts_with("$__lldb"))
                     .map(|(name, field)| (name.clone(), self.value(field)))
                     .collect(),
             ),
@@ -189,17 +193,26 @@ impl Recording {
             fs::write(file, "").expect("an empty transcript");
         }
         let (scrub, order) = (self.scrub.clone(), self.order.clone());
+        let shares_streams = self.name.starts_with("codelldb");
         let lines = Arc::new(Mutex::new(String::new()));
         Arc::new(move |direction, text| {
             let Some(file) = &file else {
                 return;
             };
-            let from = match direction {
-                Direction::Sent => "sent",
-                Direction::Received => "received",
+            let (from, message) = match direction {
+                Direction::Sent => ("sent", serde_json::from_str::<Value>(text).ok()),
+                Direction::Received => ("received", serde_json::from_str::<Value>(text).ok()),
+                // What the program prints on the streams it shares with `CodeLLDB`, which
+                // Vireo reads as output.
+                Direction::AdapterError if shares_streams => (
+                    "received",
+                    Some(json!({"type": "event", "event": "output",
+                        "body": {"category": "stdout", "output": format!("{text}
+")}})),
+                ),
                 Direction::AdapterError => return,
             };
-            let Ok(message) = serde_json::from_str::<Value>(text) else {
+            let Some(message) = message else {
                 return;
             };
             if !Scrub::keeps(&message) {
@@ -246,6 +259,17 @@ fn codelldb() -> Option<AdapterCommand> {
     })
 }
 
+fn lldb_dap() -> Option<AdapterCommand> {
+    let program = PathBuf::from(std::env::var_os("VIREO_TEST_LLDB_DAP")?);
+    Some(AdapterCommand {
+        program,
+        args: Vec::new(),
+        cwd: None,
+        env: Vec::new(),
+        connection: Connection::Stdio,
+    })
+}
+
 fn js_debug() -> Option<AdapterCommand> {
     let script = PathBuf::from(std::env::var_os("VIREO_TEST_JSDEBUG")?);
     adapter::find(AdapterKind::JsDebug, Some(&script))
@@ -286,7 +310,7 @@ fn run_scenarios(adapter: &str, command: Option<AdapterCommand>) {
         eprintln!("skipped: {adapter} is not available");
         return;
     };
-    let folder = workspace(adapter == "codelldb");
+    let folder = workspace(adapter == "codelldb" || adapter == "lldbdap");
     for Scenario { name, plan, drive } in SCENARIOS {
         if !name.starts_with(adapter) {
             continue;
@@ -319,6 +343,12 @@ fn node_sessions_with_js_debug() {
 #[ignore = "needs CodeLLDB"]
 fn rust_session_with_codelldb() {
     run_scenarios("codelldb", codelldb());
+}
+
+#[test]
+#[ignore = "needs lldb-dap"]
+fn rust_session_with_lldb_dap() {
+    run_scenarios("lldbdap", lldb_dap());
 }
 
 /// A program that ends with the test, however it ends.

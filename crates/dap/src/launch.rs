@@ -189,6 +189,8 @@ impl LaunchConfig {
                         set("type", json!("lldb"));
                         set("request", json!("launch"));
                         set("env", json!(self.env));
+                        // CodeLLDB runs the program in a terminal unless it is told not to.
+                        set("console", json!(self.console()));
                     }
                     AdapterKind::LldbDap => set("env", json!(env_list(&self.env))),
                     AdapterKind::DebugPy => {
@@ -305,6 +307,7 @@ mod tests {
         assert_eq!(lldb["type"], "lldb");
         assert_eq!(lldb["env"], json!({"A": "1"}));
         assert_eq!(lldb["sourceLanguages"], json!(["rust"]));
+        assert_eq!(lldb["console"], "internalConsole");
         let dap = config.arguments(AdapterKind::LldbDap).expect("arguments");
         assert_eq!(dap["env"], json!(["A=1"]));
         assert_eq!(dap["stopOnEntry"], true);
