@@ -388,7 +388,10 @@ fn rows(moment: &Moment, now_ms: i64) -> Vec<Answer> {
     }
     answers.push(row("RFC 2822", rfc2822(ms, offset)));
     if given != Given::Now {
-        answers.push(row("Relative", relative(ms, now_ms)));
+        // Told to the second, as the time now is, so that a sum of exactly
+        // three days is not two days and a little.
+        let whole_second = now_ms - now_ms.rem_euclid(MS_PER_SECOND);
+        answers.push(row("Relative", relative(ms, whole_second)));
     }
     answers
 }
@@ -460,6 +463,13 @@ mod tests {
         );
         // The sum is also told how far from now it is.
         assert!(ask("now + 3d").iter().any(|a| a.text == "in 3 days"));
+    }
+
+    #[test]
+    fn a_sum_of_whole_days_is_whole_days_from_now_whatever_the_milliseconds() {
+        let moment = parse("now + 3d", NOW + 500, false).expect("a moment");
+        let answers = rows(&moment, NOW + 500);
+        assert!(answers.iter().any(|a| a.text == "in 3 days"));
     }
 
     #[test]
