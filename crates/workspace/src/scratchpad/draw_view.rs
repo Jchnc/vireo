@@ -22,12 +22,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use vireo_scratchpad::{
-    Board, Element, FileRef, Frame as Oriented, GRID, Guide, Handle, ImageStore, ItemRef, Palette,
-    Pt, Saved, Shape, Style, Tool, View, finish_stroke, follow,
+    Board, Element, FileRef, Frame as Oriented, GRID, Guide, Handle, ImageStore, ItemRef,
+    LINE_HEIGHT, Palette, Pt, Saved, Shape, Style, Tool, View, finish_stroke, follow,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
-use vireo_ui::gpui::component::input::{InputEvent, InputState};
+use vireo_ui::gpui::component::input::{InputEvent, InputState, TextareaState};
 use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
 use vireo_ui::gpui::{
     App, AppContext as _, Bounds, Context, CursorStyle, Entity, EventEmitter, ExternalPaths,
@@ -284,7 +284,7 @@ pub(crate) struct DrawView {
     /// How the pointer looks over a handle of what is picked.
     hover: Option<CursorStyle>,
     /// The text being typed, and what it is for.
-    words: RefField,
+    words: RefField<TextareaState>,
     editing: Option<Words>,
     /// The folder of the project the drawing belongs to, which its references are kept inside of.
     home: Option<PathBuf>,
@@ -316,33 +316,50 @@ impl DrawView {
             state.set_value(board.title().to_owned(), window, cx);
             state
         });
-        let words = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
-        let subscriptions =
-            vec![
-                cx.subscribe_in(&title, window, |this, input, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let text = input.read(cx).value().to_string();
-                        this.board.set_title(&text);
-                        this.changed(cx);
+        let words = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, words::MOST_ROWS)
+                .soft_wrap(false)
+                .placeholder("Text")
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(&title, window, |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    this.board.set_title(&text);
+                    this.changed(cx);
+                }
+            }),
+            cx.subscribe_in(&words, window, |this, _, event: &InputEvent, window, cx| {
+                match event {
+                    // Enter makes a new line; Ctrl+Enter, and leaving the box, end the text.
+                    InputEvent::PressEnter {
+                        secondary: true, ..
                     }
-                }),
-                cx.subscribe_in(&words, window, |this, _, event: &InputEvent, window, cx| {
-                    match event {
-                        InputEvent::PressEnter { .. } if this.words.just_taken() => {}
-                        InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                            this.commit_words(window, cx);
+                    | InputEvent::Blur => this.commit_words(window, cx),
+                    InputEvent::Change => {
+                        if let Some(ask) = this.words.changed(cx) {
+                            cx.emit(DrawEvent::Ask(ask));
                         }
-                        InputEvent::Change => {
-                            if let Some(ask) = this.words.changed(cx) {
-                                cx.emit(DrawEvent::Ask(ask));
-                            }
-                            cx.notify();
-                        }
-                        InputEvent::Focus => {}
+                        cx.notify();
                     }
-                }),
-            ];
+                    InputEvent::PressEnter { .. } | InputEvent::Focus => {}
+                }
+            }),
+        ];
         let images = library.read(cx).store().images(&item);
+        // A multi-line box takes Enter and the arrows for itself, so what the menu of files
+        // wants of them is taken before the box has them.
+        let view = cx.entity().downgrade();
+        let mut subscriptions = subscriptions;
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            let Some(view) = view.upgrade() else {
+                return;
+            };
+            if view.update(cx, |this, cx| this.menu_key(&event.keystroke, window, cx)) {
+                cx.stop_propagation();
+            }
+        }));
         Self {
             item,
             file,
@@ -362,7 +379,7 @@ impl DrawView {
             bounds: Rc::default(),
             pointer: None,
             hover: None,
-            words: RefField::new(words),
+            words: RefField::new(words).lined(LINE_HEIGHT),
             editing: None,
             home,
             tracker,

@@ -6,17 +6,19 @@
 //! is a link, so that what finds places in it has the text of an element to read. The box
 //! shows each of them as a chip, and an `@` typed in it asks for the files to choose from.
 
-use vireo_scratchpad::{Element, FileRef, Pt, SCHEME, Shape, text_extent};
+use vireo_scratchpad::{Element, FileRef, LINE_HEIGHT, Pt, SCHEME, Shape, text_extent};
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
-    App, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Styled as _, Window, div, point, px,
+    App, Context, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
+    ParentElement as _, Styled as _, Window, div, point, px,
 };
 
 use super::{DrawEvent, DrawView};
 use crate::scratchpad::canvas::{Align, Block, chip_in, ink_color};
-use crate::scratchpad::ref_field::{Ask, Candidate};
+use crate::scratchpad::ref_field::{Ask, BLOCK_SIDE, Candidate};
 
+/// How many rows the box typed in grows to before it scrolls.
+pub(super) const MOST_ROWS: usize = 16;
 /// How wide the box is typed in at the least, in pixels.
 const LEAST_WIDTH: f32 = 120.0;
 /// How much room the box keeps beyond what is typed, in pixels.
@@ -56,21 +58,14 @@ impl DrawView {
             if element.angle != 0.0 {
                 return None;
             }
-            let (text, at, size, width, align) =
-                if let Shape::Text { at, text, size } = &element.shape {
-                    (text, *at, *size, text_extent(text, *size)[0], Align::Left)
-                } else {
-                    let extent = text_extent(&element.label, element.label_size);
-                    let middle = element.middle()?;
-                    let at = [middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0];
-                    (
-                        &element.label,
-                        at,
-                        element.label_size,
-                        extent[0],
-                        Align::Center,
-                    )
-                };
+            let (text, at, size, align) = if let Shape::Text { at, text, size } = &element.shape {
+                (text, *at, *size, Align::Left)
+            } else {
+                let extent = text_extent(&element.label, element.label_size);
+                let middle = element.middle()?;
+                let top = [middle[0], middle[1] - extent[1] / 2.0];
+                (&element.label, top, element.label_size, Align::Center)
+            };
             if !text.contains(SCHEME) {
                 return None;
             }
@@ -79,12 +74,33 @@ impl DrawView {
                 text,
                 at: point(px(origin[0]), px(origin[1])),
                 size: px(size * view.zoom),
-                width: px(width * view.zoom),
                 align,
                 color,
             };
             chip_in(window, cx, &block, over)
         })
+    }
+
+    /// Lets the menu of files that the words being typed asked for have a key, and whether it
+    /// did.
+    pub(super) fn menu_key(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let typing = self.editing.is_some()
+            && self
+                .words
+                .input()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+        let taken = typing && self.words.keystroke(keystroke, window, cx);
+        if taken {
+            cx.notify();
+        }
+        taken
     }
 
     /// Starts typing new text with its top left corner at `at`.
@@ -232,12 +248,25 @@ impl DrawView {
         };
         let font = (size * view.zoom).max(10.0);
         let extent = text_extent(&typed, size);
-        let width = (extent[0] * view.zoom + ROOM).max(LEAST_WIDTH);
-        let local = view.to_screen(at);
-        let (left, top) = if centered {
-            (local[0] - width / 2.0, local[1] - font * 0.65)
+        let text_width = extent[0] * view.zoom;
+        let width = if centered {
+            text_width + 2.0 * BLOCK_SIDE + ROOM
         } else {
-            (local[0], local[1])
+            (text_width + ROOM).max(LEAST_WIDTH)
+        };
+        // The rows of what is typed, a new line that has no letters yet included.
+        let rows = typed.split('\n').count().clamp(1, MOST_ROWS);
+        #[allow(clippy::cast_precision_loss)]
+        let height = rows as f32 * font * LINE_HEIGHT;
+        let local = view.to_screen(at);
+        // The letters start where those of the committed text will, a side of room in.
+        let (left, top) = if centered {
+            (
+                local[0] - text_width / 2.0 - BLOCK_SIDE,
+                local[1] - height / 2.0,
+            )
+        } else {
+            (local[0] - BLOCK_SIDE, local[1])
         };
         Some(
             div()
@@ -249,7 +278,8 @@ impl DrawView {
                 .border_color(theme.primary)
                 .text_size(px(font))
                 .text_color(ink_color(ink, &theme))
-                .h(px(font * 1.6))
+                .h(px(height))
+                .line_height(px(font * LINE_HEIGHT))
                 .child(self.words.render(
                     "draw-text",
                     (&self.tracker, self.home.clone()),

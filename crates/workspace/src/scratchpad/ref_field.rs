@@ -1,5 +1,5 @@
-//! A one-line field whose references to files are chips: the todos of a list and the text of a
-//! drawing. What it holds is the same plain text as a note, with each reference a Markdown link
+//! A field whose references to files are chips: the todos of a list, which are one line each,
+//! and the text of a drawing, which may have several. What it holds is the same plain text as a note, with each reference a Markdown link
 //! (see `vireo_scratchpad::FileRef`), which the field draws as one small label that is edited as
 //! one character. Typing `@` asks for a file, and the `:` that follows it for a line; the menu
 //! that answers is the one the editor shows in a note, drawn under the field.
@@ -13,14 +13,15 @@ use std::time::{Duration, Instant};
 use vireo_scratchpad::{FileRef, find_links};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{
-    InlineToken, InlineTokenClickEvent, Input, InputContent, InputState,
+    InlineToken, InlineTokenClickEvent, InlineTokenContext, Input, InputContent, InputState,
+    Textarea, TextareaState,
 };
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Size};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, Bounds, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement as _, Pixels, StatefulInteractiveElement as _,
-    Styled as _, Window, canvas, div, px,
+    AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, InteractiveElement as _,
+    IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _, Pixels,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::overlay::overlay;
@@ -90,41 +91,142 @@ pub(crate) fn content_of(text: &str) -> InputContent {
     content
 }
 
+/// An input a [`RefField`] is made of: one of a line, or one of several.
+pub(crate) trait FieldState: Sized + 'static {
+    /// The text of the input.
+    fn text(&self) -> String;
+    /// Where the cursor is, as a byte of the text.
+    fn cursor_at(&self) -> usize;
+    /// Replaces the text, with its chips.
+    fn set_content(&mut self, content: InputContent, window: &mut Window, cx: &mut Context<Self>);
+    /// Makes the chips of the text the ones of `content`, which has the same text.
+    fn set_chips(&mut self, content: InputContent, cx: &mut Context<Self>);
+    /// Replaces `range` of the text with a chip.
+    fn put_chip(
+        &mut self,
+        range: Range<usize>,
+        token: InlineToken,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
+    /// The input, drawn with its text `text_size` high in lines `line_height` tall when that is
+    /// given, `chip` drawing each chip and `open` told of the click on one.
+    fn widget(
+        state: &Entity<Self>,
+        sizes: (Pixels, Option<Pixels>),
+        chip: impl Fn(&InlineTokenContext, &mut Window, &mut App) -> AnyElement + 'static,
+        open: impl Fn(&InlineTokenClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement;
+}
+
+macro_rules! field_state {
+    ($state:ty, $widget:ident, $size:expr) => {
+        impl FieldState for $state {
+            fn text(&self) -> String {
+                self.value().to_string()
+            }
+
+            fn cursor_at(&self) -> usize {
+                self.cursor()
+            }
+
+            fn set_content(
+                &mut self,
+                content: InputContent,
+                window: &mut Window,
+                cx: &mut Context<Self>,
+            ) {
+                self.set_value(content, window, cx);
+            }
+
+            fn set_chips(&mut self, content: InputContent, cx: &mut Context<Self>) {
+                let _ = self.set_tokens(content, cx);
+            }
+
+            fn put_chip(
+                &mut self,
+                range: Range<usize>,
+                token: InlineToken,
+                window: &mut Window,
+                cx: &mut Context<Self>,
+            ) {
+                let _ = self.replace_range_with_token(range, token, window, cx);
+            }
+
+            fn widget(
+                state: &Entity<Self>,
+                (text_size, line_height): (Pixels, Option<Pixels>),
+                chip: impl Fn(&InlineTokenContext, &mut Window, &mut App) -> AnyElement + 'static,
+                open: impl Fn(&InlineTokenClickEvent, &mut Window, &mut App) + 'static,
+            ) -> AnyElement {
+                $widget::new(state)
+                    .with_size($size)
+                    .appearance(false)
+                    .px(px(0.0))
+                    .py(px(0.0))
+                    .size_full()
+                    .text_size(text_size)
+                    .when_some(line_height, |widget, height| widget.line_height(height))
+                    .token(chip)
+                    .on_token_click(open)
+                    .into_any_element()
+            }
+        }
+    };
+}
+
+field_state!(InputState, Input, Size::Small);
+// Lines of text have no room around them but the sides, which the canvas allows for.
+field_state!(TextareaState, Textarea, Size::XSmall);
+
+/// How much room a block of lines has at each side, in pixels: what [`TextareaState`] pads by.
+pub(crate) const BLOCK_SIDE: f32 = 4.0;
+
 /// An input with references for chips and the menu that completes them.
-pub(crate) struct RefField {
-    input: Entity<InputState>,
+pub(crate) struct RefField<S: FieldState = InputState> {
+    input: Entity<S>,
     offer: Option<Offer>,
     /// When an entry of the menu was last taken with the keyboard: the key goes on to the input,
     /// whose Enter would then finish the text as well.
     taken_at: Option<Instant>,
     /// Where the field is drawn, which the menu hangs from.
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// How tall a line is as a multiple of the letters, when it is not the input's own.
+    line_height: Option<f32>,
 }
 
-impl RefField {
-    pub(crate) fn new(input: Entity<InputState>) -> Self {
+impl<S: FieldState> RefField<S> {
+    pub(crate) fn new(input: Entity<S>) -> Self {
         Self {
             input,
             offer: None,
             taken_at: None,
             bounds: Rc::default(),
+            line_height: None,
         }
     }
 
-    pub(crate) fn input(&self) -> &Entity<InputState> {
+    /// The field with its lines `factor` times as tall as its letters.
+    #[must_use]
+    pub(crate) fn lined(mut self, factor: f32) -> Self {
+        self.line_height = Some(factor);
+        self
+    }
+
+    pub(crate) fn input(&self) -> &Entity<S> {
         &self.input
     }
 
     /// The text of the field, with its references as the links they are kept as.
     pub(crate) fn text(&self, cx: &App) -> String {
-        self.input.read(cx).value().to_string()
+        self.input.read(cx).text()
     }
 
     /// Puts `text` in the field, its references as chips.
     pub(crate) fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut App) {
         self.offer = None;
         self.input.update(cx, |input, cx| {
-            input.set_value(content_of(text), window, cx);
+            input.set_content(content_of(text), window, cx);
         });
     }
 
@@ -132,15 +234,17 @@ impl RefField {
     /// `@` before the cursor, if anything, is returned.
     pub(crate) fn changed(&mut self, cx: &mut App) -> Option<Ask> {
         let asked = self.input.update(cx, |input, cx| {
-            let text = input.value().to_string();
+            let text = input.text();
             // Chips the edit left, or made out of words that were typed.
-            let _ = input.set_tokens(content_of(&text), cx);
-            let cursor = input.cursor().min(text.len());
+            input.set_chips(content_of(&text), cx);
+            let cursor = input.cursor_at().min(text.len());
+            // A mention is typed within a line.
             let before = text.get(..cursor)?;
-            let Mentioning { at, asking } = mentioning(before)?;
+            let start = before.rfind('\n').map_or(0, |newline| newline + 1);
+            let Mentioning { at, asking } = mentioning(&before[start..])?;
             Some(Ask {
                 asking,
-                replace: at..cursor,
+                replace: start + at..cursor,
             })
         });
         if asked.is_none() {
@@ -166,14 +270,24 @@ impl RefField {
     /// What the keyboard does while the menu is on show: the arrows move through it, Enter and
     /// Tab take the entry, Escape closes it. Whether the key was one of them, which the view is to draw again for.
     pub(crate) fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
+        self.keystroke(&event.keystroke, window, cx)
+    }
+
+    /// What [`Self::key`] does for a keystroke, for one that is taken before the input has it.
+    pub(crate) fn keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         let Some(offer) = &mut self.offer else {
             return false;
         };
-        if event.keystroke.modifiers.modified() {
+        if keystroke.modifiers.modified() {
             return false;
         }
         let count = offer.items.len();
-        match event.keystroke.key.as_str() {
+        match keystroke.key.as_str() {
             "down" => offer.selected = (offer.selected + 1) % count,
             "up" => offer.selected = (offer.selected + count - 1) % count,
             "enter" | "tab" => {
@@ -207,7 +321,7 @@ impl RefField {
             .with_label(candidate.place.label());
         let range = offer.replace;
         self.input.update(cx, |input, cx| {
-            let _ = input.replace_range_with_token(range, token, window, cx);
+            input.put_chip(range, token, window, cx);
         });
     }
 
@@ -226,26 +340,23 @@ impl RefField {
         let id = id.into();
         let tracker = tracker.clone();
         let measured = Rc::clone(&self.bounds);
-        let input = Input::new(&self.input)
-            .with_size(Size::Small)
-            .appearance(false)
-            .px(px(0.0))
-            .py(px(0.0))
-            .size_full()
-            .text_size(text_size)
-            .token(move |token, _, cx| {
+        let input = S::widget(
+            &self.input,
+            (text_size, self.line_height.map(|factor| text_size * factor)),
+            move |token, _, cx| {
                 let reference = FileRef::from_uri(token.token().id())
                     .unwrap_or_else(|| FileRef::new(None, token.token().label(), None, ""));
                 let state = tracker.update(cx, |tracker, cx| {
                     tracker.state(&reference, home.as_deref(), cx)
                 });
-                chip(("ref-token", token.range().start), &reference, state)
-            })
-            .on_token_click(move |event: &InlineTokenClickEvent, window, cx| {
+                chip(("ref-token", token.range().start), &reference, state).into_any_element()
+            },
+            move |event: &InlineTokenClickEvent, window, cx| {
                 if let Some(reference) = FileRef::from_uri(event.token().id()) {
                     open(reference, window, cx);
                 }
-            });
+            },
+        );
         div()
             .id(id)
             .relative()

@@ -272,12 +272,10 @@ fn paint_words(window: &mut Window, cx: &mut App, element: &Element, frame: &Fra
     let color = ink_color(element.ink, theme).opacity(element.opacity);
     match &element.shape {
         Shape::Text { at, text, size } => {
-            let extent = text_extent(text, *size);
             let block = Block {
                 text,
                 at: frame.to_window(*at),
                 size: px(size * frame.zoom),
-                width: px(extent[0] * frame.zoom),
                 align: Align::Left,
                 color,
             };
@@ -288,13 +286,11 @@ fn paint_words(window: &mut Window, cx: &mut App, element: &Element, frame: &Fra
                 return;
             };
             let extent = text_extent(&element.label, element.label_size);
-            let top_left =
-                frame.to_window([middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0]);
+            let top = frame.to_window([middle[0], middle[1] - extent[1] / 2.0]);
             let block = Block {
                 text: &element.label,
-                at: top_left,
+                at: top,
                 size: px(element.label_size * frame.zoom),
-                width: px(extent[0] * frame.zoom),
                 align: Align::Center,
                 color,
             };

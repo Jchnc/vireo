@@ -186,14 +186,13 @@ impl Pictures {
                 ));
                 if bounds.size.width >= px(120.0) && bounds.size.height >= px(24.0) {
                     let origin = point(
-                        bounds.origin.x,
+                        bounds.origin.x + bounds.size.width / 2.0,
                         bounds.origin.y + (bounds.size.height - px(12.0 * LINE_HEIGHT)) / 2.0,
                     );
                     let block = Block {
                         text: "Picture not found",
                         at: origin,
                         size: px(12.0),
-                        width: bounds.size.width,
                         align: Align::Center,
                         color: theme.muted_foreground,
                     };
