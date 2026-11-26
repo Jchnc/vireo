@@ -1,13 +1,14 @@
 //! The left sidebar: the file tree and project search, one at a time.
 
-use vireo_ui::gpui::component::{ActiveTheme as _, Theme, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Pixels, SharedString,
     Styled, Subscription, Window, div, px,
 };
 
-use vireo_ui::form::{Button, ButtonKind};
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::sidebar::{EmptyState, LinkButton};
 use vireo_ui::{Edge, Press, ResizeHandle};
 
 use std::path::Path;
@@ -319,21 +320,21 @@ impl Workspace {
             (SidebarView::Explorer, [_]) => self
                 .folder_names()
                 .first()
-                .map(|name| name.to_uppercase())
+                .cloned()
                 .unwrap_or_default()
                 .into(),
             (SidebarView::Explorer, [_, ..]) => self
                 .workspace_name()
-                .map_or_else(|| "EXPLORER".to_owned(), |name| name.to_uppercase())
+                .unwrap_or_else(|| "Explorer".to_owned())
                 .into(),
-            (SidebarView::Explorer, []) => "EXPLORER".into(),
-            (SidebarView::Search, _) => "SEARCH".into(),
-            (SidebarView::SourceControl, _) => "SOURCE CONTROL".into(),
-            (SidebarView::Testing, _) => "TESTING".into(),
-            (SidebarView::Debug, _) => "RUN AND DEBUG".into(),
-            (SidebarView::Bookmarks, _) => "BOOKMARKS".into(),
-            (SidebarView::Scratchpad, _) => "SCRATCHPAD".into(),
-            (SidebarView::Requests, _) => "REQUESTS".into(),
+            (SidebarView::Explorer, []) => "Explorer".into(),
+            (SidebarView::Search, _) => "Search".into(),
+            (SidebarView::SourceControl, _) => "Source control".into(),
+            (SidebarView::Testing, _) => "Testing".into(),
+            (SidebarView::Debug, _) => "Run and debug".into(),
+            (SidebarView::Bookmarks, _) => "Bookmarks".into(),
+            (SidebarView::Scratchpad, _) => "Scratchpad".into(),
+            (SidebarView::Requests, _) => "Requests".into(),
         }
     }
 
@@ -364,7 +365,7 @@ impl Workspace {
         let body: AnyElement = match view {
             SidebarView::Search => self.render_search(),
             SidebarView::Explorer | SidebarView::Testing if self.projects.is_empty() => {
-                no_folder(&theme, cx).into_any_element()
+                no_folder(cx).into_any_element()
             }
             SidebarView::Debug => self.debug.panel.clone().into_any_element(),
             SidebarView::Bookmarks => self.bookmarks.panel.clone().into_any_element(),
@@ -402,20 +403,12 @@ impl Workspace {
     }
 }
 
-fn no_folder(theme: &Theme, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
-    v_flex()
-        .p_3()
-        .gap_3()
-        .text_size(zoomed(12.5))
-        .child(
-            div()
-                .text_color(theme.muted_foreground)
-                .child("No folder is open."),
-        )
-        .child(
-            Button::new("open-folder", "Open Folder")
-                .kind(ButtonKind::Primary)
-                .full_width()
+fn no_folder(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
+    EmptyState::new(IconName::FolderOpen, "No folder open")
+        .hint("Open a folder to browse and edit its files.")
+        .action(
+            LinkButton::new("open-folder", "Open folder")
+                .icon(IconName::FolderOpen)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_folder(&OpenFolder, window, cx);
                 })),

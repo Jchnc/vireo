@@ -11,6 +11,7 @@ use gpui_kit::{
     relative,
 };
 
+use super::actions::RowActions;
 use super::delegate_element;
 use crate::FileIcon;
 use crate::focus::FocusRing as _;
@@ -134,7 +135,7 @@ const fn gap(size: FieldSize) -> f32 {
 
 /// A row of a tree, a result list, a list of changes or a picker: a chevron
 /// slot, an icon, a label, a detail, a trailing part, and buttons that show
-/// while the pointer is on the row.
+/// while the pointer is on the row, which take their own room in it.
 ///
 /// ```ignore
 /// ListRow::new(("row", index))
@@ -238,8 +239,8 @@ impl ListRow {
     }
 
     /// A row that is not an item: it neither tints nor shows a pointer under
-    /// the pointer, and its buttons sit in the row instead of over it. For
-    /// section headers.
+    /// the pointer, and what it ends with stays beside its buttons instead
+    /// of giving way to them. For headings.
     #[must_use]
     pub fn passive(mut self) -> Self {
         self.role = Role::Header;
@@ -376,8 +377,9 @@ impl ListRow {
         self
     }
 
-    /// Buttons shown while the pointer is on the row, over its end, where the detail and the
-    /// trailing part give way to them.
+    /// Buttons shown while the pointer is on the row, at its end, where the trailing part gives
+    /// way to them. The label and the detail are cut off to make room, so the buttons never
+    /// lie over the text; see [`RowActions`].
     #[must_use]
     pub fn actions(mut self, actions: impl IntoIterator<Item = IconButton>) -> Self {
         self.actions.extend(actions);
@@ -406,13 +408,11 @@ impl RenderOnce for ListRow {
         let blank_icon = self.icon_room == IconRoom::Reserved && self.icon.is_none();
         let has_detail = self.detail.is_some();
         let detail_first = has_detail && self.priority == Priority::Detail;
-        // What the buttons sit on, so the row's text does not show through.
         let hover = look.hover_background;
-        let buttons: Vec<_> = self.actions.into_iter().map(IconButton::row).collect();
-        // The buttons lie over the trailing part, which would show through them.
+        let buttons = RowActions::new(GROUP, self.actions);
+        // The buttons take the place of the trailing part of a row that reacts to the pointer.
         let covered = !passive && !buttons.is_empty();
-        let tray = (!buttons.is_empty()).then(|| button_tray(buttons, passive, radius, hover));
-        let (inline, over) = if passive { (tray, None) } else { (None, tray) };
+        let buttons = (!buttons.is_empty()).then_some(buttons);
 
         self.base
             .group(GROUP)
@@ -474,49 +474,13 @@ impl RenderOnce for ListRow {
                     cell.text_size(zoomed(size.text() - 1.0))
                         .text_color(muted)
                         .when(end, Styled::text_right)
-                        // The buttons lie over the end of the row, where the detail would show
-                        // through them.
-                        .when(covered, |el| el.group_hover(GROUP, Styled::invisible))
                         .child(detail),
                 )
             })
-            .when_some(inline, ParentElement::child)
+            .when_some(buttons, ParentElement::child)
             .when_some(self.trailing, |el, trailing| {
                 el.child(trailing_cell(trailing, covered))
             })
-            .when_some(over, ParentElement::child)
-    }
-}
-
-/// The buttons of a row, which show while the pointer is on it: in line with the row's content
-/// when it is passive, otherwise over its end, on `hover` so that what is under them does not
-/// show through.
-fn button_tray(
-    buttons: Vec<IconButton>,
-    passive: bool,
-    radius: gpui_kit::Pixels,
-    hover: Hsla,
-) -> Stateful<Div> {
-    // A click on a button is not a click on the row it is in.
-    let tray = div()
-        .id("row-actions")
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .flex()
-        .items_center()
-        .gap_0p5()
-        .invisible()
-        .group_hover(GROUP, Styled::visible)
-        .children(buttons);
-    if passive {
-        tray.flex_none()
-    } else {
-        tray.absolute()
-            .top_0()
-            .right_0()
-            .h_full()
-            .px_1()
-            .rounded(radius)
-            .bg(hover)
     }
 }
 
@@ -525,7 +489,7 @@ fn trailing_cell(trailing: AnyElement, covered: bool) -> Div {
     div()
         .flex_none()
         .whitespace_nowrap()
-        .when(covered, |el| el.group_hover(GROUP, Styled::invisible))
+        .when(covered, |el| el.group_hover(GROUP, Styled::hidden))
         .child(trailing)
 }
 

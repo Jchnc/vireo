@@ -12,12 +12,11 @@ use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled, Window,
-    div, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
-use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
+use vireo_ui::sidebar::SectionHeader;
 use vireo_ui::zoom::zoomed;
 
 use super::Workspace;
@@ -106,33 +105,23 @@ impl Workspace {
             SidebarView::Explorer => project_panel::section_buttons(&project.panel, cx),
             _ => Vec::new(),
         };
-        let header = ListRow::new(("section", index))
-            .w_full()
-            .disclosure(if open {
-                Disclosure::Expanded
-            } else {
-                Disclosure::Collapsed
-            })
+        let header = SectionHeader::new(("section", index), name.to_owned())
+            .open(open)
             .icon(if open {
                 Lucide::FolderOpen
             } else {
                 Lucide::FolderClosed
             })
-            .label(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
-                    .child(name.to_owned()),
-            )
             .detail(hint)
             .actions(actions)
-            .on_click({
+            .on_toggle({
                 let root = root.clone();
                 cx.listener(move |this, _, _, cx| {
                     this.focused_root = Some(root.clone());
                     this.toggle_folder_section(&root, view, cx);
                 })
             })
+            .row(cx)
             .on_drag(
                 DraggedRoot {
                     root: root.clone(),

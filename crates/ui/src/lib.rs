@@ -24,6 +24,7 @@ pub mod popup;
 mod resize_handle;
 mod scrollbar;
 mod selectable_text;
+pub mod sidebar;
 pub mod swatch;
 mod theme;
 mod theme_state;

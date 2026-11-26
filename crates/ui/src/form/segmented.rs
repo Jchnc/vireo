@@ -21,10 +21,10 @@ const INSET: f32 = 2.0;
 /// One choice of a [`SegmentedControl`].
 #[derive(Clone)]
 pub struct Segment {
-    label: SharedString,
-    icon: Option<Icon>,
-    tooltip: Option<Tip>,
-    disabled: bool,
+    pub(crate) label: SharedString,
+    pub(crate) icon: Option<Icon>,
+    pub(crate) tooltip: Option<Tip>,
+    pub(crate) disabled: bool,
 }
 
 impl Segment {

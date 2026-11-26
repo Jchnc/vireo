@@ -112,7 +112,8 @@ impl Paint {
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// A button with a text label, and an icon before it when wanted.
+/// A button with a text label, and an icon before it when wanted. With an empty label it is a
+/// square button that shows only its icon, which should then say what it does in its tooltip.
 ///
 /// ```ignore
 /// Button::new("commit", "Commit")
@@ -256,6 +257,7 @@ impl RenderOnce for Button {
         } else {
             paint.border
         };
+        let icon_only = self.label.is_empty() && self.icon.is_some();
         let button = div()
             .id(self.id.clone())
             .flex()
@@ -264,7 +266,8 @@ impl RenderOnce for Button {
             .justify_center()
             .gap(zoomed(self.size.gap()))
             .h(zoomed(self.size.height()))
-            .px(zoomed(self.size.inset() + 4.0))
+            .when(icon_only, |el| el.w(zoomed(self.size.height())))
+            .when(!icon_only, |el| el.px(zoomed(self.size.inset() + 4.0)))
             .rounded(theme.radius)
             .border_1()
             .border_color(paint.border)
@@ -299,7 +302,7 @@ impl RenderOnce for Button {
                         .map(|icon| icon.with_size(zoomed(self.size.icon() - 1.0))),
                 )
             })
-            .child(self.label);
+            .when(!icon_only, |el| el.child(self.label));
         let button = match self.tooltip {
             Some(tip) => tip::attach(button, &self.id, tip, window, cx),
             None => button,

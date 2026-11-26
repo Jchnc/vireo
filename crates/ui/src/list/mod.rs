@@ -14,12 +14,14 @@
 //! [`context_menu`](crate::menu::ContextMenuExt::context_menu) apply to them
 //! as to a `div`.
 
+mod actions;
 mod badge;
 mod link_row;
 mod row;
 mod status_item;
 mod tab_item;
 
+pub use actions::RowActions;
 pub use badge::CountBadge;
 pub use link_row::LinkRow;
 pub use row::{Disclosure, ListRow};

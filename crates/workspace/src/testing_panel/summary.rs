@@ -24,12 +24,7 @@ impl TestPanel {
         v_flex()
             .mx_2()
             .mt_2()
-            .p_1p5()
             .gap_1p5()
-            .rounded(theme.radius + zoomed(2.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary.opacity(0.5))
             .child(self.render_tally(&counts, &theme))
             .child(progress(&counts, &theme))
             .child(self.render_toolbar(&counts, cx))
@@ -135,9 +130,9 @@ impl TestPanel {
                 .tooltip("Stop the Run")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvent::Stop)))
         };
-        let failed = Button::new("tests-run-failed", "Run Failed")
-            .kind(ButtonKind::Secondary)
-            .icon(IconName::ListRestart)
+        // An icon, so that the row fits the narrowest sidebar.
+        let failed = IconButton::new("tests-run-failed", IconName::ListRestart)
+            .size(FieldSize::Small)
             .disabled(!idle || counts.failed == 0)
             .tooltip("Run the Tests That Failed")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvent::Run(RunRequest::Failed))));
@@ -145,7 +140,7 @@ impl TestPanel {
             .gap_1()
             .items_center()
             .child(run_or_stop.size(FieldSize::Small))
-            .child(failed.size(FieldSize::Small))
+            .child(failed)
             .child(div().flex_1())
             .child(
                 IconButton::new("tests-watch", IconName::Eye)

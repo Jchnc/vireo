@@ -10,7 +10,7 @@ use vireo_chirp::history::History;
 use vireo_chirp::{Request, curl};
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::confirm::{Prompt, confirm};
-use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, SearchField};
+use vireo_ui::form::{FieldSize, IconButton, SearchField, Segment};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
@@ -24,10 +24,11 @@ use vireo_ui::gpui::{
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, actions, div, uniform_list,
 };
-use vireo_ui::list::{Disclosure, ListRow, TabItem, TabShape};
+use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::loading::{Lead, SkeletonRows};
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 use vireo_ui::scrolled;
+use vireo_ui::sidebar::{EmptyState, FilterBar, LinkButton, SectionHeader, toolbar};
 use vireo_ui::toast::Toast;
 use vireo_ui::tool_strip::Tool;
 use vireo_ui::zoom::zoomed;
@@ -757,20 +758,11 @@ impl RequestsPanel {
 
     /// The row at `at`, drawn; none when it is not there any more.
     fn render_row(&self, at: usize, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme().clone();
         let selected = self.selected == Some(at);
         Some(match self.rows.get(at)? {
-            Row::Heading(title) => ListRow::new(("requests-heading", at))
-                .w_full()
-                .passive()
-                .label(
-                    div()
-                        .text_size(zoomed(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted_foreground)
-                        .child(title.to_uppercase()),
-                )
-                .into_any_element(),
+            Row::Heading(title) => {
+                SectionHeader::new(("requests-heading", at), title.clone()).into_any_element()
+            }
             Row::Collection {
                 at: index,
                 open,
@@ -936,10 +928,9 @@ impl RequestsPanel {
 
     /// What the list says when it has no rows: why, and what to do about it.
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let searching = !self.query(cx).is_empty();
-        let hub = self.hub.read(cx);
-        let (icon, title, about): (IconName, &'static str, &'static str) = if searching {
+        let has_root = self.hub.read(cx).root.is_some();
+        let (icon, title, hint): (IconName, &'static str, &'static str) = if searching {
             (
                 IconName::SearchX,
                 "Nothing matches",
@@ -949,63 +940,38 @@ impl RequestsPanel {
             (
                 IconName::Clock,
                 "Nothing sent yet",
-                "The requests you send are listed here, by day, so you can send them again or keep them.",
+                "Requests you send are listed here, by day.",
             )
-        } else if hub.root.is_none() {
+        } else if !has_root {
             (
                 IconName::FolderOpen,
                 "Keep requests with your project",
-                "Open a folder, and the .http files in it are listed here with the requests you save.",
+                "Open a folder to list its .http files and save requests in it.",
             )
         } else {
             (
                 IconName::BookMarked,
                 "No saved requests yet",
-                "Save a request with Ctrl+S and it is kept here, in a .http file you can edit and commit.",
+                "Save one with Ctrl+S to keep it here, in a .http file.",
             )
         };
         let primary = !searching && self.show == Show::Collections;
-        v_flex()
-            .p_3()
-            .gap_3()
-            .child(
-                v_flex()
-                    .gap_1p5()
-                    .child(Icon::new(icon).text_color(theme.muted_foreground))
-                    .child(
-                        div()
-                            .text_size(zoomed(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(zoomed(12.0))
-                            .text_color(theme.muted_foreground)
-                            .child(about),
-                    ),
-            )
-            .when(primary, |column| {
-                column.child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("requests-empty-new", "New Request")
-                                .kind(ButtonKind::Primary)
-                                .size(FieldSize::Small)
-                                .icon(IconName::Plus)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::New))),
-                        )
-                        .when(hub.root.is_some(), |row| {
-                            row.child(
-                                Button::new("requests-empty-collection", "New Collection")
-                                    .kind(ButtonKind::Secondary)
-                                    .size(FieldSize::Small)
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(PanelEvent::Ask(Ask::NewCollection));
-                                    })),
-                            )
-                        }),
+        EmptyState::new(icon, title)
+            .hint(hint)
+            .when(primary, |state| {
+                state.action(
+                    LinkButton::new("requests-empty-new", "New request")
+                        .icon(IconName::Plus)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::New))),
+                )
+            })
+            .when(primary && has_root, |state| {
+                state.action(
+                    LinkButton::new("requests-empty-collection", "New collection")
+                        .icon(IconName::FolderPlus)
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(PanelEvent::Ask(Ask::NewCollection));
+                        })),
                 )
             })
             .into_any_element()
@@ -1066,15 +1032,6 @@ impl Render for RequestsPanel {
             let hub = self.hub.read(cx);
             hub.root.is_some() && !hub.loaded
         };
-        let pill = |cx: &mut Context<Self>, id: &'static str, label: &'static str, show: Show| {
-            TabItem::new(id)
-                .shape(TabShape::Pill)
-                .label(label)
-                .selected(self.show == show)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.show_history(show == Show::History, cx);
-                }))
-        };
         let body: AnyElement = if loading {
             SkeletonRows::new(7).lead(Lead::Icon).into_any_element()
         } else if self.rows.is_empty() {
@@ -1107,23 +1064,22 @@ impl Render for RequestsPanel {
             .size_full()
             .text_size(zoomed(13.0))
             .text_color(theme.sidebar_foreground)
-            .child(
-                div().px_2().pt_2().pb_1p5().child(
+            .child(toolbar().pt(zoomed(6.0)).child(
+                div().flex_1().min_w_0().child(
                     SearchField::new("requests-search", &self.search).size(FieldSize::Small),
                 ),
-            )
+            ))
             .child(
-                h_flex()
-                    .px_2()
-                    .pb_1p5()
-                    .gap_1()
-                    .child(pill(
-                        cx,
-                        "requests-collections",
-                        "Collections",
-                        Show::Collections,
-                    ))
-                    .child(pill(cx, "requests-history", "History", Show::History)),
+                toolbar().child(
+                    FilterBar::new(
+                        "requests-show",
+                        [Segment::new("Collections"), Segment::new("History")],
+                    )
+                    .selected(usize::from(self.show == Show::History))
+                    .on_select(cx.listener(|this, index: &usize, _, cx| {
+                        this.show_history(*index == 1, cx);
+                    })),
+                ),
             )
             .child(div().flex_1().min_h_0().child(body))
     }

@@ -60,9 +60,9 @@ impl Workspace {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_size(zoomed(11.0))
+                    .text_size(zoomed(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.foreground)
                     .child(title),
             )
             .child(
