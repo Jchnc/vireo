@@ -3,9 +3,12 @@
 //!
 //! The color lives in the folder's `.vireo/settings.json` (see [`crate::accent`]), so choosing
 //! one writes that file, and the window takes it in as it does any change of the folder's
-//! settings. The window draws it three ways: a dot beside the folder's name in the title bar,
-//! the mark of the view showing in the rail and, when the intensity is bold, a line along the
-//! top edge.
+//! settings. The window draws it three ways: a border around the window (see
+//! [`window_border`](super::window_border)), a dot beside the folder's name in the title bar that
+//! opens the menu to choose it from (see [`menu`]), and the mark of the view showing in the rail.
+
+mod hex_field;
+mod menu;
 
 use std::path::Path;
 
@@ -37,6 +40,15 @@ pub(super) enum Preview {
     Shows(Option<Accent>),
 }
 
+/// The accent of the window as it is shown.
+#[derive(Debug, Default)]
+pub(super) struct Shown {
+    /// The color the window's settings give it.
+    settled: Option<Accent>,
+    /// What a picker of it shows in its place while it is open.
+    preview: Preview,
+}
+
 /// A choice of the picker.
 #[derive(Clone, Copy)]
 enum Pick {
@@ -62,16 +74,29 @@ impl Workspace {
     /// every frame.
     pub(super) fn refresh_accent(&mut self) {
         let setting = Setting::parse(&self.window_settings.workbench.accent_color);
-        self.accent = setting.resolve(|| self.local_folder().map(accent::folder_seed));
+        self.accent.settled = setting.resolve(|| self.local_folder().map(accent::folder_seed));
     }
 
     /// The accent as it is drawn on the theme in use, previewed while a picker is open.
     pub(crate) fn accent_color(&self, cx: &App) -> Option<Hsla> {
-        let accent = match self.accent_preview {
-            Preview::Settled => self.accent,
+        let accent = match self.accent.preview {
+            Preview::Settled => self.accent.settled,
             Preview::Shows(accent) => accent,
         };
         accent.map(|accent| accent.color(is_dark(cx)))
+    }
+
+    /// Shows the window with `accent`, or with none, in place of the one it has, until the
+    /// preview ends.
+    fn preview_accent(&mut self, accent: Option<Accent>, cx: &mut Context<Self>) {
+        self.accent.preview =
+            accent.map_or(Preview::Settled, |accent| Preview::Shows(Some(accent)));
+        cx.notify();
+    }
+
+    /// Puts the window back to the accent its settings give it.
+    fn end_accent_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_accent(None, cx);
     }
 
     /// The folder whose settings file holds the accent, or a word to the user that there is
@@ -88,7 +113,7 @@ impl Workspace {
     /// Writes `value` as the accent into the folder's settings file, which takes it in at once.
     /// An empty value takes the setting out of the file.
     fn save_accent(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.accent_preview = Preview::Settled;
+        self.accent.preview = Preview::Settled;
         let Some(root) = self.accent_folder(window, cx).map(Path::to_path_buf) else {
             return;
         };
@@ -155,7 +180,7 @@ impl Workspace {
             return;
         }
         let dark = is_dark(cx);
-        let current = self.accent;
+        let current = self.accent.settled;
         let seed = self.local_folder().map(accent::folder_seed);
         let auto = seed.as_deref().map(Accent::derived);
 
@@ -192,7 +217,7 @@ impl Workspace {
                     .map(|pick| pick.value())
                     .or_else(|| typed_value(&text))
                 else {
-                    this.accent_preview = Preview::Settled;
+                    this.accent.preview = Preview::Settled;
                     let message = format!(
                         "“{}” is not a color. Type a hex code such as #5b8def.",
                         text.trim()
@@ -204,7 +229,7 @@ impl Workspace {
             },
             QuickInputHooks {
                 dismissed: Some(Box::new(|this, _, cx| {
-                    this.accent_preview = Preview::Settled;
+                    this.accent.preview = Preview::Settled;
                     cx.notify();
                 })),
                 highlighted: Some(Box::new(move |this, index, window, cx| {
@@ -213,7 +238,7 @@ impl Workspace {
                         Some(Pick::Auto) => auto,
                         Some(Pick::Reset) | None => None,
                     };
-                    this.accent_preview = Preview::Shows(shown);
+                    this.accent.preview = Preview::Shows(shown);
                     window.refresh();
                     cx.notify();
                 })),

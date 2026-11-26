@@ -691,11 +691,22 @@ impl Default for WorkbenchSettings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccentIntensity {
-    /// A dot beside the folder's name and the mark of the view showing.
+    /// A dot beside the folder's name, the mark of the view showing and a hairline border
+    /// around the window.
     #[default]
     Subtle,
-    /// Those, and a thin line along the top edge of the window.
+    /// Those, with the border twice as thick.
     Bold,
+}
+
+impl AccentIntensity {
+    /// How thick the accent's border around the window is, in device pixels.
+    pub const fn border_width(self) -> u8 {
+        match self {
+            Self::Subtle => 1,
+            Self::Bold => 2,
+        }
+    }
 }
 
 /// How the tabs of the editors are drawn.
@@ -1419,6 +1430,9 @@ mod tests {
         .expect("valid");
         assert_eq!(set.workbench.accent_color, "#5b8def");
         assert_eq!(set.workbench.accent_intensity, AccentIntensity::Bold);
+        // The bold border is twice as thick as the hairline of the subtle one.
+        assert_eq!(AccentIntensity::Subtle.border_width(), 1);
+        assert_eq!(AccentIntensity::Bold.border_width(), 2);
         assert!(rejected(r#"{ "workbench": { "accent_color": 3 } }"#));
         assert!(rejected(
             r#"{ "workbench": { "accent_intensity": "loud" } }"#
