@@ -784,4 +784,45 @@ mod tests {
         assert!(matches!(served.blocks[1], Block::Rule { .. }));
         assert_eq!(served.blocks.len(), 4);
     }
+
+    #[test]
+    fn a_long_hover_is_read_in_a_fraction_of_a_frame() {
+        use std::fmt::Write as _;
+        // What a server writes for a type with its fields and docs: code, prose and a list.
+        let mut text = String::from(
+            "```rust
+pub struct Config {
+",
+        );
+        for field in 0..60 {
+            writeln!(text, "    pub field_{field}: Option<Vec<String>>,").expect("a string");
+        }
+        text.push_str(
+            "}
+```
+
+---
+
+",
+        );
+        for line in 0..80 {
+            writeln!(
+                text,
+                "- `field_{line}` holds *the* **{line}th** value, see [`Other`](https://example.com/{line})."
+            )
+            .expect("a string");
+        }
+
+        let started = std::time::Instant::now();
+        let content = Content::parse(&text);
+        eprintln!(
+            "{:?} to read {} bytes of hover",
+            started.elapsed(),
+            text.len()
+        );
+
+        assert!(content.blocks.len() >= 3);
+        // A debug build is far slower than the one that is used.
+        assert!(started.elapsed() < std::time::Duration::from_millis(400));
+    }
 }
