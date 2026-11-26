@@ -191,7 +191,13 @@ pub(super) fn overlay_of(
         anchored()
             .position(point(px(0.0), px(0.0)))
             .anchor(Anchor::TopLeft)
-            .child(backdrop.child(anchored().position(at).child(view.clone()))),
+            .child(
+                backdrop.child(
+                    anchored()
+                        .position(at)
+                        .child(crate::occlusion::covering(view.clone())),
+                ),
+            ),
     )
     .with_priority(gpui_kit::base::POPUP_PRIORITY)
     .into_any_element()

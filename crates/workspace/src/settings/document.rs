@@ -140,11 +140,17 @@ impl Document {
     /// Sets `spec`. A value equal to the default is removed from the file
     /// instead, with any object it leaves empty; not from a folder's file.
     pub fn set(&mut self, spec: &SettingSpec, value: &Value) {
-        let text = match default_of(spec.key) {
+        self.set_key(spec.key, value);
+    }
+
+    /// [`set`](Self::set) for a setting that has no entry in the catalogue, a list, by its dotted
+    /// `key`.
+    pub fn set_key(&mut self, key: &str, value: &Value) {
+        let text = match default_of(key) {
             Some(default) if !self.explicit && same(value, default) => {
-                edit::remove(&self.text, spec.key)
+                edit::remove(&self.text, key)
             }
-            _ => edit::set(&self.text, spec.key, value),
+            _ => edit::set(&self.text, key, value),
         };
         self.changed(text);
     }
@@ -166,13 +172,18 @@ impl Document {
 /// which is created when there is none. The rest of the file is kept, comments
 /// and all; a file that is not JSON is left alone and the error says where.
 pub fn save_value(path: &Path, spec: &SettingSpec, value: &Value) -> Result<(), String> {
+    save_key(path, spec.key, value)
+}
+
+/// [`save_value`] for a setting that has no entry in the catalogue, a list, by its dotted `key`.
+pub fn save_key(path: &Path, key: &str, value: &Value) -> Result<(), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
         Err(err) => return Err(err.to_string()),
     };
     let mut document = Document::parse(&text)?;
-    document.set(spec, value);
+    document.set_key(key, value);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
     }

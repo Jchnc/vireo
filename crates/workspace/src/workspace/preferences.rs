@@ -19,8 +19,7 @@ use crate::session::{Page, Session, page_marker};
 use crate::settings::comment_tags;
 use crate::settings::layers::{self, Resolved};
 use crate::settings::{
-    AutoSave, InlayHints, Settings, WordWrap, catalogue, detect_indentation, document,
-    settings_path,
+    AutoSave, InlayHints, Settings, WordWrap, detect_indentation, document, settings_path,
 };
 use crate::view_state::Layout;
 
@@ -206,9 +205,7 @@ impl Workspace {
     ) {
         let saved = settings_path().ok_or_else(|| "there is no configuration folder".to_owned());
         let saved = saved.and_then(|path| {
-            let spec =
-                catalogue::spec(key).ok_or_else(|| "the setting is not listed".to_owned())?;
-            document::save_value(&path, spec, value)?;
+            document::save_key(&path, key, value)?;
             let text = std::fs::read_to_string(&path).ok();
             layers::apply_user_file(text.as_deref(), cx).map(drop)
         });

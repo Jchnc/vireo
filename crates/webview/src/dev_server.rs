@@ -2,9 +2,20 @@
 //! printed, as Vite, Next.js, Django, `python -m http.server` and the like
 //! announce it.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::time::Duration;
+
 use url::{Host, Url};
 
 use crate::address::is_local_host;
+
+/// The ports development servers usually listen on, which a new tab looks at for one
+/// that no terminal of Vireo started.
+pub const USUAL_PORTS: &[u16] = &[3000, 3001, 4200, 4321, 5000, 5173, 5174, 8000, 8080, 8888];
+
+/// How long to wait for a port that is not refusing: on this computer an answer is quick, so
+/// what has not answered by then is not a server.
+const PATIENCE: Duration = Duration::from_millis(150);
 
 /// A server found in a line of output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +75,36 @@ fn server(candidate: &str) -> Option<DevServer> {
         url.set_host(Some("localhost")).ok()?;
     }
     Some(DevServer { url, port })
+}
+
+/// Whether something on this computer accepts connections at `port`, on either of its loopback
+/// addresses. It waits a moment, so it is not for the interface's thread.
+pub fn is_listening(port: u16) -> bool {
+    [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+    ]
+    .into_iter()
+    .any(|ip| TcpStream::connect_timeout(&SocketAddr::new(ip, port), PATIENCE).is_ok())
+}
+
+/// The servers of `announced` that still answer, then those of the [`USUAL_PORTS`] that do,
+/// each port once. It waits on the network, so it is not for the interface's thread.
+pub fn live(announced: &[DevServer]) -> Vec<DevServer> {
+    let usual = USUAL_PORTS
+        .iter()
+        .filter(|port| announced.iter().all(|server| server.port != **port))
+        .filter_map(|port| Url::parse(&format!("http://localhost:{port}/")).ok())
+        .map(|url| DevServer {
+            port: url.port().unwrap_or_default(),
+            url,
+        });
+    announced
+        .iter()
+        .cloned()
+        .chain(usual)
+        .filter(|server| is_listening(server.port))
+        .collect()
 }
 
 fn is_unspecified(host: &Host<&str>) -> bool {
@@ -195,6 +236,22 @@ mod tests {
         assert_eq!(urls("curl http://localhost.example.com:3000"), NONE);
         assert_eq!(urls("nothing to see here"), NONE);
         assert_eq!(urls("httpd started, http: no"), NONE);
+    }
+
+    #[test]
+    fn a_port_is_listening_while_something_holds_it() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("binds");
+        let port = listener.local_addr().expect("has an address").port();
+        assert!(is_listening(port));
+        let announced = [DevServer {
+            url: Url::parse(&format!("http://localhost:{port}/")).expect("parses"),
+            port,
+        }];
+        // Whatever else listens on a usual port comes after the server that was announced.
+        assert_eq!(live(&announced).first(), announced.first());
+        drop(listener);
+        assert!(!is_listening(port));
+        assert!(live(&announced).iter().all(|server| server.port != port));
     }
 
     #[test]

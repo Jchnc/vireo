@@ -12,7 +12,8 @@
 //! that are tested without a window: [`address`] turns what was typed into an
 //! address, [`route`] decides where a link opens, [`device`] lays a phone,
 //! tablet or custom size out in the space there is, and [`dev_server`] finds
-//! the addresses of local servers in a terminal's output.
+//! the addresses of local servers in a terminal's output, and [`recent`]
+//! remembers the pages that were visited.
 
 #![warn(missing_docs)]
 
@@ -20,8 +21,7 @@ pub mod address;
 pub mod dev_server;
 pub mod device;
 pub mod engine;
+pub mod recent;
 pub mod route;
 
-pub use engine::{
-    Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, Rect, Screen, WebView,
-};
+pub use engine::{Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, Rect, WebView};

@@ -16,10 +16,12 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Once;
+use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedSender;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_COLOR, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
+    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, COREWEBVIEW2_COLOR,
+    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
     COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_PERMISSION_STATE_DENY,
     COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
@@ -30,18 +32,23 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
-    GetFaviconCompletedHandler, HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
+    CapturePreviewCompletedHandler, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    FaviconChangedEventHandler, FocusChangedEventHandler, GetFaviconCompletedHandler,
+    HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
+    SourceChangedEventHandler, WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
+    take_pwstr,
 };
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, HGLOBAL, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     CombineRgn, CreateRectRgn, DeleteObject, HGDIOBJ, RGN_DIFF, SetWindowRgn,
 };
-use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG};
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -51,13 +58,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, Interface as _, PCWSTR, PWSTR, w};
 
-use super::{Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, Rect, Screen};
+use super::{Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, Rect};
 
-/// The schemes a page may be taken to. `edge:` and its relatives would open
-/// the browser's own pages, which can change the profile.
 /// The least the web view draws a page at, in device pixels to a CSS pixel.
 const MIN_SCALE: f64 = 0.5;
 
+/// The longest a page is left at the size it has while it is resized: every change of size
+/// makes it lay out again, so a drag that moves the pointer a hundred times a second sets
+/// the size a few dozen times.
+const RESIZE_INTERVAL: Duration = Duration::from_millis(30);
+
+/// The schemes a page may be taken to. `edge:` and its relatives would open
+/// the browser's own pages, which can change the profile.
 const NAVIGABLE: &[&str] = &[
     "http",
     "https",
@@ -76,13 +88,26 @@ struct State {
     webview: Option<ICoreWebView2>,
     parent: HWND,
     host: HWND,
-    /// Where the page is wanted.
+    /// Where the page is, as it was last put there.
     layout: Option<Layout>,
+    /// When the page was last given a size of its own.
+    resized_at: Option<Instant>,
     /// What the host window was last cut to, with the size it was cut for.
     cut: (Vec<Hole>, (i32, i32)),
     /// The rasterization scale and the zoom factor last handed over.
     scale: f64,
     zoom_factor: f64,
+    /// How much the user zoomed the page with the keyboard or the wheel; the web view's zoom
+    /// factor is this times what a shrunk frame needs.
+    user_zoom: f64,
+    /// What the web view's zoom makes up for the density it cannot draw at.
+    fit_zoom: f64,
+    /// The width, height and density (see [`scale_key`]) the page's screen was last overridden
+    /// to, and whether it is mobile.
+    metrics: Option<(u32, u32, u32, bool)>,
+    /// Whether the page was last made to look like it has touch, and with which user agent, to
+    /// know when it must load again to notice.
+    emulated: (bool, Option<String>),
     /// An address to open as soon as there is a web view.
     pending: Option<String>,
     emulation: Option<Emulation>,
@@ -135,6 +160,8 @@ impl WebView {
                 dark: options.dark,
                 background: options.background,
                 pending: options.url.clone(),
+                user_zoom: 1.0,
+                fit_zoom: 1.0,
                 ..State::default()
             }),
         });
@@ -203,13 +230,71 @@ impl WebView {
     }
 
     /// Puts the page where `layout` says and cuts away what it covers.
-    pub fn set_layout(&self, layout: &Layout) {
+    ///
+    /// A page that is moved follows at once, but one that is resized lays itself out again each
+    /// time, so a resize that follows another too soon is left undone and the answer is how
+    /// long to wait before asking again.
+    pub fn set_layout(&self, layout: &Layout) -> Option<Duration> {
         let mut state = self.shared.state.borrow_mut();
-        if state.layout.as_ref() == Some(layout) {
-            return;
+        let Some(now) = state.layout.as_ref() else {
+            state.layout = Some(layout.clone());
+            state.apply_layout();
+            return None;
+        };
+        if now == layout {
+            return None;
+        }
+        let resizing = (now.bounds.width, now.bounds.height, now.zoom, now.viewport)
+            != (
+                layout.bounds.width,
+                layout.bounds.height,
+                layout.zoom,
+                layout.viewport,
+            );
+        if resizing {
+            if let Some(wait) = state
+                .resized_at
+                .and_then(|at| RESIZE_INTERVAL.checked_sub(at.elapsed()))
+            {
+                return Some(wait);
+            }
+            state.resized_at = Some(Instant::now());
         }
         state.layout = Some(layout.clone());
         state.apply_layout();
+        None
+    }
+
+    /// Asks for a picture of the page as it is now, which arrives as [`Event::Snapshot`].
+    pub fn capture(&self) {
+        let webview = self.shared.state.borrow().webview.clone();
+        let shared = Rc::clone(&self.shared);
+        let Some(webview) = webview else {
+            shared.send(Event::Snapshot(None));
+            return;
+        };
+        // SAFETY: a live web view used on its own thread; the stream is kept alive by the
+        // handler until the picture is in it.
+        let started = unsafe {
+            CreateStreamOnHGlobal(HGLOBAL::default(), true).and_then(|stream| {
+                let held = stream.clone();
+                let sent = Rc::clone(&shared);
+                let done = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+                    let picture = result.ok().and_then(|()| read_stream(&held));
+                    sent.send(Event::Snapshot(picture));
+                    Ok(())
+                }));
+                webview.CapturePreview(
+                    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                    &stream,
+                    &done,
+                )
+            })
+        };
+        if let Err(err) = started {
+            tracing::warn!("web view: cannot take a picture of the page: {err}");
+            shared.send(Event::Snapshot(None));
+        }
     }
 
     /// Takes the page out of sight, where it was last placed.
@@ -335,13 +420,14 @@ impl State {
         unsafe {
             let _ = controller.SetIsVisible(layout.visible);
             // The web view does not draw at less than half a pixel to a CSS pixel; what a page
-            // shrunk further needs is made up with its zoom.
+            // shrunk further needs is made up with its zoom, on top of the user's own.
             let wanted = layout.dpi * layout.zoom;
-            let (scale, factor) = if wanted < MIN_SCALE {
+            let (scale, fit) = if wanted < MIN_SCALE {
                 (MIN_SCALE, wanted / MIN_SCALE)
             } else {
                 (wanted, 1.0)
             };
+            self.fit_zoom = fit;
             if (scale - self.scale).abs() > f64::EPSILON
                 && let Ok(controller) = controller.cast::<ICoreWebView2Controller3>()
             {
@@ -351,6 +437,7 @@ impl State {
                 // The page's density and size were worked out with the old scale.
                 changed_scale = true;
             }
+            let factor = self.user_zoom * fit;
             if (factor - self.zoom_factor).abs() > f64::EPSILON {
                 let _ = controller.SetZoomFactor(factor);
                 self.zoom_factor = factor;
@@ -365,8 +452,9 @@ impl State {
             let _ = controller.NotifyParentWindowPositionChanged();
         }
         if changed_scale {
-            self.apply_emulation();
+            self.metrics = None;
         }
+        self.apply_metrics();
     }
 
     /// Cuts the holes out of the host window, when they changed.
@@ -460,63 +548,110 @@ impl State {
         }
     }
 
-    fn apply_emulation(&self) {
-        let Some(webview) = &self.webview else {
+    /// Makes the page look like the device it is to be, and loads it again if what it learns of
+    /// the device only shows on a load: the user agent, and whether there is touch.
+    fn apply_emulation(&mut self) {
+        let Some(webview) = self.webview.clone() else {
             return;
         };
         let touch = self.emulation.as_ref().is_some_and(|e| e.touch);
+        let agent = self
+            .emulation
+            .as_ref()
+            .and_then(|e| e.user_agent.clone())
+            .or_else(|| self.own_user_agent.clone());
         // SAFETY: a live web view used on its own thread.
         unsafe {
             if let Ok(settings) = webview
                 .Settings()
                 .and_then(|s| s.cast::<ICoreWebView2Settings2>())
+                && let Some(agent) = &agent
             {
-                let agent = self
-                    .emulation
-                    .as_ref()
-                    .and_then(|e| e.user_agent.clone())
-                    .or_else(|| self.own_user_agent.clone());
-                if let Some(agent) = agent {
-                    let _ = settings.SetUserAgent(&HSTRING::from(agent));
-                }
+                let _ = settings.SetUserAgent(&HSTRING::from(agent.as_str()));
             }
         }
-        // The density is only emulated while the page is shown at its size: a shrunk page keeps the
-        // scale it is drawn at, since the emulated view would not follow it as it is resized.
-        let full_size = self
-            .layout
-            .as_ref()
-            .is_none_or(|layout| layout.zoom > 0.999);
-        match self
-            .emulation
-            .as_ref()
-            .and_then(|emulation| emulation.screen)
-            .filter(|_| full_size)
-        {
-            Some(Screen {
-                width,
-                height,
-                scale,
-            }) => protocol(
-                webview,
-                "Emulation.setDeviceMetricsOverride",
-                &format!(
-                    r#"{{"width":{width},"height":{height},"deviceScaleFactor":{scale},"mobile":{touch},"dontSetVisibleSize":true}}"#
-                ),
-            ),
-            None => protocol(webview, "Emulation.clearDeviceMetricsOverride", "{}"),
-        }
         protocol(
-            webview,
+            &webview,
             "Emulation.setTouchEmulationEnabled",
             &format!(r#"{{"enabled":{touch},"maxTouchPoints":5}}"#),
         );
         protocol(
-            webview,
+            &webview,
             "Emulation.setEmitTouchEventsForMouse",
             &format!(r#"{{"enabled":{touch},"configuration":"mobile"}}"#),
         );
+        self.metrics = None;
+        self.apply_metrics();
+        let now = (touch, agent);
+        if now != self.emulated {
+            self.emulated = now;
+            // A page tests for touch and reads its user agent as it loads, so it is
+            // loaded again, if there is a page to load.
+            // SAFETY: as above.
+            let source = text_of(|out| unsafe { webview.Source(out) });
+            if source.is_some_and(|source| !source.is_empty() && source != "about:blank") {
+                // SAFETY: as above.
+                let _ = unsafe { webview.Reload() };
+            }
+        }
     }
+
+    /// Overrides the screen the page sees: its size, which is the frame's, and its density.
+    /// That is only done while the page is shown at its size, since a shrunk page keeps the scale
+    /// it is drawn at; the emulated view would not follow it as it is resized.
+    fn apply_metrics(&mut self) {
+        let Some(webview) = self.webview.clone() else {
+            return;
+        };
+        let touch = self.emulation.as_ref().is_some_and(|e| e.touch);
+        let wanted = self
+            .emulation
+            .as_ref()
+            .and_then(|emulation| emulation.scale)
+            .zip(self.layout.as_ref())
+            .filter(|(_, layout)| layout.zoom > 0.999)
+            .and_then(|(scale, layout)| {
+                layout
+                    .viewport
+                    .map(|(width, height)| (width, height, scale_key(scale), touch))
+            });
+        if wanted == self.metrics {
+            return;
+        }
+        match wanted {
+            Some((width, height, key, mobile)) => protocol(
+                &webview,
+                "Emulation.setDeviceMetricsOverride",
+                &format!(
+                    r#"{{"width":{width},"height":{height},"deviceScaleFactor":{},"mobile":{mobile},"dontSetVisibleSize":true}}"#,
+                    unscale_key(key)
+                ),
+            ),
+            None => protocol(&webview, "Emulation.clearDeviceMetricsOverride", "{}"),
+        }
+        self.metrics = wanted;
+    }
+
+    /// Takes in a zoom that was not ours: the user's, with Ctrl and the wheel or the keys.
+    fn follow_zoom(&mut self, factor: f64) {
+        if (factor - self.zoom_factor).abs() > 1e-6 && self.fit_zoom > 0.0 {
+            self.user_zoom = factor / self.fit_zoom;
+            self.zoom_factor = factor;
+        }
+    }
+}
+
+/// A density as a whole number, thousandths of a pixel, to compare it by.
+fn scale_key(scale: f64) -> u32 {
+    // Densities are small and positive, so the cast cannot overflow or lose a sign.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let key = (scale.clamp(0.0, 100.0) * 1000.0).round() as u32;
+    key
+}
+
+/// The density a [`scale_key`] stands for.
+fn unscale_key(key: u32) -> f64 {
+    f64::from(key) / 1000.0
 }
 
 /// Sends a `DevTools` protocol command to the page and ignores the answer.
@@ -929,6 +1064,25 @@ fn listen_to_controller(
             &mut token,
         )?;
 
+        // A zoom the user made is theirs to keep, whatever the frame's own needs are.
+        let weak = weak_of(shared);
+        controller.add_ZoomFactorChanged(
+            &ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
+                if let (Some(shared), Some(controller)) = (weak.upgrade(), controller) {
+                    let mut factor = 0.0;
+                    // Our own change of the zoom can report itself while the state is in
+                    // use for it, which is not the user's.
+                    if controller.ZoomFactor(&mut factor).is_ok()
+                        && let Ok(mut state) = shared.state.try_borrow_mut()
+                    {
+                        state.follow_zoom(factor);
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         let weak = weak_of(shared);
         controller.add_GotFocus(
             &FocusChangedEventHandler::create(Box::new(move |_, _| {
@@ -992,6 +1146,7 @@ fn read_stream(stream: &IStream) -> Option<Vec<u8>> {
     // SAFETY: the stream is a live COM object; the buffer is as long as the
     // size it reported, and `Read` is told so.
     unsafe {
+        stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
         let mut info = STATSTG::default();
         stream.Stat(&mut info, STATFLAG_NONAME).ok()?;
         let len = usize::try_from(info.cbSize)

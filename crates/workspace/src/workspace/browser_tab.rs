@@ -5,6 +5,7 @@
 use vireo_ui::gpui::{AppContext as _, Context, Entity, EntityId, Subscription, Window};
 use vireo_webview::WebView;
 use vireo_webview::address;
+use vireo_webview::device::{self, Saved};
 
 use super::{TabKey, Workspace};
 use crate::actions::{NewBrowserTab, OpenInBrowser};
@@ -27,7 +28,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> EntityId {
         let live_reload = self.window_settings.workbench.browser_live_reload;
-        let view = cx.new(|cx| BrowserView::new(url, live_reload, window, cx));
+        let devices = device::tidy(&self.window_settings.workbench.browser_devices);
+        let view = cx.new(|cx| BrowserView::new(url, live_reload, devices, window, cx));
         let id = view.entity_id();
         view.read(cx).set_chords(browser::interface_chords(cx));
         let events = cx.subscribe_in(
@@ -39,6 +41,7 @@ impl Workspace {
                 }
                 BrowserEvent::Close => this.close_browser(view.entity_id(), window, cx),
                 BrowserEvent::Navigated => this.save_session(cx),
+                BrowserEvent::Devices(devices) => this.save_devices(devices, window, cx),
             },
         );
         // The title, the icon and the loading mark are in the tab strip.
@@ -57,6 +60,28 @@ impl Workspace {
         }
         self.groups_changed(window, cx);
         id
+    }
+
+    /// Keeps the devices saved for responsive mode in the settings file, and shows them in every
+    /// tab.
+    fn save_devices(&mut self, devices: &[Saved], window: &mut Window, cx: &mut Context<Self>) {
+        self.window_settings.workbench.browser_devices = devices.to_vec();
+        Self::save_setting(
+            "workbench.browser_devices",
+            &serde_json::to_value(devices).unwrap_or_default(),
+            window,
+            cx,
+        );
+        self.sync_browser_devices(cx);
+    }
+
+    /// Gives every browser tab the devices the settings save.
+    pub(super) fn sync_browser_devices(&self, cx: &mut Context<Self>) {
+        let devices = device::tidy(&self.window_settings.workbench.browser_devices);
+        for tab in &self.browsers {
+            tab.view
+                .update(cx, |view, cx| view.set_devices(devices.clone(), cx));
+        }
     }
 
     pub(super) fn new_browser_tab(

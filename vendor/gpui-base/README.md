@@ -8,5 +8,7 @@
 >   one that shows a web page, always sit above what GPUI draws, so what the
 >   interface opens over them reports the rectangle it covers and the page
 >   is cut away there. The toast stack (`src/toast.rs`) and the dialog host
->   (`src/dialog.rs`) report themselves; so do the menus and panels of
->   `vireo-ui`.
+>   (`src/dialog.rs`) report themselves, and so does the positioner that
+>   places every popup, menu and tooltip (`src/positioner.rs`); so do the
+>   menus and panels of `vireo-ui`, which wrap what they open in
+>   `occlusion::covering`.

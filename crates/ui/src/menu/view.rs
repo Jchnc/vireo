@@ -11,8 +11,8 @@ use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, DismissEvent,
     Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, anchored, canvas,
-    deferred, div, hsla, point, px,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, anchored, canvas, div,
+    hsla, point, px,
 };
 
 use super::intent::{Area, Trail, Xy, heading_into};
@@ -24,9 +24,10 @@ use super::{
     CONTEXT, CloseSubmenu, Confirm, Dismiss, Lookup, NextStop, OpenSubmenu, PreviousStop,
     SelectFirst, SelectLast, SelectNext, SelectPrevious, ShortcutLookup,
 };
+use crate::Shortcut;
+use crate::overlay::overlay;
 use crate::tip::{self, Tip};
 use crate::zoom::zoomed;
-use crate::{Shortcut, occlusion};
 
 const MIN_WIDTH: f32 = 220.0;
 const MAX_WIDTH: f32 = 380.0;
@@ -775,29 +776,22 @@ fn submenu(child: &Child, row: Bounds<Pixels>) -> impl IntoElement + use<> {
     // The row sits inside the padding and border of its menu; the submenu starts at the edge of
     // that menu instead, a little over it.
     let inset = zoomed(PADDING) + px(BORDER);
-    deferred(
+    overlay(
         anchored()
             .attach(row, Anchor::TopRight)
             .anchor(Anchor::TopLeft)
             .offset(point(inset - zoomed(SUBMENU_OVERLAP), -inset))
-            .snap_to_window_with_margin(zoomed(WINDOW_MARGIN))
-            .child(child.view.clone()),
+            .snap_to_window_with_margin(zoomed(WINDOW_MARGIN)),
+        child.view.clone(),
     )
     .with_priority(gpui_kit::base::POPUP_PRIORITY)
 }
 
-/// An element that measures the menu, which the pointer logic of its parent needs, and tells a
-/// web page below it that it is covered.
+/// An element that measures the menu, which the pointer logic of its parent needs.
 fn measure(frame: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
-    canvas(
-        move |bounds, window, cx| {
-            frame.set(bounds);
-            occlusion::report(window, cx, bounds, zoomed(8.0));
-        },
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .size_full()
+    canvas(move |bounds, _, _| frame.set(bounds), |_, (), _, _| {})
+        .absolute()
+        .size_full()
 }
 
 impl Render for MenuView {

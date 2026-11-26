@@ -1,9 +1,10 @@
 //! The page area of the tab: the window of the web view, laid over a
 //! rectangle of this view, and what shows in its place while there is no
-//! page to show.
+//! page to show or while something covers it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::form::{Button, ButtonKind, FieldSize};
@@ -11,19 +12,20 @@ use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, BorderStyle, Bounds, Context, EntityId, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Rgba, Styled as _, Window, canvas, div, outline, px,
+    AnyElement, App, BorderStyle, Bounds, Context, EntityId, Hsla, Image, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement as _, Pixels, Rgba, Styled as _, StyledImage as _,
+    Window, canvas, div, img, outline, px,
 };
 use vireo_ui::loading::{Spinner, after_delay};
 use vireo_ui::occlusion;
 use vireo_ui::zoom::zoomed;
-use vireo_webview::device::{self, Frame, Size};
+use vireo_webview::device::{self, Frame, Placement, Size};
 use vireo_webview::{Failure, Hole, Layout, Rect, WebView};
 
 use super::{BrowserView, Status};
 
-/// The space kept clear around a responsive frame, in pixels.
-const MARGIN: f32 = 14.0;
+/// The space kept clear around a responsive frame, in pixels, where its grips are.
+pub(super) const MARGIN: f32 = 16.0;
 /// The `WebView2` runtime's download page.
 const RUNTIME_PAGE: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
 
@@ -41,13 +43,53 @@ pub(super) fn background_rgb(cx: &App) -> [u8; 3] {
     [byte(color.r), byte(color.g), byte(color.b)]
 }
 
+/// What the page is while the interface draws something over all of it, as a dialog does.
+///
+/// A window of the operating system cannot be dimmed, so the page is photographed first and
+/// the picture is drawn in its place, under the dimming, while the dialog is open.
+#[derive(Default)]
+pub(super) enum Shadow {
+    /// Nothing covers the page.
+    #[default]
+    Clear,
+    /// Something covers it, and its picture is on the way: the page stays in sight until then.
+    Waiting,
+    /// The picture stands in for the page.
+    Held(Arc<Image>),
+    /// No picture could be had, so the page is cut away as the interface covers it.
+    Failed,
+}
+
+/// What painting the page area leaves for the view, which cannot ask for it while it paints.
+#[derive(Default)]
+pub(super) struct Paint {
+    /// How much the page is shrunk to fit its frame.
+    pub shrunk: Cell<f64>,
+    /// The size of the page area in pixels, which the frame is laid out in.
+    pub space: Cell<(f32, f32)>,
+    /// Whether the page's next size is waiting for a view of its own.
+    pub waiting: Cell<bool>,
+    /// The picture that stands for the page while a dialog covers it.
+    pub shadow: RefCell<Shadow>,
+}
+
+impl Paint {
+    /// A paint of a page that is not shrunk.
+    pub(super) fn new() -> Rc<Self> {
+        Rc::new(Self {
+            shrunk: Cell::new(1.0),
+            ..Self::default()
+        })
+    }
+}
+
 /// Where the page goes and what is drawn about it, as one frame knows it.
 struct Host {
     webview: Rc<WebView>,
     /// Whether there is a page to show.
     visible: bool,
     frame: Option<Frame>,
-    shrunk: Rc<Cell<f64>>,
+    paint: Rc<Paint>,
     view: EntityId,
     border: Hsla,
 }
@@ -58,26 +100,42 @@ fn device_pixels(logical: f32, scale: f32) -> i32 {
     (logical * scale).round() as i32
 }
 
+/// Whether `outer` holds all of `inner`.
+fn holds(outer: Rect, inner: Rect) -> bool {
+    outer.x <= inner.x
+        && outer.y <= inner.y
+        && outer.end().0 >= inner.end().0
+        && outer.end().1 >= inner.end().1
+}
+
+/// The sizes are a few thousand at most, so they fit an `f32`.
+#[allow(clippy::cast_possible_truncation)]
+fn narrow(value: f64) -> f32 {
+    value as f32
+}
+
+/// The frame in `space`, as it is placed, in pixels.
+pub(super) fn placement(frame: &Frame, space: (f32, f32)) -> Placement {
+    device::place(
+        Size {
+            width: f64::from(space.0),
+            height: f64::from(space.1),
+        },
+        frame.size(),
+        f64::from(MARGIN),
+        frame.fit,
+    )
+}
+
 impl Host {
     /// Puts the page window over `bounds`, in the frame if there is one.
     fn place(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let scale = window.scale_factor();
         let (origin_x, origin_y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-        let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let (x, y, page_width, page_height, zoom) = match self.frame {
+        let space = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let (x, y, page_width, page_height, zoom) = match &self.frame {
             Some(frame) => {
-                let placed = device::place(
-                    Size {
-                        width: f64::from(width),
-                        height: f64::from(height),
-                    },
-                    frame.size(),
-                    f64::from(MARGIN),
-                    frame.fit,
-                );
-                // The sizes are a few thousand at most, so they fit an `f32`.
-                #[allow(clippy::cast_possible_truncation)]
-                let narrow = |value: f64| value as f32;
+                let placed = placement(frame, space);
                 (
                     origin_x + narrow(placed.x),
                     origin_y + narrow(placed.y),
@@ -86,37 +144,50 @@ impl Host {
                     placed.zoom,
                 )
             }
-            None => (origin_x, origin_y, width, height, 1.0),
+            None => (origin_x, origin_y, space.0, space.1, 1.0),
         };
-        let holes = occlusion::take(window, cx)
+        let page = Rect {
+            x: device_pixels(x, scale),
+            y: device_pixels(y, scale),
+            width: device_pixels(page_width, scale),
+            height: device_pixels(page_height, scale),
+        };
+        let mut holes: Vec<Hole> = occlusion::take(window, cx)
             .into_iter()
-            .map(|covered| {
-                let (left, top) = (
-                    f32::from(covered.bounds.origin.x),
-                    f32::from(covered.bounds.origin.y),
-                );
-                Hole {
-                    rect: Rect {
-                        x: device_pixels(left, scale),
-                        y: device_pixels(top, scale),
-                        width: device_pixels(f32::from(covered.bounds.size.width), scale),
-                        height: device_pixels(f32::from(covered.bounds.size.height), scale),
-                    },
-                }
+            .map(|covered| Hole {
+                rect: Rect {
+                    x: device_pixels(f32::from(covered.bounds.origin.x), scale),
+                    y: device_pixels(f32::from(covered.bounds.origin.y), scale),
+                    width: device_pixels(f32::from(covered.bounds.size.width), scale),
+                    height: device_pixels(f32::from(covered.bounds.size.height), scale),
+                },
             })
             .collect();
-        self.webview.set_layout(&Layout {
-            bounds: Rect {
-                x: device_pixels(x, scale),
-                y: device_pixels(y, scale),
-                width: device_pixels(page_width, scale),
-                height: device_pixels(page_height, scale),
-            },
-            visible: self.visible,
+        let held = self.shade(&mut holes, page, cx);
+        let wait = self.webview.set_layout(&Layout {
+            bounds: page,
+            visible: self.visible && !held,
             zoom,
+            viewport: self.frame.as_ref().map(Frame::size),
             dpi: f64::from(scale),
             holes,
         });
+        if let Some(wait) = wait
+            && !self.paint.waiting.replace(true)
+        {
+            // The page is resized a few dozen times a second, so this paints again when it
+            // can be.
+            let (paint, view) = (self.paint.clone(), self.view);
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(wait).await;
+                paint.waiting.set(false);
+                cx.update(|cx| {
+                    cx.notify(view);
+                    cx.refresh_windows();
+                });
+            })
+            .detach();
+        }
         if self.frame.is_some() && self.visible {
             let frame = Bounds::new(
                 vireo_ui::gpui::point(px(x - 1.0), px(y - 1.0)),
@@ -124,9 +195,37 @@ impl Host {
             );
             window.paint_quad(outline(frame, self.border, BorderStyle::Solid));
         }
-        if (self.shrunk.replace(zoom) - zoom).abs() > 1e-3 {
-            cx.notify(self.view);
+        let shrunk = (self.paint.shrunk.replace(zoom) - zoom).abs() > 1e-3;
+        let resized = self.paint.space.replace(space) != space;
+        if shrunk || resized {
+            // Painting does not ask for another frame, so this has to.
+            let view = self.view;
+            window.on_next_frame(move |_, cx| cx.notify(view));
         }
+    }
+
+    /// Settles what stands for the page while the interface covers all of it, and takes the
+    /// holes that would hide it out of `holes` when a picture of it can stand in. Whether
+    /// the picture is what shows now.
+    fn shade(&self, holes: &mut Vec<Hole>, page: Rect, cx: &mut App) -> bool {
+        let covered = holes.iter().any(|hole| holds(hole.rect, page));
+        let mut shadow = self.paint.shadow.borrow_mut();
+        match (&*shadow, covered) {
+            (Shadow::Clear, true) if self.visible => {
+                self.webview.capture();
+                *shadow = Shadow::Waiting;
+            }
+            (Shadow::Clear, _) => {}
+            (_, false) => {
+                *shadow = Shadow::Clear;
+                cx.notify(self.view);
+            }
+            _ => {}
+        }
+        if covered && !matches!(*shadow, Shadow::Failed | Shadow::Clear) {
+            holes.retain(|hole| !holds(hole.rect, page));
+        }
+        matches!(*shadow, Shadow::Held(_))
     }
 }
 
@@ -138,8 +237,8 @@ impl BrowserView {
         let host = Host {
             webview: self.webview.clone(),
             visible: showing,
-            frame: self.frame,
-            shrunk: self.shrunk.clone(),
+            frame: self.frame.clone(),
+            paint: self.paint.clone(),
             view: cx.entity_id(),
             border: theme.border,
         };
@@ -147,6 +246,10 @@ impl BrowserView {
             vireo_ui::color(cx.vireo_theme().colors.sidebar_background).into()
         } else {
             background(cx)
+        };
+        let held = match &*self.paint.shadow.borrow() {
+            Shadow::Held(image) => Some(image.clone()),
+            _ => None,
         };
         div()
             .id("browser-page")
@@ -156,6 +259,10 @@ impl BrowserView {
             .w_full()
             .bg(desk)
             .when(!showing, |el| el.child(self.render_standin(cx)))
+            .when_some(held, |el, image| el.child(self.render_picture(image)))
+            .when(showing && self.frame.is_some(), |el| {
+                el.child(self.render_grips(cx))
+            })
             .child(
                 canvas(
                     |bounds, _, _| bounds,
@@ -164,6 +271,23 @@ impl BrowserView {
                 .absolute()
                 .size_full(),
             )
+            .into_any_element()
+    }
+
+    /// The picture of the page, in the place of the page.
+    fn render_picture(&self, image: Arc<Image>) -> AnyElement {
+        let spot = div().absolute();
+        let spot = match &self.frame {
+            Some(frame) => {
+                let placed = placement(frame, self.paint.space.get());
+                spot.left(px(narrow(placed.x)))
+                    .top(px(narrow(placed.y)))
+                    .w(px(narrow(placed.size.width)))
+                    .h(px(narrow(placed.size.height)))
+            }
+            None => spot.size_full().top_0().left_0(),
+        };
+        spot.child(img(image).object_fit(ObjectFit::Fill).size_full())
             .into_any_element()
     }
 
@@ -242,12 +366,7 @@ impl BrowserView {
                     })),
             )
             .into_any_element(),
-            Status::Starting | Status::Ready => note(
-                Lucide::Globe,
-                "Where to?",
-                "Type an address or a search above. Servers started in the terminal are offered to you.",
-            )
-            .into_any_element(),
+            Status::Starting | Status::Ready => return self.render_home(cx),
         };
         h_flex()
             .absolute()

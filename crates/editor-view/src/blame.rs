@@ -16,9 +16,9 @@ use vireo_ui::gpui::{
     Anchor, AnyElement, Bounds, ClipboardItem, Context, Div, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, Pixels, Point, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, anchored, canvas, deferred, div,
-    point, px,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, anchored, canvas, div, point, px,
 };
+use vireo_ui::overlay::overlay;
 
 use crate::actions::{CollapseSelections, Copy as CopyAction};
 use crate::hover::{Painter, Tone, replaces_popup};
@@ -433,14 +433,13 @@ impl EditorView {
             cx,
         );
         Some(
-            deferred(
+            overlay(
                 anchored()
                     .attach(text, Anchor::BottomLeft)
                     .anchor(Anchor::TopLeft)
                     .offset(point(px(0.0), zoomed(2.0)))
-                    .snap_to_window_with_margin(zoomed(8.0))
-                    .child(
-                        div()
+                    .snap_to_window_with_margin(zoomed(8.0)),
+                div()
                             .id("blame-card")
                             .track_focus(&focus)
                             .relative()
@@ -478,7 +477,6 @@ impl EditorView {
                             }))
                             .child(probe)
                             .child(content),
-                    ),
             )
             .with_priority(1)
             .into_any_element(),
