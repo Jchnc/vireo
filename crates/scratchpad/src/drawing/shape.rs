@@ -153,10 +153,21 @@ pub const MIN_IMAGE_SIDE: f32 = 16.0;
 /// The box a line of `text` at `size` takes, which the text is not measured for: letters are a
 /// little over half as wide as they are tall in the interface's font.
 pub fn text_extent(text: &str, size: f32) -> Pt {
-    let columns = text.chars().count().max(1);
+    // A reference is drawn as its label in a chip, which has room for an icon and its edges.
+    let columns: usize = crate::pieces(text)
+        .iter()
+        .map(|piece| match piece {
+            crate::Piece::Words(words) => words.chars().count(),
+            crate::Piece::Place(found) => found.reference.label().chars().count() + CHIP_COLUMNS,
+        })
+        .sum::<usize>()
+        .max(1);
     #[allow(clippy::cast_precision_loss)]
     [columns as f32 * size * 0.58, size * 1.3]
 }
+
+/// The columns of room a chip takes around its label, in the box a text is taken to have.
+const CHIP_COLUMNS: usize = 3;
 
 fn corners(a: Pt, b: Pt) -> (Pt, Pt) {
     (

@@ -207,7 +207,7 @@ fn draw(
         }
         Shape::Text { at, text, size } => {
             if let Some(face) = face
-                && let Some(path) = text_path(face, text, *at, *size)
+                && let Some(path) = text_path(face, &crate::plain_text(text), *at, *size)
             {
                 pixmap.fill_path(&path, paint, FillRule::Winding, transform, None);
             }

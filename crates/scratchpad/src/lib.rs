@@ -25,6 +25,7 @@ mod export;
 mod images;
 mod index;
 mod item;
+mod mention;
 mod reference;
 mod renames;
 mod search;
@@ -40,7 +41,11 @@ pub use export::{Exported, Palette, export_png};
 pub use images::{Added, DISPLAY_SIDE, Decoded, ImageStore, MAX_BYTES, decode, is_image};
 pub use index::{Index, Meta};
 pub use item::{ItemRef, Kind, Scope, is_note_path, slug};
-pub use reference::{FileRef, Found, SCHEME, find_links, join, plain_text, relative_path};
+pub use mention::{Mention, find_mentions, mention_at, spell};
+pub use reference::{
+    FileRef, Found, Piece, SCHEME, find_links, join, link_mentions, mentions_of, pieces,
+    plain_text, relative_path,
+};
 pub use renames::{RenameLog, slashed};
 pub use search::{Doc, Hit, search};
 pub use store::{Entry, INBOX, Loaded, Store};

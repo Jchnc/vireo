@@ -470,11 +470,11 @@ fn read_entry(path: &Path, item: ItemRef, meta: Meta) -> io::Result<(Entry, Doc)
         }
         Kind::Drawing => {
             let board = Board::parse(&bytes).map_err(io::Error::from)?;
-            let words: Vec<&str> = board
+            let words: Vec<_> = board
                 .elements()
                 .iter()
                 .filter_map(|element| match &element.shape {
-                    Shape::Text { text, .. } => Some(text.as_str()),
+                    Shape::Text { text, .. } => Some(plain_text(text)),
                     _ => None,
                 })
                 .collect();
