@@ -278,6 +278,19 @@ impl LanguageServer {
         root: &Path,
         on_event: impl Fn(ServerEvent) + Send + 'static,
     ) -> Result<Self, LspError> {
+        Self::start_with_options(launcher, config, root, None, on_event)
+    }
+
+    /// Like [`start_with`](Self::start_with), handing the server `initialization_options` in
+    /// its handshake: what it is configured with before it starts, such as the bundles that
+    /// the Java server loads.
+    pub fn start_with_options(
+        launcher: &dyn Launcher,
+        config: &ServerConfig,
+        root: &Path,
+        initialization_options: Option<Value>,
+        on_event: impl Fn(ServerEvent) + Send + 'static,
+    ) -> Result<Self, LspError> {
         // Checked first so a bad root does not leave a process behind.
         let root_uri = uri_from_path(root)?;
         let Launched {
@@ -294,6 +307,7 @@ impl LanguageServer {
             process: Some((Arc::clone(&process), tail)),
             uri_map,
             local,
+            initialization_options,
         };
         Self::connect(
             &config.name,
@@ -324,6 +338,7 @@ impl LanguageServer {
             process,
             uri_map,
             local,
+            initialization_options,
         } = wiring;
         let (process, stderr) = process.unzip();
         let handler = EventHandler {
@@ -338,9 +353,10 @@ impl LanguageServer {
             negotiated: OnceLock::new(),
         });
         // Sent from here so it is the first thing the server receives.
-        let answer = core
-            .transport
-            .request_future("initialize", initialize_params(root_uri, root, local));
+        let answer = core.transport.request_future(
+            "initialize",
+            initialize_params(root_uri, root, local, initialization_options),
+        );
         let for_thread = Arc::clone(&core);
         std::thread::Builder::new()
             .name(format!("lsp-{name}-handshake"))
@@ -948,12 +964,17 @@ fn client_capabilities() -> Value {
     })
 }
 
-fn initialize_params(root_uri: &Uri, root: &Path, local: bool) -> Value {
+fn initialize_params(
+    root_uri: &Uri,
+    root: &Path,
+    local: bool,
+    initialization_options: Option<Value>,
+) -> Value {
     let folder = root.file_name().map_or_else(
         || "workspace".to_owned(),
         |n| n.to_string_lossy().into_owned(),
     );
-    json!({
+    let mut params = json!({
         // A server on another machine cannot see this process, and would end as soon as it
         // failed to find it.
         "processId": local.then(std::process::id),
@@ -961,7 +982,11 @@ fn initialize_params(root_uri: &Uri, root: &Path, local: bool) -> Value {
         "rootUri": root_uri.as_str(),
         "workspaceFolders": [{"uri": root_uri.as_str(), "name": folder}],
         "capabilities": client_capabilities(),
-    })
+    });
+    if let Some(options) = initialization_options {
+        params["initializationOptions"] = options;
+    }
+    params
 }
 
 fn position_json(position: Position) -> Value {
@@ -1274,6 +1299,8 @@ pub(crate) struct Wiring {
     pub(crate) uri_map: Option<UriMap>,
     /// Whether the server runs on this machine.
     pub(crate) local: bool,
+    /// What the server is configured with in its handshake.
+    pub(crate) initialization_options: Option<Value>,
 }
 
 /// The last lines a server wrote to its error output.

@@ -250,7 +250,7 @@ impl Workspace {
     ///
     /// For a file of a remote folder the server runs on the host, once the lookup of what is
     /// installed there has answered; until then there is none.
-    fn server_for(
+    pub(super) fn server_for(
         &mut self,
         language: &str,
         path: &Path,
@@ -289,9 +289,15 @@ impl Workspace {
         let sender = self.lsp_events(window, cx);
         let name = key.clone();
         let generation = self.lsp.generation;
-        let started = LanguageServer::start_with(launcher, config, root, move |event| {
-            let _ = sender.unbounded_send((name.clone(), generation, event));
-        });
+        let started = LanguageServer::start_with_options(
+            launcher,
+            config,
+            root,
+            java_debug_options(&key.language, root),
+            move |event| {
+                let _ = sender.unbounded_send((name.clone(), generation, event));
+            },
+        );
         match started {
             Ok(server) => {
                 tracing::info!(server = server.name(), root = %root.display(), "language server started");
@@ -600,6 +606,22 @@ impl Workspace {
     }
 
     /// The server that has the document of `editor` open.
+    /// Tells `server` of the Java file `path` unless a window of this one has opened it already,
+    /// so that the server knows the project it is in even when the file is not on show.
+    pub(super) fn open_java_source(&self, server: &LanguageServer, path: &Path) {
+        if self
+            .lsp
+            .documents
+            .values()
+            .any(|document| document.path == path)
+        {
+            return;
+        }
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let _ = server.did_open(path, "java", 1, &text.as_str().into());
+        }
+    }
+
     pub(super) fn document_server_key(&self, editor: &Entity<EditorView>) -> Option<&ServerKey> {
         Some(&self.lsp.documents.get(&self.doc_id(editor))?.server)
     }
@@ -1453,6 +1475,19 @@ fn go_to_local_definition(
     editor.update(cx, |view, cx| {
         view.go_to_local_definition(offset, window, cx);
     });
+}
+
+/// What the Java language server is started with so that it can debug: the plugin of the Java
+/// debugger, when there is one on this machine and the server runs on it.
+fn java_debug_options(language: &str, root: &Path) -> Option<serde_json::Value> {
+    if language != "Java" || vireo_remote::is_remote_path(root) {
+        return None;
+    }
+    let plugin = vireo_dap::java::find_plugin(
+        vireo_platform::config_dir().as_deref(),
+        vireo_platform::home_dir().as_deref(),
+    )?;
+    Some(vireo_dap::java::initialization_options(&plugin))
 }
 
 /// The entry of the language of `contribution` with its server first, ahead of the candidates

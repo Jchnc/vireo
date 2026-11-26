@@ -130,6 +130,17 @@ pub(crate) struct ThreadInfo {
     pub frames: Vec<FrameInfo>,
 }
 
+impl ThreadInfo {
+    /// The name an adapter gave a thread, without the empty pair of quotes that LLDB writes after
+    /// the id of a thread that has no name of its own.
+    pub(crate) fn tidy_name(name: &str) -> String {
+        let name = name.trim();
+        name.strip_suffix("\"\"")
+            .map_or(name, str::trim_end)
+            .to_owned()
+    }
+}
+
 /// The variables of one kind of a frame, such as its locals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScopeInfo {
@@ -795,6 +806,17 @@ mod tests {
         assert_eq!(kind("{x:0, y:0}"), ValueKind::Plain);
         assert_eq!(kind("[1, 2, 3]"), ValueKind::Plain);
         assert_eq!(kind(""), ValueKind::Plain);
+    }
+
+    #[test]
+    fn a_thread_without_a_name_has_no_empty_quotes_after_its_id() {
+        assert_eq!(ThreadInfo::tidy_name("4: tid=12188 \"\""), "4: tid=12188");
+        assert_eq!(
+            ThreadInfo::tidy_name("1: tid=35304 \"main\""),
+            "1: tid=35304 \"main\""
+        );
+        assert_eq!(ThreadInfo::tidy_name("Thread-0"), "Thread-0");
+        assert_eq!(ThreadInfo::tidy_name(""), "");
     }
 
     #[test]

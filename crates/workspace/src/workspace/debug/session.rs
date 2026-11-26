@@ -1550,7 +1550,7 @@ async fn read_stack(
         };
         threads.push(ThreadInfo {
             id: thread.id,
-            name: thread.name,
+            name: ThreadInfo::tidy_name(&thread.name),
             frames,
         });
     }
