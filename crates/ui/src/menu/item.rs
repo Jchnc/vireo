@@ -31,8 +31,19 @@ pub struct MenuItem {
     pub(super) submenu: Option<Submenu>,
     pub(super) disabled: bool,
     pub(super) danger: bool,
-    pub(super) checked: bool,
+    pub(super) tick: Tick,
     pub(super) swatch: Option<Hsla>,
+}
+
+/// Where an item shows that it is on, if it does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Tick {
+    #[default]
+    Off,
+    /// Instead of the icon, which a row of a group of choices has no use for.
+    InPlaceOfIcon,
+    /// After the label, leaving the icon where it is.
+    AtEnd,
 }
 
 impl MenuItem {
@@ -48,7 +59,7 @@ impl MenuItem {
             submenu: None,
             disabled: false,
             danger: false,
-            checked: false,
+            tick: Tick::Off,
             swatch: None,
         }
     }
@@ -149,7 +160,20 @@ impl MenuItem {
     /// Marks the item as the current choice of a group.
     #[must_use]
     pub fn checked(mut self, checked: bool) -> Self {
-        self.checked = checked;
+        self.tick = if checked {
+            Tick::InPlaceOfIcon
+        } else {
+            Tick::Off
+        };
+        self
+    }
+
+    /// Draws a tick at the end of the row while `marked`, for a list of things that are on or
+    /// off. Unlike [`MenuItem::checked`], which takes the place of the icon, it leaves the icon
+    /// where it is.
+    #[must_use]
+    pub fn marked(mut self, marked: bool) -> Self {
+        self.tick = if marked { Tick::AtEnd } else { Tick::Off };
         self
     }
 }
@@ -525,7 +549,7 @@ pub(super) fn next_stop(stops: &[Stop], current: Option<Stop>, forward: bool) ->
 pub(super) fn has_icon_column(entries: &[Entry]) -> bool {
     entries.iter().any(|entry| {
         matches!(entry, Entry::Item(item)
-            if item.icon.is_some() || item.checked || item.swatch.is_some())
+            if item.icon.is_some() || item.tick == Tick::InPlaceOfIcon || item.swatch.is_some())
     })
 }
 
@@ -602,6 +626,14 @@ mod tests {
             .separator();
         assert_eq!(menu.entries.len(), 2);
         assert_eq!(menu.into_entries().len(), 1);
+    }
+
+    #[test]
+    fn a_marked_item_keeps_its_icon_where_a_checked_one_gives_it_up() {
+        let marked = MenuItem::new("a").icon(IconName::X).marked(true);
+        assert!(marked.tick == Tick::AtEnd && marked.icon.is_some());
+        let entries = Menu::new().item(marked).into_entries();
+        assert!(has_icon_column(&entries));
     }
 
     #[test]

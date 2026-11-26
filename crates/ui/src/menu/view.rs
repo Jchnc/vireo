@@ -17,8 +17,8 @@ use gpui_kit::{
 
 use super::intent::{Area, Trail, Xy, heading_into};
 use super::item::{
-    Entry, Menu, MenuItem, Side, Sideways, Stop, Swatch, has_icon_column, next_stop, quick_land,
-    quick_step, resolve_shortcut, step, stops,
+    Entry, Menu, MenuItem, Side, Sideways, Stop, Swatch, Tick, has_icon_column, next_stop,
+    quick_land, quick_step, resolve_shortcut, step, stops,
 };
 use super::{
     CONTEXT, CloseSubmenu, Confirm, Dismiss, Lookup, NextStop, OpenSubmenu, PreviousStop,
@@ -530,7 +530,9 @@ impl MenuView {
                 theme.list_hover,
             )
         };
-        let icon = item.icon.or(item.checked.then_some(IconName::Check));
+        let icon = item
+            .icon
+            .or((item.tick == Tick::InPlaceOfIcon).then_some(IconName::Check));
         let keys = self.keys[ix].clone();
         let opens = item.submenu.is_some();
         let measured = Rc::clone(&self.rows[ix]);
@@ -577,6 +579,15 @@ impl MenuView {
             })
             .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
             .children(keys.map(|keys| div().ml(zoomed(16.0)).child(Shortcut::new(&keys).subtle())))
+            .when(item.tick == Tick::AtEnd, |row| {
+                row.child(
+                    div().flex_none().ml(zoomed(16.0)).child(
+                        Icon::new(IconName::Check)
+                            .with_size(zoomed(ICON_SIZE))
+                            .text_color(theme.popover_foreground),
+                    ),
+                )
+            })
             .when(opens, |row| {
                 // The arrow has a margin of its own inside its icon; pulling it out by that much
                 // puts its tip where the shortcuts of the other rows end.
