@@ -1,19 +1,25 @@
 //! A field for a number.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::NumberInput;
+use gpui_kit::base::{Button, NumberInput};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StyleRefinement, Styled, TextAlign, Window, px,
+    SharedString, StyleRefinement, Styled, TextAlign, Window,
 };
 
 use super::frame::FieldFrame;
 use super::size::FieldSize;
 use super::text_field::bare_input;
 use crate::zoom::zoomed;
+
+/// Space between a stepper tile and the frame around it.
+const STEP_MARGIN: f32 = 2.0;
+
+/// Corner radius of a stepper tile.
+const STEP_RADIUS: f32 = 3.0;
 
 /// A field for a number: the value at the end, with small steppers in the
 /// frame. The arrow keys step it too; the caller subscribes to the state's
@@ -83,14 +89,31 @@ impl RenderOnce for NumberField {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, foreground) = (theme.muted_foreground, theme.foreground);
-        let (hover, border) = (theme.list_hover, theme.border);
-        // One less than the frame's own, so the column follows its corners.
-        let corner = (theme.radius - px(1.0)).max(px(0.0));
+        let hover = theme.list_hover;
         let size = self.size;
-        let (width, glyph) = (
+        let (width, glyph, room) = (
             zoomed(size.stepper()),
-            zoomed(if size == FieldSize::Small { 8.0 } else { 10.0 }),
+            zoomed(if size == FieldSize::Small { 12.0 } else { 14.0 }),
+            zoomed(STEP_MARGIN),
         );
+        // Two quiet halves with no rules between them: the chevrons light up a tile of their
+        // own under the pointer, inset from the frame like the buttons of the other fields.
+        let step = move |button: Button, icon: IconName, top: bool| {
+            button
+                .w(width)
+                .flex()
+                .items_center()
+                .justify_center()
+                .mr(room)
+                .when(top, |el| el.mt(room))
+                .when(!top, |el| el.mb(room))
+                .rounded(zoomed(STEP_RADIUS))
+                .text_color(muted)
+                .when(!self.disabled, |el| {
+                    el.hover(move |style| style.bg(hover).text_color(foreground))
+                })
+                .child(Icon::new(icon).size(glyph))
+        };
         let input = bare_input(&self.input, size, None, self.disabled)
             .px(zoomed(size.inset()))
             .text_align(TextAlign::Right);
@@ -100,37 +123,8 @@ impl RenderOnce for NumberField {
             .controls_right()
             .size_full()
             .input(input)
-            .increment_button(move |button| {
-                button
-                    .w(width)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_l_1()
-                    .border_b_1()
-                    .border_color(border)
-                    .rounded_tr(corner)
-                    .text_color(muted)
-                    .when(!self.disabled, |el| {
-                        el.hover(move |style| style.bg(hover).text_color(foreground))
-                    })
-                    .child(Icon::new(IconName::ChevronUp).size(glyph))
-            })
-            .decrement_button(move |button| {
-                button
-                    .w(width)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_l_1()
-                    .border_color(border)
-                    .rounded_br(corner)
-                    .text_color(muted)
-                    .when(!self.disabled, |el| {
-                        el.hover(move |style| style.bg(hover).text_color(foreground))
-                    })
-                    .child(Icon::new(IconName::ChevronDown).size(glyph))
-            });
+            .increment_button(move |button| step(button, IconName::ChevronUp, true))
+            .decrement_button(move |button| step(button, IconName::ChevronDown, false));
         FieldFrame::new(self.id)
             .size(size)
             .invalid(self.invalid)

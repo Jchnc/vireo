@@ -28,6 +28,9 @@ pub(crate) const BUSY_OPACITY: f32 = 0.85;
 /// How far an edge moves toward the text color under the pointer.
 const EDGE_HOVER: f32 = 0.3;
 
+/// How much of the pointer fill a quiet field wears at rest.
+const QUIET_REST: f32 = 0.6;
+
 /// The accent in the fill of what is chosen, at rest, under the pointer and pressed.
 const CHOSEN: [f32; 3] = [0.16, 0.24, 0.32];
 
@@ -87,6 +90,12 @@ impl Tone {
         mix(self.edge, self.text, EDGE_HOVER)
     }
 
+    /// The tint of a quiet field at rest: the pointer fill, softened, so that the field reads as
+    /// part of the surface it is on and the pointer still moves it a step.
+    pub(crate) fn quiet_fill(self) -> Hsla {
+        self.hover.opacity(QUIET_REST)
+    }
+
     /// The fills of what is chosen: a tint of the accent, with no outline.
     pub(crate) fn chosen(self) -> Shades {
         let [rest, hover, pressed] = CHOSEN;
@@ -139,6 +148,13 @@ mod tests {
         let tone = tone();
         let hover = tone.edge_hover();
         assert!(hover.l > tone.edge.l && hover.l < tone.text.l);
+    }
+
+    #[test]
+    fn a_quiet_field_rests_on_a_softer_tint_than_the_pointer_gives() {
+        let tone = tone();
+        assert!(tone.quiet_fill().a < tone.hover.a);
+        assert_eq!(tone.quiet_fill().l, tone.hover.l);
     }
 
     #[test]
