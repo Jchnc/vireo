@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use vireo_editor_core::{Buffer, Edit};
-use vireo_language::{Language, LanguageRegistry, Syntax};
+use vireo_language::{Language, LanguageRegistry, Syntax, Window};
 
 /// About `lines` lines of ordinary Rust: items, comments, strings, numbers.
 fn rust_source(lines: usize) -> String {
@@ -162,15 +162,41 @@ fn bench_long_line(c: &mut Criterion) {
     group.finish();
 }
 
+/// What it costs to color the screen of a file over the size that is parsed,
+/// where a stretch around it is parsed instead, in Rust and in JSON.
+fn bench_window(c: &mut Criterion) {
+    let registry = LanguageRegistry::new();
+    let mut group = c.benchmark_group("a screen of a file of 12 MB");
+    for (name, text) in [
+        ("rust", rust_source(150_000)),
+        ("json", json_source(12 << 20)),
+    ] {
+        let language = registry.by_name(name).expect("bundled");
+        language.warm_up().expect("queries compile");
+        let rope = Buffer::new(&text).rope().clone();
+        let at = rope.len_bytes() / 2;
+        let screen = at..at + 4_000;
+        group.bench_function(format!("{name}: parse the stretch around it"), |b| {
+            b.iter(|| black_box(Window::around(language.clone(), &rope, &screen)));
+        });
+        let window = Window::around(language.clone(), &rope, &screen).expect("parses");
+        group.bench_function(format!("{name}: highlights of it from the stretch"), |b| {
+            b.iter(|| black_box(window.highlights(&screen)));
+        });
+    }
+    group.finish();
+}
+
 fn highlight(c: &mut Criterion) {
     bench_long_line(c);
+    bench_window(c);
     let registry = LanguageRegistry::new();
     let rust = registry.by_name("rust").expect("rust is bundled");
     let json = registry.by_name("json").expect("json is bundled");
     bench_language(c, "rust 10k lines", &rust, &rust_source(10_000));
     bench_language(c, "rust 50k lines", &rust, &rust_source(50_000));
     bench_language(c, "rust 50k lines in modules", &rust, &rust_modules(50_000));
-    bench_language(c, "json 5 MB", &json, &json_source(5 << 20));
+    bench_language(c, "json 3 MB", &json, &json_source(3 << 20));
 }
 
 criterion_group! {
