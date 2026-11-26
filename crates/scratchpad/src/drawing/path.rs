@@ -82,6 +82,37 @@ pub fn head_length(width: f32) -> f32 {
     (width * 4.0).max(12.0)
 }
 
+/// Shortens a route at its ends, by `inset_tail` at the start and by `inset_tip` at the end,
+/// for the shaft to stop at the base of the heads that are solid. A run that is short keeps
+/// what it has of a shaft.
+fn shorten(route: &mut [Pt], inset_tail: f32, inset_tip: f32) {
+    let last = route.len() - 1;
+    let (tail, tip, second, penultimate) = (route[0], route[last], route[1], route[last - 1]);
+    let (inset_tail, inset_tip) = if last == 1 {
+        // One run takes both, which may not be more than it has.
+        let (total, span) = (inset_tail + inset_tip, length(sub(tip, tail)));
+        let share = if total > 0.0 {
+            total.min(span * 0.9) / total
+        } else {
+            0.0
+        };
+        (inset_tail * share, inset_tip * share)
+    } else {
+        (inset_tail, inset_tip)
+    };
+    route[0] = toward(tail, second, inset_tail);
+    route[last] = toward(tip, penultimate, inset_tip);
+}
+
+/// The point `by` from `from` on the way to `to`, but not further than most of the way.
+fn toward(from: Pt, to: Pt, by: f32) -> Pt {
+    let span = length(sub(to, from));
+    if span <= f32::EPSILON {
+        return from;
+    }
+    lerp(from, to, by.min(span * 0.9) / span)
+}
+
 /// A closed polyline as a path.
 fn polygon(points: &[Pt]) -> Vec<Seg> {
     let mut segs = Vec::with_capacity(points.len() + 1);
@@ -286,7 +317,7 @@ impl Element {
     pub fn parts(&self) -> Parts {
         let mut parts = match &self.shape {
             Shape::Stroke { points } => self.stroke_parts(points),
-            Shape::Arrow { from, to } => self.arrow_parts(*from, *to),
+            Shape::Arrow { .. } => self.arrow_parts(),
             Shape::Rect { .. } | Shape::Diamond { .. } | Shape::Ellipse { .. } => self.box_parts(),
             Shape::Text { .. } | Shape::Image { .. } => Parts::default(),
         };
@@ -310,46 +341,40 @@ impl Element {
         parts
     }
 
-    fn arrow_parts(&self, from: Pt, to: Pt) -> Parts {
+    /// An arrow: its shaft along its route, and its heads, which face along the first and the
+    /// last run of the route.
+    fn arrow_parts(&self) -> Parts {
         let mut parts = Parts::default();
-        let (mut tail, mut tip) = (from, to);
+        let mut route = self.route_points();
+        let last = route.len().saturating_sub(1);
+        if last == 0 {
+            return parts;
+        }
         let inset_tip = head(
             self.end_head,
-            to,
-            from,
+            route[last],
+            route[last - 1],
             self.width,
             &mut parts.line,
             &mut parts.solid,
         );
         let inset_tail = head(
             self.start_head,
-            from,
-            to,
+            route[0],
+            route[1],
             self.width,
             &mut parts.line,
             &mut parts.solid,
         );
-        let span = length(sub(to, from));
-        if span > f32::EPSILON {
-            let along = [(to[0] - from[0]) / span, (to[1] - from[1]) / span];
-            // A short arrow keeps what it has of a shaft.
-            let cut = (inset_tip + inset_tail).min(span * 0.9);
-            let share = if inset_tip + inset_tail > 0.0 {
-                cut / (inset_tip + inset_tail)
+        shorten(&mut route, inset_tail, inset_tip);
+        let shaft = route.iter().enumerate().map(|(at, p)| {
+            if at == 0 {
+                Seg::Move(*p)
             } else {
-                0.0
-            };
-            tip = [
-                to[0] - along[0] * inset_tip * share,
-                to[1] - along[1] * inset_tip * share,
-            ];
-            tail = [
-                from[0] + along[0] * inset_tail * share,
-                from[1] + along[1] * inset_tail * share,
-            ];
-        }
-        parts.line.insert(0, Seg::Line(tip));
-        parts.line.insert(0, Seg::Move(tail));
+                Seg::Line(*p)
+            }
+        });
+        parts.line.splice(0..0, shaft);
         parts
     }
 
@@ -515,6 +540,50 @@ mod tests {
             end[0] < 100.0,
             "the shaft stops at the base of the head: {end:?}"
         );
+    }
+
+    fn elbow_arrow(from: Pt, to: Pt) -> Element {
+        let style = Style {
+            route: crate::drawing::Route::Elbow,
+            ..Style::default()
+        };
+        Element::new(1, Shape::arrow(from, to).expect("long enough"), &style)
+    }
+
+    #[test]
+    fn an_elbow_arrow_has_a_shaft_of_three_runs() {
+        let line = elbow_arrow([0.0, 0.0], [100.0, 40.0]).parts().line;
+        assert_eq!(line[0], Seg::Move([0.0, 0.0]));
+        assert_eq!(line[1], Seg::Line([50.0, 0.0]));
+        assert_eq!(line[2], Seg::Line([50.0, 40.0]));
+        assert_eq!(line[3], Seg::Line([100.0, 40.0]));
+        assert_eq!(line.len(), 4 + 3, "the shaft and the two lines of the head");
+    }
+
+    #[test]
+    fn the_head_of_an_elbow_arrow_faces_along_its_last_run() {
+        // It arrives going down, though the arrow as a whole goes right.
+        let line = elbow_arrow([0.0, 0.0], [40.0, 100.0]).parts().line;
+        let Seg::Move(left) = line[4] else {
+            panic!("the head starts with a move");
+        };
+        assert!(
+            left[1] < 100.0,
+            "the head leans back up from the tip: {left:?}"
+        );
+        assert!((left[0] - 40.0).abs() < 12.0);
+    }
+
+    #[test]
+    fn a_solid_head_shortens_the_last_run_of_an_elbow_arrow_only() {
+        let mut arrow = elbow_arrow([0.0, 0.0], [100.0, 40.0]);
+        arrow.end_head = Head::Triangle;
+        let line = arrow.parts().line;
+        assert_eq!(line[2], Seg::Line([50.0, 40.0]), "the bend stays");
+        let Seg::Line(end) = line[3] else {
+            panic!("a shaft");
+        };
+        assert!(end[0] < 100.0 && (end[1] - 40.0).abs() < 1e-3, "{end:?}");
     }
 
     #[test]

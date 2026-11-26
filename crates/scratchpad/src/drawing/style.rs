@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::route::Route;
+
 /// The size text is drawn at unless the drawing says otherwise, in canvas units.
 pub const TEXT_SIZE: f32 = 20.0;
 /// The width lines are drawn with, in canvas units.
@@ -156,6 +158,8 @@ pub struct Style {
     pub start_head: Head,
     /// What the end of an arrow looks like.
     pub end_head: Head,
+    /// How an arrow gets from its start to its end.
+    pub route: Route,
 }
 
 impl Default for Style {
@@ -172,6 +176,7 @@ impl Default for Style {
             text_size: TEXT_SIZE,
             start_head: Head::None,
             end_head: Head::Arrow,
+            route: Route::Straight,
         }
     }
 }
@@ -201,6 +206,8 @@ pub enum Prop {
     StartHead(Head),
     /// The end of an arrow.
     EndHead(Head),
+    /// How an arrow gets from its start to its end.
+    Route(Route),
 }
 
 impl Style {
@@ -219,6 +226,7 @@ impl Style {
             Prop::TextSize(size) => self.text_size = size,
             Prop::StartHead(head) => self.start_head = head,
             Prop::EndHead(head) => self.end_head = head,
+            Prop::Route(route) => self.route = route,
         }
         self
     }

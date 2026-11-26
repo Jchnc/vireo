@@ -3,10 +3,12 @@
 mod bind;
 mod board;
 mod geometry;
+mod group;
 mod path;
 #[cfg(test)]
 mod perf;
 mod pick;
+mod route;
 mod shape;
 mod sketch;
 mod snap;
@@ -18,10 +20,12 @@ mod xform;
 pub use bind::{BIND_GAP, bind_target, follow};
 pub use board::{Board, Order, Place, Saved};
 pub use geometry::{Pt, finish_stroke, simplify};
+pub use group::Groups;
 pub use path::{
     HATCH_WIDTH, Parts, Seg, TINT_ALPHA, arrow_head, corner_radius, flatten, head_length,
 };
 pub use pick::{bounds_of_keys, first_size, in_box, pick, selection_frame, union};
+pub use route::{Route, elbow, leaves_vertically};
 pub use shape::{Element, LINE_HEIGHT, MIN_IMAGE_SIDE, Shape, Tool, text_extent};
 pub use snap::{GRID, Guide, Snapped, snap_box, to_grid};
 pub use style::{

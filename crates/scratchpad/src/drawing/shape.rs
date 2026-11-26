@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::geometry::{Pt, distance_to_segment};
+use super::route::Route;
 use super::style::{Dash, Fill, Head, Ink, Prop, STROKE_WIDTH, Style, TEXT_SIZE};
 use super::xform::{Frame, Map};
 
@@ -156,6 +157,16 @@ pub struct Element {
     /// The element the end of an arrow is tied to, by its key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_bind: Option<u64>,
+    /// How an arrow gets from its start to its end.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub route: Route,
+    /// Whether an elbow arrow leaves along the vertical axis rather than the horizontal one.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub vertical: bool,
+    /// The groups the element is in, the innermost first, by name. What is in a group is picked,
+    /// moved, turned and deleted with the rest of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<u64>,
 }
 
 fn default_width() -> f32 {
@@ -330,7 +341,7 @@ fn big_enough(min: Pt, max: Pt) -> bool {
 impl Element {
     /// A new element with the name `id`, drawn in `style`.
     pub fn new(id: u64, shape: Shape, style: &Style) -> Self {
-        Self {
+        let element = Self {
             id,
             key: id,
             shape,
@@ -349,6 +360,14 @@ impl Element {
             end_head: style.end_head,
             start_bind: None,
             end_bind: None,
+            route: style.route,
+            vertical: false,
+            groups: Vec::new(),
+        };
+        if element.route == Route::Elbow {
+            element.aimed()
+        } else {
+            element
         }
     }
 
@@ -369,6 +388,7 @@ impl Element {
             },
             start_head: self.start_head,
             end_head: self.end_head,
+            route: self.route,
         }
     }
 
@@ -385,7 +405,9 @@ impl Element {
                 !matches!(self.shape, Shape::Stroke { .. } | Shape::Image { .. })
                     && !matches!(self.shape, Shape::Arrow { .. })
             }
-            Prop::StartHead(_) | Prop::EndHead(_) => matches!(self.shape, Shape::Arrow { .. }),
+            Prop::StartHead(_) | Prop::EndHead(_) | Prop::Route(_) => {
+                matches!(self.shape, Shape::Arrow { .. })
+            }
         }
     }
 
@@ -413,6 +435,10 @@ impl Element {
             },
             Prop::StartHead(head) => next.start_head = head,
             Prop::EndHead(head) => next.end_head = head,
+            Prop::Route(route) => {
+                next.route = route;
+                next = next.aimed();
+            }
         }
         next
     }
@@ -509,7 +535,10 @@ impl Element {
                 [only] => near(*only, *only),
                 _ => points.windows(2).any(|pair| near(pair[0], pair[1])),
             },
-            Shape::Arrow { from, to } => near(*from, *to),
+            Shape::Arrow { .. } => self
+                .route_points()
+                .windows(2)
+                .any(|pair| near(pair[0], pair[1])),
             Shape::Rect { .. } | Shape::Diamond { .. } | Shape::Ellipse { .. } => {
                 self.outline_distance(at) <= reach
             }
@@ -651,6 +680,10 @@ impl Element {
                 next.angle = self.angle + map.turn();
             }
         }
+        // Tied ends are put on their shapes again, which works out the axis of an elbow.
+        if self.start_bind.is_none() && self.end_bind.is_none() {
+            next = next.aimed();
+        }
         next
     }
 
@@ -668,7 +701,7 @@ impl Element {
                 next.end_bind = tie;
             }
         }
-        next
+        next.aimed()
     }
 
     /// The element moved by `delta`, under the name `id`.
@@ -1011,6 +1044,37 @@ mod tests {
         let old = r#"{"id":1,"shape":{"type":"image","min":[0,0],"max":[9,9],"file":"a.png"}}"#;
         let picture: Element = serde_json::from_str(old).expect("parses");
         assert!(picture.angle.abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn an_elbow_arrow_is_touched_on_its_bends_and_not_on_its_diagonal() {
+        let style = Style {
+            route: Route::Elbow,
+            ..Style::default()
+        };
+        let arrow = Element::new(
+            1,
+            Shape::arrow([0.0, 0.0], [100.0, 100.0]).expect("long"),
+            &style,
+        );
+        // Sideways first, as the ends are as far one way as the other.
+        assert!(arrow.touches([25.0, 0.0], 2.0));
+        assert!(arrow.touches([50.0, 60.0], 2.0));
+        assert!(arrow.touches([75.0, 100.0], 2.0));
+        assert!(!arrow.touches([20.0, 20.0], 2.0), "the diagonal is empty");
+    }
+
+    #[test]
+    fn changing_the_route_of_an_arrow_aims_it() {
+        let arrow = element(Shape::arrow([0.0, 0.0], [10.0, 90.0]).expect("long"));
+        assert!(arrow.takes(Prop::Route(Route::Elbow)));
+        let elbow = arrow.with_prop(Prop::Route(Route::Elbow), 2);
+        assert_eq!(elbow.route, Route::Elbow);
+        assert!(elbow.vertical, "it goes further down than across");
+        let back = elbow.with_prop(Prop::Route(Route::Straight), 3);
+        assert!(!back.vertical);
+        let rect = element(Shape::rect([0.0, 0.0], [10.0, 10.0]).expect("big"));
+        assert!(!rect.takes(Prop::Route(Route::Elbow)));
     }
 
     #[test]
