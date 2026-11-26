@@ -25,8 +25,9 @@ use vireo_ui::list::ListRow;
 use vireo_ui::loading::Loading;
 
 use super::assemble::{Inputs, assemble};
-use super::entries::{CommandEntry, SymbolEntry, WorkspaceEntry};
+use super::entries::{CommandEntry, CommandId, SymbolEntry, WorkspaceEntry, habit_hits};
 use super::files::{Folders, rank};
+use super::habits::{Habits, Kind, Used};
 use super::list::{self, Group, Hit, Key, Layout, Row, Section, Target};
 use super::preview::Place;
 use super::query::{Jump, Mode, Query, split_jump};
@@ -121,6 +122,9 @@ pub(crate) enum GoToEvent {
     /// The selection came to rest on a place of the file being edited, or
     /// off every such place: the editor shows it without going there.
     Previewing(Option<Place>),
+    /// A command or tool is about to be run, which counts towards what is
+    /// offered first next time.
+    Used(Used),
     /// The picker lost focus or was cancelled.
     Dismissed,
 }
@@ -153,6 +157,10 @@ pub(crate) struct Sources {
     pub symbols: Vec<SymbolEntry>,
     /// The commands that can be run.
     pub commands: Vec<CommandEntry>,
+    /// What was run from the picker before, and the time now, in seconds since
+    /// the Unix epoch, which it is ranked at.
+    pub habits: Habits,
+    pub now: u64,
     /// The branches of the repository, once read; empty outside one.
     pub branches: Vec<Branch>,
     /// Whether a language server can list the symbols of the workspace.
@@ -202,6 +210,9 @@ pub(crate) struct GoTo {
     /// What the palette's tools answer to what is typed, drawn once per
     /// change of the text so that a generated value stays what it was.
     tools: Vec<Hit>,
+    /// The commands and tools run most, and lately, offered before anything
+    /// is typed.
+    frequent: Vec<Hit>,
     /// Whether the user moved the selection since the query last changed;
     /// until then it follows the first hit.
     moved: bool,
@@ -263,7 +274,9 @@ impl GoTo {
         let handle = input.focus_handle(cx);
         let blurred = cx.on_focus_out(&handle, window, |this, _, _, cx| this.dismiss(cx));
 
+        let frequent = habit_hits(&sources.commands, &sources.habits.ranked(sources.now));
         let mut this = Self {
+            frequent,
             sources,
             input,
             search: Arc::new(Mutex::new(PathSearch::new())),
@@ -340,9 +353,11 @@ impl GoTo {
         };
         let found = answers(text, self.sources.selection.as_deref(), forced);
         let fill = if forced { "= " } else { "" };
+        let (habits, now) = (&self.sources.habits, self.sources.now);
+        let standing = |name: &str| habits.score(Kind::Tool, name, now);
         self.tools = answer_hits(&found);
         self.tools
-            .extend(suggestion_hits(&suggestions(text), text, fill));
+            .extend(suggestion_hits(&suggestions(text, &standing), text, fill));
     }
 
     /// Starts ranking the files for `text` in the background; the files of
@@ -455,6 +470,7 @@ impl GoTo {
                 files_total: self.files.total,
                 jump: self.jump,
                 commands: &self.sources.commands,
+                frequent: &self.frequent,
                 tools: &self.tools,
                 symbols: &self.sources.symbols,
                 branches: &self.sources.branches,
@@ -582,7 +598,11 @@ impl GoTo {
                     }
                     (target, _) => target.clone(),
                 };
+                let used = self.used(hit, cx);
                 self.finished = true;
+                if let Some(used) = used {
+                    cx.emit(GoToEvent::Used(used));
+                }
                 cx.emit(GoToEvent::Chosen {
                     target,
                     beside: choice == Choice::Beside,
@@ -599,6 +619,27 @@ impl GoTo {
             }
             Some(Row::Header(_)) | None => {}
         }
+    }
+
+    /// What choosing `hit` counts as a run of: a command, or a tool whose
+    /// answer it is, asked as what is typed now.
+    fn used(&self, hit: &Hit, cx: &App) -> Option<Used> {
+        let (kind, name) = match &hit.target {
+            Target::Command(CommandId::Builtin(label)) => (Kind::Command, (*label).to_owned()),
+            Target::Command(CommandId::Extension(id)) => (Kind::Extension, id.clone()),
+            Target::Answer { .. } => (Kind::Tool, hit.tool?.to_owned()),
+            _ => return None,
+        };
+        let request = if kind == Kind::Tool {
+            self.parse(&self.text(cx)).text.trim().to_owned()
+        } else {
+            String::new()
+        };
+        Some(Used {
+            kind,
+            name,
+            request,
+        })
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
