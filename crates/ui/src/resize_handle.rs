@@ -194,6 +194,20 @@ pub fn follow_pointer<T: 'static>(
     moved: impl Fn(&mut T, Point<Pixels>, Bounds<Pixels>, &mut Context<T>) + 'static,
     ended: impl Fn(&mut T, &mut Context<T>) + 'static,
 ) -> impl IntoElement {
+    follow_pointer_event(
+        view,
+        move |this, event, bounds, cx| moved(this, event.position, bounds, cx),
+        ended,
+    )
+}
+
+/// [`follow_pointer`] for a drag that cares about more than where the pointer is, such as the
+/// keys held while it moves: `moved` is given the whole event.
+pub fn follow_pointer_event<T: 'static>(
+    view: WeakEntity<T>,
+    moved: impl Fn(&mut T, &MouseMoveEvent, Bounds<Pixels>, &mut Context<T>) + 'static,
+    ended: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> impl IntoElement {
     let (moved, ended) = (Rc::new(moved), Rc::new(ended));
     canvas(
         |_, _, _| (),
@@ -205,7 +219,7 @@ pub fn follow_pointer<T: 'static>(
                 }
                 let _ = watcher.update(cx, |this, cx| {
                     if event.dragging() {
-                        moved(this, event.position, bounds, cx);
+                        moved(this, event, bounds, cx);
                     } else {
                         finisher(this, cx);
                     }

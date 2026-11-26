@@ -115,6 +115,14 @@ impl TextField {
         self
     }
 
+    /// Draws the field as a soft tint with no border until the pointer or the focus asks for
+    /// one, for a field that sits in a bar and should not read as a box.
+    #[must_use]
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.chrome = if quiet { Chrome::Quiet } else { Chrome::Framed };
+        self
+    }
+
     /// Sets the text size when the size's own does not fit.
     #[must_use]
     pub fn text_size(mut self, size: impl Into<Pixels>) -> Self {
@@ -176,6 +184,7 @@ impl RenderOnce for TextField {
             .invalid(self.invalid || wrap)
             .disabled(self.disabled)
             .bare(self.chrome == Chrome::Bare)
+            .when(self.chrome == Chrome::Quiet, |frame| frame.quiet(true))
             .focus_on_press(handle);
         if !wrap {
             frame = frame.refine_style(&self.style);

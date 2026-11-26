@@ -45,7 +45,7 @@ pub use file_icon::{
 pub use gpui_kit as gpui;
 pub use gpui_kit::base::occlusion;
 pub use keys::{KeySize, Shortcut};
-pub use resize_handle::{Edge, Press, ResizeHandle, follow_pointer};
+pub use resize_handle::{Edge, Press, ResizeHandle, follow_pointer, follow_pointer_event};
 pub use scrollbar::{
     SCROLLBAR_GUTTER, ScrollGutter, popup_gutter, popup_scrollbar, scrolled, show_scrollbars_always,
 };

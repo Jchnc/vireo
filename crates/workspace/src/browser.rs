@@ -8,9 +8,11 @@
 //! interface, and what the interface draws over the page is cut out of it
 //! (see [`vireo_ui::occlusion`]).
 
+mod grips;
 mod home;
 mod page;
 mod responsive;
+mod ruler;
 mod toolbar;
 
 use std::path::PathBuf;
@@ -116,6 +118,14 @@ pub(crate) enum Status {
     Crashed,
 }
 
+/// A resize of the frame by hand that is under way.
+struct Resizing {
+    /// How the pointer moves the frame's sides.
+    drag: Drag,
+    /// The frame as it was when the drag began, which giving the drag up puts back.
+    origin: Frame,
+}
+
 /// A browser tab.
 pub(crate) struct BrowserView {
     webview: Rc<WebView>,
@@ -143,7 +153,9 @@ pub(crate) struct BrowserView {
     /// The name being asked for to save the frame as a device, and the keys it listens to.
     naming: Option<(Entity<InputState>, Subscription)>,
     /// A resize of the frame by hand that is under way.
-    drag: Option<Drag>,
+    drag: Option<Resizing>,
+    /// Whether the ruler shows the bands between the breakpoints.
+    show_bands: bool,
     /// Reload when a file of the folder changes.
     live_reload: bool,
     /// What painting the page area noted: its size, how much the page is shrunk, and what
@@ -253,6 +265,7 @@ impl BrowserView {
             devices,
             naming: None,
             drag: None,
+            show_bands: true,
             live_reload,
             paint: Paint::new(),
             servers: Vec::new(),
@@ -405,6 +418,7 @@ impl BrowserView {
                 self.go(&typed, window, cx);
             }
             InputEvent::Focus => {
+                cx.notify();
                 self.webview.release_focus();
                 // As in other browsers, a click or Tab into the address takes all of it, so that
                 // typing replaces it. That waits for the click that focused the field to place
@@ -414,7 +428,10 @@ impl BrowserView {
                         .update(cx, |state, cx| state.select_all(window, cx));
                 });
             }
-            InputEvent::Blur => self.show_address(window, cx),
+            InputEvent::Blur => {
+                self.show_address(window, cx);
+                cx.notify();
+            }
             InputEvent::Change => {}
         }
     }
@@ -479,6 +496,9 @@ impl BrowserView {
     }
 
     fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_drag(cx) {
+            return;
+        }
         if self.naming.is_some() {
             self.cancel_naming(window, cx);
             return;
@@ -517,15 +537,25 @@ impl BrowserView {
 
     /// Shows the page in `frame`, or fills the tab with it.
     fn apply_frame(&mut self, frame: Option<Frame>, cx: &mut Context<Self>) {
+        // What the page is told of its device rarely changes, and a drag asks for a new frame at
+        // every step, so the answer is only worked out when the screen differs.
+        let screen = |frame: &Option<Frame>| {
+            frame
+                .as_ref()
+                .map(|frame| (frame.screen.mobile, frame.screen.touch, frame.screen.scale))
+        };
+        let changed = screen(&self.frame) != screen(&frame);
         self.frame = frame;
-        let emulation = self.frame.as_ref().map(|frame| Emulation {
-            user_agent: frame.screen.mobile.then(|| MOBILE_AGENT.to_owned()),
-            touch: frame.screen.touch,
-            scale: frame.screen.scale,
-        });
-        if emulation != self.emulated {
-            self.webview.emulate(emulation.clone());
-            self.emulated = emulation;
+        if changed {
+            let emulation = self.frame.as_ref().map(|frame| Emulation {
+                user_agent: frame.screen.mobile.then(|| MOBILE_AGENT.to_owned()),
+                touch: frame.screen.touch,
+                scale: frame.screen.scale,
+            });
+            if emulation != self.emulated {
+                self.webview.emulate(emulation.clone());
+                self.emulated = emulation;
+            }
         }
         cx.notify();
     }
@@ -639,11 +669,13 @@ impl Render for BrowserView {
             self.colors = colors;
         }
         let background = vireo_ui::color(cx.vireo_theme().colors.editor_background);
-        if self
-            .frame
-            .as_ref()
-            .map(Frame::size)
-            .is_some_and(|size| size != self.shown_size)
+        // The boxes of the size follow the frame once a drag is over; it shows its size itself.
+        if self.drag.is_none()
+            && self
+                .frame
+                .as_ref()
+                .map(Frame::size)
+                .is_some_and(|size| size != self.shown_size)
         {
             cx.defer_in(window, Self::show_size);
         }
@@ -653,7 +685,7 @@ impl Render for BrowserView {
                 self.render_ruler(&frame, cx),
             )
         });
-        let toolbar = self.render_toolbar(cx);
+        let toolbar = self.render_toolbar(window, cx);
         v_flex()
             .id("browser")
             .key_context(KEY_CONTEXT)
