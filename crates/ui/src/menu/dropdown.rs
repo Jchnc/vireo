@@ -71,10 +71,14 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce f
                 .absolute()
                 .size_full(),
             )
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if window.default_prevented() {
+            // The capture phase, which runs before anything inside the element: a focusable
+            // child such as a button takes the focus when the press reaches it and marks the
+            // press as handled, which would otherwise leave the menu closed.
+            .capture_any_mouse_down(move |event, window, cx| {
+                if event.button != MouseButton::Left {
                     return;
                 }
+                // The children that would take the focus leave it where it is.
                 window.prevent_default();
                 let bounds = pressed.read(cx).bounds.get();
                 let at = point(bounds.left(), bounds.bottom() + px(GAP));
