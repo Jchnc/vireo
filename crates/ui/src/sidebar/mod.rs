@@ -12,6 +12,7 @@
 mod empty;
 mod filter_bar;
 mod link_button;
+mod room;
 mod section_header;
 mod summary;
 mod toolbar;
@@ -19,6 +20,7 @@ mod toolbar;
 pub use empty::{EmptyNote, EmptyState};
 pub use filter_bar::FilterBar;
 pub use link_button::LinkButton;
+pub use room::{NARROW_BELOW, is_narrow, set_width};
 pub use section_header::SectionHeader;
 pub use summary::SummaryLine;
 pub use toolbar::{INSET, ROW_INSET, controls, toolbar};

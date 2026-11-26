@@ -21,7 +21,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{Disclosure, Guides, ListRow};
 use vireo_ui::loading::Loading;
 use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
-use vireo_ui::sidebar::{EmptyNote, SectionHeader};
+use vireo_ui::sidebar::{self, EmptyNote, SectionHeader};
 
 use super::picked::{INDENT, Pick};
 use super::{Row, ScmEvent, ScmPanel, letter_and_color, row_button, status_glyph};
@@ -303,7 +303,9 @@ impl ScmPanel {
             .selected(self.is_picked(index))
             .icon(IconName::Archive)
             .label(label)
-            .detail(detail.join(" · "))
+            .when(!sidebar::is_narrow(cx), |row| {
+                row.detail(detail.join(" · "))
+            })
             .actions([
                 row_button("stash-apply", IconName::ArchiveRestore, "Apply Stash").on_click(
                     cx.listener(move |_, _, _, cx| {
@@ -363,7 +365,9 @@ impl ScmPanel {
             .selected(self.is_picked(index))
             .file_icon(file_icons::of_name(&name, IconName::FileText, cx))
             .label(div().child(name))
-            .when(!dir.is_empty(), |row| row.detail(dir))
+            .when(!dir.is_empty() && !sidebar::is_narrow(cx), |row| {
+                row.detail(dir)
+            })
             .trailing(status_glyph(letter, color))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.pick(pick.clone(), cx);

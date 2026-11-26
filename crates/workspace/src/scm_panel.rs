@@ -25,7 +25,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{Guides, ListRow, TREE_GROUP};
 use vireo_ui::loading::SkeletonRows;
 use vireo_ui::scrolled;
-use vireo_ui::sidebar::{SectionHeader, controls};
+use vireo_ui::sidebar::{self, SectionHeader, controls};
 use vireo_ui::tool_strip::Tool;
 
 use crate::actions::{GitPush, GitSync};
@@ -138,6 +138,8 @@ pub(crate) struct ScmPanel {
     /// The conflicts left in each conflicted file, as saved.
     markers: HashMap<PathBuf, usize>,
     message: Entity<TextareaState>,
+    /// What the empty message box says, which is shorter in a narrow sidebar.
+    placeholder: String,
     amend: bool,
     busy: bool,
     /// The checked out branch and how it stands against its upstream.
@@ -187,7 +189,7 @@ impl ScmPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(composer::message_placeholder())
+                .placeholder(composer::message_placeholder(false))
                 .auto_grow(1, 8)
         });
         let subscription = cx.subscribe_in(
@@ -211,6 +213,7 @@ impl ScmPanel {
             load: Load::Pending,
             markers: HashMap::new(),
             message,
+            placeholder: composer::message_placeholder(false),
             amend: false,
             busy: false,
             branch: None,
@@ -615,11 +618,14 @@ impl ScmPanel {
         let path = change.path.clone();
         let deleted = change.kind == FileChange::Deleted;
         let file_path = path.clone();
-        let open_file = (!deleted && section != Section::Conflicts).then(|| {
-            row_button("open-file", IconName::FileText, "Open File").on_click(
-                cx.listener(move |_, _, _, cx| cx.emit(ScmEvent::OpenFile(file_path.clone()))),
-            )
-        });
+        // The row opens the file's changes when clicked; the button for the file itself gives
+        // way, in a narrow sidebar, to the ones that act on the change.
+        let open_file = (!deleted && section != Section::Conflicts && !sidebar::is_narrow(cx))
+            .then(|| {
+                row_button("open-file", IconName::FileText, "Open File").on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(ScmEvent::OpenFile(file_path.clone()))),
+                )
+            });
         let mut actions: Vec<IconButton> = match section {
             Section::Staged => {
                 let mut paths = vec![path.clone()];
@@ -705,7 +711,9 @@ impl ScmPanel {
                 .when(deleted, vireo_ui::gpui::Styled::line_through)
                 .child(name),
         )
-        .when(!dir.is_empty(), |row| row.detail(dir))
+        .when(!dir.is_empty() && !sidebar::is_narrow(cx), |row| {
+            row.detail(dir)
+        })
         .trailing(trailing)
         .actions(self.file_actions(section, change, cx))
         .clickable(!deleted)
@@ -764,10 +772,11 @@ fn row_button(id: &'static str, icon: IconName, tip: &'static str) -> IconButton
 }
 
 impl Render for ScmPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.root.is_none() {
             return Self::render_no_folder().into_any_element();
         }
+        self.fit_placeholder(window, cx);
         if matches!(self.load, Load::NoRepository) {
             return self.render_no_repository(cx);
         }
