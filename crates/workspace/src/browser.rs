@@ -8,11 +8,11 @@
 //! interface, and what the interface draws over the page is cut out of it
 //! (see [`vireo_ui::occlusion`]).
 
+mod home;
 mod page;
 mod responsive;
 mod toolbar;
 
-use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,6 +24,7 @@ use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
     Image, ImageFormat, InteractiveElement as _, IntoElement, Keystroke, Modifiers,
@@ -31,8 +32,12 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::occlusion::{self, Watch};
 use vireo_webview::address;
-use vireo_webview::device::{Frame, Screen};
+use vireo_webview::dev_server::DevServer;
+use vireo_webview::device::{Drag, Frame, Saved, Screen};
 use vireo_webview::{Chord, Chords, Emulation, Event, Failure, Options, WebView};
+
+pub(crate) use home::announce;
+use page::{Paint, Shadow};
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -70,6 +75,7 @@ actions!(
 /// Registers the keys of the browser tab. Call once at startup.
 pub(crate) fn init(cx: &mut App) {
     use vireo_ui::gpui::KeyBinding;
+    home::init(cx);
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("ctrl-l", FocusAddress, context),
@@ -93,6 +99,8 @@ pub(crate) enum BrowserEvent {
     Close,
     /// The page is somewhere else now, which a session keeps.
     Navigated,
+    /// The devices saved for responsive mode changed, which the settings file keeps.
+    Devices(Vec<Saved>),
 }
 
 /// How far the web view is.
@@ -124,12 +132,26 @@ pub(crate) struct BrowserView {
     page_focus: FocusHandle,
     /// The frame of a device the page is shown in, while responsive mode is on.
     frame: Option<Frame>,
+    /// How the page was last made to look like a device.
+    emulated: Option<Emulation>,
     width: Entity<InputState>,
     height: Entity<InputState>,
+    /// The size the two boxes show, which they are brought to while nobody types in them.
+    shown_size: (u32, u32),
+    /// The devices saved for the picker, from the settings.
+    devices: Vec<Saved>,
+    /// The name being asked for to save the frame as a device, and the keys it listens to.
+    naming: Option<(Entity<InputState>, Subscription)>,
+    /// A resize of the frame by hand that is under way.
+    drag: Option<Drag>,
     /// Reload when a file of the folder changes.
     live_reload: bool,
-    /// How much the page is shrunk to fit its frame, noted while it is drawn.
-    shrunk: Rc<Cell<f64>>,
+    /// What painting the page area noted: its size, how much the page is shrunk, and what
+    /// stands for the page while a dialog covers it.
+    paint: Rc<Paint>,
+    /// The servers that are running, which a new tab lists.
+    servers: Vec<DevServer>,
+    looking: Option<Task<()>>,
     reloading: Option<Task<()>>,
     /// The colors the page was last told of.
     colors: (bool, [u8; 3]),
@@ -160,6 +182,7 @@ impl BrowserView {
     pub(crate) fn new(
         url: Option<String>,
         live_reload: bool,
+        devices: Vec<Saved>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -211,7 +234,8 @@ impl BrowserView {
                 this.webview.focus();
             }
         }));
-        Self {
+        let blank = url.is_none();
+        let mut view = Self {
             webview,
             status: Status::Starting,
             url: url.unwrap_or_default(),
@@ -222,15 +246,34 @@ impl BrowserView {
             address,
             page_focus,
             frame: None,
+            emulated: None,
             width,
             height,
+            shown_size: (0, 0),
+            devices,
+            naming: None,
+            drag: None,
             live_reload,
-            shrunk: Rc::new(Cell::new(1.0)),
+            paint: Paint::new(),
+            servers: Vec::new(),
+            looking: None,
             reloading: None,
             colors: (options_dark, options_background),
             _watch: occlusion::watch(cx),
             _subscriptions: subscriptions,
             _events: events,
+        };
+        if blank {
+            view.look_for_servers(cx);
+        }
+        view
+    }
+
+    /// Takes in the devices the settings save, for the picker.
+    pub(crate) fn set_devices(&mut self, devices: Vec<Saved>, cx: &mut Context<Self>) {
+        if self.devices != devices {
+            self.devices = devices;
+            cx.notify();
         }
     }
 
@@ -287,12 +330,20 @@ impl BrowserView {
                 }
                 cx.emit(BrowserEvent::Navigated);
             }
-            Event::Title(title) => self.title = title,
+            Event::Title(title) => {
+                self.title = title;
+                self.remember(cx);
+            }
             Event::Favicon(png) => {
                 self.favicon =
                     png.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
             }
-            Event::Loading(loading) => self.loading = loading,
+            Event::Loading(loading) => {
+                self.loading = loading;
+                if !loading {
+                    self.remember(cx);
+                }
+            }
             Event::History {
                 can_go_back,
                 can_go_forward,
@@ -318,8 +369,20 @@ impl BrowserView {
             Event::Focus(true) => window.focus(&self.page_focus, cx),
             Event::Focus(false) => {}
             Event::CloseRequested => cx.emit(BrowserEvent::Close),
+            Event::Snapshot(picture) => self.take_picture(picture),
         }
         cx.notify();
+    }
+
+    /// Takes the picture of the page that was asked for, when a dialog still covers it.
+    fn take_picture(&mut self, picture: Option<Vec<u8>>) {
+        let mut shadow = self.paint.shadow.borrow_mut();
+        if matches!(*shadow, Shadow::Waiting) {
+            *shadow = match picture {
+                Some(bytes) => Shadow::Held(Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes))),
+                None => Shadow::Failed,
+            };
+        }
     }
 
     /// Puts the address of the page in the address bar.
@@ -366,6 +429,7 @@ impl BrowserView {
     /// Opens the page at `url`, and gives the keyboard to it.
     pub(crate) fn open(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         url.clone_into(&mut self.url);
+        self.looking = None;
         self.loading = true;
         self.webview.navigate(url);
         self.show_address(window, cx);
@@ -415,6 +479,10 @@ impl BrowserView {
     }
 
     fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming.is_some() {
+            self.cancel_naming(window, cx);
+            return;
+        }
         if self.loading {
             self.webview.stop();
             self.loading = false;
@@ -436,46 +504,55 @@ impl BrowserView {
         cx.notify();
     }
 
-    /// Turns responsive mode on, with the device the page was last shown in
-    /// or a phone, or off.
-    fn toggle_responsive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Turns responsive mode on, with a phone, or off.
+    fn toggle_responsive(&mut self, cx: &mut Context<Self>) {
         let frame = match self.frame {
             Some(_) => None,
             None => Some(Frame::new(Screen::from(vireo_webview::device::PRESETS[1]))),
         };
-        self.set_frame(frame, window, cx);
+        self.naming = None;
+        self.drag = None;
+        self.apply_frame(frame, cx);
     }
 
     /// Shows the page in `frame`, or fills the tab with it.
-    fn set_frame(&mut self, frame: Option<Frame>, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_frame(&mut self, frame: Option<Frame>, cx: &mut Context<Self>) {
         self.frame = frame;
-        self.webview.emulate(frame.map(|frame| Emulation {
-            user_agent:
-                (frame.screen.touch && frame.screen.width < 600).then(|| MOBILE_AGENT.to_owned()),
+        let emulation = self.frame.as_ref().map(|frame| Emulation {
+            user_agent: frame.screen.mobile.then(|| MOBILE_AGENT.to_owned()),
             touch: frame.screen.touch,
-            screen: frame.screen.name.map(|_| {
-                let (width, height) = frame.size();
-                vireo_webview::Screen {
-                    width,
-                    height,
-                    scale: frame.screen.scale,
-                }
-            }),
-        }));
-        if let Some(frame) = frame {
-            let (width, height) = frame.size();
-            for (input, value) in [(&self.width, width), (&self.height, height)] {
-                input.update(cx, |state, cx| {
-                    state.set_value(value.to_string(), window, cx);
-                });
-            }
+            scale: frame.screen.scale,
+        });
+        if emulation != self.emulated {
+            self.webview.emulate(emulation.clone());
+            self.emulated = emulation;
         }
         cx.notify();
     }
 
-    fn rotate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(frame) = self.frame {
-            self.set_frame(Some(frame.rotate()), window, cx);
+    fn rotate(&mut self, cx: &mut Context<Self>) {
+        if let Some(frame) = self.frame.clone() {
+            self.apply_frame(Some(frame.rotate()), cx);
+        }
+    }
+
+    /// Brings the two boxes of the responsive bar to the frame's size, unless someone is typing
+    /// in one.
+    fn show_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(size) = self.frame.as_ref().map(Frame::size) else {
+            return;
+        };
+        let typing = [&self.width, &self.height]
+            .iter()
+            .any(|input| input.focus_handle(cx).is_focused(window));
+        if size == self.shown_size || typing {
+            return;
+        }
+        self.shown_size = size;
+        for (input, value) in [(&self.width, size.0), (&self.height, size.1)] {
+            input.update(cx, |state, cx| {
+                state.set_value(value.to_string(), window, cx);
+            });
         }
     }
 
@@ -484,7 +561,7 @@ impl BrowserView {
         &mut self,
         _: &Entity<InputState>,
         event: &InputEvent,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -492,13 +569,16 @@ impl BrowserView {
         }
         let read = |input: &Entity<InputState>| input.read(cx).value().trim().parse::<u32>().ok();
         let (Some(frame), Some(width), Some(height)) =
-            (self.frame, read(&self.width), read(&self.height))
+            (self.frame.clone(), read(&self.width), read(&self.height))
         else {
             return;
         };
-        let shown = frame.size();
-        if (width, height) != shown {
-            self.set_frame(Some(frame.resized(width, height)), window, cx);
+        if (width, height) == frame.size() {
+            // The boxes held something else, or nothing that is a size: show the size again.
+            self.shown_size = (0, 0);
+            cx.notify();
+        } else {
+            self.apply_frame(Some(frame.resized(width, height)), cx);
         }
     }
 }
@@ -550,7 +630,7 @@ fn interface_chord(context: Option<&str>, key: &str, modifiers: Modifiers) -> Op
 }
 
 impl Render for BrowserView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Pages that ask see the theme, and a page that has not drawn yet shows its color.
         let colors = (cx.theme().is_dark(), page::background_rgb(cx));
         if colors != self.colors {
@@ -559,9 +639,20 @@ impl Render for BrowserView {
             self.colors = colors;
         }
         let background = vireo_ui::color(cx.vireo_theme().colors.editor_background);
-        let responsive = self
+        if self
             .frame
-            .map(|frame| self.render_responsive_bar(frame, cx));
+            .as_ref()
+            .map(Frame::size)
+            .is_some_and(|size| size != self.shown_size)
+        {
+            cx.defer_in(window, Self::show_size);
+        }
+        let responsive = self.frame.clone().map(|frame| {
+            (
+                self.render_responsive_bar(&frame, cx),
+                self.render_ruler(&frame, cx),
+            )
+        });
         let toolbar = self.render_toolbar(cx);
         v_flex()
             .id("browser")
@@ -579,10 +670,10 @@ impl Render for BrowserView {
             .on_action(cx.listener(|this, _: &OpenInSystemBrowser, _, cx| {
                 this.open_in_system_browser(cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleResponsive, window, cx| {
-                this.toggle_responsive(window, cx);
+            .on_action(cx.listener(|this, _: &ToggleResponsive, _, cx| {
+                this.toggle_responsive(cx);
             }))
-            .on_action(cx.listener(|this, _: &RotateDevice, window, cx| this.rotate(window, cx)))
+            .on_action(cx.listener(|this, _: &RotateDevice, _, cx| this.rotate(cx)))
             .on_action(cx.listener(|this, _: &ToggleDevTools, _, _| this.webview.open_devtools()))
             .on_action(cx.listener(|this, _: &ToggleLiveReload, _, cx| {
                 this.toggle_live_reload(cx);
@@ -594,7 +685,7 @@ impl Render for BrowserView {
             // from it; presses in the page itself never get here.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.webview.release_focus()))
             .child(toolbar)
-            .children(responsive)
+            .when_some(responsive, |tab, (bar, ruler)| tab.child(bar).child(ruler))
             .child(self.render_page(cx))
     }
 }

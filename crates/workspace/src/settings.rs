@@ -665,6 +665,10 @@ pub struct WorkbenchSettings {
     pub detect_dev_servers: bool,
     /// Reload the browser tabs when a file of the folder changes.
     pub browser_live_reload: bool,
+    /// The devices saved for the browser's responsive mode, each with a `name`, a `width` and
+    /// a `height` in CSS pixels, and optionally a `scale` (device pixels to a CSS pixel) and
+    /// whether it has `touch`. Saved from the responsive bar, and listed in the device picker.
+    pub browser_devices: Vec<vireo_webview::device::Saved>,
 }
 
 impl Default for WorkbenchSettings {
@@ -683,6 +687,7 @@ impl Default for WorkbenchSettings {
             open_local_links: LocalPolicy::default(),
             detect_dev_servers: true,
             browser_live_reload: false,
+            browser_devices: Vec::new(),
         }
     }
 }

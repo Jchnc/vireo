@@ -175,7 +175,7 @@ pub const FILE_ONLY: &[&str] = &["terminal.shell_args"];
 
 /// Lists kept in the file only that are only the user's own, like the
 /// settings of the window.
-pub const FILE_ONLY_USER: &[&str] = &["editor.comment_tags"];
+pub const FILE_ONLY_USER: &[&str] = &["editor.comment_tags", "workbench.browser_devices"];
 
 /// All settings, in the order they are listed.
 pub const CATALOGUE: &[SettingSpec] = &[

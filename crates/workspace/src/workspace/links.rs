@@ -19,6 +19,7 @@ use vireo_webview::dev_server::DevServer;
 use vireo_webview::route::{self, Decision, LinkPolicy, LocalPolicy, Place};
 
 use super::{TabKey, Workspace};
+use crate::browser;
 use crate::windows;
 
 /// Makes the links of the whole interface go through the window used last.
@@ -149,7 +150,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !WebView::AVAILABLE || !self.window_settings.workbench.detect_dev_servers {
+        if !WebView::AVAILABLE {
+            return;
+        }
+        // New tabs list it whether or not it is offered here.
+        browser::announce(server, cx);
+        if !self.window_settings.workbench.detect_dev_servers {
             return;
         }
         let now = Instant::now();

@@ -1,6 +1,8 @@
 //! The web view of platforms that have none: it reports itself as
 //! unavailable, and the browser tab shows a page that says so.
 
+use std::time::Duration;
+
 use futures::channel::mpsc::UnboundedSender;
 
 use super::{Chords, Emulation, Event, Failure, Layout, Options};
@@ -34,8 +36,13 @@ impl WebView {
     /// Does nothing.
     pub fn go_forward(&self) {}
 
+    /// Does nothing, and never has to wait.
+    pub fn set_layout(&self, _layout: &Layout) -> Option<Duration> {
+        None
+    }
+
     /// Does nothing.
-    pub fn set_layout(&self, _layout: &Layout) {}
+    pub fn capture(&self) {}
 
     /// Does nothing.
     pub fn hide(&self) {}

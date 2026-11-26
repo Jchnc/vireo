@@ -60,6 +60,9 @@ pub struct Layout {
     /// What the page is drawn at, relative to the screen's own scale: 1 for
     /// the usual, less for a responsive frame that is shrunk to fit.
     pub zoom: f64,
+    /// The size of the screen a responsive frame stands for, in CSS pixels; `None` when the
+    /// page fills the space as it is.
+    pub viewport: Option<(u32, u32)>,
     /// The screen's own scale factor, which the page's pixels are scaled by.
     pub dpi: f64,
     /// What is drawn over the page.
@@ -73,20 +76,10 @@ pub struct Emulation {
     pub user_agent: Option<String>,
     /// Touch events and a coarse pointer, as a phone or a tablet has.
     pub touch: bool,
-    /// The screen the page sees: its size in CSS pixels and its density, so that
-    /// `devicePixelRatio` and the media queries that ask for it answer as the device would.
-    pub screen: Option<Screen>,
-}
-
-/// A screen as a page sees it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Screen {
-    /// Width in CSS pixels.
-    pub width: u32,
-    /// Height in CSS pixels.
-    pub height: u32,
-    /// Device pixels to a CSS pixel.
-    pub scale: f64,
+    /// The density of the screen the page sees, in device pixels to a CSS pixel, so that
+    /// `devicePixelRatio` and the media queries that ask for it answer as the device would;
+    /// `None` leaves the screen's own. Its size is the layout's [`Layout::viewport`].
+    pub scale: Option<f64>,
 }
 
 /// A key and the modifiers held with it, in the names the keymap uses.
@@ -152,6 +145,9 @@ pub enum Event {
     CloseRequested,
     /// The process that draws the page ended without being asked to.
     Crashed,
+    /// What the page looks like, as a JPEG, asked for with [`WebView::capture`]; `None` when
+    /// it could not be had.
+    Snapshot(Option<Vec<u8>>),
 }
 
 /// What a web view is made with.
