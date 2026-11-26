@@ -13,6 +13,7 @@ use vireo_ui::gpui::{
     ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, px,
 };
+use vireo_ui::surface::{Surface, popover};
 
 use crate::changes::{Hunk, hunk_at};
 use crate::features::LineChangeKind;
@@ -203,8 +204,7 @@ impl EditorView {
             .child(side("+", tones.added, added, line_height));
 
         Some(
-            v_flex()
-                .id("hunk-peek")
+            popover(v_flex().id("hunk-peek"), &theme, Surface::Large)
                 // Hides the editor beneath from clicks, hovers and the wheel.
                 .occlude()
                 .absolute()
@@ -213,12 +213,7 @@ impl EditorView {
                 .right(px(BAR_THICKNESS + 2.0))
                 .h(px(height))
                 .overflow_hidden()
-                .rounded(zoomed(6.0))
-                .border_1()
                 .border_color(tones.kind.opacity(0.55))
-                .bg(theme.popover)
-                .text_color(theme.popover_foreground)
-                .shadow_md()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(toolbar)
                 .child(body)

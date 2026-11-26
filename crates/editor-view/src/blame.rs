@@ -417,7 +417,6 @@ impl EditorView {
         )
         .absolute()
         .size_full();
-        let theme = cx.theme().clone();
         let focus = self
             .blame
             .focus
@@ -439,19 +438,9 @@ impl EditorView {
                     .anchor(Anchor::TopLeft)
                     .offset(point(px(0.0), zoomed(2.0)))
                     .snap_to_window_with_margin(zoomed(8.0)),
-                div()
-                            .id("blame-card")
+                crate::popup::card("blame-card", cx)
                             .track_focus(&focus)
-                            .relative()
-                            .occlude()
                             .w(zoomed(CARD_WIDTH))
-                            .bg(theme.popover)
-                            .text_color(theme.popover_foreground)
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded(zoomed(8.0))
-                            .shadow_lg()
-                            .text_size(zoomed(13.0))
                             // The editor no longer sees the pointer over the card, so nothing
                             // else tells that it left.
                             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {

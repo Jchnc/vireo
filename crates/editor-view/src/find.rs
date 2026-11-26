@@ -28,6 +28,7 @@ use crate::found::Found;
 use crate::inlays::map_offset;
 use crate::view::EditorView;
 use vireo_ui::loading::Spinner;
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 
 pub(crate) const FIND_CONTEXT: &str = "FindBar";
@@ -507,8 +508,7 @@ impl EditorView {
         });
 
         Some(
-            v_flex()
-                .id("find-bar")
+            popover(v_flex().id("find-bar"), &theme, Surface::Large)
                 .key_context(FIND_CONTEXT)
                 .on_action(cx.listener(Self::close_find))
                 .on_action(cx.listener(Self::find_next))
@@ -525,11 +525,6 @@ impl EditorView {
                 .w(zoomed(WIDTH))
                 .p_1()
                 .gap_1()
-                .rounded(zoomed(6.0))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow_md()
                 .text_size(zoomed(13.0))
                 .child(find_row)
                 .children(replace_row)

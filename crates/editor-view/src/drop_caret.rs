@@ -10,6 +10,7 @@ use vireo_ui::gpui::{
     Styled as _, Window, anchored, div, point, px,
 };
 use vireo_ui::overlay::overlay;
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
@@ -138,8 +139,7 @@ impl EditorView {
         let away = px(line_height + GAP);
         let theme = cx.theme().clone();
         let ink: Hsla = color(cx.vireo_theme().colors.cursor).into();
-        let hint = div()
-            .absolute()
+        let hint = popover(div().absolute(), &theme, Surface::Small)
             .map(|hint| {
                 if below {
                     hint.top(away)
@@ -156,14 +156,8 @@ impl EditorView {
             })
             .px(zoomed(8.0))
             .py(zoomed(2.0))
-            .rounded(zoomed(6.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
             .text_size(zoomed(11.5))
             .whitespace_nowrap()
-            .shadow_sm()
             .child(caret.hint);
         let bar = div()
             .relative()
