@@ -2,19 +2,21 @@
 //! that switches the sidebar between its views.
 //!
 //! It is as quiet as the title bar above it: the icons are muted and have no
-//! boxes, the view showing wears the foreground color and a short accent
-//! mark on the edge of the window, and the settings gear sits at the foot.
+//! boxes, and the view showing wears the foreground color and a short accent
+//! mark on the edge of the window. Which views it offers, and in what order,
+//! is the user's: a right click on it opens the menu that says, and an icon
+//! can be dragged to another place.
 
 use vireo_ui::form::FieldSize;
 use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    App, Context, Div, Hsla, IntoElement, ParentElement as _, Styled as _, div, px,
+    App, Context, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
+    div, px,
 };
 use vireo_ui::zoom::{scale, zoomed};
 
 use super::Workspace;
-use super::switch::{SWITCHES, settings_button};
 use crate::settings;
 
 /// The width of the rail, at a zoom of one.
@@ -26,8 +28,6 @@ const SLOT: f32 = 36.0;
 const MARK_HEIGHT: f32 = 16.0;
 /// The width of the accent mark.
 const MARK_WIDTH: f32 = 2.0;
-/// The width of the hairline above the settings gear.
-const HAIRLINE: f32 = 16.0;
 
 /// How wide the rail is in the settings in effect, at a zoom of one: nothing
 /// while it is turned off.
@@ -46,17 +46,18 @@ impl Workspace {
         let theme = cx.theme().clone();
         // The window's accent marks the view showing, which is the accent of the theme without one.
         let mark = self.accent_color(cx).unwrap_or(theme.primary);
-        let views: Vec<_> = SWITCHES
-            .iter()
+        let views: Vec<_> = self
+            .shown_switches()
+            .into_iter()
             .map(|switch| {
                 let shows = self.sidebar.visible && self.sidebar.view == switch.target;
-                slot(shows, mark).child(switch.button(FieldSize::Large, shows, cx))
+                let cell = slot(shows, mark).child(switch.button(FieldSize::Large, shows, cx));
+                switch.arrangeable(cell, cx)
             })
             .collect();
 
-        let gear = settings_button(FieldSize::Large, cx);
-
-        v_flex()
+        let rail = v_flex()
+            .id("view-rail")
             .flex_none()
             .h_full()
             .w(zoomed(WIDTH))
@@ -65,18 +66,8 @@ impl Workspace {
             .bg(theme.title_bar)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .children(views)
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(1.0))
-                    .w(zoomed(HAIRLINE))
-                    .mx_auto()
-                    .mb_1p5()
-                    .bg(theme.sidebar_border),
-            )
-            .child(slot(false, mark).child(gear))
+            .children(views);
+        Self::with_views_menu(rail, cx)
     }
 }
 

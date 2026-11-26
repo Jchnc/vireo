@@ -20,6 +20,7 @@ use crate::go_to::frecency::Frecency;
 use crate::group::SavedGroups;
 use crate::nav_history::NavHistories;
 use crate::persist;
+use crate::sidebar_views::ViewPrefs;
 
 const STATE_FILE: &str = "state.json";
 
@@ -658,6 +659,8 @@ pub(crate) struct State {
     pub bookmarks: SavedBookmarks,
     /// The kinds of exceptions each folder's programs are stopped on.
     pub exception_filters: SavedExceptionFilters,
+    /// The views of the sidebar the rail offers, and their order.
+    pub views: ViewPrefs,
 }
 
 #[derive(Deserialize)]
@@ -685,6 +688,8 @@ struct Document {
     bookmarks: SavedBookmarks,
     #[serde(default)]
     exception_filters: SavedExceptionFilters,
+    #[serde(default)]
+    views: ViewPrefs,
 }
 
 #[derive(Serialize)]
@@ -706,6 +711,8 @@ struct DocumentRef<'a> {
     bookmarks: &'a SavedBookmarks,
     #[serde(skip_serializing_if = "SavedExceptionFilters::is_empty")]
     exception_filters: &'a SavedExceptionFilters,
+    #[serde(skip_serializing_if = "ViewPrefs::is_default")]
+    views: &'a ViewPrefs,
     files: &'a Files,
 }
 
@@ -763,6 +770,7 @@ impl State {
             breakpoints: document.breakpoints,
             bookmarks: document.bookmarks,
             exception_filters: document.exception_filters,
+            views: document.views.sanitized(),
         })
     }
 
@@ -777,6 +785,7 @@ impl State {
             breakpoints: &self.breakpoints,
             bookmarks: &self.bookmarks,
             exception_filters: &self.exception_filters,
+            views: &self.views,
             files: &self.files,
         })
     }
@@ -866,6 +875,31 @@ mod tests {
         let none = State::default().to_json().expect("serializes");
         assert!(!none.contains("tasks"), "{none}");
         assert_eq!(State::parse(r#"{"version":1}"#), Ok(State::default()));
+    }
+
+    #[test]
+    fn the_views_of_the_rail_are_written_with_the_state_and_older_files_still_load() {
+        use crate::sidebar_views::DEFAULT_ORDER;
+
+        let mut remembered = State::default();
+        remembered.views.toggle(SidebarPane::Debug);
+        remembered
+            .views
+            .move_onto(SidebarPane::Scratchpad, SidebarPane::Explorer);
+        let json = remembered.to_json().expect("serializes");
+        assert!(json.contains(r#""views":{"hidden":["debug"]"#), "{json}");
+        assert_eq!(State::parse(&json), Ok(remembered));
+        // Unchanged, nothing is written, and a file without the field shows every view.
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("views"), "{none}");
+        let older = State::parse(r#"{"version":1}"#).expect("loads");
+        assert_eq!(older.views.shown(), DEFAULT_ORDER);
+        // A file that put every view away still has a rail.
+        let emptied = State::parse(
+            r#"{"version":1,"views":{"hidden":["explorer","search","source_control","testing","debug","bookmarks","scratchpad","requests"]}}"#,
+        )
+        .expect("loads");
+        assert_eq!(emptied.views.shown(), DEFAULT_ORDER);
     }
 
     #[test]

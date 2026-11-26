@@ -11,14 +11,14 @@ use vireo_dap::Breakpoints;
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::{App, Context, Entity, Task, Window, px};
 
-use super::sidebar::SidebarView;
 use super::{Workspace, is_markdown};
 use crate::bookmarks::Bookmarks;
 use crate::bottom_tabs::Tab;
 use crate::go_to::frecency::{Ranked, Spot};
 use crate::group::SavedGroup;
 use crate::nav_history::NavHistory;
-use crate::view_state::{BottomPane, FileState, Layout, OpenTab, SidebarPane, State};
+use crate::sidebar_views::ViewPrefs;
+use crate::view_state::{BottomPane, FileState, Layout, OpenTab, State};
 
 /// Pause after the first change before the state is written.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
@@ -52,6 +52,26 @@ impl Workspace {
     #[expect(clippy::unused_self, reason = "kept with the other accessors")]
     pub(super) fn remembered_state(&self) -> MutexGuard<'static, State> {
         shared()
+    }
+
+    /// The views the rail offers and their order, as every window keeps them.
+    pub(super) fn remembered_views(&self) -> ViewPrefs {
+        self.remembered_state().views.clone()
+    }
+
+    /// Changes which views the rail offers with `change`, which says whether it did anything;
+    /// the result is to be written soon, and is the same in every window.
+    pub(super) fn change_views(
+        &mut self,
+        change: impl FnOnce(&mut ViewPrefs) -> bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let changed = change(&mut self.remembered_state().views);
+        if changed {
+            self.remembered.unsaved = true;
+            self.remember_soon(cx);
+        }
+        changed
     }
 
     /// The keys of the tasks last run in `folder`, the latest first.
@@ -265,16 +285,7 @@ impl Workspace {
         Layout {
             sidebar_visible: self.sidebar.visible,
             sidebar_width: self.sidebar.width.as_f32(),
-            sidebar_pane: match self.sidebar.view {
-                SidebarView::Explorer => SidebarPane::Explorer,
-                SidebarView::Search => SidebarPane::Search,
-                SidebarView::SourceControl => SidebarPane::SourceControl,
-                SidebarView::Testing => SidebarPane::Testing,
-                SidebarView::Debug => SidebarPane::Debug,
-                SidebarView::Bookmarks => SidebarPane::Bookmarks,
-                SidebarView::Scratchpad => SidebarPane::Scratchpad,
-                SidebarView::Requests => SidebarPane::Requests,
-            },
+            sidebar_pane: self.sidebar.view.into(),
             bottom: self.bottom.map(|tab| match tab {
                 Tab::Problems => BottomPane::Problems,
                 Tab::Terminal => BottomPane::Terminal,
@@ -343,16 +354,7 @@ impl Workspace {
         };
         self.sidebar.visible = layout.sidebar_visible;
         self.sidebar.width = px(layout.sidebar_width);
-        self.sidebar.view = match layout.sidebar_pane {
-            SidebarPane::Explorer => SidebarView::Explorer,
-            SidebarPane::Search => SidebarView::Search,
-            SidebarPane::SourceControl => SidebarView::SourceControl,
-            SidebarPane::Testing => SidebarView::Testing,
-            SidebarPane::Debug => SidebarView::Debug,
-            SidebarPane::Bookmarks => SidebarView::Bookmarks,
-            SidebarPane::Scratchpad => SidebarView::Scratchpad,
-            SidebarPane::Requests => SidebarView::Requests,
-        };
+        self.sidebar.view = layout.sidebar_pane.into();
         self.preview_share = layout.preview_share;
         self.diff_share = layout.diff_share;
         self.restore_requests_layout(layout.requests, cx);

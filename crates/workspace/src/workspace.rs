@@ -35,6 +35,7 @@ mod inlays;
 mod links;
 mod local_history;
 mod lsp;
+mod manage;
 mod menu_bar;
 mod nav;
 mod navigate;
@@ -1565,8 +1566,8 @@ impl Workspace {
 
     // --- Rendering -------------------------------------------------------
 
-    /// What the title bar holds: the logo, the menus, the history buttons, and the name of the
-    /// folder and the file, with the dot of the window's accent before it.
+    /// What the title bar holds: the logo, the menus, the history buttons, the name of the
+    /// folder and the file, with the dot of the window's accent before it, and the gear.
     fn render_title(
         &self,
         window: &mut Window,
@@ -1626,6 +1627,7 @@ impl Workspace {
             .child(nav)
             .child(title)
             .children(crate::updates::pill(cx))
+            .child(manage::manage_button())
     }
 }
 
