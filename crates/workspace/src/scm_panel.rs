@@ -25,7 +25,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::ListRow;
 use vireo_ui::loading::SkeletonRows;
 use vireo_ui::scrolled;
-use vireo_ui::sidebar::SectionHeader;
+use vireo_ui::sidebar::{SectionHeader, controls};
 use vireo_ui::tool_strip::Tool;
 
 use crate::actions::{GitPush, GitSync};
@@ -772,8 +772,11 @@ impl Render for ScmPanel {
             .track_focus(&self.focus_handle)
             .size_full()
             .text_size(zoomed(13.0))
-            .children(self.render_branch_bar(cx))
-            .child(self.render_commit_box(cx))
+            .child(
+                controls()
+                    .children(self.render_branch_bar(cx))
+                    .child(self.render_commit_box(cx)),
+            )
             .children(self.is_clean().then(|| self.render_clean(cx)))
             .child(
                 div()

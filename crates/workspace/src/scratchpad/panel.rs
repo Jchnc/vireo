@@ -1,5 +1,6 @@
 //! The scratchpad in the sidebar: what there is, found and filtered, and the ways to make more.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use vireo_scratchpad::{Entry, ItemRef, Kind, Scope, search};
@@ -20,7 +21,7 @@ use vireo_ui::list::ListRow;
 use vireo_ui::loading::SkeletonRows;
 use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
 use vireo_ui::scrolled;
-use vireo_ui::sidebar::{EmptyState, FilterBar, LinkButton, SectionHeader, toolbar};
+use vireo_ui::sidebar::{EmptyState, FilterBar, LinkButton, SectionHeader, controls, toolbar};
 use vireo_ui::tool_strip::Tool;
 use vireo_ui::zoom::zoomed;
 
@@ -67,7 +68,12 @@ impl EventEmitter<ScratchEvent> for ScratchpadPanel {}
 
 /// What a row of the list is.
 enum Row {
-    Header(&'static str),
+    /// The name of a group of items, how many it holds, and whether they are listed.
+    Header {
+        title: &'static str,
+        count: usize,
+        open: bool,
+    },
     Item(Box<Found>),
 }
 
@@ -83,6 +89,8 @@ pub(crate) struct ScratchpadPanel {
     /// Shows only this kind of item.
     kind: Option<Kind>,
     rows: Vec<Row>,
+    /// The groups folded away, which list only their header.
+    folded: HashSet<&'static str>,
     /// What the rows were worked out for, since clearing the field does not say so.
     searched: String,
     scroll: UniformListScrollHandle,
@@ -188,6 +196,7 @@ impl ScratchpadPanel {
             search,
             kind: None,
             rows: Vec::new(),
+            folded: HashSet::new(),
             searched: String::new(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -236,15 +245,23 @@ impl ScratchpadPanel {
         let wanted = |entry: &Entry| self.kind.is_none_or(|kind| kind == entry.item.kind);
         let mut rows = Vec::new();
         if query.is_empty() {
+            let folded = &self.folded;
             let mut section = |title: &'static str, found: Vec<&Entry>| {
                 if !found.is_empty() {
-                    rows.push(Row::Header(title));
-                    rows.extend(found.into_iter().map(|entry| {
-                        Row::Item(Box::new(Found {
-                            entry: entry.clone(),
-                            snippet: None,
-                        }))
-                    }));
+                    let open = !folded.contains(title);
+                    rows.push(Row::Header {
+                        title,
+                        count: found.len(),
+                        open,
+                    });
+                    if open {
+                        rows.extend(found.into_iter().map(|entry| {
+                            Row::Item(Box::new(Found {
+                                entry: entry.clone(),
+                                snippet: None,
+                            }))
+                        }));
+                    }
                 }
             };
             let entries: Vec<&Entry> = loaded
@@ -289,7 +306,7 @@ impl ScratchpadPanel {
     fn row_of(&self, item: &ItemRef) -> Option<usize> {
         self.rows.iter().position(|row| match row {
             Row::Item(found) => &found.entry.item == item,
-            Row::Header(_) => false,
+            Row::Header { .. } => false,
         })
     }
 
@@ -299,7 +316,7 @@ impl ScratchpadPanel {
             .enumerate()
             .filter_map(|(at, row)| match row {
                 Row::Item(found) => Some((at, &found.entry)),
-                Row::Header(_) => None,
+                Row::Header { .. } => None,
             })
     }
 
@@ -352,6 +369,14 @@ impl ScratchpadPanel {
         }
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    /// Folds a group away, or lists it again.
+    fn toggle_group(&mut self, title: &'static str, cx: &mut Context<Self>) {
+        if !self.folded.remove(title) {
+            self.folded.insert(title);
+        }
+        self.rebuild(cx);
     }
 
     fn set_kind(&mut self, kind: Option<Kind>, cx: &mut Context<Self>) {
@@ -466,8 +491,15 @@ impl ScratchpadPanel {
     ) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let found = match self.rows.get(at)? {
-            Row::Header(title) => {
-                return Some(SectionHeader::new(("scratch-header", at), *title).into_any_element());
+            Row::Header { title, count, open } => {
+                let title = *title;
+                return Some(
+                    SectionHeader::new(("scratch-header", at), title)
+                        .open(*open)
+                        .count(*count)
+                        .on_toggle(cx.listener(move |this, _, _, cx| this.toggle_group(title, cx)))
+                        .into_any_element(),
+                );
             }
             Row::Item(found) => found,
         };
@@ -491,6 +523,8 @@ impl ScratchpadPanel {
             .icon(kind_icon(entry.item.kind))
             .label(SharedString::from(entry.title.clone()))
             .detail(SharedString::from(detail))
+            // What is found of a search follows the title; when and how far sit at the end.
+            .when(found.snippet.is_none(), |row| row.keep_detail().detail_end())
             .selected(self.selected.as_ref() == Some(&item) || self.shown.as_ref() == Some(&item))
             .focused(focused)
             .when(!tags.is_empty(), |row| {
@@ -544,6 +578,7 @@ impl ScratchpadPanel {
         });
         toolbar().child(
             FilterBar::new("scratch-filter", filters)
+                .stretch()
                 .selected(filter_index(self.kind))
                 .on_select(cx.listener(|this, index: &usize, _, cx| {
                     this.set_kind(filter_kind(*index), cx);
@@ -640,14 +675,19 @@ impl Render for ScratchpadPanel {
             .text_size(zoomed(13.0))
             .text_color(theme.sidebar_foreground)
             .child(
-                toolbar()
-                    .pt(zoomed(6.0))
-                    .child(div().flex_1().min_w_0().child(
-                        SearchField::new("scratch-search", &self.search).size(FieldSize::Small),
-                    ))
-                    .child(new_button),
+                controls()
+                    .child(
+                        toolbar()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    SearchField::new("scratch-search", &self.search)
+                                        .size(FieldSize::Small),
+                                ),
+                            )
+                            .child(new_button),
+                    )
+                    .child(self.render_filters(cx)),
             )
-            .child(self.render_filters(cx))
             .child(div().flex_1().min_h_0().child(body))
     }
 }

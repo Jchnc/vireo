@@ -10,6 +10,7 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled as _, WeakEntity, div,
 };
 use vireo_ui::menu::{Menu, MenuItem};
+use vireo_ui::sidebar::{INSET, toolbar};
 use vireo_ui::tip::{Tip, Tipped};
 
 use super::message::{self, Blocker, Counts, SubjectHint, SubjectLevel};
@@ -36,21 +37,28 @@ impl ScmPanel {
         let blocker = message::blocker(self.busy, self.amend, self.has_changes(), &message);
         v_flex()
             .flex_none()
-            .px_2()
-            .pt_1()
-            .pb_1p5()
-            .gap_1()
-            .child(TextArea::new("scm-message", &self.message).quiet(true))
             .child(
-                h_flex()
-                    .h(zoomed(FieldSize::Small.height()))
-                    .items_center()
+                toolbar().child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(TextArea::new("scm-message", &self.message).quiet(true)),
+                ),
+            )
+            .child(
+                toolbar()
                     .justify_between()
                     .gap_2()
                     .child(self.render_message_hint(&message, cx))
                     .child(self.render_commit_button(blocker, counts, cx)),
             )
-            .children(self.render_error(cx))
+            .children(self.render_error(cx).map(|error| {
+                div()
+                    .w_full()
+                    .px(zoomed(INSET))
+                    .py(zoomed(3.0))
+                    .child(error)
+            }))
     }
 
     /// Left of the commit button: the amend notice or the length of the subject.

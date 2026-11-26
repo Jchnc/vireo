@@ -216,11 +216,19 @@ fn group_tally(counts: &Counts, theme: &Theme) -> impl IntoElement + use<> {
     if counts.failed > 0 {
         return line
             .child(
-                div()
-                    .px_1p5()
+                h_flex()
+                    .gap_0p5()
+                    .items_center()
+                    .pl_1()
+                    .pr_1p5()
                     .rounded(zoomed(8.0))
                     .bg(theme.danger.opacity(0.16))
-                    .child(text(theme.danger, format!("{} failed", counts.failed))),
+                    .child(
+                        Icon::new(IconName::CircleX)
+                            .with_size(zoomed(11.0))
+                            .text_color(theme.danger),
+                    )
+                    .child(text(theme.danger, counts.failed.to_string())),
             )
             .child(text(muted, format!("{}/{}", counts.done(), counts.total)));
     }

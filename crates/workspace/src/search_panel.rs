@@ -14,12 +14,12 @@ use vireo_search::{
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::ScrollGutter as _;
-use vireo_ui::form::{IconButton, SearchField, TextField};
+use vireo_ui::form::{FieldSize, IconButton, SearchField, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
-use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Theme, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -29,6 +29,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::loading::{Loading, SkeletonRows};
+use vireo_ui::sidebar::{EmptyState, SummaryLine, controls, toolbar};
 use vireo_ui::tool_strip::Tool;
 
 use crate::file_icons;
@@ -601,59 +602,64 @@ impl SearchPanel {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle, cx)))
     }
 
-    // The query field, and under it the replace field when shown, beside the
-    // chevron that shows it.
-    fn render_inputs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The fields, each in a row of its own at the same margins, and under them the line that
+    /// says how the search went, with the buttons that show the replace and the filter fields.
+    fn render_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let field = |field: AnyElement| toolbar().child(div().flex_1().min_w_0().child(field));
         let query = SearchField::new("search-query", &self.query)
-            .icon(false)
+            .size(FieldSize::Small)
             .toggle(self.render_toggle(Toggle::CaseSensitive, cx))
             .toggle(self.render_toggle(Toggle::WholeWord, cx))
-            .toggle(self.render_toggle(Toggle::Regex, cx))
-            .trailing(filters::render_toggle(
-                self.filters.shown,
-                self.filters.is_active(cx),
-                cx,
-            ));
-        let fields = v_flex()
-            .flex_1()
-            .min_w(zoomed(0.0))
-            .gap_1()
-            .child(query)
+            .toggle(self.render_toggle(Toggle::Regex, cx));
+        controls()
+            .child(field(query.into_any_element()))
             .when(self.show_replace, |el| {
-                el.child(
+                el.child(field(
                     TextField::new("search-replacement", &self.replacement)
-                        .trailing(self.render_replace_all(cx)),
-                )
+                        .size(FieldSize::Small)
+                        .trailing(self.render_replace_all(cx))
+                        .into_any_element(),
+                ))
             })
-            .when(self.filters.shown, |el| el.child(self.filters.render(cx)));
-        h_flex()
-            .items_stretch()
-            .gap_1()
-            .child(self.render_chevron(cx))
-            .child(fields)
+            .when(self.filters.shown, |el| {
+                el.child(field(self.filters.render(cx).into_any_element()))
+            })
+            .child(self.render_status(theme, cx))
     }
 
-    fn render_status(&self, theme: &Theme) -> Option<AnyElement> {
-        let line = div().px_2().pb_1().text_size(zoomed(12.0));
-        match &self.status {
-            Status::Searching => Some(line.child(Loading::new("Searching")).into_any_element()),
-            Status::Failed(message) => Some(
-                line.text_color(theme.danger)
-                    .child(message.clone())
-                    .into_any_element(),
-            ),
-            status => summary_text(
-                status,
-                self.matches,
-                self.files.len(),
-                SearchOptions::default().max_results,
-            )
-            .map(|text| {
-                line.text_color(theme.muted_foreground)
-                    .child(text)
-                    .into_any_element()
-            }),
+    /// Where a search looks, for the line that is empty before one: the folder, or how many.
+    fn scope_text(&self) -> String {
+        match self.roots.as_slice() {
+            [root] => format!("Find in {}", root.name),
+            roots => format!("Find in {} folders", roots.len()),
         }
+    }
+
+    /// The line that says how the search went: what it found, that it is going on, or why it
+    /// failed.
+    fn render_status(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let text: AnyElement = match &self.status {
+            Status::Searching => Loading::new("Searching").into_any_element(),
+            Status::Failed(message) => div()
+                .text_color(theme.danger)
+                .child(message.clone())
+                .into_any_element(),
+            status => div()
+                .child(
+                    summary_text(
+                        status,
+                        self.matches,
+                        self.files.len(),
+                        SearchOptions::default().max_results,
+                    )
+                    .unwrap_or_else(|| self.scope_text()),
+                )
+                .into_any_element(),
+        };
+        SummaryLine::new(text).actions([
+            self.render_replace_toggle(cx),
+            filters::render_toggle(self.filters.shown, self.filters.is_active(cx), cx),
+        ])
     }
 
     fn render_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -795,12 +801,9 @@ impl Render for SearchPanel {
 
         if self.roots.is_empty() {
             return root
-                .items_center()
-                .justify_center()
                 .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("Open a folder to search its files."),
+                    EmptyState::new(IconName::FolderOpen, "No folder open")
+                        .hint("Open a folder to search its files."),
                 )
                 .into_any_element();
         }
@@ -846,8 +849,7 @@ impl Render for SearchPanel {
                 this.replace_all(window, cx);
             }
         }))
-        .child(div().flex_none().p_2().child(self.render_inputs(cx)))
-        .children(self.render_status(&theme))
+        .child(self.render_controls(&theme, cx))
         .child(results)
         .into_any_element()
     }

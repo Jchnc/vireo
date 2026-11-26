@@ -502,11 +502,7 @@ impl Render for TestPanel {
             .size_full()
             .text_size(zoomed(13.0))
             .text_color(theme.sidebar_foreground)
-            .when(!bare, |panel| {
-                panel
-                    .child(self.render_summary(cx))
-                    .child(self.render_filter(cx))
-            })
+            .when(!bare, |panel| panel.child(self.render_summary(cx)))
             .children(self.render_problems(cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(self.render_detail(cx))

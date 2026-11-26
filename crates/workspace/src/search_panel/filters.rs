@@ -97,8 +97,16 @@ impl Filters {
         let globs = self.globs(cx);
         v_flex()
             .gap_1()
-            .child(TextField::new("search-include", &self.include).error(problem(&globs.include)))
-            .child(TextField::new("search-exclude", &self.exclude).error(problem(&globs.exclude)))
+            .child(
+                TextField::new("search-include", &self.include)
+                    .size(FieldSize::Small)
+                    .error(problem(&globs.include)),
+            )
+            .child(
+                TextField::new("search-exclude", &self.exclude)
+                    .size(FieldSize::Small)
+                    .error(problem(&globs.exclude)),
+            )
     }
 }
 
@@ -136,15 +144,15 @@ impl Globs {
     }
 }
 
-/// The button that folds the row in and out, drawn inside the query field.
-/// It reads as on while a glob is in effect, shown or not.
+/// The button that folds the fields in and out. It reads as on while a glob is in effect, shown
+/// or not.
 pub(super) fn render_toggle(
     shown: bool,
     active: bool,
     cx: &mut Context<SearchPanel>,
 ) -> IconButton {
     IconButton::new("toggle-search-filters", IconName::ListFilter)
-        .inside(FieldSize::Medium)
+        .size(FieldSize::Small)
         .tooltip("Toggle Files to Include / Exclude")
         .toggled(shown || active)
         .on_click(cx.listener(|this, _, _, cx| this.toggle_filters(cx)))

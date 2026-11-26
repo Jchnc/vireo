@@ -28,7 +28,7 @@ use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::loading::{Lead, SkeletonRows};
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 use vireo_ui::scrolled;
-use vireo_ui::sidebar::{EmptyState, FilterBar, LinkButton, SectionHeader, toolbar};
+use vireo_ui::sidebar::{EmptyState, FilterBar, LinkButton, SectionHeader, controls, toolbar};
 use vireo_ui::toast::Toast;
 use vireo_ui::tool_strip::Tool;
 use vireo_ui::zoom::zoomed;
@@ -1064,22 +1064,26 @@ impl Render for RequestsPanel {
             .size_full()
             .text_size(zoomed(13.0))
             .text_color(theme.sidebar_foreground)
-            .child(toolbar().pt(zoomed(6.0)).child(
-                div().flex_1().min_w_0().child(
-                    SearchField::new("requests-search", &self.search).size(FieldSize::Small),
-                ),
-            ))
             .child(
-                toolbar().child(
-                    FilterBar::new(
-                        "requests-show",
-                        [Segment::new("Collections"), Segment::new("History")],
-                    )
-                    .selected(usize::from(self.show == Show::History))
-                    .on_select(cx.listener(|this, index: &usize, _, cx| {
-                        this.show_history(*index == 1, cx);
-                    })),
-                ),
+                controls()
+                    .child(toolbar().child(div().flex_1().min_w_0().child(
+                        SearchField::new("requests-search", &self.search).size(FieldSize::Small),
+                    )))
+                    .child(
+                        toolbar().child(
+                            FilterBar::new(
+                                "requests-show",
+                                [Segment::new("Collections"), Segment::new("History")],
+                            )
+                            .stretch()
+                            .selected(usize::from(self.show == Show::History))
+                            .on_select(cx.listener(
+                                |this, index: &usize, _, cx| {
+                                    this.show_history(*index == 1, cx);
+                                },
+                            )),
+                        ),
+                    ),
             )
             .child(div().flex_1().min_h_0().child(body))
     }

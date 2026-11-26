@@ -10,7 +10,7 @@ use vireo_ui::gpui::{
     px,
 };
 use vireo_ui::loading::Spinner;
-use vireo_ui::sidebar::EmptyState;
+use vireo_ui::sidebar::{EmptyState, INSET, ROW_INSET};
 
 use super::{Load, TestEvent, TestPanel};
 use vireo_ui::zoom::zoomed;
@@ -144,8 +144,8 @@ impl TestPanel {
                 )
             };
             h_flex()
-                .mx_2()
-                .mt_2()
+                .mx(zoomed(INSET))
+                .mt(zoomed(INSET))
                 .px_2()
                 .py_1p5()
                 .gap_2()
@@ -207,7 +207,7 @@ fn quiet_line(mark: Div, text: &str, color: Hsla, action: Option<IconButton>) ->
     h_flex()
         .w_full()
         .h(zoomed(FieldSize::Small.height()))
-        .px_3()
+        .px(zoomed(ROW_INSET))
         .gap_1p5()
         .items_center()
         .text_size(zoomed(12.0))
@@ -220,7 +220,7 @@ fn quiet_line(mark: Div, text: &str, color: Hsla, action: Option<IconButton>) ->
 /// Smaller text under a [`quiet_line`], which says more of it, cut to two lines.
 fn quiet_note(text: String, color: Hsla) -> Div {
     div()
-        .px_3()
+        .px(zoomed(ROW_INSET))
         .pb_1p5()
         .text_size(zoomed(11.5))
         .text_color(color)

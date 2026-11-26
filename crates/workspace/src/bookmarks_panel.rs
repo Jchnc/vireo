@@ -723,8 +723,8 @@ impl BookmarksPanel {
     fn render_empty(&self, row: ListRow, section: Section, cx: &mut Context<Self>) -> AnyElement {
         let note = match (section, self.scan) {
             (Section::Bookmarks, _) => match shortcut(&ToggleBookmark, cx) {
-                Some(keys) => EmptyNote::new("Mark a line with").keys(keys),
-                None => EmptyNote::new("Mark a line with Toggle Bookmark."),
+                Some(keys) => EmptyNote::new("Mark a line with").keys(keys).single_line(),
+                None => EmptyNote::new("Mark a line with Toggle Bookmark.").single_line(),
             },
             (Section::Todo, Scan::Running | Scan::Idle) => {
                 return row
@@ -734,12 +734,12 @@ impl BookmarksPanel {
                     .label(Loading::new("Looking through the files"))
                     .into_any_element();
             }
-            (Section::Todo, Scan::Failed) => {
-                EmptyNote::new("The files could not be read.").icon(IconName::TriangleAlert)
-            }
-            (Section::Todo, Scan::Done { .. }) => {
-                EmptyNote::new("Nothing is left to do.").icon(IconName::CircleCheck)
-            }
+            (Section::Todo, Scan::Failed) => EmptyNote::new("The files could not be read.")
+                .icon(IconName::TriangleAlert)
+                .single_line(),
+            (Section::Todo, Scan::Done { .. }) => EmptyNote::new("Nothing is left to do.")
+                .icon(IconName::CircleCheck)
+                .single_line(),
         };
         note.into_any_element()
     }

@@ -2,7 +2,6 @@
 //! folder, and a working tree with nothing in it to commit, which takes a line.
 
 use vireo_git::HeadCommit;
-use vireo_ui::form::FieldSize;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::{
@@ -10,7 +9,7 @@ use vireo_ui::gpui::{
     Styled as _, div,
 };
 use vireo_ui::list::ListRow;
-use vireo_ui::sidebar::{EmptyState, LinkButton};
+use vireo_ui::sidebar::{EmptyState, INSET, LinkButton, ROW_INSET, SummaryLine};
 use vireo_ui::tip::{Tip, Tipped};
 
 use super::{ScmEvent, ScmPanel};
@@ -38,7 +37,7 @@ impl ScmPanel {
                 .w_full()
                 .items_center()
                 .gap_2()
-                .px_3()
+                .px(zoomed(ROW_INSET))
                 .py_1()
                 .text_size(zoomed(12.0))
                 .child(
@@ -62,7 +61,7 @@ impl ScmPanel {
             )
             .children(
                 self.render_error(cx)
-                    .map(|error| div().px_3().w_full().child(error)),
+                    .map(|error| div().px(zoomed(INSET)).w_full().child(error)),
             )
             .into_any_element()
     }
@@ -72,24 +71,19 @@ impl ScmPanel {
         let theme = cx.theme().clone();
         v_flex()
             .flex_none()
-            .px_1()
             .pb_1p5()
             .child(
-                h_flex()
-                    .h(zoomed(FieldSize::Small.height()))
-                    .px(zoomed(6.0))
-                    .gap_1p5()
-                    .items_center()
-                    .text_size(zoomed(12.0))
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        Icon::new(IconName::CircleCheck)
-                            .with_size(zoomed(13.0))
-                            .text_color(theme.success.opacity(0.85)),
-                    )
-                    .child("Working tree clean"),
+                SummaryLine::new("Working tree clean").lead(
+                    Icon::new(IconName::CircleCheck)
+                        .with_size(zoomed(13.0))
+                        .text_color(theme.success.opacity(0.85)),
+                ),
             )
-            .children(self.head.as_ref().map(|head| last_commit(head, &theme, cx)))
+            .children(
+                self.head
+                    .as_ref()
+                    .map(|head| div().px_1().child(last_commit(head, &theme, cx))),
+            )
             .into_any_element()
     }
 }
