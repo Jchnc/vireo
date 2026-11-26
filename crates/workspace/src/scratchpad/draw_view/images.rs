@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use vireo_scratchpad::{DISPLAY_SIDE, MAX_BYTES, Pt, Shape, Tool, first_size};
+use vireo_scratchpad::{DISPLAY_SIDE, MAX_BYTES, Place, Pt, Shape, Style, Tool, first_size};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
     AppContext as _, ClipboardEntry, ClipboardItem, Context, PathPromptOptions, Pixels, Point,
@@ -12,7 +12,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::toast::Toast;
 
-use super::{DrawView, PasteImage};
+use super::DrawView;
 use crate::scratchpad::canvas::{Slot, texture_of};
 
 /// How much of the visible canvas a picture may take when it is first put on it.
@@ -73,18 +73,19 @@ impl DrawView {
     }
 
     /// The canvas point under a window position.
-    fn canvas_point(&self, position: Point<Pixels>) -> Pt {
+    pub(super) fn canvas_point(&self, position: Point<Pixels>) -> Pt {
         self.view().to_canvas(self.local(position))
     }
 
     /// Puts the picture, or the pictures, that the clipboard holds on the canvas.
-    pub(super) fn paste(&mut self, _: &PasteImage, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn paste_pictures(
+        &mut self,
+        item: &ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut sources = Vec::new();
-        for entry in cx
-            .read_from_clipboard()
-            .iter()
-            .flat_map(ClipboardItem::entries)
-        {
+        for entry in item.entries() {
             match entry {
                 ClipboardEntry::Image(image) => sources.push(Source::Bytes(image.bytes().to_vec())),
                 ClipboardEntry::ExternalPaths(paths) => {
@@ -221,12 +222,13 @@ impl DrawView {
                 middle[0] - extent[0] / 2.0 + shift,
                 middle[1] - extent[1] / 2.0 + shift,
             ];
-            let element = self.board.add(
+            // Under everything drawn, so that what is drawn on a picture shows.
+            let element = self.board.add_at(
                 Shape::image(top_left, extent, &one.file),
-                self.ink,
-                vireo_scratchpad::STROKE_WIDTH,
+                &Style::default(),
+                Place::Bottom,
             );
-            picked.push(element.id);
+            picked.push(element.key);
         }
         self.tool = Tool::Select;
         self.selected = picked;

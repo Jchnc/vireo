@@ -4,11 +4,13 @@ use std::io;
 
 use tiny_skia::{
     ColorU8, FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap,
-    PixmapPaint, Rect, Stroke, Transform,
+    PixmapPaint, Stroke, StrokeDash, Transform,
 };
 use ttf_parser::{Face, OutlineBuilder};
 
-use crate::drawing::{Element, Ink, Saved, Shape, arrow_head, text_extent};
+use crate::drawing::{
+    Element, HATCH_WIDTH, Ink, LINE_HEIGHT, Saved, Seg, Shape, TINT_ALPHA, text_extent,
+};
 use crate::images::{ImageStore, MAX_PIXELS};
 
 /// The room left around the elements, in canvas units.
@@ -23,13 +25,25 @@ pub struct Palette {
     /// The color behind the drawing.
     pub background: [u8; 3],
     /// The color of each [`Ink`], in the order of [`Ink::ALL`].
-    pub inks: [[u8; 3]; 6],
+    pub inks: [[u8; 3]; Ink::ALL.len()],
+    /// Whether the picture has no background at all, so that what is behind it shows.
+    pub transparent: bool,
 }
 
 impl Palette {
     fn ink(&self, ink: Ink) -> [u8; 3] {
         let at = Ink::ALL.iter().position(|&one| one == ink).unwrap_or(0);
         self.inks[at]
+    }
+
+    /// A paint of `ink` that is `alpha` opaque.
+    fn paint(&self, ink: Ink, alpha: f32) -> Paint<'static> {
+        let [r, g, b] = self.ink(ink);
+        let mut paint = Paint::default();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        paint.set_color_rgba8(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
+        paint.anti_alias = true;
+        paint
     }
 }
 
@@ -45,8 +59,8 @@ pub struct Exported {
 
 /// Draws everything on the drawing into a PNG at `scale` pixels to a canvas unit, in `palette`.
 /// Text is drawn from the outlines of `font`, a TrueType or OpenType file, and left out when
-/// there is none. The pictures are read from `images` and drawn first, under the lines, as they
-/// are on the canvas.
+/// there is none. The pictures are read from `images` and drawn in their place among the lines,
+/// as they are on the canvas.
 pub fn export_png(
     drawing: &Saved,
     palette: &Palette,
@@ -72,28 +86,22 @@ pub fn export_png(
     let mut pixmap = Pixmap::new(width.max(1), height.max(1))
         .ok_or_else(|| invalid("the picture would be too large"))?;
     let [r, g, b] = palette.background;
-    pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+    if !palette.transparent {
+        pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+    }
     let transform = Transform::from_translate(-min[0], -min[1]).post_scale(scale, scale);
     let face = font.and_then(|bytes| Face::parse(bytes, 0).ok());
     let mut text_skipped = false;
     let mut images_skipped = 0;
-    for element in drawing.elements.iter().filter(|element| element.is_image()) {
-        if !draw_image(&mut pixmap, element, images, transform, scale) {
-            images_skipped += 1;
-        }
-    }
-    for element in drawing
-        .elements
-        .iter()
-        .filter(|element| !element.is_image())
-    {
-        let [r, g, b] = palette.ink(element.ink);
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(r, g, b, 255);
-        paint.anti_alias = true;
-        match (&element.shape, &face) {
-            (Shape::Text { .. }, None) => text_skipped = true,
-            _ => draw(&mut pixmap, element, face.as_ref(), &paint, transform),
+    for element in &drawing.elements {
+        let wants_text = matches!(element.shape, Shape::Text { .. }) || !element.label.is_empty();
+        text_skipped |= wants_text && face.is_none();
+        if element.is_image() {
+            if !draw_image(&mut pixmap, element, images, transform, scale) {
+                images_skipped += 1;
+            }
+        } else {
+            draw(&mut pixmap, element, face.as_ref(), palette, transform);
         }
     }
     let png = pixmap
@@ -153,67 +161,117 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
+/// A path of the pieces `segs` are made of.
+fn build(segs: &[Seg]) -> Option<Path> {
+    let mut builder = PathBuilder::new();
+    for seg in segs {
+        match *seg {
+            Seg::Move(p) => builder.move_to(p[0], p[1]),
+            Seg::Line(p) => builder.line_to(p[0], p[1]),
+            Seg::Cubic(a, b, p) => builder.cubic_to(a[0], a[1], b[0], b[1], p[0], p[1]),
+            Seg::Close => builder.close(),
+        }
+    }
+    builder.finish()
+}
+
+/// What an element is drawn into: the picture, the transform from the canvas to it and the
+/// font its text is set in.
+struct Canvas<'a> {
+    pixmap: &'a mut Pixmap,
+    transform: Transform,
+    face: Option<&'a Face<'a>>,
+}
+
 fn draw(
     pixmap: &mut Pixmap,
     element: &Element,
     face: Option<&Face<'_>>,
-    paint: &Paint<'_>,
+    palette: &Palette,
     transform: Transform,
 ) {
-    let stroke = Stroke {
-        width: element.width,
+    let parts = element.parts();
+    let opacity = element.opacity;
+    let stroke_of = |width: f32, dash: Option<[f32; 2]>| Stroke {
+        width,
         line_cap: LineCap::Round,
         line_join: LineJoin::Round,
+        dash: dash.and_then(|pattern| StrokeDash::new(pattern.to_vec(), 0.0)),
         ..Stroke::default()
     };
-    let mut line = |path: Option<Path>| {
-        if let Some(path) = path {
-            pixmap.stroke_path(&path, paint, &stroke, transform, None);
-        }
+    let ink = palette.paint(element.ink, opacity);
+    if let Some(path) = build(&parts.tint) {
+        let tint = palette.paint(element.fill_ink, TINT_ALPHA * opacity);
+        pixmap.fill_path(&path, &tint, FillRule::Winding, transform, None);
+    }
+    if let Some(path) = build(&parts.hatch) {
+        let paint = palette.paint(element.fill_ink, opacity);
+        pixmap.stroke_path(
+            &path,
+            &paint,
+            &stroke_of(HATCH_WIDTH, None),
+            transform,
+            None,
+        );
+    }
+    if let Some(path) = build(&parts.line) {
+        let pattern = element.dash.pattern(element.width);
+        pixmap.stroke_path(
+            &path,
+            &ink,
+            &stroke_of(element.width, pattern),
+            transform,
+            None,
+        );
+    }
+    if let Some(path) = build(&parts.solid) {
+        pixmap.fill_path(&path, &ink, FillRule::Winding, transform, None);
+    }
+    let Some(face) = face else { return };
+    let mut canvas = Canvas {
+        pixmap,
+        transform,
+        face: Some(face),
     };
     match &element.shape {
-        Shape::Stroke { points } => match points.as_slice() {
-            [] => {}
-            [only] | [only, _] if points.first() == points.last() => {
-                let dot = PathBuilder::from_circle(only[0], only[1], element.width / 2.0);
-                if let Some(dot) = dot {
-                    pixmap.fill_path(&dot, paint, FillRule::Winding, transform, None);
-                }
-            }
-            [first, rest @ ..] => {
-                let mut builder = PathBuilder::new();
-                builder.move_to(first[0], first[1]);
-                for point in rest {
-                    builder.line_to(point[0], point[1]);
-                }
-                line(builder.finish());
-            }
-        },
-        Shape::Rect { min, max } => {
-            line(Rect::from_ltrb(min[0], min[1], max[0], max[1]).map(PathBuilder::from_rect));
-        }
-        Shape::Ellipse { min, max } => {
-            line(Rect::from_ltrb(min[0], min[1], max[0], max[1]).and_then(PathBuilder::from_oval));
-        }
-        Shape::Arrow { from, to } => {
-            let mut builder = PathBuilder::new();
-            builder.move_to(from[0], from[1]);
-            builder.line_to(to[0], to[1]);
-            for wing in arrow_head(*from, *to, element.width) {
-                builder.move_to(to[0], to[1]);
-                builder.line_to(wing[0], wing[1]);
-            }
-            line(builder.finish());
-        }
-        Shape::Text { at, text, size } => {
-            if let Some(face) = face
-                && let Some(path) = text_path(face, text, *at, *size)
-            {
-                pixmap.fill_path(&path, paint, FillRule::Winding, transform, None);
+        Shape::Text { at, text, size } => canvas.fill_text(text, *at, *size, false, &ink),
+        _ if !element.label.is_empty() => {
+            if let Some(middle) = element.middle() {
+                let extent = text_extent(&element.label, element.label_size);
+                let at = [middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0];
+                canvas.fill_text(&element.label, at, element.label_size, true, &ink);
             }
         }
-        // Drawn before everything else, by `draw_image`.
-        Shape::Image { .. } => {}
+        _ => {}
+    }
+}
+
+impl Canvas<'_> {
+    /// Fills the lines of `text` set at `size`, the first with its box's top left at `at`, each
+    /// line at the left or in the middle of the widest.
+    fn fill_text(
+        &mut self,
+        text: &str,
+        at: [f32; 2],
+        size: f32,
+        centered: bool,
+        paint: &Paint<'_>,
+    ) {
+        let Some(face) = self.face else { return };
+        let widest = text_extent(text, size)[0];
+        for (row, line) in text.lines().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let top = at[1] + row as f32 * size * LINE_HEIGHT;
+            let left = if centered {
+                at[0] + (widest - text_extent(line, size)[0]) / 2.0
+            } else {
+                at[0]
+            };
+            if let Some(path) = text_path(face, line, [left, top], size) {
+                self.pixmap
+                    .fill_path(&path, paint, FillRule::Winding, self.transform, None);
+            }
+        }
     }
 }
 
@@ -286,33 +344,42 @@ impl OutlineBuilder for Outline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drawing::Board;
+    use crate::drawing::{Board, Fill, Place, Style};
 
     const PALETTE: Palette = Palette {
         background: [255, 255, 255],
         inks: [
             [0, 0, 0],
+            [128, 128, 128],
             [255, 0, 0],
             [255, 160, 0],
             [0, 160, 0],
+            [0, 160, 160],
             [0, 0, 255],
             [140, 0, 255],
         ],
+        transparent: false,
     };
+
+    fn style(ink: Ink, width: f32) -> Style {
+        Style {
+            ink,
+            width,
+            ..Style::default()
+        }
+    }
 
     fn board() -> Board {
         let mut board = Board::new("t");
         board.add(
             Shape::rect([0.0, 0.0], [100.0, 60.0]).expect("big"),
-            Ink::Red,
-            4.0,
+            &style(Ink::Red, 4.0),
         );
         board.add(
             Shape::Stroke {
                 points: vec![[0.0, 0.0], [50.0, 30.0], [100.0, 0.0]],
             },
-            Ink::Blue,
-            3.0,
+            &style(Ink::Blue, 3.0),
         );
         board
     }
@@ -353,6 +420,65 @@ mod tests {
     }
 
     #[test]
+    fn a_transparent_export_has_no_background() {
+        let palette = Palette {
+            transparent: true,
+            ..PALETTE
+        };
+        let picture = decode(
+            &export_png(&board().saved(), &palette, None, 1.0, None)
+                .expect("exports")
+                .png,
+        );
+        assert_eq!(picture.pixel(1, 1).expect("in range").alpha(), 0);
+        assert!(picture.pixel(60, 24).expect("in range").alpha() > 200);
+    }
+
+    #[test]
+    fn a_solid_fill_tints_the_inside_and_a_dashed_line_has_gaps() {
+        let mut board = Board::new("t");
+        board.add(
+            Shape::rect([0.0, 0.0], [200.0, 100.0]).expect("big"),
+            &Style {
+                fill: Fill::Solid,
+                fill_ink: Ink::Red,
+                ..style(Ink::Ink, 2.0)
+            },
+        );
+        let picture = decode(
+            &export_png(&board.saved(), &PALETTE, None, 1.0, None)
+                .expect("exports")
+                .png,
+        );
+        let inside = picture.pixel(24 + 100, 24 + 50).expect("in range");
+        assert!(
+            inside.red() > 200 && inside.green() > 150 && inside.green() < 250,
+            "a tint of red, not white and not red: {inside:?}"
+        );
+        let mut board = Board::new("t");
+        board.add(
+            Shape::arrow([0.0, 0.0], [300.0, 0.0]).expect("long"),
+            &Style {
+                dash: crate::drawing::Dash::Dashed,
+                end_head: crate::drawing::Head::None,
+                ..style(Ink::Ink, 3.0)
+            },
+        );
+        let picture = decode(
+            &export_png(&board.saved(), &PALETTE, None, 1.0, None)
+                .expect("exports")
+                .png,
+        );
+        let row: Vec<bool> = (30..300)
+            .map(|x| picture.pixel(x, 39).is_some_and(|p| p.red() < 128))
+            .collect();
+        assert!(
+            row.contains(&true) && row.contains(&false),
+            "dashes and gaps"
+        );
+    }
+
+    #[test]
     fn an_empty_drawing_cannot_be_exported() {
         assert!(export_png(&Board::new("t").saved(), &PALETTE, None, 1.0, None).is_err());
     }
@@ -361,10 +487,31 @@ mod tests {
     fn text_without_a_font_is_reported_as_left_out() {
         let mut board = board();
         board.add(
-            Shape::text([10.0, 10.0], "hi").expect("not blank"),
-            Ink::Ink,
-            2.0,
+            Shape::text([10.0, 10.0], "hi", 20.0).expect("not blank"),
+            &style(Ink::Ink, 2.0),
         );
+        assert!(
+            export_png(&board.saved(), &PALETTE, None, 1.0, None)
+                .expect("exports")
+                .text_skipped
+        );
+    }
+
+    #[test]
+    fn a_label_without_a_font_is_reported_as_left_out_too() {
+        let mut board = Board::new("t");
+        let key = board
+            .add(
+                Shape::rect([0.0, 0.0], [100.0, 60.0]).expect("big"),
+                &style(Ink::Ink, 2.0),
+            )
+            .key;
+        assert!(
+            !export_png(&board.saved(), &PALETTE, None, 1.0, None)
+                .expect("exports")
+                .text_skipped
+        );
+        board.set_label(key, "hello");
         assert!(
             export_png(&board.saved(), &PALETTE, None, 1.0, None)
                 .expect("exports")
@@ -377,8 +524,7 @@ mod tests {
         let mut board = Board::new("t");
         board.add(
             Shape::rect([0.0, 0.0], [20000.0, 100.0]).expect("big"),
-            Ink::Ink,
-            2.0,
+            &style(Ink::Ink, 2.0),
         );
         let picture = decode(
             &export_png(&board.saved(), &PALETTE, None, 4.0, None)
@@ -388,8 +534,7 @@ mod tests {
         assert!(picture.width() <= 8193);
     }
 
-    /// A drawing of a red picture 100 by 100 with a blue line across it, and the folder of its
-    /// pictures.
+    /// A drawing of a red picture 100 by 100, and the folder of its pictures.
     fn with_picture() -> (tempfile::TempDir, ImageStore, Board) {
         let dir = tempfile::tempdir().expect("a folder");
         let store = ImageStore::new(dir.path().join("d.images"));
@@ -399,10 +544,13 @@ mod tests {
             .add(&red.encode_png().expect("encodes"))
             .expect("added");
         let mut board = Board::new("t");
-        board.add(
-            Shape::image([0.0, 0.0], [100.0, 100.0], &added.file),
-            Ink::Ink,
-            1.0,
+        board.add_element(
+            Element::new(
+                50,
+                Shape::image([0.0, 0.0], [100.0, 100.0], &added.file),
+                &Style::default(),
+            ),
+            Place::Bottom,
         );
         (dir, store, board)
     }
@@ -430,31 +578,31 @@ mod tests {
     }
 
     #[test]
-    fn lines_are_drawn_over_a_picture_whatever_the_order_they_were_added_in() {
+    fn elements_are_drawn_in_the_order_of_the_stack() {
         let (_dir, store, mut board) = with_picture();
-        board.add(
+        let line = board.add(
             Shape::Stroke {
                 points: vec![[0.0, 50.0], [100.0, 50.0]],
             },
-            Ink::Blue,
-            10.0,
+            &style(Ink::Blue, 10.0),
         );
-        // A second picture, added after the line, goes under it all the same.
-        let file = board.image_files()[0].to_owned();
-        board.add(
-            Shape::image([0.0, 0.0], [100.0, 100.0], &file),
-            Ink::Ink,
-            1.0,
-        );
-        let exported =
-            export_png(&board.saved(), &PALETTE, None, 1.0, Some(&store)).expect("exports");
-        let picture = decode(&exported.png);
-        let on_line = picture
-            .pixel(picture.width() / 2, picture.height() / 2)
-            .expect("in range");
+        let on_line = |board: &Board| {
+            let picture = decode(
+                &export_png(&board.saved(), &PALETTE, None, 1.0, Some(&store))
+                    .expect("exports")
+                    .png,
+            );
+            picture
+                .pixel(picture.width() / 2, picture.height() / 2)
+                .expect("in range")
+        };
+        let above = on_line(&board);
+        assert!(above.blue() > 200 && above.red() < 60, "the line is on top");
+        board.reorder(&[line.key], crate::drawing::Order::Back);
+        let below = on_line(&board);
         assert!(
-            on_line.blue() > 200 && on_line.red() < 60,
-            "the line is on top"
+            below.red() > 200 && below.blue() < 60,
+            "the picture is on top now"
         );
     }
 
@@ -477,8 +625,7 @@ mod tests {
             Shape::Stroke {
                 points: vec![[50.0, 50.0], [50.0, 50.0]],
             },
-            Ink::Ink,
-            12.0,
+            &style(Ink::Ink, 12.0),
         );
         let picture = decode(
             &export_png(&board.saved(), &PALETTE, None, 1.0, None)

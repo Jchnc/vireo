@@ -3,78 +3,36 @@
 use serde::{Deserialize, Serialize};
 
 use super::geometry::{Pt, distance_to_segment};
-
-/// The size text is drawn at unless the drawing says otherwise, in canvas units.
-pub const TEXT_SIZE: f32 = 20.0;
-/// The width lines are drawn with, in canvas units.
-pub const STROKE_WIDTH: f32 = 2.5;
+use super::style::{Dash, Fill, Head, Ink, Prop, STROKE_WIDTH, Style, TEXT_SIZE};
+use super::xform::{Frame, Map};
 
 /// What the pointer does on the canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tool {
-    /// Picks elements, alone or with a box dragged around them, and moves, resizes and
+    /// Picks elements, alone or with a box dragged around them, and moves, resizes, turns and
     /// deletes what is picked.
-    Select,
-    /// Draws a freehand line.
     #[default]
-    Pen,
+    Select,
+    /// Moves the canvas.
+    Hand,
     /// Draws a rectangle from corner to corner.
     Rectangle,
+    /// Draws a diamond inside the box that is dragged.
+    Diamond,
     /// Draws an ellipse inside the box that is dragged.
     Ellipse,
     /// Draws an arrow from where the pointer went down to where it comes up.
     Arrow,
-    /// Puts a line of text where it is clicked.
+    /// Draws a line from where the pointer went down to where it comes up.
+    Line,
+    /// Draws a freehand line.
+    Pen,
+    /// Puts text where it is clicked.
     Text,
+    /// Adds pictures.
+    Image,
     /// Removes what the pointer passes over.
     Eraser,
-    /// Moves the canvas.
-    Hand,
-}
-
-/// A color of the drawing, by what it is for rather than by its value, so that the same drawing
-/// reads on a dark theme and on a light one. The interface turns each into a color of the theme
-/// in use.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Ink {
-    /// The text color of the theme: white on a dark one, black on a light one.
-    #[default]
-    Ink,
-    /// A red.
-    Red,
-    /// An amber.
-    Amber,
-    /// A green.
-    Green,
-    /// A blue.
-    Blue,
-    /// A violet.
-    Violet,
-}
-
-impl Ink {
-    /// Every ink, in the order they are offered.
-    pub const ALL: [Self; 6] = [
-        Self::Ink,
-        Self::Red,
-        Self::Amber,
-        Self::Green,
-        Self::Blue,
-        Self::Violet,
-    ];
-
-    /// The name of the ink for a tooltip.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Ink => "Ink",
-            Self::Red => "Red",
-            Self::Amber => "Amber",
-            Self::Green => "Green",
-            Self::Blue => "Blue",
-            Self::Violet => "Violet",
-        }
-    }
 }
 
 /// The geometry of one element.
@@ -93,6 +51,13 @@ pub enum Shape {
         /// The opposite corner.
         max: Pt,
     },
+    /// A diamond whose corners are the middles of the sides of a box.
+    Diamond {
+        /// The corner of the box with the smaller coordinates.
+        min: Pt,
+        /// The opposite corner.
+        max: Pt,
+    },
     /// The ellipse inside a box.
     Ellipse {
         /// The corner of the box with the smaller coordinates.
@@ -100,14 +65,14 @@ pub enum Shape {
         /// The opposite corner.
         max: Pt,
     },
-    /// A line with a head at its end.
+    /// A straight line, which has a head at either end or at none.
     Arrow {
         /// The tail.
         from: Pt,
         /// The head.
         to: Pt,
     },
-    /// A line of text.
+    /// Text, of one line or several.
     Text {
         /// The top left corner of the text.
         at: Pt,
@@ -130,8 +95,13 @@ pub enum Shape {
 /// One thing on the canvas.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Element {
-    /// Names the element in the drawing.
+    /// Names this version of the element. An element that is changed is a new one with a name
+    /// of its own, so that what was worked out for the old one is not taken for it.
     pub id: u64,
+    /// Names the element through all its versions: what arrows are tied to and what is picked.
+    /// Files from before it was kept have none, and the name stands for it then.
+    #[serde(default)]
+    pub key: u64,
     /// What it is and where.
     pub shape: Shape,
     /// What color it is drawn in.
@@ -140,25 +110,142 @@ pub struct Element {
     /// How thick its lines are.
     #[serde(default = "default_width")]
     pub width: f32,
+    /// How the inside of a rectangle, a diamond or an ellipse is filled.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub fill: Fill,
+    /// The color of the fill.
+    #[serde(
+        default = "default_fill_ink",
+        skip_serializing_if = "is_default_fill_ink"
+    )]
+    pub fill_ink: Ink,
+    /// How its lines are broken up.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub dash: Dash,
+    /// How opaque it is, from 0 to 1.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub opacity: f32,
+    /// Whether the corners of a rectangle are rounded.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub round: bool,
+    /// Whether its lines are drawn by hand, a little off.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sketchy: bool,
+    /// How far a rectangle, a diamond or an ellipse is turned, in radians.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub angle: f32,
+    /// The text inside a rectangle, a diamond or an ellipse.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// How big the letters of the label are.
+    #[serde(
+        default = "default_text_size",
+        skip_serializing_if = "is_default_text_size"
+    )]
+    pub label_size: f32,
+    /// What the start of an arrow looks like.
+    #[serde(default = "head_none", skip_serializing_if = "is_head_none")]
+    pub start_head: Head,
+    /// What the end of an arrow looks like.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub end_head: Head,
+    /// The element the start of an arrow is tied to, by its key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_bind: Option<u64>,
+    /// The element the end of an arrow is tied to, by its key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_bind: Option<u64>,
 }
 
 fn default_width() -> f32 {
     STROKE_WIDTH
 }
 
+fn default_fill_ink() -> Ink {
+    Style::default().fill_ink
+}
+
+fn default_text_size() -> f32 {
+    TEXT_SIZE
+}
+
+fn head_none() -> Head {
+    Head::None
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_default_fill_ink(ink: &Ink) -> bool {
+    *ink == default_fill_ink()
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_one(value: &f32) -> bool {
+    (*value - 1.0).abs() < f32::EPSILON
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_zero(value: &f32) -> bool {
+    value.abs() < f32::EPSILON
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_default_text_size(value: &f32) -> bool {
+    (*value - TEXT_SIZE).abs() < f32::EPSILON
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_head_none(head: &Head) -> bool {
+    *head == Head::None
+}
+
 /// The smallest side of a picture's box, in canvas units: one that is dragged smaller is kept
 /// at this.
 pub const MIN_IMAGE_SIDE: f32 = 16.0;
 
-/// The box a line of `text` at `size` takes, which the text is not measured for: letters are a
-/// little over half as wide as they are tall in the interface's font.
+/// How tall a line of text is, in letter heights.
+pub const LINE_HEIGHT: f32 = 1.3;
+
+/// The box a text of one line or several at `size` takes, which the text is not measured for:
+/// letters are a little over half as wide as they are tall in the interface's font.
 pub fn text_extent(text: &str, size: f32) -> Pt {
-    let columns = text.chars().count().max(1);
+    let columns = text
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let lines = text.lines().count().max(1);
     #[allow(clippy::cast_precision_loss)]
-    [columns as f32 * size * 0.58, size * 1.3]
+    [
+        columns as f32 * size * 0.58,
+        lines as f32 * size * LINE_HEIGHT,
+    ]
 }
 
-fn corners(a: Pt, b: Pt) -> (Pt, Pt) {
+pub(crate) fn corners(a: Pt, b: Pt) -> (Pt, Pt) {
     (
         [a[0].min(b[0]), a[1].min(b[1])],
         [a[0].max(b[0]), a[1].max(b[1])],
@@ -171,6 +258,13 @@ impl Shape {
     pub fn rect(a: Pt, b: Pt) -> Option<Self> {
         let (min, max) = corners(a, b);
         big_enough(min, max).then_some(Self::Rect { min, max })
+    }
+
+    /// A diamond in the box between two corners given in any order, or none when it is too
+    /// small.
+    pub fn diamond(a: Pt, b: Pt) -> Option<Self> {
+        let (min, max) = corners(a, b);
+        big_enough(min, max).then_some(Self::Diamond { min, max })
     }
 
     /// An ellipse in the box between two corners given in any order, or none when it is too
@@ -198,28 +292,23 @@ impl Shape {
         }
     }
 
-    /// A line of text, or none when it is blank.
-    pub fn text(at: Pt, text: &str) -> Option<Self> {
-        let text = text.trim();
-        (!text.is_empty()).then(|| Self::Text {
+    /// Text, or none when it is blank.
+    pub fn text(at: Pt, text: &str, size: f32) -> Option<Self> {
+        let text = text.trim_matches(['\n', '\r']).trim_end();
+        (!text.trim().is_empty()).then(|| Self::Text {
             at,
             text: text.to_owned(),
-            size: TEXT_SIZE,
+            size,
         })
     }
-}
 
-/// The two ends of the head of an arrow from `from` to `to` drawn with lines `width` thick,
-/// which its tip joins: the lines of the head lean back from the tip by a quarter of a turn
-/// less a little.
-pub fn arrow_head(from: Pt, to: Pt, width: f32) -> [Pt; 2] {
-    const SPREAD: f32 = 0.45;
-    let angle = (to[1] - from[1]).atan2(to[0] - from[0]);
-    let length = (width * 4.0).max(12.0);
-    [SPREAD, -SPREAD].map(|spread| {
-        let back = angle + std::f32::consts::PI + spread;
-        [to[0] + length * back.cos(), to[1] + length * back.sin()]
-    })
+    /// Whether the shape is a box that has an inside and can be turned and labeled.
+    pub fn is_box(&self) -> bool {
+        matches!(
+            self,
+            Self::Rect { .. } | Self::Diamond { .. } | Self::Ellipse { .. }
+        )
+    }
 }
 
 /// Whether a box is bigger than a click that moved by accident.
@@ -228,9 +317,145 @@ fn big_enough(min: Pt, max: Pt) -> bool {
 }
 
 impl Element {
-    /// The box the element covers, thickness included: its top left and bottom right.
-    pub fn bounds(&self) -> (Pt, Pt) {
-        let (min, max) = match &self.shape {
+    /// A new element with the name `id`, drawn in `style`.
+    pub fn new(id: u64, shape: Shape, style: &Style) -> Self {
+        Self {
+            id,
+            key: id,
+            shape,
+            ink: style.ink,
+            width: style.width,
+            fill: style.fill,
+            fill_ink: style.fill_ink,
+            dash: style.dash,
+            opacity: style.opacity,
+            round: style.round,
+            sketchy: style.sketchy,
+            angle: 0.0,
+            label: String::new(),
+            label_size: style.text_size,
+            start_head: style.start_head,
+            end_head: style.end_head,
+            start_bind: None,
+            end_bind: None,
+        }
+    }
+
+    /// How the element is drawn.
+    pub fn style(&self) -> Style {
+        Style {
+            ink: self.ink,
+            fill: self.fill,
+            fill_ink: self.fill_ink,
+            width: self.width,
+            dash: self.dash,
+            opacity: self.opacity,
+            round: self.round,
+            sketchy: self.sketchy,
+            text_size: match &self.shape {
+                Shape::Text { size, .. } => *size,
+                _ => self.label_size,
+            },
+            start_head: self.start_head,
+            end_head: self.end_head,
+        }
+    }
+
+    /// Whether `prop` is a setting that means something for this kind of element.
+    pub fn takes(&self, prop: Prop) -> bool {
+        let line = !matches!(self.shape, Shape::Text { .. } | Shape::Image { .. });
+        match prop {
+            Prop::Ink(_) => !matches!(self.shape, Shape::Image { .. }),
+            Prop::Opacity(_) => !matches!(self.shape, Shape::Image { .. }),
+            Prop::Fill(_) | Prop::FillInk(_) => self.shape.is_box(),
+            Prop::Round(_) => matches!(self.shape, Shape::Rect { .. }),
+            Prop::Width(_) | Prop::Dash(_) | Prop::Sketchy(_) => line,
+            Prop::TextSize(_) => {
+                !matches!(self.shape, Shape::Stroke { .. } | Shape::Image { .. })
+                    && !matches!(self.shape, Shape::Arrow { .. })
+            }
+            Prop::StartHead(_) | Prop::EndHead(_) => matches!(self.shape, Shape::Arrow { .. }),
+        }
+    }
+
+    /// The element with `prop` changed, under the name `id`, or the same element renamed when
+    /// the setting means nothing for it.
+    #[must_use]
+    pub fn with_prop(&self, prop: Prop, id: u64) -> Self {
+        let mut next = self.clone();
+        next.id = id;
+        if !self.takes(prop) {
+            return next;
+        }
+        match prop {
+            Prop::Ink(ink) => next.ink = ink,
+            Prop::Fill(fill) => next.fill = fill,
+            Prop::FillInk(ink) => next.fill_ink = ink,
+            Prop::Width(width) => next.width = width,
+            Prop::Dash(dash) => next.dash = dash,
+            Prop::Opacity(opacity) => next.opacity = opacity,
+            Prop::Round(round) => next.round = round,
+            Prop::Sketchy(sketchy) => next.sketchy = sketchy,
+            Prop::TextSize(size) => match &mut next.shape {
+                Shape::Text { size: own, .. } => *own = size,
+                _ => next.label_size = size,
+            },
+            Prop::StartHead(head) => next.start_head = head,
+            Prop::EndHead(head) => next.end_head = head,
+        }
+        next
+    }
+
+    /// The element with its label changed, under the name `id`.
+    #[must_use]
+    pub fn with_label(&self, label: &str, id: u64) -> Self {
+        let mut next = self.clone();
+        next.id = id;
+        label
+            .trim_matches(['\n', '\r'])
+            .trim_end()
+            .clone_into(&mut next.label);
+        next
+    }
+
+    /// The element with its text changed, under the name `id`; the same element for anything
+    /// but text.
+    #[must_use]
+    pub fn with_text(&self, text: &str, id: u64) -> Self {
+        let mut next = self.clone();
+        next.id = id;
+        if let Shape::Text { text: own, .. } = &mut next.shape {
+            text.trim_matches(['\n', '\r']).trim_end().clone_into(own);
+        }
+        next
+    }
+
+    /// The box of the element as a box that may be turned, for what has one: the shapes with an
+    /// inside, pictures and text.
+    pub fn frame(&self) -> Option<Frame> {
+        match &self.shape {
+            Shape::Rect { min, max }
+            | Shape::Diamond { min, max }
+            | Shape::Ellipse { min, max } => Some(Frame {
+                angle: self.angle,
+                ..Frame::upright(*min, *max)
+            }),
+            Shape::Image { min, max, .. } => Some(Frame::upright(*min, *max)),
+            Shape::Text { at, text, size } => {
+                let extent = text_extent(text, *size);
+                Some(Frame::upright(*at, [at[0] + extent[0], at[1] + extent[1]]))
+            }
+            Shape::Stroke { .. } | Shape::Arrow { .. } => None,
+        }
+    }
+
+    /// The box around what the element is, without the thickness of its line: its top left and
+    /// bottom right.
+    pub fn extent(&self) -> (Pt, Pt) {
+        if let Some(frame) = self.frame() {
+            return frame.bounds();
+        }
+        match &self.shape {
             Shape::Stroke { points } => {
                 points
                     .iter()
@@ -241,15 +466,14 @@ impl Element {
                         )
                     })
             }
-            Shape::Rect { min, max }
-            | Shape::Ellipse { min, max }
-            | Shape::Image { min, max, .. } => (*min, *max),
             Shape::Arrow { from, to } => corners(*from, *to),
-            Shape::Text { at, text, size } => {
-                let extent = text_extent(text, *size);
-                (*at, [at[0] + extent[0], at[1] + extent[1]])
-            }
-        };
+            _ => unreachable!("the other shapes have a frame"),
+        }
+    }
+
+    /// The box the element covers, thickness included: its top left and bottom right.
+    pub fn bounds(&self) -> (Pt, Pt) {
+        let (min, max) = self.extent();
         // An arrow's head sticks out a little more than its line is thick.
         let pad = match self.shape {
             Shape::Arrow { .. } => self.width + 12.0,
@@ -271,18 +495,46 @@ impl Element {
                 [only] => near(*only, *only),
                 _ => points.windows(2).any(|pair| near(pair[0], pair[1])),
             },
-            Shape::Rect { min, max } => {
-                let (top_right, bottom_left) = ([max[0], min[1]], [min[0], max[1]]);
-                near(*min, top_right)
-                    || near(top_right, *max)
-                    || near(*max, bottom_left)
-                    || near(bottom_left, *min)
-            }
-            Shape::Ellipse { min, max } => ellipse_distance(at, *min, *max) <= reach,
             Shape::Arrow { from, to } => near(*from, *to),
+            Shape::Rect { .. } | Shape::Diamond { .. } | Shape::Ellipse { .. } => {
+                self.outline_distance(at) <= reach
+            }
             Shape::Text { .. } => self.covers(at, radius),
             // The eraser passes over a picture to take the lines drawn on it.
             Shape::Image { .. } => false,
+        }
+    }
+
+    /// How far `at` is from the outline of a shape with an inside.
+    fn outline_distance(&self, at: Pt) -> f32 {
+        let Some(frame) = self.frame() else {
+            return f32::MAX;
+        };
+        let local = frame.to_local(at);
+        let [hx, hy] = frame.half;
+        let along = |corners: [Pt; 4]| {
+            (0..4)
+                .map(|at| distance_to_segment(local, corners[at], corners[(at + 1) % 4]))
+                .fold(f32::MAX, f32::min)
+        };
+        match &self.shape {
+            Shape::Rect { .. } => along([[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]]),
+            Shape::Diamond { .. } => along([[0.0, -hy], [hx, 0.0], [0.0, hy], [-hx, 0.0]]),
+            _ => ellipse_distance(local, hx, hy),
+        }
+    }
+
+    /// Whether `at` is inside a shape that has an inside.
+    fn inside(&self, at: Pt, slack: f32) -> bool {
+        let Some(frame) = self.frame() else {
+            return false;
+        };
+        let p = frame.to_local(at);
+        let (hx, hy) = (frame.half[0] + slack, frame.half[1] + slack);
+        match &self.shape {
+            Shape::Rect { .. } => p[0].abs() <= hx && p[1].abs() <= hy,
+            Shape::Diamond { .. } => p[0].abs() / hx + p[1].abs() / hy <= 1.0,
+            _ => (p[0] / hx).powi(2) + (p[1] / hy).powi(2) <= 1.0,
         }
     }
 
@@ -296,17 +548,42 @@ impl Element {
     }
 
     /// Whether a click `slack` wide at `at` picks the element: its line, as with the eraser,
-    /// except for what has a surface, text and pictures, which is picked anywhere on it.
+    /// except for what has a surface: text, pictures, a filled shape and the label of a shape,
+    /// which are picked anywhere on them.
     pub fn picks(&self, at: Pt, slack: f32) -> bool {
         match self.shape {
             Shape::Text { .. } | Shape::Image { .. } => self.covers(at, slack),
+            Shape::Rect { .. } | Shape::Diamond { .. } | Shape::Ellipse { .. } => {
+                self.touches(at, slack)
+                    || (self.fill != Fill::None && self.inside(at, slack))
+                    || self.label_covers(at, slack)
+            }
             _ => self.touches(at, slack),
         }
     }
 
-    /// Whether the element is a picture, which is drawn under every other kind.
+    /// Whether `at` is on the label of a shape.
+    fn label_covers(&self, at: Pt, slack: f32) -> bool {
+        if self.label.is_empty() {
+            return false;
+        }
+        let Some(frame) = self.frame() else {
+            return false;
+        };
+        let extent = text_extent(&self.label, self.label_size);
+        let p = frame.to_local(at);
+        p[0].abs() <= extent[0] / 2.0 + slack && p[1].abs() <= extent[1] / 2.0 + slack
+    }
+
+    /// Whether the element is a picture.
     pub fn is_image(&self) -> bool {
         matches!(self.shape, Shape::Image { .. })
+    }
+
+    /// Whether the box of the element is inside the box `min`–`max`.
+    pub fn within(&self, min: Pt, max: Pt) -> bool {
+        let (low, high) = self.bounds();
+        low[0] >= min[0] && high[0] <= max[0] && low[1] >= min[1] && high[1] <= max[1]
     }
 
     /// Whether the box of the element meets the box `min`–`max`.
@@ -315,112 +592,108 @@ impl Element {
         low[0] <= max[0] && high[0] >= min[0] && low[1] <= max[1] && high[1] >= min[1]
     }
 
+    /// The element carried by `map`, under the name `id`.
+    #[must_use]
+    pub fn mapped(&self, map: &Map, id: u64) -> Self {
+        let mut next = self.clone();
+        next.id = id;
+        let at = |p: &Pt| map.point(*p);
+        let stretch = map.stretch();
+        let moved_box = |min: Pt, max: Pt, turn: bool| {
+            let frame = Frame::upright(min, max);
+            let center = map.point(frame.center);
+            let half = [frame.half[0] * stretch[0], frame.half[1] * stretch[1]];
+            (center, half, if turn { map.turn() } else { 0.0 })
+        };
+        match &mut next.shape {
+            Shape::Stroke { points } => points.iter_mut().for_each(|p| *p = at(p)),
+            Shape::Arrow { from, to } => {
+                *from = at(from);
+                *to = at(to);
+            }
+            Shape::Rect { min, max }
+            | Shape::Diamond { min, max }
+            | Shape::Ellipse { min, max } => {
+                let (center, half, turn) = moved_box(*min, *max, true);
+                (*min, *max) = around(center, half);
+                next.angle = self.angle + turn;
+            }
+            Shape::Image { min, max, .. } => {
+                let (center, half, _) = moved_box(*min, *max, false);
+                (*min, *max) = around(center, half);
+            }
+            Shape::Text {
+                at: corner,
+                text,
+                size,
+            } => {
+                let extent = text_extent(text, *size);
+                let middle = map.point([corner[0] + extent[0] / 2.0, corner[1] + extent[1] / 2.0]);
+                let scale = f32::midpoint(stretch[0], stretch[1]);
+                *size = (*size * scale).clamp(4.0, 400.0);
+                let extent = text_extent(text, *size);
+                *corner = [middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0];
+            }
+        }
+        next
+    }
+
+    /// The arrow with its start or its end at `to` and tied to the element `tie`, or to none; the
+    /// same element for anything but an arrow.
+    #[must_use]
+    pub fn with_end(&self, start: bool, to: Pt, tie: Option<u64>) -> Self {
+        let mut next = self.clone();
+        if let Shape::Arrow { from, to: end } = &mut next.shape {
+            if start {
+                *from = to;
+                next.start_bind = tie;
+            } else {
+                *end = to;
+                next.end_bind = tie;
+            }
+        }
+        next
+    }
+
     /// The element moved by `delta`, under the name `id`.
     #[must_use]
     pub fn moved(&self, delta: Pt, id: u64) -> Self {
-        let by = |p: &Pt| [p[0] + delta[0], p[1] + delta[1]];
-        let shape = match &self.shape {
-            Shape::Stroke { points } => Shape::Stroke {
-                points: points.iter().map(by).collect(),
-            },
-            Shape::Rect { min, max } => Shape::Rect {
-                min: by(min),
-                max: by(max),
-            },
-            Shape::Ellipse { min, max } => Shape::Ellipse {
-                min: by(min),
-                max: by(max),
-            },
-            Shape::Arrow { from, to } => Shape::Arrow {
-                from: by(from),
-                to: by(to),
-            },
-            Shape::Text { at, text, size } => Shape::Text {
-                at: by(at),
-                text: text.clone(),
-                size: *size,
-            },
-            Shape::Image { min, max, file } => Shape::Image {
-                min: by(min),
-                max: by(max),
-                file: file.clone(),
-            },
-        };
-        Self {
-            id,
-            shape,
-            ink: self.ink,
-            width: self.width,
+        let mut next = self.clone();
+        next.id = id;
+        let by = |p: &mut Pt| *p = [p[0] + delta[0], p[1] + delta[1]];
+        match &mut next.shape {
+            Shape::Stroke { points } => points.iter_mut().for_each(by),
+            Shape::Arrow { from, to } => {
+                by(from);
+                by(to);
+            }
+            Shape::Rect { min, max }
+            | Shape::Diamond { min, max }
+            | Shape::Ellipse { min, max }
+            | Shape::Image { min, max, .. } => {
+                by(min);
+                by(max);
+            }
+            Shape::Text { at, .. } => by(at),
         }
-    }
-
-    /// The picture with its box changed to `min`–`max`, under the name `id`; the same element
-    /// for anything but a picture.
-    #[must_use]
-    pub fn with_box(&self, min: Pt, max: Pt, id: u64) -> Self {
-        let shape = match &self.shape {
-            Shape::Image { file, .. } => Shape::Image {
-                min,
-                max,
-                file: file.clone(),
-            },
-            other => other.clone(),
-        };
-        Self {
-            id,
-            shape,
-            ink: self.ink,
-            width: self.width,
-        }
+        next
     }
 }
 
-/// The box `min`–`max` of a picture dragged from its corner `grip` to `to`, the corner across
-/// from it staying where it is. Each side keeps at least [`MIN_IMAGE_SIDE`], and dragging past
-/// the corner across turns the box over. With `keep_ratio` the box keeps the proportions it
-/// had, following whichever way the pointer went further.
-pub fn resized_box(min: Pt, max: Pt, grip: Pt, to: Pt, keep_ratio: bool) -> (Pt, Pt) {
-    let across = |at: f32, low: f32, high: f32| {
-        if (at - low).abs() < (at - high).abs() {
-            high
-        } else {
-            low
-        }
-    };
-    let anchor = [
-        across(grip[0], min[0], max[0]),
-        across(grip[1], min[1], max[1]),
-    ];
-    let (width, height) = (max[0] - min[0], max[1] - min[1]);
-    let mut side = [
-        (to[0] - anchor[0]).abs().max(MIN_IMAGE_SIDE),
-        (to[1] - anchor[1]).abs().max(MIN_IMAGE_SIDE),
-    ];
-    if keep_ratio && width > 0.0 && height > 0.0 {
-        let scale = (side[0] / width).max(side[1] / height);
-        side = [
-            (width * scale).max(MIN_IMAGE_SIDE),
-            (height * scale).max(MIN_IMAGE_SIDE),
-        ];
-    }
-    let way = |value: f32| if value < 0.0 { -1.0 } else { 1.0 };
-    let far = [
-        anchor[0] + way(to[0] - anchor[0]) * side[0],
-        anchor[1] + way(to[1] - anchor[1]) * side[1],
-    ];
-    corners(anchor, far)
+/// The box of the given half sides around `center`.
+fn around(center: Pt, half: Pt) -> (Pt, Pt) {
+    (
+        [center[0] - half[0], center[1] - half[1]],
+        [center[0] + half[0], center[1] + half[1]],
+    )
 }
 
-/// About how far `p` is from the outline of the ellipse in the box `min`–`max`: the distance in
-/// the space where the ellipse is a circle, scaled back by the smaller radius. Exact for a
-/// circle and close enough for what a pointer does to a drawing.
-fn ellipse_distance(p: Pt, min: Pt, max: Pt) -> f32 {
-    let center = [f32::midpoint(min[0], max[0]), f32::midpoint(min[1], max[1])];
-    let radii = [
-        ((max[0] - min[0]) / 2.0).max(0.01),
-        ((max[1] - min[1]) / 2.0).max(0.01),
-    ];
-    let unit = [(p[0] - center[0]) / radii[0], (p[1] - center[1]) / radii[1]];
+/// About how far `p`, given relative to the middle of an ellipse of the radii `rx` and `ry`, is
+/// from its outline: the distance in the space where the ellipse is a circle, scaled back by the
+/// smaller radius. Exact for a circle and close enough for what a pointer does to a drawing.
+fn ellipse_distance(p: Pt, rx: f32, ry: f32) -> f32 {
+    let radii = [rx.max(0.01), ry.max(0.01)];
+    let unit = [p[0] / radii[0], p[1] / radii[1]];
     (unit[0].hypot(unit[1]) - 1.0).abs() * radii[0].min(radii[1])
 }
 
@@ -429,12 +702,9 @@ mod tests {
     use super::*;
 
     fn element(shape: Shape) -> Element {
-        Element {
-            id: 1,
-            shape,
-            ink: Ink::Ink,
-            width: 2.0,
-        }
+        let mut element = Element::new(1, shape, &Style::default());
+        element.width = 2.0;
+        element
     }
 
     #[test]
@@ -448,8 +718,9 @@ mod tests {
     #[test]
     fn a_click_that_moved_a_little_draws_nothing() {
         assert!(Shape::rect([0.0, 0.0], [1.0, 1.0]).is_none());
+        assert!(Shape::diamond([0.0, 0.0], [1.0, 1.0]).is_none());
         assert!(Shape::arrow([0.0, 0.0], [2.0, 1.0]).is_none());
-        assert!(Shape::text([0.0, 0.0], "  ").is_none());
+        assert!(Shape::text([0.0, 0.0], "  \n ", 20.0).is_none());
     }
 
     #[test]
@@ -461,11 +732,34 @@ mod tests {
     }
 
     #[test]
+    fn a_diamond_is_touched_on_its_sides() {
+        let diamond = element(Shape::diamond([0.0, 0.0], [100.0, 100.0]).expect("big enough"));
+        assert!(diamond.touches([25.0, 25.0], 2.0));
+        assert!(diamond.touches([50.0, 0.5], 2.0));
+        assert!(
+            !diamond.touches([5.0, 5.0], 2.0),
+            "the corner of its box is empty"
+        );
+        assert!(!diamond.touches([50.0, 50.0], 2.0));
+    }
+
+    #[test]
     fn an_ellipse_is_touched_on_its_outline() {
         let ellipse = element(Shape::ellipse([0.0, 0.0], [100.0, 50.0]).expect("big enough"));
         assert!(ellipse.touches([50.0, 0.5], 3.0));
         assert!(ellipse.touches([100.0, 25.0], 3.0));
         assert!(!ellipse.touches([50.0, 25.0], 3.0));
+    }
+
+    #[test]
+    fn a_turned_rectangle_is_touched_where_it_is_drawn() {
+        let mut rect = element(Shape::rect([0.0, 0.0], [100.0, 20.0]).expect("big enough"));
+        rect.angle = std::f32::consts::FRAC_PI_2;
+        // Turned a quarter, it stands 20 wide and 100 high about the point (50, 10).
+        assert!(rect.touches([50.0, -39.0], 3.0));
+        assert!(!rect.touches([95.0, 10.0], 3.0));
+        let (min, max) = rect.bounds();
+        assert!(min[1] < -39.0 && max[1] > 59.0);
     }
 
     #[test]
@@ -480,9 +774,17 @@ mod tests {
 
     #[test]
     fn text_is_touched_anywhere_inside_it() {
-        let text = element(Shape::text([10.0, 10.0], "hello").expect("not blank"));
+        let text = element(Shape::text([10.0, 10.0], "hello", 20.0).expect("not blank"));
         assert!(text.touches([20.0, 20.0], 1.0));
         assert!(!text.touches([500.0, 500.0], 1.0));
+    }
+
+    #[test]
+    fn text_of_several_lines_is_as_tall_as_its_lines() {
+        let one = text_extent("hello", 20.0);
+        let two = text_extent("hello\nhi", 20.0);
+        assert!((two[1] - 2.0 * one[1]).abs() < 1e-3);
+        assert!((two[0] - one[0]).abs() < 1e-3, "as wide as the longer line");
     }
 
     #[test]
@@ -509,15 +811,27 @@ mod tests {
     }
 
     #[test]
-    fn a_rectangle_is_picked_by_its_line_and_text_anywhere() {
-        let rect = element(Shape::rect([0.0, 0.0], [100.0, 100.0]).expect("big enough"));
+    fn a_shape_is_picked_by_its_line_and_by_its_inside_only_when_filled() {
+        let mut rect = element(Shape::rect([0.0, 0.0], [100.0, 100.0]).expect("big enough"));
         assert!(rect.picks([50.0, 0.0], 3.0));
         assert!(
             !rect.picks([50.0, 50.0], 3.0),
             "what is inside stays reachable"
         );
-        let text = element(Shape::text([0.0, 0.0], "hello").expect("not blank"));
+        rect.fill = Fill::Solid;
+        assert!(rect.picks([50.0, 50.0], 3.0));
+        assert!(!rect.picks([150.0, 50.0], 3.0));
+        let text = element(Shape::text([0.0, 0.0], "hello", 20.0).expect("not blank"));
         assert!(text.picks([10.0, 10.0], 1.0));
+    }
+
+    #[test]
+    fn the_label_of_a_shape_picks_it() {
+        let mut rect = element(Shape::rect([0.0, 0.0], [200.0, 100.0]).expect("big enough"));
+        assert!(!rect.picks([100.0, 50.0], 2.0));
+        rect.label = "hello".to_owned();
+        assert!(rect.picks([100.0, 50.0], 2.0));
+        assert!(!rect.picks([100.0, 10.0], 2.0));
     }
 
     #[test]
@@ -535,6 +849,7 @@ mod tests {
     fn moving_an_element_moves_all_of_it_and_renames_it() {
         let moved = picture().moved([10.0, -5.0], 9);
         assert_eq!(moved.id, 9);
+        assert_eq!(moved.key, picture().key, "it is still the same element");
         assert_eq!(moved.bounds(), ([110.0, 95.0], [310.0, 195.0]));
         let stroke = element(Shape::Stroke {
             points: vec![[0.0, 0.0], [1.0, 2.0]],
@@ -551,43 +866,77 @@ mod tests {
     }
 
     #[test]
-    fn a_box_meets_the_elements_it_overlaps() {
+    fn a_box_holds_the_elements_inside_it_and_meets_those_it_overlaps() {
         let picture = picture();
         assert!(picture.meets([0.0, 0.0], [120.0, 120.0]));
         assert!(picture.meets([150.0, 120.0], [160.0, 130.0]), "inside it");
         assert!(!picture.meets([0.0, 0.0], [50.0, 50.0]));
         assert!(!picture.meets([400.0, 400.0], [500.0, 500.0]));
+        assert!(picture.within([0.0, 0.0], [400.0, 400.0]));
+        assert!(!picture.within([0.0, 0.0], [250.0, 250.0]));
     }
 
     #[test]
-    fn dragging_a_corner_keeps_the_opposite_corner_in_place() {
-        let (min, max) = ([100.0, 100.0], [300.0, 200.0]);
-        let (low, high) = resized_box(min, max, [300.0, 200.0], [400.0, 260.0], false);
-        assert_eq!((low, high), ([100.0, 100.0], [400.0, 260.0]));
-        let (low, high) = resized_box(min, max, [100.0, 100.0], [50.0, 70.0], false);
-        assert_eq!((low, high), ([50.0, 70.0], [300.0, 200.0]));
+    fn mapping_a_resize_stretches_every_kind_of_element() {
+        let frame = Frame::upright([0.0, 0.0], [100.0, 100.0]);
+        let map = Map::resizing(
+            frame,
+            super::super::xform::Handle::SouthEast,
+            [200.0, 300.0],
+            false,
+        );
+        let rect = element(Shape::rect([0.0, 0.0], [100.0, 100.0]).expect("big enough"));
+        let (min, max) = rect.mapped(&map, 5).extent();
+        assert_eq!((min, max), ([0.0, 0.0], [200.0, 300.0]));
+        let stroke = element(Shape::Stroke {
+            points: vec![[0.0, 0.0], [100.0, 100.0]],
+        });
+        let Shape::Stroke { points } = stroke.mapped(&map, 6).shape else {
+            panic!("a stroke");
+        };
+        assert_eq!(points[1], [200.0, 300.0]);
+        let text = element(Shape::text([0.0, 0.0], "hello", 20.0).expect("not blank"));
+        let Shape::Text { size, .. } = text.mapped(&map, 7).shape else {
+            panic!("text");
+        };
+        assert!(size > 20.0, "text grows with its box");
     }
 
     #[test]
-    fn dragging_past_the_opposite_corner_turns_the_box_and_never_collapses_it() {
-        let (min, max) = ([100.0, 100.0], [300.0, 200.0]);
-        let (low, high) = resized_box(min, max, [300.0, 200.0], [40.0, 30.0], false);
-        assert_eq!((low, high), ([40.0, 30.0], [100.0, 100.0]));
-        let (low, high) = resized_box(min, max, [300.0, 200.0], [100.0, 100.0], false);
-        assert_eq!(high[0] - low[0], MIN_IMAGE_SIDE);
-        assert_eq!(high[1] - low[1], MIN_IMAGE_SIDE);
+    fn mapping_a_turn_turns_a_shape_and_carries_the_others_around() {
+        let frame = Frame::upright([0.0, 0.0], [100.0, 100.0]);
+        let map = Map::rotation(frame, 0.5);
+        let rect = element(Shape::rect([0.0, 0.0], [100.0, 100.0]).expect("big enough"));
+        assert!((rect.mapped(&map, 5).angle - 0.5).abs() < 1e-6);
+        let arrow = element(Shape::arrow([0.0, 50.0], [100.0, 50.0]).expect("long enough"));
+        let Shape::Arrow { from, .. } = arrow.mapped(&map, 6).shape else {
+            panic!("an arrow");
+        };
+        assert!(
+            (from[0] - 50.0).abs() > 1.0,
+            "its end went round the middle"
+        );
     }
 
     #[test]
-    fn shift_keeps_the_proportions_following_the_longer_way_the_pointer_went() {
-        let (min, max) = ([0.0, 0.0], [200.0, 100.0]);
-        let (low, high) = resized_box(min, max, [200.0, 100.0], [400.0, 110.0], true);
-        assert_eq!((low, high), ([0.0, 0.0], [400.0, 200.0]));
-        let (low, high) = resized_box(min, max, [200.0, 100.0], [210.0, 300.0], true);
-        assert_eq!((low, high), ([0.0, 0.0], [600.0, 300.0]));
-        // From the top left corner the box grows toward the top left.
-        let (low, high) = resized_box(min, max, [0.0, 0.0], [-200.0, -50.0], true);
-        assert_eq!((low, high), ([-200.0, -100.0], [200.0, 100.0]));
+    fn a_setting_means_something_only_to_what_has_it() {
+        let rect = element(Shape::rect([0.0, 0.0], [10.0, 10.0]).expect("big enough"));
+        let stroke = element(Shape::Stroke {
+            points: vec![[0.0, 0.0], [5.0, 5.0]],
+        });
+        assert!(rect.takes(Prop::Fill(Fill::Solid)));
+        assert!(!stroke.takes(Prop::Fill(Fill::Solid)));
+        assert_eq!(
+            stroke.with_prop(Prop::Fill(Fill::Solid), 9).fill,
+            Fill::None
+        );
+        assert_eq!(rect.with_prop(Prop::Fill(Fill::Solid), 9).fill, Fill::Solid);
+        assert_eq!(rect.with_prop(Prop::TextSize(40.0), 9).label_size, 40.0);
+        let text = element(Shape::text([0.0, 0.0], "a", 20.0).expect("not blank"));
+        let Shape::Text { size, .. } = text.with_prop(Prop::TextSize(40.0), 9).shape else {
+            panic!("text");
+        };
+        assert!((size - 40.0).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -603,16 +952,35 @@ mod tests {
     }
 
     #[test]
-    fn an_element_round_trips_through_json() {
-        let element = element(Shape::Arrow {
+    fn an_element_round_trips_through_json_and_keeps_only_what_is_not_usual() {
+        let mut element = element(Shape::Arrow {
             from: [1.0, 2.0],
             to: [3.0, 4.0],
         });
         let text = serde_json::to_string(&element).expect("serializes");
         assert!(text.contains(r#""type":"arrow""#));
+        assert!(!text.contains("fill"), "{text}");
+        assert!(!text.contains("opacity"), "{text}");
+        element.end_head = Head::None;
+        element.start_bind = Some(7);
+        element.dash = Dash::Dashed;
+        let text = serde_json::to_string(&element).expect("serializes");
         assert_eq!(
             serde_json::from_str::<Element>(&text).expect("parses"),
             element
         );
+    }
+
+    #[test]
+    fn a_drawing_from_before_the_styles_is_read_with_the_usual_ones() {
+        let old =
+            r#"{"id":4,"shape":{"type":"arrow","from":[0,0],"to":[9,9]},"ink":"red","width":2.5}"#;
+        let element: Element = serde_json::from_str(old).expect("parses");
+        assert_eq!(element.ink, Ink::Red);
+        assert_eq!(element.end_head, Head::Arrow, "an arrow had a head");
+        assert_eq!(element.start_head, Head::None);
+        assert_eq!(element.fill, Fill::None);
+        assert!((element.opacity - 1.0).abs() < f32::EPSILON);
+        assert_eq!(element.key, 0, "normalized when the drawing is read");
     }
 }

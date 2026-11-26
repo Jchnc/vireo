@@ -1,34 +1,25 @@
-//! Picking elements of a drawing: by a click, by a box dragged around them, and by the corner of
-//! a picture that is held to resize it.
+//! Picking elements of a drawing: by a click, by a box dragged around them, and the box that
+//! is shown around what is picked.
 
+use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use super::geometry::Pt;
 use super::shape::Element;
+use super::xform::Frame;
 
-/// The element a click `slack` wide at `at` picks: the one on top of the others, where lines
-/// and text come before pictures, which are drawn under them and so are reached through
-/// them.
+/// The key of the element a click `slack` wide at `at` picks: the one on top of the others.
 pub fn pick(elements: &[Arc<Element>], at: Pt, slack: f32) -> Option<u64> {
-    let picks = |element: &&Arc<Element>| element.picks(at, slack);
-    let above = elements
+    elements
         .iter()
         .rev()
-        .filter(|element| !element.is_image())
-        .find(picks);
-    above
-        .or_else(|| {
-            elements
-                .iter()
-                .rev()
-                .filter(|element| element.is_image())
-                .find(picks)
-        })
-        .map(|element| element.id)
+        .find(|element| element.picks(at, slack))
+        .map(|element| element.key)
 }
 
-/// The elements whose box meets the box `a`–`b`, given by any two opposite corners, in the order
-/// they are stacked.
+/// The keys of the elements that are inside the box `a`–`b`, given by any two opposite corners,
+/// in the order they are stacked.
 pub fn in_box(elements: &[Arc<Element>], a: Pt, b: Pt) -> Vec<u64> {
     let (min, max) = (
         [a[0].min(b[0]), a[1].min(b[1])],
@@ -36,34 +27,58 @@ pub fn in_box(elements: &[Arc<Element>], a: Pt, b: Pt) -> Vec<u64> {
     );
     elements
         .iter()
-        .filter(|element| element.meets(min, max))
-        .map(|element| element.id)
+        .filter(|element| element.within(min, max))
+        .map(|element| element.key)
         .collect()
 }
 
-/// The box around the elements called `ids`: its top left and bottom right.
-pub fn bounds_of_ids(elements: &[Arc<Element>], ids: &[u64]) -> Option<(Pt, Pt)> {
-    elements
-        .iter()
-        .filter(|element| ids.contains(&element.id))
-        .map(|element| element.bounds())
-        .reduce(|a, b| {
-            (
-                [a.0[0].min(b.0[0]), a.0[1].min(b.0[1])],
-                [a.1[0].max(b.1[0]), a.1[1].max(b.1[1])],
-            )
-        })
+/// The box around the elements picked, as the elements it holds: its top left and bottom
+/// right, thickness included.
+pub fn bounds_of_keys<S: BuildHasher>(
+    elements: &[Arc<Element>],
+    keys: &HashSet<u64, S>,
+) -> Option<(Pt, Pt)> {
+    union(
+        elements
+            .iter()
+            .filter(|element| keys.contains(&element.key))
+            .map(|element| element.bounds()),
+    )
 }
 
-/// The corner of the box `min`–`max` that `at` is within `reach` of, which is where a picture is
-/// held to resize it.
-pub fn grip_at(min: Pt, max: Pt, at: Pt, reach: f32) -> Option<Pt> {
-    [min, [max[0], min[1]], max, [min[0], max[1]]]
-        .into_iter()
-        .map(|corner| (corner, (at[0] - corner[0]).hypot(at[1] - corner[1])))
-        .filter(|(_, distance)| *distance <= reach)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(corner, _)| corner)
+/// The box around boxes: its top left and bottom right.
+pub fn union(boxes: impl Iterator<Item = (Pt, Pt)>) -> Option<(Pt, Pt)> {
+    boxes.reduce(|a, b| {
+        (
+            [a.0[0].min(b.0[0]), a.0[1].min(b.0[1])],
+            [a.1[0].max(b.1[0]), a.1[1].max(b.1[1])],
+        )
+    })
+}
+
+/// The box that is held to move, resize and turn what is picked: the box of the element when
+/// only one that has a box of its own is picked, which is turned as it is, and the upright box
+/// around them all otherwise.
+pub fn selection_frame<S: BuildHasher>(
+    elements: &[Arc<Element>],
+    keys: &HashSet<u64, S>,
+) -> Option<Frame> {
+    let mut picked = elements
+        .iter()
+        .filter(|element| keys.contains(&element.key));
+    let first = picked.next()?;
+    if picked.next().is_none()
+        && let Some(frame) = first.frame()
+    {
+        return Some(frame);
+    }
+    let (min, max) = union(
+        elements
+            .iter()
+            .filter(|element| keys.contains(&element.key))
+            .map(|element| element.extent()),
+    )?;
+    Some(Frame::upright(min, max))
 }
 
 /// How big a picture of `natural` pixels is first drawn on a canvas whose visible part is
@@ -82,16 +97,14 @@ pub fn first_size(natural: (u32, u32), visible: Pt, share: f32) -> Pt {
 
 #[cfg(test)]
 mod tests {
-    use super::super::shape::{Ink, Shape};
+    use super::super::shape::Shape;
+    use super::super::style::Style;
     use super::*;
 
     fn element(id: u64, shape: Shape) -> Arc<Element> {
-        Arc::new(Element {
-            id,
-            shape,
-            ink: Ink::Ink,
-            width: 2.0,
-        })
+        let mut element = Element::new(id, shape, &Style::default());
+        element.width = 2.0;
+        Arc::new(element)
     }
 
     fn picture(id: u64) -> Arc<Element> {
@@ -108,7 +121,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_on_a_picture_is_picked_before_the_picture() {
+    fn the_element_on_top_is_picked() {
         let stack = [picture(1), line(2)];
         assert_eq!(pick(&stack, [100.0, 50.0], 3.0), Some(2));
         assert_eq!(pick(&stack, [100.0, 80.0], 3.0), Some(1));
@@ -116,16 +129,9 @@ mod tests {
     }
 
     #[test]
-    fn a_line_is_picked_before_a_picture_added_after_it() {
-        // The picture is on top of the line in the list, and under it on the canvas.
+    fn a_picture_above_a_line_is_picked_before_it() {
         let stack = [line(1), picture(2)];
-        assert_eq!(pick(&stack, [100.0, 50.0], 3.0), Some(1));
-    }
-
-    #[test]
-    fn of_two_pictures_the_later_is_picked() {
-        let stack = [picture(1), picture(2)];
-        assert_eq!(pick(&stack, [10.0, 10.0], 1.0), Some(2));
+        assert_eq!(pick(&stack, [100.0, 50.0], 3.0), Some(2));
     }
 
     #[test]
@@ -140,11 +146,15 @@ mod tests {
     }
 
     #[test]
-    fn a_box_picks_what_it_meets_whichever_corner_it_is_dragged_from() {
+    fn a_box_picks_what_it_holds_whichever_corner_it_is_dragged_from() {
         let far = element(3, Shape::image([1000.0, 1000.0], [10.0, 10.0], "b.png"));
         let stack = [picture(1), line(2), far];
-        assert_eq!(in_box(&stack, [150.0, 60.0], [-20.0, 40.0]), [1, 2]);
+        assert_eq!(in_box(&stack, [210.0, 110.0], [-20.0, -20.0]), [1, 2]);
         assert_eq!(in_box(&stack, [990.0, 990.0], [1100.0, 1100.0]), [3]);
+        assert_eq!(
+            in_box(&stack, [150.0, 60.0], [-20.0, 40.0]),
+            Vec::<u64>::new()
+        );
         assert_eq!(
             in_box(&stack, [400.0, 400.0], [500.0, 500.0]),
             Vec::<u64>::new()
@@ -154,23 +164,33 @@ mod tests {
     #[test]
     fn the_box_around_several_elements_covers_them_all() {
         let stack = [picture(1), line(2)];
-        let (min, max) = bounds_of_ids(&stack, &[1, 2]).expect("two elements");
+        let keys: HashSet<u64> = [1, 2].into();
+        let (min, max) = bounds_of_keys(&stack, &keys).expect("two elements");
         assert!(min[0] <= 0.0 && min[1] <= 0.0 && max[0] >= 200.0 && max[1] >= 100.0);
-        assert_eq!(bounds_of_ids(&stack, &[9]), None);
-        assert_eq!(bounds_of_ids(&stack, &[]), None);
+        assert_eq!(bounds_of_keys(&stack, &[9].into()), None);
+        assert_eq!(bounds_of_keys(&stack, &HashSet::new()), None);
     }
 
     #[test]
-    fn a_corner_is_held_within_reach_and_the_nearest_wins() {
-        let (min, max) = ([0.0, 0.0], [100.0, 50.0]);
-        assert_eq!(grip_at(min, max, [3.0, -2.0], 8.0), Some([0.0, 0.0]));
-        assert_eq!(grip_at(min, max, [98.0, 52.0], 8.0), Some([100.0, 50.0]));
-        assert_eq!(grip_at(min, max, [50.0, 25.0], 8.0), None);
-        // A box so small that two corners are in reach gives the nearer.
-        assert_eq!(
-            grip_at([0.0, 0.0], [10.0, 10.0], [7.0, 7.0], 8.0),
-            Some([10.0, 10.0])
+    fn one_picked_shape_is_held_by_its_own_box_and_several_by_the_box_around_them() {
+        let mut turned = Element::new(
+            1,
+            Shape::rect([0.0, 0.0], [100.0, 50.0]).expect("big"),
+            &Style::default(),
         );
+        turned.angle = 0.5;
+        let stack = [Arc::new(turned), line(2)];
+        let alone = selection_frame(&stack, &[1].into()).expect("picked");
+        assert!((alone.angle - 0.5).abs() < f32::EPSILON);
+        let both = selection_frame(&stack, &[1, 2].into()).expect("picked");
+        assert!(both.angle.abs() < f32::EPSILON);
+        assert!(both.half[0] >= 100.0, "{:?}", both.half);
+        let stroke = selection_frame(&stack, &[2].into()).expect("picked");
+        assert!(
+            stroke.angle.abs() < f32::EPSILON,
+            "a line has no box of its own"
+        );
+        assert_eq!(selection_frame(&stack, &HashSet::new()), None);
     }
 
     #[test]

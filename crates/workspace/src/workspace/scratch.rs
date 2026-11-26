@@ -4,15 +4,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use vireo_scratchpad::{
-    Board, ImageStore, ItemRef, Kind, Palette, Saved, Scope, TodoList, export_png, is_note_path,
-    slug,
-};
+use vireo_scratchpad::{Board, ItemRef, Kind, Scope, TodoList, export_png, is_note_path, slug};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _,
-    IntoElement as _, SharedString, Subscription, Window,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EntityId, FocusHandle,
+    Focusable as _, Image, ImageFormat, IntoElement as _, SharedString, Subscription, Window,
 };
 use vireo_ui::toast::Toast;
 
@@ -467,12 +464,7 @@ impl Workspace {
                     cx.new(|cx| DrawView::new(item.clone(), path, board, library, window, cx));
                 let events =
                     cx.subscribe_in(&view, window, |_, _, event: &DrawEvent, window, cx| {
-                        let DrawEvent::Export {
-                            drawing,
-                            palette,
-                            images,
-                        } = event;
-                        Self::export_drawing(drawing.clone(), *palette, images.clone(), window, cx);
+                        Self::export_drawing(event, window, cx);
                     });
                 (Body::Draw(view), events)
             }
@@ -786,20 +778,27 @@ impl Workspace {
 
     // --- Pictures -------------------------------------------------------------
 
-    /// Asks where to save the drawing and writes it there as a PNG.
-    fn export_drawing(
-        drawing: Saved,
-        palette: Palette,
-        images: Option<ImageStore>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let directory = vireo_platform::home_dir().unwrap_or_default();
+    /// Writes the drawing as a PNG, after asking where to save it, or to the clipboard.
+    fn export_drawing(event: &DrawEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let DrawEvent::Export {
+            drawing,
+            palette,
+            images,
+            copy,
+        } = event;
+        let (drawing, palette, images, copy) = (drawing.clone(), *palette, images.clone(), *copy);
         let name = format!("{}.png", slug(&drawing.title, Kind::Drawing));
-        let chosen = cx.prompt_for_new_path(&directory, Some(&name));
+        let chosen = (!copy).then(|| {
+            let directory = vireo_platform::home_dir().unwrap_or_default();
+            cx.prompt_for_new_path(&directory, Some(&name))
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = chosen.await else {
-                return;
+            let path = match chosen {
+                Some(chosen) => match chosen.await {
+                    Ok(Ok(Some(path))) => Some(path),
+                    _ => return,
+                },
+                None => None,
             };
             let written = cx
                 .background_spawn(async move {
@@ -807,17 +806,32 @@ impl Workspace {
                         .and_then(|file| std::fs::read(file).ok());
                     let exported =
                         export_png(&drawing, &palette, font.as_deref(), 2.0, images.as_ref())?;
-                    std::fs::write(&path, &exported.png)?;
-                    Ok::<_, std::io::Error>((path, exported.text_skipped, exported.images_skipped))
+                    if let Some(path) = &path {
+                        std::fs::write(path, &exported.png)?;
+                    }
+                    Ok::<_, std::io::Error>((path, exported))
                 })
                 .await;
             let _ = this.update_in(cx, |_, window, cx| {
                 let toast = match written {
-                    Ok((path, false, 0)) => Toast::file(&path).title("Drawing exported"),
-                    Ok((path, true, _)) => Toast::file(&path)
-                        .title("Drawing exported without its text, which had no font"),
-                    Ok((path, false, _)) => Toast::file(&path)
-                        .title("Drawing exported without the pictures that could not be read"),
+                    Ok((path, exported)) => {
+                        if path.is_none() {
+                            let image = Image::from_bytes(ImageFormat::Png, exported.png);
+                            cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                        }
+                        let done = match &path {
+                            Some(path) => Toast::file(path),
+                            None => Toast::info("Paste it into a chat, a document or a drawing."),
+                        };
+                        match (exported.text_skipped, exported.images_skipped) {
+                            (true, _) => done.title("Exported without its text, which had no font"),
+                            (false, skipped) if skipped > 0 => {
+                                done.title("Exported without the pictures that could not be read")
+                            }
+                            _ if path.is_some() => done.title("Drawing exported"),
+                            _ => done.title("Drawing copied"),
+                        }
+                    }
                     Err(err) => Toast::error(err.to_string()).title("The drawing was not exported"),
                 };
                 window.push_notification(toast, cx);
