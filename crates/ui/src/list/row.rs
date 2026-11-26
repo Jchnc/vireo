@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use super::actions::RowActions;
 use super::delegate_element;
+use super::guides::Guides;
 use crate::FileIcon;
 use crate::focus::FocusRing as _;
 use crate::form::{FieldSize, IconButton};
@@ -158,6 +159,7 @@ pub struct ListRow {
     base: Stateful<Div>,
     size: FieldSize,
     indent: f32,
+    guides: Option<Guides>,
     selected: bool,
     focused: bool,
     role: Role,
@@ -188,6 +190,7 @@ impl ListRow {
             base: div().id(id),
             size: FieldSize::Small,
             indent: 0.0,
+            guides: None,
             selected: false,
             focused: false,
             role: Role::Item,
@@ -221,6 +224,16 @@ impl ListRow {
     #[must_use]
     pub fn indent(mut self, indent: f32) -> Self {
         self.indent = indent;
+        self
+    }
+
+    /// Draws the indent guides of a tree through the row, one for each level
+    /// it is in, which join with those of the rows around it. The element that
+    /// holds the rows takes part in making them stand out under the pointer by
+    /// joining the group [`TREE_GROUP`](super::TREE_GROUP).
+    #[must_use]
+    pub fn guides(mut self, guides: Guides) -> Self {
+        self.guides = Some(guides);
         self
     }
 
@@ -413,6 +426,9 @@ impl RenderOnce for ListRow {
         // The buttons take the place of the trailing part of a row that reacts to the pointer.
         let covered = !passive && !buttons.is_empty();
         let buttons = (!buttons.is_empty()).then_some(buttons);
+        let guides = self
+            .guides
+            .map(|guides| guides.lines(size.inset(), size.icon(), cx));
 
         self.base
             .group(GROUP)
@@ -431,6 +447,7 @@ impl RenderOnce for ListRow {
             .when(!passive, |el| el.hover(move |style| style.bg(hover)))
             .when(self.role == Role::Item, Styled::cursor_pointer)
             .when(self.focusable, |el| el.tab_index(0).focus_ring(ring))
+            .children(guides.into_iter().flatten())
             .when_some(self.disclosure, |el, disclosure| {
                 let slot = Chevron {
                     disclosure,

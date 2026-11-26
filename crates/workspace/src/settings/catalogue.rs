@@ -774,6 +774,15 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "workbench.tree_lines",
+        section: Section::Workbench,
+        scope: Scope::User,
+        group: "Sidebar",
+        title: "Tree Lines",
+        description: "Draw thin guide lines down the file tree and the test tree, one for each level, that show which files belong to which folder. The line of the folder around the selected row shows stronger.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "workbench.scrollbars",
         section: Section::Workbench,
         scope: Scope::User,

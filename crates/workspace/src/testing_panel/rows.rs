@@ -4,19 +4,21 @@ use std::ops::Range;
 use std::time::Duration;
 
 use vireo_ui::form::IconButton;
-use vireo_ui::gpui::StatefulInteractiveElement as _;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Styled as _, div,
     uniform_list,
 };
-use vireo_ui::list::{Disclosure, ListRow};
+use vireo_ui::gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
+use vireo_ui::list::{Disclosure, Guides, ListRow, Scope, TREE_GROUP};
 use vireo_ui::loading::Spinner;
 use vireo_ui::scrolled;
 
 use super::{RunRequest, TestEvent, TestPanel};
 use crate::file_icons;
+use crate::settings;
 use crate::tasks::status::duration_text;
 use crate::testing::model::{Counts, GroupKind, Status};
 use crate::testing::runner;
@@ -65,8 +67,9 @@ impl TestPanel {
                 "test-rows",
                 self.rows.len(),
                 cx.processor(|this, range: Range<usize>, _, cx| {
+                    let scope = this.guide_scope(range.end, cx);
                     range
-                        .filter_map(|row| this.render_row(row, cx))
+                        .filter_map(|row| this.render_row(row, scope.as_ref(), cx))
                         .collect::<Vec<_>>()
                 }),
             )
@@ -75,16 +78,39 @@ impl TestPanel {
             .px_1(),
             &self.scroll,
         )
+        .group(TREE_GROUP)
         .into_any_element()
     }
 
-    fn render_row(&self, row: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The group around the selected row, whose guide shows stronger, as far
+    /// as the rows before `limit`.
+    fn guide_scope(&self, limit: usize, cx: &Context<Self>) -> Option<Scope> {
+        if !settings::tree_lines(cx) {
+            return None;
+        }
+        let key = self.selected.as_deref()?;
+        let node = |row: usize| self.rows.get(row).and_then(|&node| self.tree.node(node));
+        let selected = (0..self.rows.len()).find(|&row| node(row).is_some_and(|n| n.key == key))?;
+        Scope::around(self.rows.len(), selected, limit, |row| {
+            node(row).map_or(0, |node| node.depth)
+        })
+    }
+
+    fn render_row(
+        &self,
+        row: usize,
+        scope: Option<&Scope>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let index = *self.rows.get(row)?;
         let node = self.tree.node(index)?.clone();
         let theme = cx.theme().clone();
         let listed = ListRow::new(("test-row", row))
             .w_full()
             .indent(indent(node.depth))
+            .when(settings::tree_lines(cx), |item| {
+                item.guides(Guides::new(node.depth, INDENT).strong(Scope::level_in(scope, row)))
+            })
             .selected(self.selected.as_deref() == Some(&node.key));
         let row = match node.kind {
             NodeKind::Test => self.test_row(listed, &node, &theme),
