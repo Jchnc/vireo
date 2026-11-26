@@ -22,6 +22,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{ListRow, STATUS_BAR_HEIGHT};
 use vireo_ui::overlay::overlay;
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use self::insert::plan;
@@ -509,19 +510,16 @@ impl EditorView {
             anchored()
                 .position(position)
                 .snap_to_window_with_margin(zoomed(8.0)),
-            div()
-                        .id("completion-menu")
-                        .occlude()
+            popover(
+                div().id("completion-menu").occlude(),
+                &theme,
+                Surface::Large,
+            )
                         .w(zoomed(MENU_WIDTH))
                         .h(zoomed(height))
                         // The same inset all round, so that the selected row's highlight
                         // stands off the border on both sides.
                         .p_1()
-                        .bg(theme.popover)
-                        .border_1()
-                        .border_color(theme.border)
-                        .rounded(zoomed(6.0))
-                        .shadow_lg()
                         .font_family(mono)
                         .text_size(zoomed(13.0))
                         .child(list),

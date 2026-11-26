@@ -11,6 +11,7 @@ use vireo_ui::gpui::{
     MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled, Subscription, Window,
     div, hsla,
 };
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 
 use super::ShortcutsView;
@@ -195,16 +196,10 @@ impl ShortcutsView {
         let context = capture.typed_context(cx);
         let can_save = capture.recording.keys().is_some() && context.is_ok();
         let same = clashes.iter().any(|clash| clash.overlap == Overlap::Same);
-        let card = v_flex()
-            .id("shortcut-capture")
+        let card = popover(v_flex().id("shortcut-capture"), &theme, Surface::Large)
             .w(zoomed(WIDTH))
             .p_5()
             .gap_4()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Self::capture_header(capture, &theme))
             .child(self.capture_recorder(capture, &theme, cx))

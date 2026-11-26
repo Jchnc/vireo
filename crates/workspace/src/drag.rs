@@ -18,6 +18,7 @@ use crate::settings::{self, TabStyle};
 use crate::tab_bar::stack_depth;
 use crate::workspace::{TabKey, file_name};
 use vireo_ui::list::pill_surface;
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 
 /// How much of the dragged tab's own look its preview keeps.
@@ -94,17 +95,10 @@ impl DragChip {
 impl Render for DragChip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        div()
-            .id("drag-chip")
+        popover(div().id("drag-chip"), theme, Surface::Small)
             .px_2p5()
             .py_1()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
             .text_size(zoomed(12.0))
-            .shadow_md()
             .child(self.label.clone())
     }
 }

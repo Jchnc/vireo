@@ -8,6 +8,7 @@ use vireo_ui::gpui::{
     Action, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     Styled as _, div, px,
 };
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 
 use crate::actions::{
@@ -110,15 +111,11 @@ pub(crate) fn toolbar(
             theme.success,
         )
     };
-    let pill = h_flex()
+    let pill = popover(h_flex(), theme, Surface::Small)
         .gap_0p5()
         .items_center()
         .p_0p5()
         .rounded_full()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.popover)
-        .shadow_sm()
         // A click on the toolbar is not a click on the code under it.
         .occlude()
         .child(vireo_ui::occlusion::occluder(zoomed(16.0)))

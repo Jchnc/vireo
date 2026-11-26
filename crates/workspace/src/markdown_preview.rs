@@ -36,6 +36,7 @@ use vireo_ui::gpui::{
     relative,
 };
 use vireo_ui::scrolled;
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::{ActiveVireoTheme as _, LinkHover, OnLink, OnLinkHover, SelectableText, color};
 
 use crate::actions::TogglePreview;
@@ -704,7 +705,7 @@ fn link_icon(url: &str) -> Lucide {
 /// from the pointer.
 fn link_chip(url: &SharedString, ctx: &Ctx) -> impl IntoElement + use<> {
     let theme = &ctx.theme;
-    h_flex()
+    popover(h_flex(), theme, Surface::Small)
         .absolute()
         .left(zoomed(12.0))
         .bottom(zoomed(12.0))
@@ -713,13 +714,7 @@ fn link_chip(url: &SharedString, ctx: &Ctx) -> impl IntoElement + use<> {
         .items_center()
         .px_2()
         .py_1()
-        .rounded(zoomed(6.0))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.popover)
-        .shadow_md()
         .text_size(zoomed(12.0))
-        .text_color(theme.popover_foreground)
         .child(
             Icon::new(link_icon(url))
                 .with_size(zoomed(12.0))
