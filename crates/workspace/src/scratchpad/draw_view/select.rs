@@ -57,20 +57,18 @@ impl DrawView {
             .filter(|element| matches!(element.shape, Shape::Arrow { .. }))
     }
 
-    /// The box that holds what is picked, how it is held, and whether it can be turned: text
-    /// does not turn and keeps its proportions, and neither do pictures turn.
+    /// The box that holds what is picked, how it is held, and whether it can be turned, which
+    /// all of it can be: text keeps its proportions, so it is held by the corners.
     fn held_frame(&self) -> Option<(Oriented, Held, bool)> {
         if self.lone_arrow().is_some() {
             return None;
         }
         let frame = selection_frame(self.board.elements(), &self.picked())?;
-        let (mut text, mut picture) = (false, false);
-        for element in self.picked_elements() {
-            text |= matches!(element.shape, Shape::Text { .. });
-            picture |= element.is_image();
-        }
+        let text = self
+            .picked_elements()
+            .any(|element| matches!(element.shape, Shape::Text { .. }));
         let held = if text { Held::Corners } else { Held::Sides };
-        Some((frame, held, !text && !picture))
+        Some((frame, held, true))
     }
 
     /// The box with room for the handles, as the handles are drawn on it.

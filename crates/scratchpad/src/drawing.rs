@@ -12,6 +12,7 @@ mod sketch;
 mod snap;
 mod style;
 mod view;
+mod words;
 mod xform;
 
 pub use bind::{BIND_GAP, bind_target, follow};

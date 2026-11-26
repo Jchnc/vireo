@@ -52,6 +52,10 @@ impl DrawView {
         let color = cx.theme().foreground;
         let over = point(px(local[0]), px(local[1]));
         self.board.elements().iter().rev().find_map(|element| {
+            // Turned words are drawn from outlines, with no chips in them.
+            if element.angle != 0.0 {
+                return None;
+            }
             let (text, at, size, width, align) =
                 if let Shape::Text { at, text, size } = &element.shape {
                     (text, *at, *size, text_extent(text, *size)[0], Align::Left)
