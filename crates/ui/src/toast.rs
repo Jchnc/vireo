@@ -1,9 +1,10 @@
-//! The toasts that report what an action did: a tinted badge for the kind,
-//! a title when there is one and the message under it.
+//! The toasts that report what an action did: an icon in the color of the kind, a title when
+//! there is one and the message under it.
 //!
-//! A [`Toast`] becomes the component library's notification, so it stacks,
-//! slides in, fades out and hides itself the way every notification does;
-//! only the card and what is in it are Vireo's. A toast can carry buttons,
+//! A [`Toast`] becomes the component library's notification, so it stacks, slides in, fades out
+//! and hides itself the way every notification does; the card takes its fill, border and corners
+//! from the same theme colors as every popover (see [`crate::surface`]) and what is in it is
+//! Vireo's. A toast can carry buttons,
 //! and then stays until one is pressed or it is closed.
 
 use std::fmt;
@@ -27,18 +28,14 @@ use crate::zoom::zoomed;
 /// Padding of the card, which the close button floats over.
 const PADDING: (f32, f32) = (12.0, 14.0);
 
-/// Side of the badge, the height of the first line of text so the two share
-/// a center.
-const BADGE: f32 = 20.0;
+/// Side of the icon's slot, the height of the first line of text so the two share a center.
+const SLOT: f32 = 20.0;
+
+/// Side of the icon of the kind.
+const ICON: f32 = 16.0;
 
 /// Height of the first line of text.
 const LINE: f32 = 20.0;
-
-/// How much of its color the badge is tinted with.
-const TINT: f32 = 0.16;
-
-/// How much of its color the ring around the badge shows.
-const RING: f32 = 0.34;
 
 /// How far a small ghost button sets its text in from its edge.
 const GHOST_INSET: f32 = 10.0;
@@ -64,9 +61,9 @@ impl ToastKind {
     fn icon(self) -> IconName {
         match self {
             Self::Info => IconName::Info,
-            Self::Success => IconName::Check,
+            Self::Success => IconName::CircleCheck,
             Self::Warning => IconName::TriangleAlert,
-            Self::Error => IconName::X,
+            Self::Error => IconName::CircleX,
         }
     }
 
@@ -223,22 +220,18 @@ impl Toast {
         self
     }
 
-    /// The badge: the kind's icon on a tint of its color.
-    fn badge(&self, cx: &App) -> AnyElement {
+    /// The icon of the kind, in its color, centered on the first line of text.
+    fn icon(&self, cx: &App) -> AnyElement {
         let tone = Hsla::from(color(self.kind.tone(cx)));
         div()
             .flex_none()
-            .size(zoomed(BADGE))
+            .size(zoomed(SLOT))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
-            .bg(tone.opacity(TINT))
-            .border_1()
-            .border_color(tone.opacity(RING))
             .child(
                 Icon::new(self.kind.icon())
-                    .size(zoomed(12.0))
+                    .size(zoomed(ICON))
                     .text_color(tone),
             )
             .into_any_element()
@@ -339,7 +332,7 @@ impl Toast {
             .items_start()
             .gap_3()
             .pr_2()
-            .child(self.badge(cx))
+            .child(self.icon(cx))
             .child(div().flex_1().min_w_0().child(text))
             .into_any_element()
     }
