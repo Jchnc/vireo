@@ -1,0 +1,353 @@
+//! A one-line field whose references to files are chips: the todos of a list and the text of a
+//! drawing. What it holds is the same plain text as a note, with each reference a Markdown link
+//! (see `vireo_scratchpad::FileRef`), which the field draws as one small label that is edited as
+//! one character. Typing `@` asks for a file, and the `:` that follows it for a line; the menu
+//! that answers is the one the editor shows in a note, drawn under the field.
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use vireo_scratchpad::{FileRef, find_links};
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::input::{
+    InlineToken, InlineTokenClickEvent, Input, InputContent, InputState,
+};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Size};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    AnyElement, App, Bounds, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement as _, Pixels, StatefulInteractiveElement as _,
+    Styled as _, Window, canvas, div, px,
+};
+use vireo_ui::list::ListRow;
+use vireo_ui::overlay::overlay;
+use vireo_ui::placement::{Place, placed};
+use vireo_ui::zoom::zoomed;
+
+use super::chip::chip;
+use super::refs::{Asking, Mentioning, mentioning};
+use super::tracker::RefTracker;
+use crate::file_icons;
+
+/// How wide the menu under the field is, at a zoom of one.
+const MENU_WIDTH: f32 = 420.0;
+/// How tall a row of the menu is, at a zoom of one.
+const ROW_HEIGHT: f32 = 24.0;
+/// How many rows the menu shows before it scrolls.
+const MENU_ROWS: usize = 8;
+/// How long after an entry was taken the Enter that took it is still told apart.
+const TAKEN_FOR: Duration = Duration::from_millis(250);
+
+/// What an entry of the menu stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CandidateKind {
+    /// A file, or all of one.
+    File,
+    /// A line of a file.
+    Line,
+}
+
+/// One entry of the menu that answers an `@`: the place it would make.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Candidate {
+    /// The name of the file, or the number of the line.
+    pub label: String,
+    /// Where the file is, or what the line says.
+    pub detail: Option<String>,
+    pub kind: CandidateKind,
+    /// The place, which is what the text keeps.
+    pub place: FileRef,
+}
+
+/// What the field wants answered: the menu for `asking`, to replace `replace` of the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ask {
+    pub asking: Asking,
+    pub replace: Range<usize>,
+}
+
+/// The menu on show.
+struct Offer {
+    items: Vec<Candidate>,
+    selected: usize,
+    replace: Range<usize>,
+}
+
+/// The text with the references in it as the chips an input draws, which keep the words of
+/// their links.
+pub(crate) fn content_of(text: &str) -> InputContent {
+    let mut content = InputContent::new(text.to_owned());
+    for found in find_links(text) {
+        let token = InlineToken::new(found.reference.uri(), text[found.range.clone()].to_owned())
+            .with_label(found.reference.label());
+        if let Ok(next) = content.clone().with_token(found.range, token) {
+            content = next;
+        }
+    }
+    content
+}
+
+/// An input with references for chips and the menu that completes them.
+pub(crate) struct RefField {
+    input: Entity<InputState>,
+    offer: Option<Offer>,
+    /// When an entry of the menu was last taken with the keyboard: the key goes on to the input,
+    /// whose Enter would then finish the text as well.
+    taken_at: Option<Instant>,
+    /// Where the field is drawn, which the menu hangs from.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl RefField {
+    pub(crate) fn new(input: Entity<InputState>) -> Self {
+        Self {
+            input,
+            offer: None,
+            taken_at: None,
+            bounds: Rc::default(),
+        }
+    }
+
+    pub(crate) fn input(&self) -> &Entity<InputState> {
+        &self.input
+    }
+
+    /// The text of the field, with its references as the links they are kept as.
+    pub(crate) fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    /// Puts `text` in the field, its references as chips.
+    pub(crate) fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut App) {
+        self.offer = None;
+        self.input.update(cx, |input, cx| {
+            input.set_value(content_of(text), window, cx);
+        });
+    }
+
+    /// The text changed: the references in it are chips again, and what is being asked after an
+    /// `@` before the cursor, if anything, is returned.
+    pub(crate) fn changed(&mut self, cx: &mut App) -> Option<Ask> {
+        let asked = self.input.update(cx, |input, cx| {
+            let text = input.value().to_string();
+            // Chips the edit left, or made out of words that were typed.
+            let _ = input.set_tokens(content_of(&text), cx);
+            let cursor = input.cursor().min(text.len());
+            let before = text.get(..cursor)?;
+            let Mentioning { at, asking } = mentioning(before)?;
+            Some(Ask {
+                asking,
+                replace: at..cursor,
+            })
+        });
+        if asked.is_none() {
+            self.offer = None;
+        }
+        asked
+    }
+
+    /// Shows the menu for what was asked.
+    pub(crate) fn offer(&mut self, ask: &Ask, items: Vec<Candidate>) {
+        self.offer = (!items.is_empty()).then(|| Offer {
+            items,
+            selected: 0,
+            replace: ask.replace.clone(),
+        });
+    }
+
+    /// Closes the menu, and whether it was on show.
+    pub(crate) fn dismiss(&mut self) -> bool {
+        self.offer.take().is_some()
+    }
+
+    /// What the keyboard does while the menu is on show: the arrows move through it, Enter and
+    /// Tab take the entry, Escape closes it. Whether the key was one of them, which the view is to draw again for.
+    pub(crate) fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
+        let Some(offer) = &mut self.offer else {
+            return false;
+        };
+        if event.keystroke.modifiers.modified() {
+            return false;
+        }
+        let count = offer.items.len();
+        match event.keystroke.key.as_str() {
+            "down" => offer.selected = (offer.selected + 1) % count,
+            "up" => offer.selected = (offer.selected + count - 1) % count,
+            "enter" | "tab" => {
+                let at = offer.selected;
+                self.pick(at, window, cx);
+            }
+            "escape" => self.offer = None,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether an entry of the menu was taken a moment ago, in which case the Enter that took it
+    /// is not the Enter that finishes the text.
+    pub(crate) fn just_taken(&mut self) -> bool {
+        self.taken_at
+            .take()
+            .is_some_and(|at| at.elapsed() < TAKEN_FOR)
+    }
+
+    /// Takes the entry `index` of the menu: the words typed are replaced by the chip.
+    pub(crate) fn pick(&mut self, index: usize, window: &mut Window, cx: &mut App) {
+        let Some(offer) = self.offer.take() else {
+            return;
+        };
+        self.taken_at = Some(Instant::now());
+        let Some(candidate) = offer.items.get(index) else {
+            return;
+        };
+        let token = InlineToken::new(candidate.place.uri(), candidate.place.markdown())
+            .with_label(candidate.place.label());
+        let range = offer.replace;
+        self.input.update(cx, |input, cx| {
+            let _ = input.replace_range_with_token(range, token, window, cx);
+        });
+    }
+
+    /// The field, with its references drawn as chips whose state `tracker` knows and which
+    /// `open` is told of when one is clicked, and the menu hung under it. `home` is the folder
+    /// of the project the references are kept inside of.
+    pub(crate) fn render(
+        &self,
+        id: impl Into<ElementId>,
+        (tracker, home): (&Entity<RefTracker>, Option<PathBuf>),
+        text_size: Pixels,
+        open: impl Fn(FileRef, &mut Window, &mut App) + 'static,
+        pick: impl Fn(usize, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        let id = id.into();
+        let tracker = tracker.clone();
+        let measured = Rc::clone(&self.bounds);
+        let input = Input::new(&self.input)
+            .with_size(Size::Small)
+            .appearance(false)
+            .px(px(0.0))
+            .py(px(0.0))
+            .size_full()
+            .text_size(text_size)
+            .token(move |token, _, cx| {
+                let reference = FileRef::from_uri(token.token().id())
+                    .unwrap_or_else(|| FileRef::new(None, token.token().label(), None, ""));
+                let state = tracker.update(cx, |tracker, cx| {
+                    tracker.state(&reference, home.as_deref(), cx)
+                });
+                chip(("ref-token", token.range().start), &reference, state)
+            })
+            .on_token_click(move |event: &InlineTokenClickEvent, window, cx| {
+                if let Some(reference) = FileRef::from_uri(event.token().id()) {
+                    open(reference, window, cx);
+                }
+            });
+        div()
+            .id(id)
+            .relative()
+            .size_full()
+            .child(input)
+            .child(
+                canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .children(self.menu(pick, cx))
+            .into_any_element()
+    }
+
+    /// The menu under the field.
+    fn menu(
+        &self,
+        pick: impl Fn(usize, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let offer = self.offer.as_ref()?;
+        let theme = cx.theme().clone();
+        let pick = Rc::new(pick);
+        let rows = offer.items.iter().enumerate().map(|(index, item)| {
+            let (icon, tint) = match item.kind {
+                CandidateKind::File => {
+                    let icon = file_icons::of_name(&item.label, IconName::File, cx);
+                    (icon.glyph(), icon.color(cx))
+                }
+                CandidateKind::Line => (Icon::new(IconName::TextAlignStart), None),
+            };
+            let pick = Rc::clone(&pick);
+            ListRow::new(("ref-offer", index))
+                .w_full()
+                .selected(index == offer.selected)
+                .icon(icon)
+                .when_some(tint, ListRow::icon_color)
+                .label(item.label.clone())
+                .when_some(item.detail.clone(), |row, detail| {
+                    row.detail(detail).detail_end()
+                })
+                .on_click(move |_: &ClickEvent, window, cx| pick(index, window, cx))
+                .into_any_element()
+        });
+        let height = offer.items.len().min(MENU_ROWS);
+        #[expect(clippy::cast_precision_loss, reason = "a handful of rows")]
+        let height = height as f32 * ROW_HEIGHT + 8.0;
+        Some(
+            overlay(
+                placed(Place::dropdown(self.bounds.get())),
+                div()
+                    .id("ref-offer")
+                    .occlude()
+                    // A press on the menu leaves the focus in the field.
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .w(zoomed(MENU_WIDTH))
+                    .max_h(zoomed(height))
+                    .overflow_y_scroll()
+                    .p_1()
+                    .bg(theme.popover)
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(zoomed(6.0))
+                    .shadow_lg()
+                    .text_size(zoomed(13.0))
+                    .children(rows),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_references_of_a_text_are_its_chips() {
+        let place = FileRef::new(None, "src/main.rs", Some(7), "let a = 1;");
+        let text = format!("fix {} now", place.markdown());
+        let content = content_of(&text);
+        assert_eq!(content.text().as_ref(), text);
+        let [span] = content.tokens() else {
+            panic!("one chip");
+        };
+        assert_eq!(&text[span.range()], place.markdown());
+        assert_eq!(span.token().label().as_ref(), "main.rs:7");
+        assert_eq!(
+            FileRef::from_uri(span.token().id()),
+            Some(place),
+            "the chip knows its place"
+        );
+    }
+
+    #[test]
+    fn a_text_with_no_reference_has_no_chip() {
+        assert_eq!(content_of("just words, with an @mention").tokens(), []);
+    }
+}

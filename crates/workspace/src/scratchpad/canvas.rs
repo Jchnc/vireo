@@ -593,6 +593,18 @@ fn paint_text(
     if font_size < px(3.0) {
         return;
     }
+    if text.contains(vireo_scratchpad::SCHEME) {
+        let laid = super::ref_text::lay_out(window, cx, text, font_size, color);
+        let line_height = font_size * 1.3;
+        super::ref_text::paint(
+            window,
+            cx,
+            &laid,
+            frame.to_window(at),
+            (font_size, line_height),
+        );
+        return;
+    }
     let run = TextRun {
         len: text.len(),
         font: font(cx.theme().font_family.clone()),

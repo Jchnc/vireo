@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use vireo_scratchpad::{FileRef, ItemRef, TodoList};
+use vireo_scratchpad::{FileRef, ItemRef, Piece, TodoList, pieces};
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
@@ -22,7 +22,7 @@ use vireo_ui::zoom::zoomed;
 
 use super::chip::chip;
 use super::library::Library;
-use super::refs::typed_at;
+use super::ref_field::{Ask, Candidate, RefField};
 use super::tracker::{RefTracker, TrackerEvent};
 use crate::drag::DragChip;
 
@@ -32,6 +32,8 @@ const SAVE_DELAY: Duration = Duration::from_millis(400);
 const COLUMN_WIDTH: f32 = 720.0;
 /// The height of a todo's row, at a zoom of one.
 const ROW_HEIGHT: f32 = 34.0;
+/// The height of the box a todo is written in, at a zoom of one.
+const FIELD_HEIGHT: f32 = 28.0;
 
 /// What a file chosen for a reference is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,12 +44,25 @@ pub(crate) enum Pick {
     Todo(u64),
 }
 
+/// Which of the list's two fields is meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Field {
+    /// The box a new todo is typed in.
+    Add,
+    /// The box the todo being edited is in.
+    Edit,
+}
+
 /// What the list asks of the window.
 pub(crate) enum TodoEvent {
     /// Show the place the todo `id` is about.
     OpenLink { id: u64, link: FileRef },
+    /// Show a place a todo's words hold, as a chip, beside the others when `beside`.
+    OpenRef { link: FileRef, beside: bool },
     /// Choose a file for a todo, from the files of the folders that are open.
     PickFile(Pick),
+    /// The menu of an `@` typed in a field is wanted; answer with [`TodoView::offer`].
+    Ask { field: Field, ask: Ask },
 }
 
 impl EventEmitter<TodoEvent> for TodoView {}
@@ -68,13 +83,11 @@ pub(crate) struct TodoView {
     tracker: Entity<RefTracker>,
     list: TodoList,
     title: Entity<InputState>,
-    add: Entity<InputState>,
-    /// What was typed in `add` and `edit` last, to tell a `@` just typed from one that is left.
-    typed: (String, String),
+    add: RefField,
     /// The place chosen for the todo being typed.
     pending: Option<FileRef>,
     /// The input that edits one todo's text, and which todo it is on.
-    edit: Entity<InputState>,
+    edit: RefField,
     editing: Option<u64>,
     scroll: vireo_ui::gpui::ScrollHandle,
     save: Option<Task<()>>,
@@ -83,7 +96,7 @@ pub(crate) struct TodoView {
 
 impl Focusable for TodoView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.add.focus_handle(cx)
+        self.add.input().focus_handle(cx)
     }
 }
 
@@ -112,48 +125,8 @@ impl TodoView {
                     this.changed(cx);
                 }
             }),
-            cx.subscribe_in(
-                &add,
-                window,
-                |this, input, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } => {
-                        let text = input.read(cx).value().to_string();
-                        if this.list.add_linked(&text, this.pending.take()).is_some() {
-                            input.update(cx, |input, cx| input.set_value("", window, cx));
-                            this.changed(cx);
-                        }
-                    }
-                    InputEvent::Change => {
-                        let now = input.read(cx).value().to_string();
-                        let before = std::mem::replace(&mut this.typed.0, now.clone());
-                        if let Some(rest) = typed_at(&before, &now) {
-                            this.typed.0.clone_from(&rest);
-                            input.update(cx, |input, cx| input.set_value(rest, window, cx));
-                            cx.emit(TodoEvent::PickFile(Pick::New));
-                        }
-                    }
-                    _ => {}
-                },
-            ),
-            cx.subscribe_in(
-                &edit,
-                window,
-                |this, input, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                        this.commit_edit(window, cx);
-                    }
-                    InputEvent::Change => {
-                        let now = input.read(cx).value().to_string();
-                        let before = std::mem::replace(&mut this.typed.1, now.clone());
-                        if let (Some(rest), Some(id)) = (typed_at(&before, &now), this.editing) {
-                            this.typed.1.clone_from(&rest);
-                            input.update(cx, |input, cx| input.set_value(rest, window, cx));
-                            cx.emit(TodoEvent::PickFile(Pick::Todo(id)));
-                        }
-                    }
-                    InputEvent::Focus => {}
-                },
-            ),
+            cx.subscribe_in(&add, window, Self::add_event),
+            cx.subscribe_in(&edit, window, Self::edit_event),
             cx.subscribe(&tracker, |_, _, _: &TrackerEvent, cx| cx.notify()),
         ];
         Self {
@@ -164,15 +137,79 @@ impl TodoView {
             tracker,
             list,
             title,
-            add,
-            typed: (String::new(), String::new()),
+            add: RefField::new(add),
             pending: None,
-            edit,
+            edit: RefField::new(edit),
             editing: None,
             scroll: vireo_ui::gpui::ScrollHandle::new(),
             save: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// What happened in the box for a new todo.
+    fn add_event(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::PressEnter { .. } if self.add.just_taken() => {}
+            InputEvent::PressEnter { .. } => {
+                let text = self.add.text(cx);
+                if self.list.add_linked(&text, self.pending.take()).is_some() {
+                    self.add.set_text("", window, cx);
+                    self.changed(cx);
+                }
+            }
+            InputEvent::Change => self.field_changed(Field::Add, cx),
+            _ => {}
+        }
+    }
+
+    /// What happened in the box of the todo being edited.
+    fn edit_event(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::PressEnter { .. } if self.edit.just_taken() => {}
+            InputEvent::PressEnter { .. } | InputEvent::Blur => self.commit_edit(window, cx),
+            InputEvent::Change => self.field_changed(Field::Edit, cx),
+            InputEvent::Focus => {}
+        }
+    }
+
+    fn field(&mut self, field: Field) -> &mut RefField {
+        match field {
+            Field::Add => &mut self.add,
+            Field::Edit => &mut self.edit,
+        }
+    }
+
+    /// The text of a field changed: asks the window for the menu of an `@` typed in it.
+    fn field_changed(&mut self, field: Field, cx: &mut Context<Self>) {
+        if let Some(ask) = self.field(field).changed(cx) {
+            cx.emit(TodoEvent::Ask { field, ask });
+        }
+        cx.notify();
+    }
+
+    /// Shows the menu the window made for what a field asked.
+    pub(crate) fn offer(
+        &mut self,
+        field: Field,
+        ask: &Ask,
+        items: Vec<Candidate>,
+        cx: &mut Context<Self>,
+    ) {
+        self.field(field).offer(ask, items);
+        cx.notify();
     }
 
     /// What the tab is called.
@@ -187,7 +224,9 @@ impl TodoView {
     /// Puts the cursor in the box for the first todo, for a list that was just made: what is
     /// typed there is the list, and the title above it can be clicked when it is wanted.
     pub(crate) fn focus_new_item(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.add.update(cx, |input, cx| input.focus(window, cx));
+        self.add
+            .input()
+            .update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// The folder of the project the list belongs to, which its references are kept inside of.
@@ -207,7 +246,9 @@ impl TodoView {
         match pick {
             Pick::New => {
                 self.pending = Some(reference);
-                self.add.update(cx, |input, cx| input.focus(window, cx));
+                self.add
+                    .input()
+                    .update(cx, |input, cx| input.focus(window, cx));
             }
             Pick::Todo(id) => {
                 self.list.set_link(id, Some(reference));
@@ -258,8 +299,8 @@ impl TodoView {
         };
         let text = todo.text.clone();
         self.editing = Some(id);
-        self.edit.update(cx, |input, cx| {
-            input.set_value(text, window, cx);
+        self.edit.set_text(&text, window, cx);
+        self.edit.input().update(cx, |input, cx| {
             input.select_all(window, cx);
             input.focus(window, cx);
         });
@@ -270,13 +311,14 @@ impl TodoView {
         let Some(id) = self.editing.take() else {
             return;
         };
-        let text = self.edit.read(cx).value().to_string();
-        let blurred = !self.edit.focus_handle(cx).is_focused(window);
+        let text = self.edit.text(cx);
+        let blurred = !self.edit.input().focus_handle(cx).is_focused(window);
+        self.edit.dismiss();
         if self.list.set_text(id, &text) {
             self.changed(cx);
         }
         if !blurred {
-            let handle = self.add.focus_handle(cx);
+            let handle = self.add.input().focus_handle(cx);
             window.focus(&handle, cx);
         }
         cx.notify();
@@ -284,7 +326,8 @@ impl TodoView {
 
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.take().is_some() {
-            let handle = self.add.focus_handle(cx);
+            self.edit.dismiss();
+            let handle = self.add.input().focus_handle(cx);
             window.focus(&handle, cx);
             cx.notify();
         }
@@ -304,14 +347,19 @@ impl TodoView {
             return div()
                 .flex_1()
                 .min_w_0()
-                .child(TextField::new(("todo-edit", id), &self.edit).bare(true))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
+                .h(zoomed(FIELD_HEIGHT))
+                .child(self.field_element(Field::Edit, ("todo-edit", id), cx))
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if this.edit.key(event, window, cx) {
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if event.keystroke.key == "escape" {
                         this.cancel_edit(window, cx);
                     }
                 }))
                 .into_any_element();
         }
+        let words = self.render_words(index, done, cx);
         div()
             .id(("todo-text", id))
             .flex_1()
@@ -324,9 +372,101 @@ impl TodoView {
                 theme.foreground
             })
             .when(done, Styled::line_through)
-            .child(todo.text.clone())
+            .child(words)
             .on_click(cx.listener(move |this, _, window, cx| this.begin_edit(id, window, cx)))
             .into_any_element()
+    }
+
+    /// The text of a todo as it reads: its words, and its references as chips between them.
+    fn render_words(&self, index: usize, done: bool, cx: &mut Context<Self>) -> AnyElement {
+        let todo = &self.list.items[index];
+        let id = todo.id;
+        let cut = pieces(&todo.text);
+        // Words that hold no reference are one text, which wraps as text does.
+        if let [Piece::Words(only)] = cut.as_slice() {
+            return div().child((*only).to_owned()).into_any_element();
+        }
+        let view = cx.entity().downgrade();
+        let mut parts: Vec<AnyElement> = Vec::new();
+        for (at, piece) in cut.into_iter().enumerate() {
+            match piece {
+                Piece::Words(text) => {
+                    // Each word on its own so that the line breaks between them, with the
+                    // chips among them.
+                    parts.extend(
+                        text.split_inclusive(' ').map(|word| {
+                            div().flex_none().child(word.to_owned()).into_any_element()
+                        }),
+                    );
+                }
+                Piece::Place(found) => {
+                    let state = self.tracker.update(cx, |tracker, cx| {
+                        tracker.state(&found.reference, self.home.as_deref(), cx)
+                    });
+                    let (view, link) = (view.clone(), found.reference.clone());
+                    parts.push(
+                        div()
+                            .flex_none()
+                            .px_0p5()
+                            .opacity(if done { 0.7 } else { 1.0 })
+                            .child(
+                                chip(("todo-ref", id * 1000 + at as u64), &found.reference, state)
+                                    .on_click(move |event, _, cx| {
+                                        let beside = event.modifiers().control;
+                                        let _ = view.update(cx, |_, cx| {
+                                            cx.emit(TodoEvent::OpenRef {
+                                                link: link.clone(),
+                                                beside,
+                                            });
+                                        });
+                                        cx.stop_propagation();
+                                    }),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        h_flex()
+            .flex_wrap()
+            .items_center()
+            .children(parts)
+            .into_any_element()
+    }
+
+    /// One of the two boxes of the list, with its references as chips and its menu.
+    fn field_element(
+        &self,
+        field: Field,
+        id: impl Into<vireo_ui::gpui::ElementId>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let (opener, picker) = (view.clone(), view);
+        let which = match field {
+            Field::Add => &self.add,
+            Field::Edit => &self.edit,
+        };
+        which.render(
+            id,
+            (&self.tracker, self.home.clone()),
+            zoomed(14.0),
+            move |link, _, cx| {
+                let _ = opener.update(cx, |_, cx| {
+                    cx.emit(TodoEvent::OpenRef {
+                        link,
+                        beside: false,
+                    });
+                });
+            },
+            move |index, window, cx| {
+                let _ = picker.update(cx, |this, cx| {
+                    this.field(field).pick(index, window, cx);
+                    cx.notify();
+                });
+            },
+            cx,
+        )
     }
 
     /// The chip of the place a todo is about: it opens the file there, or, when the file is
@@ -630,9 +770,18 @@ impl Render for TodoView {
                                             .child(Icon::new(IconName::Plus).small()),
                                     )
                                     .child(
-                                        div().flex_1().child(
-                                            TextField::new("todo-add", &self.add).bare(true),
-                                        ),
+                                        div()
+                                            .flex_1()
+                                            .h(zoomed(FIELD_HEIGHT))
+                                            .child(self.field_element(Field::Add, "todo-add", cx))
+                                            .capture_key_down(cx.listener(
+                                                |this, event: &KeyDownEvent, window, cx| {
+                                                    if this.add.key(event, window, cx) {
+                                                        cx.stop_propagation();
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            )),
                                     )
                                     .children(pending)
                                     .child(

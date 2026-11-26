@@ -177,8 +177,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // An `@` typed in a note of the scratchpad asks for a file to point at.
-        if trigger == Some('@') && self.scratch_at_typed(editor, offset, window, cx) {
+        // An `@` typed in a note of the scratchpad asks for a file to point at, and what
+        // follows it for the rest of the place.
+        if self.scratch_mention_complete(editor, offset, trigger, window, cx) {
             return;
         }
         self.lsp_changed(editor, cx);

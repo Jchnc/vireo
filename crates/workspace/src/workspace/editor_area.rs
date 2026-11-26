@@ -423,10 +423,6 @@ fn render_editor(
             )
         })
         .flatten();
-    let references = diff
-        .is_none()
-        .then(|| workspace.note_references_bar(editor, cx))
-        .flatten();
     let preview = previewing.then(|| render_preview(workspace, cx)).flatten();
     h_flex()
         .size_full()
@@ -441,7 +437,6 @@ fn render_editor(
                         .min_w_0()
                         .h_full()
                         .children(crumbs)
-                        .children(references)
                         .child(div().flex_1().min_h_0().child(editor.clone())),
                 )
                 .children(preview)

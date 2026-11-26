@@ -14,8 +14,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use vireo_scratchpad::{
-    Board, ImageStore, Ink, ItemRef, MAX_ZOOM, MIN_ZOOM, Palette, Pt, STROKE_WIDTH, Saved, Shape,
-    Tool, View, finish_stroke, resized_box,
+    Board, FileRef, ImageStore, Ink, ItemRef, MAX_ZOOM, MIN_ZOOM, Palette, Pt, STROKE_WIDTH, Saved,
+    Shape, Tool, View, finish_stroke, resized_box,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::form::{FieldSize, IconButton, TextField};
@@ -37,6 +37,9 @@ use vireo_ui::zoom::zoomed;
 use self::paint::{CanvasPaint, Shown};
 use super::canvas::{Pictures, Tessellations, ink_color, preview};
 use super::library::Library;
+use super::ref_field::{Ask, Candidate, RefField};
+use super::ref_text;
+use super::tracker::RefTracker;
 
 const KEY_CONTEXT: &str = "DrawView";
 /// How long the drawing waits for a pause in the drawing before it is written.
@@ -116,6 +119,11 @@ pub(crate) enum DrawEvent {
         /// Where the drawing's pictures are kept, to draw them into the PNG.
         images: Option<ImageStore>,
     },
+    /// Show a place a text of the drawing holds as a chip, beside the others when `beside`.
+    OpenRef { link: FileRef, beside: bool },
+    /// The menu of an `@` typed in the text being written is wanted; answer with
+    /// [`DrawView::offer`].
+    Ask(Ask),
 }
 
 impl EventEmitter<DrawEvent> for DrawView {}
@@ -189,8 +197,12 @@ pub(crate) struct DrawView {
     /// How the pointer reshapes a picture it is over a corner of.
     grip: Option<CursorStyle>,
     /// The text being typed and where it goes.
-    text: Entity<InputState>,
+    text: RefField,
     text_at: Option<Pt>,
+    /// The folder of the project the drawing belongs to, which its references are kept inside of.
+    home: Option<PathBuf>,
+    /// What is known of the files the references point at.
+    tracker: Entity<RefTracker>,
     save: Option<Task<()>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -207,7 +219,8 @@ impl DrawView {
         item: ItemRef,
         file: PathBuf,
         board: Board,
-        library: Entity<Library>,
+        (library, tracker): (Entity<Library>, Entity<RefTracker>),
+        home: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -225,11 +238,23 @@ impl DrawView {
                     this.changed(cx);
                 }
             }),
-            cx.subscribe_in(&text, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.commit_text(window, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &text,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } if this.text.just_taken() => {}
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.commit_text(window, cx);
+                    }
+                    InputEvent::Change => {
+                        if let Some(ask) = this.text.changed(cx) {
+                            cx.emit(DrawEvent::Ask(ask));
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::Focus => {}
+                },
+            ),
         ];
         let images = library.read(cx).store().images(&item);
         Self {
@@ -248,8 +273,10 @@ impl DrawView {
             bounds: Rc::default(),
             pointer: None,
             grip: None,
-            text,
+            text: RefField::new(text),
             text_at: None,
+            home,
+            tracker,
             save: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -377,6 +404,15 @@ impl DrawView {
         } else {
             self.tool
         };
+        if tool == Tool::Select
+            && let Some(link) = self.chip_under(local, window, cx)
+        {
+            cx.emit(DrawEvent::OpenRef {
+                link,
+                beside: event.modifiers.control,
+            });
+            return;
+        }
         if tool != Tool::Select {
             self.selected.clear();
         }
@@ -481,12 +517,44 @@ impl DrawView {
 
     // --- Text ---------------------------------------------------------------
 
+    /// The folder of the project the drawing belongs to, which its references are kept inside of.
+    pub(crate) fn home(&self) -> Option<&std::path::Path> {
+        self.home.as_deref()
+    }
+
+    /// Shows the menu the window made for what the text being typed asked.
+    pub(crate) fn offer(&mut self, ask: &Ask, items: Vec<Candidate>, cx: &mut Context<Self>) {
+        self.text.offer(ask, items);
+        cx.notify();
+    }
+
+    /// The reference whose chip is under the point `local` of the canvas, in a text of the
+    /// drawing.
+    fn chip_under(&self, local: Pt, window: &Window, cx: &App) -> Option<FileRef> {
+        let view = self.view();
+        let theme = cx.theme();
+        self.board
+            .elements()
+            .iter()
+            .rev()
+            .find_map(|element| match &element.shape {
+                Shape::Text { at, text, size } if text.contains(vireo_scratchpad::SCHEME) => {
+                    let origin = view.to_screen(*at);
+                    let font = px(size * view.zoom);
+                    let laid = ref_text::lay_out(window, cx, text, font, theme.foreground);
+                    let inside =
+                        local[1] >= origin[1] && local[1] <= origin[1] + font.as_f32() * 1.3;
+                    inside.then(|| ref_text::chip_at(&laid, local[0] - origin[0]))?
+                }
+                _ => None,
+            })
+    }
+
     fn begin_text(&mut self, at: Pt, window: &mut Window, cx: &mut Context<Self>) {
         self.text_at = Some(at);
-        self.text
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.text.set_text("", window, cx);
         // A box that has not been drawn yet does not take the focus.
-        let input = self.text.clone();
+        let input = self.text.input().clone();
         window.on_next_frame(move |window, cx| {
             input.update(cx, |input, cx| input.focus(window, cx));
         });
@@ -496,7 +564,8 @@ impl DrawView {
         let Some(at) = self.text_at.take() else {
             return;
         };
-        let text = self.text.read(cx).value().to_string();
+        let text = self.text.text(cx);
+        self.text.dismiss();
         if let Some(shape) = Shape::text(at, &text) {
             self.board.add(shape, self.ink, STROKE_WIDTH);
             self.changed(cx);
@@ -507,6 +576,7 @@ impl DrawView {
 
     fn cancel_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.text_at.take().is_some() {
+            self.text.dismiss();
             window.focus(&self.focus, cx);
             cx.notify();
         }
@@ -792,13 +862,38 @@ impl DrawView {
                 .border_b_1()
                 .border_color(theme.primary)
                 .text_size(px(font))
-                .child(
-                    TextField::new("draw-text", &self.text)
-                        .bare(true)
-                        .text_size(px(font)),
-                )
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
+                .h(px(font * 1.6))
+                .child(self.text.render(
+                    "draw-text",
+                    (&self.tracker, self.home.clone()),
+                    px(font),
+                    {
+                        let view = cx.entity().downgrade();
+                        move |link, _, cx| {
+                            let _ = view.update(cx, |_, cx| {
+                                cx.emit(DrawEvent::OpenRef {
+                                    link,
+                                    beside: false,
+                                });
+                            });
+                        }
+                    },
+                    {
+                        let view = cx.entity().downgrade();
+                        move |index, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.text.pick(index, window, cx);
+                                cx.notify();
+                            });
+                        }
+                    },
+                    cx,
+                ))
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if this.text.key(event, window, cx) {
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if event.keystroke.key == "escape" {
                         this.cancel_text(window, cx);
                     }
                 }))
