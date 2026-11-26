@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 
 pub mod instance;
+pub mod priority;
 
 use std::path::PathBuf;
 

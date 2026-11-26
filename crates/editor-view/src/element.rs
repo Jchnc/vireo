@@ -24,10 +24,10 @@ use crate::appearance::{
 use crate::features::{LineChangeKind, severity_color};
 use crate::find::FindBar;
 use crate::geometry::{
-    GUTTER_PADDING_RIGHT, MAX_SHAPED_BYTES, count_f32, fold_width, gutter_width, indent_columns,
-    reveal, visible_rows, wrap_columns,
+    GUTTER_PADDING_RIGHT, MAX_SHAPED_BYTES, WINDOWED_LINE_BYTES, count_f32, fold_width,
+    gutter_width, indent_columns, reveal, visible_rows, wrap_columns,
 };
-use crate::lines::{ShapedRow, TextStyle};
+use crate::lines::{Changes, ShapedRow, Stamps, TextStyle};
 use crate::occurrences;
 use crate::probe;
 use crate::rows::Visible;
@@ -419,6 +419,7 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
     }
     for (origin, row) in &frame.lines {
         let mut origin = *origin;
+        origin.x += row.lead();
         for piece in row.pieces() {
             // The tint of a comment tag lies behind its text.
             if let Err(error) =
@@ -780,13 +781,20 @@ impl EditorView {
         if self.reveal_pending {
             self.reveal_cursors();
         }
-        if self.lines.validate(
-            self.editor.buffer().version(),
-            self.syntax.generation(),
-            self.inlays.generation(),
-            self.censor.generation(),
-            &style,
-        ) {
+        let stamps = Stamps {
+            version: self.editor.buffer().version(),
+            syntax: self.syntax.generation(),
+            hints: self.inlays.generation(),
+            hidden: self.censor.generation(),
+        };
+        let (editor, syntax) = (&self.editor, &self.syntax);
+        if self.lines.validate(stamps, &style, |before| {
+            let buffer = editor.buffer();
+            Changes {
+                edits: buffer.changes_since(before.version),
+                colors: syntax.changed_lines(before.syntax, &buffer),
+            }
+        }) {
             self.max_line_width = 0.0;
         }
         self.style = Some(style.clone());
@@ -899,9 +907,15 @@ impl EditorView {
     fn batch_highlights(&mut self, rows: &Visible) {
         let buffer = self.editor.buffer();
         let rope = buffer.rope();
+        // The colors of a very long line are asked for with the part of it that is shaped.
+        let wraps = self
+            .style
+            .as_ref()
+            .is_none_or(|style| style.wrap_columns.is_some());
         let unshaped = Visible::new(
             rows.iter()
                 .filter(|row| !self.lines.contains(*row))
+                .filter(|row| wraps || buffer.line_len(*row) <= WINDOWED_LINE_BYTES)
                 .collect(),
         );
         self.frame_highlights = unshaped

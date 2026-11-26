@@ -50,7 +50,7 @@ use crate::geometry::{
 use crate::hover::{hover_keys, hover_pointer};
 use crate::inlays::{InlayHint, Inlays};
 use crate::inline::InlineState;
-use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle};
+use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle, Want};
 use crate::menu::{MenuSource, editor_menu, keyboard_menu_anchor};
 use crate::minimap::MinimapState;
 use crate::peers::Peers;
@@ -1104,16 +1104,29 @@ impl EditorView {
         let frame = self.frame_highlights.as_slice();
         let censor = &self.censor;
         let tags = &self.comment_accents;
-        let source = || {
-            let highlights = row_highlights(&buffer, syntax, frame, row);
+        let source = |columns: Option<&Range<usize>>| {
+            let highlights = row_highlights(&buffer, syntax, frame, row, columns);
             RowSource {
-                accents: row_accents(&buffer, row, &highlights, syntax, tags),
+                // The comments of a very long line are not looked for.
+                accents: if columns.is_some() {
+                    Vec::new()
+                } else {
+                    row_accents(&buffer, row, &highlights, syntax, tags)
+                },
                 highlights,
                 hints: inlays.line(buffer.rope(), row),
                 hidden: censor.hidden_on(row),
             }
         };
-        Some(self.lines.row(&buffer, row, style, marked, source, window))
+        // A very long line is shaped where the view is.
+        let view = self.layout.map_or((px(0.0), px(0.0)), |layout| {
+            (
+                px(self.scroll_left),
+                px(self.scroll_left + layout.text_width()),
+            )
+        });
+        let want = Want { marked, view };
+        Some(self.lines.row(&buffer, row, style, want, source, window))
     }
 
     pub(crate) fn offset_for_position(
@@ -1770,18 +1783,27 @@ fn row_accents(
 }
 
 /// Highlights of `row` in byte columns of that row, taken from the frame's
-/// batch when it covers the row and from the tree otherwise.
+/// batch when it covers the row and from the tree otherwise. For the part of a
+/// very long line that is `columns`, only those in it, counted from its start.
 fn row_highlights(
     buffer: &Buffer,
     syntax: &SyntaxState,
     frame: &[(Range<usize>, Vec<HighlightSpan>)],
     row: usize,
+    columns: Option<&Range<usize>>,
 ) -> Vec<HighlightSpan> {
-    let start = buffer.rope().line_to_byte(row);
-    let end = colored_end(buffer.rope(), start, start + buffer.line_len(row));
+    let line = buffer.rope().line_to_byte(row);
+    let (start, end) = match columns {
+        Some(columns) => (line + columns.start, line + columns.end),
+        None => (
+            line,
+            colored_end(buffer.rope(), line, line + buffer.line_len(row)),
+        ),
+    };
     let batch = frame
         .iter()
-        .find(|(range, _)| range.start <= start && end <= range.end);
+        .find(|(range, _)| range.start <= start && end <= range.end)
+        .filter(|_| columns.is_none());
     let spans = match batch {
         Some((_, spans)) => {
             // Spans are sorted, so the row's ones form one contiguous run.

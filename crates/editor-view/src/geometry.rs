@@ -11,6 +11,16 @@ use unicode_width::UnicodeWidthChar;
 /// keeps minified files from stalling a frame.
 pub(crate) const MAX_SHAPED_BYTES: usize = 16 * 1024;
 
+/// Lines longer than this, in bytes, are shaped a part at a time: the columns in view and a
+/// margin around them. The text system takes about two microseconds a character, so shaping
+/// the whole of such a line would cost a frame with each key typed in it, and past
+/// [`MAX_SHAPED_BYTES`] it could not be shaped at all.
+pub(crate) const WINDOWED_LINE_BYTES: usize = 2 * 1024;
+
+/// Columns shaped beyond each side of the ones in view for a very long line, so that
+/// scrolling a little further does not shape it again.
+pub(crate) const WINDOW_MARGIN: usize = 256;
+
 /// Lines are colored only this far, in characters, and drawn in the plain color past it. The
 /// text system takes longer than a frame to shape a line of thousands of colored runs, which is
 /// what a minified file's one line is, and the colors of what is far to the right of the view
@@ -71,7 +81,14 @@ pub(crate) struct TabMap {
 /// Expands tabs to the next multiple of `tab_width` display columns.
 ///
 /// The text is cut at [`MAX_SHAPED_BYTES`] on a character boundary.
+#[cfg(test)]
 pub(crate) fn expand_tabs(line: &str, tab_width: usize) -> (String, TabMap) {
+    expand_tabs_from(line, tab_width, 0)
+}
+
+/// [`expand_tabs`] for `line`, which is the part of a longer line that starts at display
+/// column `column`.
+pub(crate) fn expand_tabs_from(line: &str, tab_width: usize, column: usize) -> (String, TabMap) {
     let tab_width = tab_width.max(1);
     if !line.contains('\t') {
         let mut end = line.len().min(MAX_SHAPED_BYTES);
@@ -83,7 +100,7 @@ pub(crate) fn expand_tabs(line: &str, tab_width: usize) -> (String, TabMap) {
 
     let mut text = String::with_capacity(line.len() + tab_width);
     let mut tabs = Vec::new();
-    let mut column = 0;
+    let mut column = column;
     for (source, ch) in line.char_indices() {
         if text.len() >= MAX_SHAPED_BYTES {
             break;

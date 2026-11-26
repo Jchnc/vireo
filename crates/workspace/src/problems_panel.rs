@@ -32,7 +32,7 @@ const EXPLAIN_SIDE: f32 = 20.0;
 const RELATED_INDENT: f32 = 18.0;
 
 /// How serious a problem is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Level {
     Error,
     Warning,

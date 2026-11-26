@@ -9,30 +9,139 @@
 
 pub(crate) mod notes;
 
-use crate::problems_panel::Problem;
+use std::collections::{HashMap, HashSet};
 
-/// Whether `problem`, which a task reported, is one of `served`, which a
-/// language server reported for the same file.
-pub(crate) fn is_served(problem: &Problem, served: &[Problem]) -> bool {
-    served.iter().any(|other| same_problem(problem, other))
-}
+use vireo_lsp::lsp_types::{self, Position};
+
+use crate::problems_panel::{Level, Problem};
 
 /// Which of `reported`, the problems tasks reported for one file, are new:
 /// those that a language server does not show and that no task before them
 /// reported just the same.
+///
+/// The server's problems are indexed once, by the code or the words that
+/// make two problems the same and by where they sit, so each problem costs
+/// a few lookups however many there are.
 pub(crate) fn fresh(served: &[Problem], reported: &[Problem]) -> Vec<bool> {
-    let mut kept: Vec<&Problem> = Vec::new();
+    let served = Served::new(served);
+    let mut kept: HashSet<Identity<'_>> = HashSet::with_capacity(reported.len());
     reported
         .iter()
-        .map(|problem| {
-            let new =
-                !is_served(problem, served) && !kept.iter().any(|other| identical(problem, other));
-            if new {
-                kept.push(problem);
-            }
-            new
-        })
+        .map(|problem| !served.has_twin_of(problem) && kept.insert(Identity::of(problem)))
         .collect()
+}
+
+/// What makes two problems [`identical`], as a key.
+#[derive(PartialEq, Eq, Hash)]
+struct Identity<'a> {
+    level: Level,
+    range: lsp_types::Range,
+    code: Option<&'a str>,
+    headline: &'a str,
+}
+
+impl<'a> Identity<'a> {
+    fn of(problem: &'a Problem) -> Self {
+        Self {
+            level: problem.level,
+            range: problem.range,
+            code: problem.code.as_deref(),
+            headline: headline(&problem.message),
+        }
+    }
+}
+
+/// The spans of some problems, for asking whether any overlaps another.
+#[derive(Default)]
+struct Spans {
+    /// Sorted by start.
+    starts: Vec<Position>,
+    /// The furthest end among the spans up to each one.
+    reach: Vec<Position>,
+}
+
+impl Spans {
+    fn new(mut spans: Vec<lsp_types::Range>) -> Self {
+        spans.sort_unstable_by_key(|span| span.start);
+        let mut reach: Vec<Position> = Vec::with_capacity(spans.len());
+        for span in &spans {
+            let end = reach.last().map_or(span.end, |last| span.end.max(*last));
+            reach.push(end);
+        }
+        Self {
+            starts: spans.iter().map(|span| span.start).collect(),
+            reach,
+        }
+    }
+
+    /// Whether a span touches `range`: those that start no later than it
+    /// ends, and one of them ends no sooner than it starts.
+    fn overlap(&self, range: &lsp_types::Range) -> bool {
+        let before = self.starts.partition_point(|start| *start <= range.end);
+        before > 0 && self.reach[before - 1] >= range.start
+    }
+}
+
+/// The problems a language server reported for one file, by what lets
+/// [`same_problem`] tell them from the others.
+struct Served<'a> {
+    /// Those with a code, by the lint the code names.
+    by_lint: HashMap<&'a str, Spans>,
+    /// Those without a code, by their words.
+    uncoded: HashMap<&'a str, Spans>,
+    /// All of them, by their words.
+    by_headline: HashMap<&'a str, Spans>,
+}
+
+impl<'a> Served<'a> {
+    fn new(served: &'a [Problem]) -> Self {
+        let group = |keyed: Vec<(&'a str, lsp_types::Range)>| {
+            let mut groups: HashMap<&'a str, Vec<lsp_types::Range>> = HashMap::new();
+            for (key, range) in keyed {
+                groups.entry(key).or_default().push(range);
+            }
+            groups
+                .into_iter()
+                .map(|(key, spans)| (key, Spans::new(spans)))
+                .collect()
+        };
+        let coded = |problem: &'a Problem| problem.code.as_deref().map(lint_name);
+        Self {
+            by_lint: group(
+                served
+                    .iter()
+                    .filter_map(|problem| Some((coded(problem)?, problem.range)))
+                    .collect(),
+            ),
+            uncoded: group(
+                served
+                    .iter()
+                    .filter(|problem| problem.code.is_none())
+                    .map(|problem| (headline(&problem.message), problem.range))
+                    .collect(),
+            ),
+            by_headline: group(
+                served
+                    .iter()
+                    .map(|problem| (headline(&problem.message), problem.range))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Whether one of the problems is `problem`, as [`same_problem`] says.
+    fn has_twin_of(&self, problem: &Problem) -> bool {
+        let words = headline(&problem.message);
+        let overlaps =
+            |spans: Option<&Spans>| spans.is_some_and(|spans| spans.overlap(&problem.range));
+        match problem.code.as_deref() {
+            // A coded problem is the one of that lint, or one with no code that says the same.
+            Some(code) => {
+                overlaps(self.by_lint.get(lint_name(code))) || overlaps(self.uncoded.get(words))
+            }
+            None => overlaps(self.by_headline.get(words)),
+        }
+    }
 }
 
 /// Puts the problems `reported` by tasks among `served`, which the language
@@ -106,7 +215,28 @@ mod tests {
     use vireo_lsp::lsp_types::{Position, Range};
 
     use super::*;
-    use crate::problems_panel::{Level, Related};
+    use crate::problems_panel::Related;
+
+    /// Whether `problem`, which a task reported, is one of `served`.
+    fn is_served(problem: &Problem, served: &[Problem]) -> bool {
+        !fresh(served, std::slice::from_ref(problem))[0]
+    }
+
+    /// What [`fresh`] answers, found by comparing each problem with every other.
+    fn fresh_by_comparing(served: &[Problem], reported: &[Problem]) -> Vec<bool> {
+        let mut kept: Vec<&Problem> = Vec::new();
+        reported
+            .iter()
+            .map(|problem| {
+                let new = !served.iter().any(|other| same_problem(problem, other))
+                    && !kept.iter().any(|other| identical(problem, other));
+                if new {
+                    kept.push(problem);
+                }
+                new
+            })
+            .collect()
+    }
 
     fn problem(code: Option<&str>, message: &str, from: (u32, u32), to: (u32, u32)) -> Problem {
         Problem {
@@ -279,5 +409,73 @@ mod tests {
 
         assert_eq!(served.len(), 2);
         assert_eq!(served[1].related.len(), 1);
+    }
+
+    /// A deterministic stream of numbers below `bound`.
+    fn numbers(seed: u64, bound: u32) -> impl FnMut() -> u32 {
+        let mut state = seed;
+        move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            u32::try_from(state >> 40).unwrap_or(0) % bound
+        }
+    }
+
+    /// Problems that overlap, repeat and share codes and words by chance.
+    fn crowd(seed: u64, count: usize, lines: u32) -> Vec<Problem> {
+        let mut next = numbers(seed, u32::MAX);
+        (0..count)
+            .map(|_| {
+                let code = match next() % 5 {
+                    0 => None,
+                    1 => Some("clippy::needless_return".to_owned()),
+                    2 => Some("needless_return".to_owned()),
+                    n => Some(format!("E{n}")),
+                };
+                let line = next() % lines;
+                let from = next() % 40;
+                let mut one = problem(
+                    code.as_deref(),
+                    &format!("message {}", next() % 6),
+                    (line, from),
+                    (line + next() % 2, from + next() % 20),
+                );
+                one.level = if next().is_multiple_of(4) {
+                    Level::Error
+                } else {
+                    Level::Warning
+                };
+                one
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_index_answers_as_comparing_every_pair_does() {
+        for seed in 0..40 {
+            let served = crowd(seed, 30 + usize::try_from(seed).unwrap_or(0) * 3, 12);
+            let reported = crowd(seed + 1_000, 60, 12);
+            assert_eq!(
+                fresh(&served, &reported),
+                fresh_by_comparing(&served, &reported),
+                "seed {seed}"
+            );
+        }
+    }
+
+    #[test]
+    fn thousands_of_problems_in_one_file_do_not_take_a_pass_over_all_for_each() {
+        let served = crowd(1, 8_000, 4_000);
+        let reported = crowd(2, 8_000, 4_000);
+        let started = std::time::Instant::now();
+        let new = fresh(&served, &reported);
+        let indexed = started.elapsed();
+        let started = std::time::Instant::now();
+        let by_comparing = fresh_by_comparing(&served, &reported);
+        let compared = started.elapsed();
+        eprintln!("8,000 and 8,000 problems: indexed {indexed:?}, compared {compared:?}");
+        assert_eq!(new, by_comparing);
+        assert!(indexed * 10 < compared, "{indexed:?} against {compared:?}");
     }
 }

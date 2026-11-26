@@ -169,7 +169,7 @@ pub(super) fn pill_after(
     line_height: f32,
     glyph: &ShapedLine,
 ) -> (Bounds<Pixels>, Point<Pixels>) {
-    let text_end = origin.x + shaped.pieces()[row].line.width();
+    let text_end = origin.x + shaped.end_x(row);
     let row_top = origin.y + px(count_f32(row) * line_height);
     let x = text_end + px(PILL_GAP);
     let width = glyph.width() + px(2.0 * PILL_PAD);

@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use vireo_editor_core::Buffer;
+use vireo_editor_core::{Buffer, TextChange};
 use vireo_language::{Highlight, HighlightSpan};
 use vireo_ui::gpui::{
     App, Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, SharedString, TextRun,
@@ -15,7 +15,10 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::accents::{AccentRun, RowAccent};
 use crate::display::{DisplayMap, Side};
-use crate::geometry::{MAX_COLORED_BYTES, MAX_SHAPED_BYTES, expand_tabs};
+use crate::geometry::{
+    MAX_COLORED_BYTES, MAX_SHAPED_BYTES, WINDOW_MARGIN, WINDOWED_LINE_BYTES, count_f32,
+    expand_tabs_from, floor_index, nearest_column,
+};
 use crate::inlays::LineHint;
 use crate::wrap::breaks;
 
@@ -177,12 +180,49 @@ pub(crate) struct RowSource {
 
 /// A shaped line, in one piece per row, with the mapping back to buffer
 /// columns. Tabs are expanded and inlay hints inserted in what is shaped.
+///
+/// A very long line is shaped only in part, as a [`Slice`], and what lies
+/// outside it is taken to be as wide as the columns it has.
 pub(crate) struct ShapedRow {
     /// Never empty.
     pieces: Vec<Piece>,
     map: DisplayMap,
     /// Where the backgrounds of the hints go.
     pills: Vec<Pill>,
+    slice: Option<Slice>,
+}
+
+/// The part of a very long line that was shaped, which is a single row.
+#[derive(Clone, Debug)]
+pub(crate) struct Slice {
+    /// The byte columns of the line it stands for.
+    columns: Range<usize>,
+    /// Where it starts, from the start of the line.
+    lead: Pixels,
+    /// Bytes in the whole line.
+    len: usize,
+    /// How wide a column outside it is taken to be.
+    cell: Pixels,
+}
+
+impl Slice {
+    /// Where byte column `column` is, from the start of the line, when it is
+    /// outside the slice, whose text takes `shaped` of room.
+    fn outside(&self, column: usize, shaped: Pixels) -> Pixels {
+        if column < self.columns.start {
+            self.cell * count_f32(column)
+        } else {
+            self.lead + shaped + self.cell * count_f32(column.saturating_sub(self.columns.end))
+        }
+    }
+
+    /// Whether the columns in view, from `left` to `right` of the line, with a margin
+    /// of half of the one a slice is made with, are all shaped.
+    fn covers(&self, left: Pixels, right: Pixels, shaped: Pixels) -> bool {
+        let margin = self.cell * count_f32(WINDOW_MARGIN / 2);
+        (self.columns.start == 0 || self.lead <= left - margin)
+            && (self.columns.end >= self.len || self.lead + shaped >= right + margin)
+    }
 }
 
 /// The background of an inlay hint.
@@ -212,7 +252,18 @@ impl ShapedRow {
                 }
             })
             .collect();
-        Self { pieces, map, pills }
+        Self {
+            pieces,
+            map,
+            pills,
+            slice: None,
+        }
+    }
+
+    /// This row as the part of a longer line that `slice` says.
+    fn of_slice(mut self, slice: Slice) -> Self {
+        self.slice = Some(slice);
+        self
     }
 
     /// The rows of the line, top to bottom.
@@ -220,23 +271,66 @@ impl ShapedRow {
         &self.pieces
     }
 
+    /// Whether the row, as it was shaped, has everything the view reaches from `view.0` to
+    /// `view.1` of the line, as a row that is a part of a very long line may not.
+    fn shows(&self, view: (Pixels, Pixels)) -> bool {
+        self.slice
+            .as_ref()
+            .is_none_or(|slice| slice.covers(view.0, view.1, self.shaped_width()))
+    }
+
     /// The background of each inlay hint.
     pub(crate) fn pills(&self) -> &[Pill] {
         &self.pills
     }
 
-    /// Width of the widest row.
-    pub(crate) fn width(&self) -> Pixels {
+    /// Where the first row's text starts, from the start of the line: not
+    /// zero when only a part of a very long line was shaped.
+    pub(crate) fn lead(&self) -> Pixels {
+        self.slice.as_ref().map_or(px(0.0), |slice| slice.lead)
+    }
+
+    /// Width of the widest row, which for a part of a line is the width of what was
+    /// shaped.
+    fn shaped_width(&self) -> Pixels {
         self.pieces
             .iter()
             .map(|piece| piece.line.width())
             .fold(px(0.0), Pixels::max)
     }
 
+    /// Width of the line: the widest row of it, or where the text of a very long line ends.
+    pub(crate) fn width(&self) -> Pixels {
+        self.slice.as_ref().map_or_else(
+            || self.shaped_width(),
+            |slice| slice.outside(slice.len, self.shaped_width()),
+        )
+    }
+
+    /// Where the text of row `row` ends, from the start of the line.
+    pub(crate) fn end_x(&self, row: usize) -> Pixels {
+        match &self.slice {
+            Some(_) => self.width(),
+            None => self.pieces[row].line.width(),
+        }
+    }
+
     /// The row holding byte column `column` of the source line, and the
     /// horizontal position of the column in it. A column where a row starts
-    /// belongs to that row.
+    /// belongs to that row. A column outside the part of a very long line that was shaped
+    /// is placed as if its columns were each a cell wide.
     pub(crate) fn place(&self, column: usize) -> (usize, Pixels) {
+        let Some(slice) = &self.slice else {
+            return self.place_in(column);
+        };
+        if !slice.columns.contains(&column) && column != slice.columns.end {
+            return (0, slice.outside(column, self.shaped_width()));
+        }
+        let (row, x) = self.place_in(column - slice.columns.start);
+        (row, slice.lead + x)
+    }
+
+    fn place_in(&self, column: usize) -> (usize, Pixels) {
         let display = self.map.to_display(column, Side::Caret);
         let row = row_at(&self.pieces, display);
         let piece = &self.pieces[row];
@@ -248,6 +342,21 @@ impl ShapedRow {
     /// stays before the row's last character so it is drawn on that row.
     /// A position on an inlay hint is the column it is anchored at.
     pub(crate) fn column_at(&self, row: usize, x: Pixels) -> usize {
+        let Some(slice) = &self.slice else {
+            return self.column_in(row, x);
+        };
+        let shaped = self.shaped_width();
+        if x < slice.lead && slice.columns.start > 0 {
+            return nearest_column(x.as_f32(), slice.cell.as_f32()).min(slice.columns.start);
+        }
+        if x > slice.lead + shaped && slice.columns.end < slice.len {
+            let beyond = nearest_column((x - slice.lead - shaped).as_f32(), slice.cell.as_f32());
+            return (slice.columns.end + beyond).min(slice.len);
+        }
+        slice.columns.start + self.column_in(row, x - slice.lead)
+    }
+
+    fn column_in(&self, row: usize, x: Pixels) -> usize {
         let row = row.min(self.pieces.len() - 1);
         let piece = &self.pieces[row];
         let line = &piece.line;
@@ -269,6 +378,23 @@ impl ShapedRow {
     /// the horizontal span. Hints inside the range are covered, those at its
     /// edges are not. An empty range gives its position on its row.
     pub(crate) fn spans(&self, columns: Range<usize>) -> Vec<(usize, Pixels, Pixels)> {
+        let Some(slice) = &self.slice else {
+            return self.spans_in(columns);
+        };
+        if slice.columns.start <= columns.start && columns.end <= slice.columns.end {
+            let start = slice.columns.start;
+            return self
+                .spans_in(columns.start - start..columns.end - start)
+                .into_iter()
+                .map(|(row, from, to)| (row, slice.lead + from, slice.lead + to))
+                .collect();
+        }
+        // Partly outside what was shaped: from where the first column is to where the last is.
+        let from = self.place(columns.start).1;
+        vec![(0, from, self.place(columns.end).1.max(from))]
+    }
+
+    fn spans_in(&self, columns: Range<usize>) -> Vec<(usize, Pixels, Pixels)> {
         let (from, to) = if columns.is_empty() {
             let at = self.map.to_display(columns.start, Side::Caret);
             (at, at)
@@ -306,47 +432,119 @@ fn row_at(pieces: &[Piece], display: usize) -> usize {
         - 1
 }
 
+/// Most edits of one version that the cache follows one by one; a version of
+/// more, such as a thousand cursors typing, drops everything.
+const MAX_FOLLOWED_EDITS: usize = 16;
+
+/// What the cache is brought up to date with: the stamps of the text and of
+/// everything else a row is shaped from.
+#[derive(Clone, Copy)]
+pub(crate) struct Stamps {
+    pub version: u64,
+    pub syntax: u64,
+    pub hints: u64,
+    pub hidden: u64,
+}
+
+/// What changed since the cache was last valid, as far as it is known.
+pub(crate) struct Changes {
+    /// The edits since its version, or `None` when they are not known.
+    pub edits: Option<Vec<TextChange>>,
+    /// The lines the syntax tree colors differently, or `None` when that is not known.
+    pub colors: Option<Vec<Range<usize>>>,
+}
+
 #[derive(Default)]
 pub(crate) struct LineCache {
-    version: u64,
-    syntax_generation: u64,
-    hints_generation: u64,
-    hidden_generation: u64,
+    stamps: Option<Stamps>,
     style: Option<TextStyle>,
     rows: HashMap<usize, Rc<ShapedRow>>,
 }
 
 impl LineCache {
-    /// Drops cached rows when the text or the way it is shaped has changed.
+    /// The stamps the cache is valid for, before the first frame none.
+    pub(crate) fn stamps(&self) -> Stamps {
+        self.stamps.unwrap_or(Stamps {
+            version: 0,
+            syntax: 0,
+            hints: 0,
+            hidden: 0,
+        })
+    }
+
+    /// Drops cached rows when the text or the way it is shaped has changed:
+    /// all of them when the style, the hints or the hidden values did, and
+    /// otherwise only the rows an edit touched or the syntax colors anew,
+    /// the rows after a line break moving to their new numbers.
     ///
     /// Returns whether the font settings changed, which invalidates measured
     /// content widths.
     pub(crate) fn validate(
         &mut self,
-        version: u64,
-        syntax_generation: u64,
-        hints_generation: u64,
-        hidden_generation: u64,
+        now: Stamps,
         style: &TextStyle,
+        changes: impl FnOnce(Stamps) -> Changes,
     ) -> bool {
         let style_changed = self.style.as_ref() != Some(style);
+        if style_changed {
+            self.style = Some(style.clone());
+        }
+        let before = self.stamps();
         if style_changed
-            || self.version != version
-            || self.syntax_generation != syntax_generation
-            || self.hints_generation != hints_generation
-            || self.hidden_generation != hidden_generation
+            || before.hints != now.hints
+            || before.hidden != now.hidden
             || self.rows.len() > MAX_CACHED_ROWS
         {
             self.rows.clear();
-            self.version = version;
-            self.syntax_generation = syntax_generation;
-            self.hints_generation = hints_generation;
-            self.hidden_generation = hidden_generation;
-            if style_changed {
-                self.style = Some(style.clone());
+        } else if before.version != now.version || before.syntax != now.syntax {
+            let changes = changes(before);
+            if before.version != now.version {
+                match changes.edits {
+                    Some(edits) if edits.len() <= MAX_FOLLOWED_EDITS => self.follow(&edits),
+                    _ => self.rows.clear(),
+                }
+            }
+            if before.syntax != now.syntax {
+                match changes.colors {
+                    Some(lines) => self.forget(&lines),
+                    None => self.rows.clear(),
+                }
             }
         }
+        self.stamps = Some(now);
         style_changed
+    }
+
+    /// Follows `edits`, which turned the text the rows were shaped from into
+    /// the current one: the rows of the lines they replaced are gone, and
+    /// those after them are the rows of the lines they became.
+    fn follow(&mut self, edits: &[TextChange]) {
+        for edit in edits {
+            let (first, was, is) = (
+                edit.start_point.row,
+                edit.old_end_point.row,
+                edit.new_end_point.row,
+            );
+            if was == is {
+                self.rows.retain(|row, _| !(first..=was).contains(row));
+                continue;
+            }
+            self.rows = std::mem::take(&mut self.rows)
+                .into_iter()
+                .filter(|(row, _)| *row < first || *row > was)
+                .map(|(row, shaped)| (if row > was { row + is - was } else { row }, shaped))
+                .collect();
+        }
+    }
+
+    /// Drops the rows of `lines`.
+    fn forget(&mut self, lines: &[Range<usize>]) {
+        if lines.len() > MAX_FOLLOWED_EDITS * 4 {
+            self.rows.clear();
+        } else if !lines.is_empty() {
+            self.rows
+                .retain(|row, _| !lines.iter().any(|stretch| stretch.contains(row)));
+        }
     }
 
     /// Whether `row` is shaped already, so asking for it costs nothing.
@@ -354,25 +552,42 @@ impl LineCache {
         self.rows.contains_key(&row)
     }
 
-    /// The shaped row, from the cache when `marked` does not touch it.
+    /// The shaped row, from the cache when `want` does not touch it.
     ///
-    /// `marked` is the composing range in columns of this row; rows with
-    /// composing text are shaped on demand because the underline is not part
-    /// of the cache key. `source` is only asked for on a cache miss.
+    /// Rows with composing text are shaped on demand because the underline is not part of the
+    /// cache key. `source` is asked for on a cache miss, with the columns of the line that
+    /// are to be shaped when it is very long, and for the whole line when it is not.
     pub(crate) fn row(
         &mut self,
         buffer: &Buffer,
         row: usize,
         style: &TextStyle,
-        marked: Option<Range<usize>>,
-        source: impl FnOnce() -> RowSource,
+        want: Want,
+        source: impl Fn(Option<&Range<usize>>) -> RowSource,
         window: &Window,
     ) -> Rc<ShapedRow> {
-        let cacheable = marked.is_none();
-        if cacheable && let Some(cached) = self.rows.get(&row) {
+        let cacheable = want.marked.is_none();
+        if cacheable
+            && let Some(cached) = self.rows.get(&row)
+            && cached.shows(want.view)
+        {
             return Rc::clone(cached);
         }
-        let shaped = Rc::new(shape(buffer, row, style, marked, &source(), window));
+        let mut columns = slice_of(buffer, row, style, want.view);
+        let mut input = source(columns.as_ref());
+        // Hints and hidden values are placed in the whole line.
+        if columns.is_some() && (!input.hints.is_empty() || input.hidden.is_some()) {
+            columns = None;
+            input = source(None);
+        }
+        let shaped = Rc::new(shape(
+            buffer,
+            row,
+            style,
+            (want.marked, columns),
+            &input,
+            window,
+        ));
         if cacheable {
             self.rows.insert(row, Rc::clone(&shaped));
         }
@@ -380,21 +595,99 @@ impl LineCache {
     }
 }
 
+/// What is wanted of a row.
+pub(crate) struct Want {
+    /// The composing range in columns of the row.
+    pub marked: Option<Range<usize>>,
+    /// From where to where of the line the view reaches: a very long line is shaped there only.
+    pub view: (Pixels, Pixels),
+}
+
+/// The byte columns of a very long line to shape for a `view` that reaches from `view.0` to
+/// `view.1` of it, the margin included, or `None` for a line that is shaped whole.
+fn slice_of(
+    buffer: &Buffer,
+    row: usize,
+    style: &TextStyle,
+    view: (Pixels, Pixels),
+) -> Option<Range<usize>> {
+    let len = buffer.line_len(row);
+    if len <= WINDOWED_LINE_BYTES || style.wrap_columns.is_some() {
+        return None;
+    }
+    let cell = style.digit_width.max(1.0);
+    let first = floor_index(view.0.as_f32() / cell).saturating_sub(WINDOW_MARGIN);
+    let first = first.min(len.saturating_sub(1));
+    let last = (floor_index(view.1.as_f32() / cell) + 1 + WINDOW_MARGIN)
+        .clamp(first + 1, first + MAX_SHAPED_BYTES)
+        .min(len);
+    // On boundaries of characters, which the first and the last are rounded out to.
+    let line = buffer.line(row);
+    let start = line.char_to_byte(line.byte_to_char(first));
+    let end_char = line.byte_to_char(last);
+    let end = line.char_to_byte(end_char);
+    let end = if end < last {
+        line.char_to_byte((end_char + 1).min(line.len_chars()))
+    } else {
+        end
+    };
+    Some(start..end.min(len))
+}
+
 fn shape(
     buffer: &Buffer,
     row: usize,
     style: &TextStyle,
-    marked: Option<Range<usize>>,
+    (marked, columns): (Option<Range<usize>>, Option<Range<usize>>),
+    input: &RowSource,
+    window: &Window,
+) -> ShapedRow {
+    let shaped = shape_text(
+        buffer,
+        row,
+        style,
+        (marked, columns.as_ref()),
+        input,
+        window,
+    );
+    match columns {
+        Some(columns) => {
+            let first = columns.start;
+            shaped.of_slice(Slice {
+                columns,
+                lead: px(style.digit_width * count_f32(first)),
+                len: buffer.line_len(row),
+                cell: px(style.digit_width),
+            })
+        }
+        None => shaped,
+    }
+}
+
+fn shape_text(
+    buffer: &Buffer,
+    row: usize,
+    style: &TextStyle,
+    (marked, columns): (Option<Range<usize>>, Option<&Range<usize>>),
     input: &RowSource,
     window: &Window,
 ) -> ShapedRow {
     let source = buffer.line(row);
     // Slicing before converting keeps a multi-megabyte line from being copied
     // on every edit.
-    let limit = source.len_chars().min(MAX_SHAPED_BYTES);
-    let mut text = source.slice(..limit).to_string();
+    let (from, to) = columns.map_or_else(
+        || (0, source.len_chars().min(MAX_SHAPED_BYTES)),
+        |columns| {
+            (
+                source.byte_to_char(columns.start),
+                source.byte_to_char(columns.end),
+            )
+        },
+    );
+    let first = columns.map_or(0, |columns| columns.start);
+    let mut text = source.slice(from..to).to_string();
     text.truncate(text.trim_end_matches('\n').len());
-    let (text, tabs) = expand_tabs(&text, style.tab_width);
+    let (text, tabs) = expand_tabs_from(&text, style.tab_width, first);
 
     let to_display = |column: usize| tabs.to_display(column).min(text.len());
     let segments = input
@@ -414,8 +707,8 @@ fn shape(
         })
         .take_while(|(range, _)| range.start < MAX_COLORED_BYTES);
     let marked = marked.map(|columns| {
-        let start = to_display(columns.start);
-        start..to_display(columns.end).max(start)
+        let start = to_display(columns.start.saturating_sub(first));
+        start..to_display(columns.end.saturating_sub(first)).max(start)
     });
     let runs = runs(style, text.len(), segments, marked.as_ref());
     let hints: &[LineHint] = if input.hidden.is_some() {
@@ -439,7 +732,7 @@ fn shape(
         );
     }
     let starts = piece_starts(
-        source.slice(..limit).chars(),
+        source.slice(from..to).chars(),
         style,
         hints,
         &map,
@@ -630,6 +923,8 @@ fn runs(
 mod tests {
     use vireo_editor_core::Buffer;
     use vireo_ui::gpui::{black, red};
+
+    use crate::geometry::expand_tabs;
 
     use crate::inlays::{InlayHint, InlayKind, Inlays};
     use crate::rows::{HiddenLines, RowMap};
@@ -870,5 +1165,271 @@ mod tests {
         for start in starts {
             assert!(shown.is_char_boundary(start), "{start}");
         }
+    }
+
+    fn point(row: usize, column: usize) -> vireo_editor_core::Point {
+        vireo_editor_core::Point { row, column }
+    }
+
+    /// The change that inserts a character at `at`, with `lines_added` line breaks.
+    fn typed(at: (usize, usize), lines_added: usize) -> TextChange {
+        let end = (
+            at.0 + lines_added,
+            if lines_added == 0 { at.1 + 1 } else { 0 },
+        );
+        TextChange {
+            start: 0,
+            old_end: 0,
+            new_end: 1,
+            start_point: point(at.0, at.1),
+            old_end_point: point(at.0, at.1),
+            new_end_point: point(end.0, end.1),
+        }
+    }
+
+    fn stamps(version: u64, syntax: u64) -> Stamps {
+        Stamps {
+            version,
+            syntax,
+            hints: 1,
+            hidden: 1,
+        }
+    }
+
+    /// A cache that holds a row, shaped from nothing, for each of `lines`.
+    fn rows_of(lines: &[usize]) -> LineCache {
+        let mut cache = LineCache::default();
+        cache.validate(stamps(1, 1), &style(None), |_| {
+            unreachable!("nothing to follow yet")
+        });
+        for line in lines {
+            let row = ShapedRow::new(
+                vec![Piece {
+                    start: 0,
+                    line: ShapedLine::default(),
+                }],
+                DisplayMap::default(),
+            );
+            cache.rows.insert(*line, Rc::new(row));
+        }
+        cache
+    }
+
+    fn cached(cache: &LineCache) -> Vec<usize> {
+        let mut lines: Vec<usize> = cache.rows.keys().copied().collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    #[test]
+    fn a_character_typed_in_a_line_drops_the_row_of_that_line_only() {
+        let mut cache = rows_of(&[0, 1, 2, 3]);
+        cache.validate(stamps(2, 1), &style(None), |_| Changes {
+            edits: Some(vec![typed((2, 4), 0)]),
+            colors: None,
+        });
+        assert_eq!(cached(&cache), [0, 1, 3]);
+    }
+
+    #[test]
+    fn a_line_break_moves_the_rows_after_it_and_drops_the_row_it_split() {
+        let mut cache = rows_of(&[0, 1, 2, 3]);
+        cache.validate(stamps(2, 1), &style(None), |_| Changes {
+            edits: Some(vec![typed((1, 3), 1)]),
+            colors: None,
+        });
+        assert_eq!(cached(&cache), [0, 3, 4]);
+
+        // Joining two lines is the reverse: both rows go and the rest comes back up.
+        let mut cache = rows_of(&[0, 1, 2, 3, 4]);
+        let join = TextChange {
+            start_point: point(1, 3),
+            old_end_point: point(2, 0),
+            new_end_point: point(1, 3),
+            ..typed((0, 0), 0)
+        };
+        cache.validate(stamps(2, 1), &style(None), |_| Changes {
+            edits: Some(vec![join]),
+            colors: None,
+        });
+        assert_eq!(cached(&cache), [0, 2, 3]);
+    }
+
+    #[test]
+    fn edits_that_are_not_known_or_are_many_drop_every_row() {
+        let mut cache = rows_of(&[0, 1, 2]);
+        cache.validate(stamps(2, 1), &style(None), |_| Changes {
+            edits: None,
+            colors: None,
+        });
+        assert_eq!(cached(&cache), Vec::<usize>::new());
+
+        let mut cache = rows_of(&[0, 1, 2]);
+        let many = vec![typed((1, 0), 0); MAX_FOLLOWED_EDITS + 1];
+        cache.validate(stamps(2, 1), &style(None), |_| Changes {
+            edits: Some(many),
+            colors: None,
+        });
+        assert_eq!(cached(&cache), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_tree_that_colors_some_lines_anew_drops_those_rows() {
+        let mut cache = rows_of(&[0, 1, 2, 3, 4]);
+        cache.validate(stamps(1, 2), &style(None), |_| Changes {
+            edits: Some(Vec::new()),
+            colors: Some(vec![1..2, 3..4]),
+        });
+        assert_eq!(cached(&cache), [0, 2, 4]);
+
+        // A tree that does not say what it changed leaves nothing.
+        cache.validate(stamps(1, 3), &style(None), |_| Changes {
+            edits: Some(Vec::new()),
+            colors: None,
+        });
+        assert_eq!(cached(&cache), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_new_style_or_other_hints_drop_every_row_without_asking_what_changed() {
+        let mut cache = rows_of(&[0, 1]);
+        let mut other = style(None);
+        other.size = px(16.0);
+        assert!(cache.validate(stamps(1, 1), &other, |_| unreachable!("not asked")));
+        assert_eq!(cached(&cache), Vec::<usize>::new());
+
+        let mut cache = rows_of(&[0, 1]);
+        let hinted = Stamps {
+            hints: 2,
+            ..stamps(1, 1)
+        };
+        assert!(!cache.validate(hinted, &style(None), |_| unreachable!("not asked")));
+        assert_eq!(cached(&cache), Vec::<usize>::new());
+    }
+
+    /// A line of `len` bytes that is `a` all the way, and a short one.
+    fn long_line(len: usize) -> Buffer {
+        Buffer::new(&format!("{}\nnext\n", "a".repeat(len)))
+    }
+
+    #[test]
+    fn only_a_line_over_the_limit_is_shaped_in_part() {
+        let style = style(None);
+        let view = (px(0.0), px(800.0));
+        let at_limit = long_line(WINDOWED_LINE_BYTES);
+        assert_eq!(slice_of(&at_limit, 0, &style, view), None);
+        let over = long_line(WINDOWED_LINE_BYTES + 1);
+        assert_eq!(slice_of(&over, 1, &style, view), None);
+        assert!(slice_of(&over, 0, &style, view).is_some());
+        // Wrapped lines are broken into rows, which is what limits what they shape.
+        let wrapped = TextStyle {
+            wrap_columns: Some(80),
+            ..style
+        };
+        assert_eq!(slice_of(&over, 0, &wrapped, view), None);
+    }
+
+    #[test]
+    fn the_part_of_a_long_line_reaches_the_view_and_a_margin_on_each_side() {
+        let style = style(None);
+        let buffer = long_line(100_000);
+        // 8 pixels a column: columns 5,000 to 5,100 are in view.
+        let view = (px(40_000.0), px(40_800.0));
+        let columns = slice_of(&buffer, 0, &style, view).expect("a long line");
+        assert_eq!(columns, 5_000 - WINDOW_MARGIN..5_100 + 1 + WINDOW_MARGIN);
+
+        // At the start there is no margin to the left, at the end none to the right.
+        let start = slice_of(&buffer, 0, &style, (px(0.0), px(800.0))).expect("long");
+        assert_eq!(start.start, 0);
+        let end = slice_of(&buffer, 0, &style, (px(799_000.0), px(799_800.0))).expect("long");
+        assert_eq!(end.end, 100_000);
+        // A view past the end of the line still gets some of it.
+        let beyond = slice_of(&buffer, 0, &style, (px(9e6), px(9e6 + 800.0))).expect("long");
+        assert!(!beyond.is_empty() && beyond.end == 100_000);
+    }
+
+    #[test]
+    fn the_part_of_a_long_line_starts_and_ends_on_characters() {
+        let style = style(None);
+        // Two bytes to a character, so a column in the middle of one is likely.
+        let buffer = Buffer::new(&format!("{}\n", "é".repeat(5_000)));
+        let columns = slice_of(&buffer, 0, &style, (px(8_001.0), px(8_801.0))).expect("long");
+        assert!(
+            columns.start.is_multiple_of(2) && columns.end.is_multiple_of(2),
+            "{columns:?}"
+        );
+        assert!(columns.start < columns.end && columns.end <= 10_000);
+    }
+
+    fn sliced(columns: Range<usize>, len: usize) -> ShapedRow {
+        ShapedRow::new(
+            vec![Piece {
+                start: 0,
+                line: ShapedLine::default(),
+            }],
+            DisplayMap::default(),
+        )
+        .of_slice(Slice {
+            lead: px(8.0 * count_f32(columns.start)),
+            columns,
+            len,
+            cell: px(8.0),
+        })
+    }
+
+    #[test]
+    fn a_column_outside_what_was_shaped_is_a_cell_wide_like_the_others() {
+        let row = sliced(1_000..1_200, 10_000);
+        // The text shaped here is empty, so what follows it starts where it does.
+        assert_eq!(row.lead(), px(8_000.0));
+        assert_eq!(row.place(10), (0, px(80.0)));
+        assert_eq!(row.place(999), (0, px(7_992.0)));
+        assert_eq!(row.place(5_000).1, px(8_000.0 + 8.0 * 3_800.0));
+        assert_eq!(row.width(), px(8_000.0 + 8.0 * 8_800.0));
+        assert_eq!(row.end_x(0), row.width());
+    }
+
+    #[test]
+    fn a_position_outside_what_was_shaped_is_the_column_there() {
+        let row = sliced(1_000..1_200, 10_000);
+        assert_eq!(row.column_at(0, px(804.0)), 101);
+        assert_eq!(row.column_at(0, px(800.0)), 100);
+        assert_eq!(row.column_at(0, px(8_000.0 + 8.0 * 500.0)), 1_200 + 500);
+        // Never past the line's end.
+        assert_eq!(row.column_at(0, px(1e9)), 10_000);
+        // A span with a column outside it is one box from the first to the last.
+        let spans = row.spans(900..1_300);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].0, 0);
+        assert_eq!(spans[0].1, px(7_200.0));
+    }
+
+    #[test]
+    fn a_slice_is_enough_while_the_view_stays_inside_it_with_room_to_spare() {
+        let slice = Slice {
+            columns: 1_000..2_000,
+            lead: px(8_000.0),
+            len: 10_000,
+            cell: px(8.0),
+        };
+        let shaped = px(8_000.0);
+        // Half a margin to either side is left over.
+        let room = 8.0 * count_f32(WINDOW_MARGIN / 2);
+        assert!(slice.covers(px(8_000.0 + room), px(16_000.0 - room), shaped));
+        assert!(!slice.covers(px(8_000.0 + room - 1.0), px(16_000.0 - room), shaped));
+        assert!(!slice.covers(px(8_000.0 + room), px(16_000.0 - room + 1.0), shaped));
+        // The ends of the line are never reached further.
+        let first = Slice {
+            columns: 0..1_000,
+            lead: px(0.0),
+            ..slice.clone()
+        };
+        assert!(first.covers(px(0.0), px(8_000.0 - room), px(8_000.0)));
+        let last = Slice {
+            columns: 9_000..10_000,
+            lead: px(72_000.0),
+            ..slice
+        };
+        assert!(last.covers(px(72_000.0 + room), px(1e9), px(8_000.0)));
     }
 }

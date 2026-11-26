@@ -197,7 +197,7 @@ impl Headers {
                 window.paint_quad(fill(*hint, palette.hint).corner_radii(px(HINT_RADIUS)));
             }
             if let Some(piece) = pinned.row.pieces().first() {
-                let origin = point(self.origin_x, pinned.top);
+                let origin = point(self.origin_x + pinned.row.lead(), pinned.top);
                 paint_line(&piece.line, origin, self.line_height, window, cx);
             }
             if let (Some(pill), Some(glyph)) = (pinned.pill, &self.pill_glyph) {

@@ -50,7 +50,7 @@ impl EditorView {
         }
         let text = self.blame_text(row)?;
         let last = shaped.get(index)?.pieces().len().checked_sub(1)?;
-        let end = shaped[index].pieces()[last].line.width();
+        let end = shaped[index].end_x(last);
         let origin = point(
             grid.origin_x + end + px(GAP_COLUMNS * style.digit_width),
             grid.row_top(row) + px(count(last) * grid.line_height),

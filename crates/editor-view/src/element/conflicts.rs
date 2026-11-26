@@ -280,9 +280,7 @@ impl ConflictMarks {
         );
         let top = grid.row_top(conflict.start) + px(count_f32(last) * grid.line_height);
         let right = text.right() - px(EDGE);
-        let mut x = grid.origin_x
-            + shaped_row.pieces()[last].line.width()
-            + px(GAP_COLUMNS * style.digit_width);
+        let mut x = grid.origin_x + shaped_row.end_x(last) + px(GAP_COLUMNS * style.digit_width);
         for (n, action) in LinkAction::ALL.into_iter().enumerate() {
             let lit = hovered == Some((index, action));
             let link = shape_text(

@@ -185,6 +185,27 @@ struct Listed {
     dropped: usize,
 }
 
+/// What the list has to do to show the lines as they are now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// Start over.
+    Reset,
+    /// Drop the `gone` lines at its start and take in what came at its end.
+    Follow { gone: usize },
+}
+
+/// How to bring a list of `before` lines, made from `was`, to `count` lines made from `now`:
+/// by following while the console shows all its lines and only the oldest went and more
+/// came, and by starting over for anything else.
+fn change_of(was: Listed, now: Listed, (before, count): (usize, usize)) -> Change {
+    let plain =
+        now.page == Page::Console && !now.filtering && was.page == now.page && !was.filtering;
+    match now.dropped.checked_sub(was.dropped) {
+        Some(gone) if plain && gone <= before && count + gone >= before => Change::Follow { gone },
+        _ => Change::Reset,
+    }
+}
+
 /// Which page the console shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -356,12 +377,16 @@ impl DebugConsole {
             dropped: self.lines.dropped,
         };
         let before = self.list.item_count();
-        if now == self.listed && !now.filtering && now.page == Page::Console && count >= before {
-            // The last line may have grown, and the ones after it are new.
-            if before > 0 {
-                self.list.remeasure_items(before - 1..before);
+        if let Change::Follow { gone } = change_of(self.listed, now, (before, count)) {
+            // The oldest lines went, the last line may have grown, and the ones after it are new.
+            // Lines of a program that prints without end come this way thousands of times a second,
+            // each of which would otherwise measure the list again.
+            self.list.splice(0..gone, 0);
+            let kept = before - gone;
+            if kept > 0 {
+                self.list.remeasure_items(kept - 1..kept);
             }
-            self.list.splice(before..before, count - before);
+            self.list.splice(kept..kept, count - kept);
         } else {
             self.list.reset(count);
             // A page or a filter that is new is read from its end, as it comes.
@@ -638,5 +663,53 @@ mod tests {
         transcript.write("\u{1b}[31mred\u{1b}[0m text\r\n", Tone::Error);
 
         assert_eq!(texts(&transcript), ["red text"]);
+    }
+
+    fn listed(dropped: usize) -> Listed {
+        Listed {
+            page: Page::Console,
+            filtering: false,
+            dropped,
+        }
+    }
+
+    #[test]
+    fn a_console_that_only_gained_lines_is_followed_even_while_it_drops_the_oldest() {
+        // More lines at the end.
+        assert_eq!(
+            change_of(listed(0), listed(0), (10, 12)),
+            Change::Follow { gone: 0 }
+        );
+        // At the limit, each line that comes pushes the oldest out.
+        assert_eq!(
+            change_of(listed(40), listed(43), (5000, 5000)),
+            Change::Follow { gone: 3 }
+        );
+        // Nothing new at all.
+        assert_eq!(
+            change_of(listed(0), listed(0), (5, 5)),
+            Change::Follow { gone: 0 }
+        );
+    }
+
+    #[test]
+    fn anything_else_starts_the_list_over() {
+        // Lines went that the list does not have, as when the console was cleared and filled.
+        assert_eq!(change_of(listed(0), listed(30), (10, 5)), Change::Reset);
+        // Fewer lines than are left of the old ones.
+        assert_eq!(change_of(listed(0), listed(0), (10, 4)), Change::Reset);
+        let filtering = Listed {
+            filtering: true,
+            ..listed(0)
+        };
+        assert_eq!(change_of(listed(0), filtering, (10, 4)), Change::Reset);
+        assert_eq!(change_of(filtering, filtering, (4, 5)), Change::Reset);
+        let protocol = Listed {
+            page: Page::Protocol,
+            ..listed(0)
+        };
+        assert_eq!(change_of(protocol, protocol, (4, 5)), Change::Reset);
+        // The count that went never goes back.
+        assert_eq!(change_of(listed(9), listed(3), (10, 10)), Change::Reset);
     }
 }
