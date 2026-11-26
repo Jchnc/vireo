@@ -93,14 +93,17 @@ taplo = { version = "0.14.0", default-features = false }
 # they are released together, so they are pinned together.
 biome_css_formatter = "=0.7.3"
 biome_css_parser = "=0.7.3"
+biome_css_syntax = "=0.7.3"
 biome_formatter = "=0.7.3"
 biome_html_formatter = "=0.7.3"
 biome_html_parser = "=0.7.3"
+biome_html_syntax = "=0.7.3"
 biome_js_formatter = "=0.7.3"
 biome_js_parser = "=0.7.3"
 biome_languages = { version = "=0.7.3", features = ["lang_js", "lang_css", "lang_html"] }
 biome_markdown_formatter = "=0.7.3"
 biome_markdown_parser = "=0.7.3"
+biome_rowan = "=0.7.3"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
 tree-sitter-c = "0.24.2"

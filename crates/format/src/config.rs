@@ -4,13 +4,18 @@
 //!
 //! A project that has one of these is formatted as that tool would: what the file leaves out is
 //! the tool's default, not what the editor is set to. Configurations that are programs,
-//! `prettier.config.js` and the like, are not run and so are not found.
+//! `prettier.config.js` and the like, are run by Node when the user has allowed it, and are
+//! otherwise found and left unread, so that the editor can say so.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::{ArrowParens, Indent, Options, Quotes, Semicolons, TrailingCommas, json};
+use crate::{ArrowParens, Error, Indent, Options, Quotes, Semicolons, TrailingCommas, json};
+
+mod program;
+
+pub use program::find_node;
 
 /// How far up from a file to look.
 const MAX_LEVELS: usize = 24;
@@ -33,6 +38,8 @@ pub struct Found {
     pub tool: Tool,
     /// The file that holds it.
     pub path: PathBuf,
+    /// Whether it is a program that was not run, so that none of its options are known.
+    pub unread: bool,
     print_width: Option<usize>,
     indent: Option<Indent>,
     quotes: Option<Quotes>,
@@ -47,6 +54,7 @@ impl Found {
         Self {
             tool,
             path,
+            unread: false,
             print_width: None,
             indent: None,
             quotes: None,
@@ -60,6 +68,9 @@ impl Found {
     /// Makes `options` what the tool would use: its defaults for what the file leaves out, and
     /// what the file says.
     pub fn apply(&self, options: &mut Options) {
+        if self.unread {
+            return;
+        }
         options.quotes = self.quotes.unwrap_or_default();
         options.semicolons = self.semicolons.unwrap_or_default();
         options.trailing_commas = self.trailing_commas.unwrap_or(TrailingCommas::All);
@@ -89,19 +100,40 @@ impl Found {
     }
 }
 
-/// The configuration of the nearest folder above `file` that has one.
-pub fn discover(file: &Path) -> Option<Found> {
-    let mut dir = file.parent()?;
-    for _ in 0..MAX_LEVELS {
-        if let Some(found) = in_folder(dir, file) {
-            return Some(found);
-        }
-        dir = dir.parent()?;
-    }
-    None
+/// What is done with a configuration that is a program.
+#[derive(Debug, Clone, Copy)]
+pub enum Programs<'a> {
+    /// Nothing: it is found and not read.
+    Skip,
+    /// It is run by the Node at this path.
+    Node(&'a Path),
 }
 
-fn in_folder(dir: &Path, file: &Path) -> Option<Found> {
+/// The configuration of the nearest folder above `file` that has one; one that is a program is
+/// found and not read.
+pub fn discover(file: &Path) -> Option<Found> {
+    discover_with(file, Programs::Skip).ok().flatten()
+}
+
+/// Like [`discover`], running the configurations that are programs as `programs` says, which
+/// can fail where nothing else does.
+pub fn discover_with(file: &Path, programs: Programs<'_>) -> Result<Option<Found>, Error> {
+    let Some(mut dir) = file.parent() else {
+        return Ok(None);
+    };
+    for _ in 0..MAX_LEVELS {
+        if let Some(found) = in_folder(dir, file, programs)? {
+            return Ok(Some(found));
+        }
+        let Some(parent) = dir.parent() else {
+            break;
+        };
+        dir = parent;
+    }
+    Ok(None)
+}
+
+fn in_folder(dir: &Path, file: &Path, programs: Programs<'_>) -> Result<Option<Found>, Error> {
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
     for name in [
         ".prettierrc",
@@ -121,23 +153,37 @@ fn in_folder(dir: &Path, file: &Path) -> Option<Found> {
                 json::to_value(&text).ok().or_else(|| flat_yaml(&text))
             };
             if let Some(value) = value {
-                return Some(prettier(&value, dir.join(name), dir, file));
+                return Ok(Some(prettier(&value, dir.join(name), dir, file)));
             }
         }
     }
     if let Some(Ok(package)) = read("package.json").map(|text| json::to_value(&text))
         && package.get("prettier").is_some_and(Value::is_object)
     {
-        return Some(prettier(
+        return Ok(Some(prettier(
             &package["prettier"],
             dir.join("package.json"),
             dir,
             file,
-        ));
+        )));
+    }
+    if let Some(name) = program::NAMES.iter().find(|name| dir.join(name).is_file()) {
+        let path = dir.join(name);
+        return Ok(Some(match programs {
+            Programs::Skip => {
+                let mut found = Found::new(Tool::Prettier, path);
+                found.unread = true;
+                found
+            }
+            Programs::Node(node) => {
+                let value = program::evaluate(node, &path)?;
+                prettier(&value, path, dir, file)
+            }
+        }));
     }
     for name in ["biome.json", "biome.jsonc"] {
         if let Some(Ok(value)) = read(name).map(|text| json::to_value(&text)) {
-            return Some(biome(&value, dir.join(name)));
+            return Ok(Some(biome(&value, dir.join(name))));
         }
     }
     for name in [
@@ -147,10 +193,10 @@ fn in_folder(dir: &Path, file: &Path) -> Option<Found> {
         ".dprint.jsonc",
     ] {
         if let Some(Ok(value)) = read(name).map(|text| json::to_value(&text)) {
-            return Some(dprint(&value, dir.join(name)));
+            return Ok(Some(dprint(&value, dir.join(name))));
         }
     }
-    None
+    Ok(None)
 }
 
 /// The top-level `key: value` lines of a YAML file, which is all `.prettierrc` has as a rule.

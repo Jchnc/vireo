@@ -7,7 +7,7 @@
 //! marks stay where they were; text that does not parse is left alone and the editor says so.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use vireo_editor_core::Edit;
 use vireo_editor_view::{EditorEvent, EditorView};
@@ -22,6 +22,15 @@ use crate::settings::Formatter;
 
 /// The notice that formatting did not happen, which a newer one replaces.
 struct FormatNotice;
+
+/// A configuration of the project that is a program, which formatting did not read.
+struct UnreadProgram {
+    /// The file.
+    path: PathBuf,
+    /// Whether it was not read because there is no Node to run it, and not because the user
+    /// has not allowed it.
+    no_node: bool,
+}
 
 /// What of the text is formatted.
 #[derive(Clone)]
@@ -45,6 +54,20 @@ enum Plan {
     Off,
     /// No one can, and why.
     Missing(&'static str),
+}
+
+/// The configuration of the project that is a program, when formatting did not read it:
+/// `allowed` is whether the user has let programs of the project run, and `job` says whether
+/// there was a Node to run it.
+fn unread_program(job: &Job, allowed: bool) -> Option<UnreadProgram> {
+    if !job.project_config || !matches!(job.engine, Engine::Builtin(_)) || job.node.is_some() {
+        return None;
+    }
+    let found = config::discover(job.path.as_deref()?)?;
+    found.unread.then_some(UnreadProgram {
+        path: found.path,
+        no_node: allowed,
+    })
 }
 
 impl Workspace {
@@ -266,21 +289,63 @@ impl Workspace {
                 indentation.tab_width,
                 resolved.max_line_length,
             ),
+            node: None,
         };
-        let task = cx
-            .background_executor()
-            .spawn(async move { vireo_format::run(&job) });
+        // Running the program that is a configuration is running code of the project, so it
+        // takes the same say-so as running the project's own formatter does.
+        let runs_programs = resolved.settings.format.prefer_project_tool
+            || resolved.settings.format.formatter == Formatter::Prettier;
+        let task = cx.background_executor().spawn(async move {
+            let mut job = job;
+            if runs_programs {
+                job.node = config::find_node();
+            }
+            let unread = unread_program(&job, runs_programs);
+            (vireo_format::run(&job), unread)
+        });
         let editor = editor.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let (result, unread) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                let formatted = result.is_ok();
                 Self::apply_formatting(&editor, result, &part, version, window, cx);
+                if formatted && !matches!(part, Part::Pasted { .. }) {
+                    this.say_program_unread(unread, window, cx);
+                }
                 if let Some(then) = then {
                     then(this, window, cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// Says, once for each file, that the configuration of the project is a program that was not
+    /// read, and what to do about it.
+    fn say_program_unread(
+        &mut self,
+        unread: Option<UnreadProgram>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(UnreadProgram { path, no_node }) = unread else {
+            return;
+        };
+        if !self.told.programs.insert(path.clone()) {
+            return;
+        }
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let message = if no_node {
+            format!("{name} was not read: it is a program, and Node is not on the PATH.")
+        } else {
+            format!(
+                "{name} was not read: it is a program. Turn on Prefer the Project's Tool in the \
+                 settings to have Node run it."
+            )
+        };
+        window.push_notification(Toast::info(message).replacing::<FormatNotice>(), cx);
     }
 
     /// Makes the changes a formatter answered with, if the text is still the one it formatted,

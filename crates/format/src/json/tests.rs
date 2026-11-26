@@ -176,3 +176,18 @@ fn a_second_pass_changes_nothing() {
         assert_eq!(json(&once), once, "{text}");
     }
 }
+
+#[test]
+fn a_line_comment_never_takes_the_comment_after_it_onto_its_line() {
+    // The second comment follows the comma, which stands on a line of its own: written beside
+    // the first it would become a part of it.
+    let text = "{\n  \"d\": [\n    1,\n    2 // after last\n ,  // dangling\n  ]\n}\n";
+    assert_eq!(
+        jsonc_with(text, TrailingCommas::Auto),
+        "{\n  \"d\": [\n    1,\n    2, // after last\n    // dangling\n  ]\n}\n"
+    );
+    assert_eq!(
+        jsonc_with("1 // one\n// two\n", TrailingCommas::Auto),
+        "1 // one\n// two\n"
+    );
+}

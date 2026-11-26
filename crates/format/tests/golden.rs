@@ -151,3 +151,23 @@ fn toml() {
 fn markdown() {
     run("md", by_extension);
 }
+
+#[test]
+fn scss() {
+    run("scss", by_extension);
+}
+
+#[test]
+fn less() {
+    run("less", by_extension);
+}
+
+#[test]
+fn vue() {
+    run("vue", by_extension);
+}
+
+#[test]
+fn svelte() {
+    run("svelte", by_extension);
+}

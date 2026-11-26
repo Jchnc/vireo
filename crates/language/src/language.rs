@@ -481,7 +481,8 @@ pub(crate) static DEFS: &[Def] = &[
     Def {
         name: "HTML",
         aliases: &["htm"],
-        extensions: &["html", "htm"],
+        // Components of Vue and Svelte are HTML with a script and a style in it.
+        extensions: &["html", "htm", "vue", "svelte"],
         file_names: &[],
         interpreters: &[],
         line_comment: None,
@@ -494,7 +495,8 @@ pub(crate) static DEFS: &[Def] = &[
     Def {
         name: "CSS",
         aliases: &[],
-        extensions: &["css"],
+        // SCSS and Less are read as CSS, which most of what they hold is.
+        extensions: &["css", "scss", "less"],
         file_names: &[],
         interpreters: &[],
         line_comment: None,

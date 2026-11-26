@@ -1,0 +1,10 @@
+@use "sass:math";
+$base:16px;$map:(a:1,b:2);
+@mixin center{display:flex;justify-content:center}
+.card{@include center;padding:math.div($base,2);&__title{font:bold 16px/1.5 Arial}
+  // line comment
+  .btn{&:hover{color:red}}
+  @media (min-width:768px){width:50%}
+}
+@function double($n){@return $n*2}
+@each $k,$v in $map{.m-#{$k}{margin:$v*1px}}

@@ -1,6 +1,6 @@
 [package]
 name = "vireo-format"
-description = "Built-in code formatters for Vireo: XML, JSON, JavaScript, TypeScript, CSS, HTML and Markdown"
+description = "Built-in code formatters for Vireo: XML, JSON, JavaScript, TypeScript, CSS, SCSS, Less, HTML, Vue, Svelte and Markdown"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,14 +10,17 @@ publish.workspace = true
 [dependencies]
 biome_css_formatter.workspace = true
 biome_css_parser.workspace = true
+biome_css_syntax.workspace = true
 biome_formatter.workspace = true
 biome_html_formatter.workspace = true
 biome_html_parser.workspace = true
+biome_html_syntax.workspace = true
 biome_js_formatter.workspace = true
 biome_js_parser.workspace = true
 biome_languages.workspace = true
 biome_markdown_formatter.workspace = true
 biome_markdown_parser.workspace = true
+biome_rowan.workspace = true
 globset.workspace = true
 imara-diff.workspace = true
 pretty_yaml.workspace = true

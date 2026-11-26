@@ -169,6 +169,15 @@ struct Item {
     _events: Subscription,
 }
 
+/// What the window said once, and does not say again.
+#[derive(Default)]
+struct Told {
+    /// The documents whose file another program changed that auto save left alone.
+    conflicts: std::collections::HashSet<EntityId>,
+    /// The formatter configurations that are programs, which formatting did not read.
+    programs: std::collections::HashSet<PathBuf>,
+}
+
 /// Root view of a Vireo window: an optional folder in the sidebar and open
 /// files as tabs, between the title and status bars.
 pub struct Workspace {
@@ -205,9 +214,8 @@ pub struct Workspace {
     recent_commands: Vec<&'static str>,
     /// Pending saves of `auto_save = after_delay`, by editor.
     auto_saves: std::collections::HashMap<EntityId, vireo_ui::gpui::Task<()>>,
-    /// The documents whose file another program changed that auto save left
-    /// alone and said so of, so that it says so once.
-    told_of_conflict: std::collections::HashSet<EntityId>,
+    /// What the user was told once, so that it is not said again.
+    told: Told,
     /// Pending inlay hint requests, by editor; a newer one replaces them.
     inlay_tasks: std::collections::HashMap<EntityId, vireo_ui::gpui::Task<()>>,
     /// Pending folding range requests, by editor; a newer one replaces them.
@@ -349,7 +357,7 @@ impl Workspace {
             quick_input: None,
             recent_commands: Vec::new(),
             auto_saves: std::collections::HashMap::new(),
-            told_of_conflict: std::collections::HashSet::new(),
+            told: Told::default(),
             inlay_tasks: std::collections::HashMap::new(),
             fold_tasks: std::collections::HashMap::new(),
             restoring: false,
@@ -871,7 +879,7 @@ impl Workspace {
         self.outlines.forget(host.entity_id());
         self.forget_git(&host);
         self.auto_saves.remove(&host.entity_id());
-        self.told_of_conflict.remove(&host.entity_id());
+        self.told.conflicts.remove(&host.entity_id());
         self.items
             .retain(|item| item.editor != host && item.editor != *last);
     }
