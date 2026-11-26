@@ -6,7 +6,7 @@ use sha1::{Digest as _, Sha1};
 use sha2::{Sha256, Sha512};
 
 use crate::args::{Input, after_keyword};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 pub(crate) struct Hash;
 
@@ -74,8 +74,13 @@ impl PaletteTool for Hash {
         Glyph::Hash
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["sha256 hello", "md5 hello", "hash hello", "sha512"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[
+            Usage::new("hash", "<text>", "hash hello"),
+            Usage::new("sha256", "<text>", "sha256 hello"),
+            Usage::new("md5", "<text>", "md5 hello"),
+        ];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {

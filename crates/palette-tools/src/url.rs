@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::args::{Input, after_keyword, split_word};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 pub(crate) struct Url;
 
@@ -80,8 +80,12 @@ impl PaletteTool for Url {
         Glyph::Link
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["urlencode a b&c", "urldecode a%20b%26c", "url ü"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[
+            Usage::new("urlencode", "<text>", "urlencode a b&c"),
+            Usage::new("urldecode", "<text>", "urldecode a%20b%26c"),
+        ];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {

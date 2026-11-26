@@ -1,7 +1,7 @@
 //! Base64, in the standard alphabet and the URL-safe one.
 
 use crate::args::{Input, after_keyword, split_word};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -104,12 +104,12 @@ impl PaletteTool for Base64 {
         Glyph::Binary
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &[
-            "base64 hello world",
-            "base64 decode aGVsbG8gd29ybGQ=",
-            "b64",
-        ]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[
+            Usage::new("base64", "[decode] <text>", "base64 hello world"),
+            Usage::new("b64d", "<base64>", "b64d aGVsbG8gd29ybGQ="),
+        ];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {

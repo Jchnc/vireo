@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use crate::args::{after_keyword, count};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 /// The most identifiers made at once.
 const MOST: usize = 50;
@@ -118,8 +118,13 @@ impl PaletteTool for Uuid {
         Glyph::Fingerprint
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["uuid", "uuid v7", "uuid 5", "uuid upper nodash"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[Usage::new(
+            "uuid",
+            "[v4|v7] [count] [upper] [nodash]",
+            "uuid v7",
+        )];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, rng: &mut dyn Rng) -> Vec<Answer> {

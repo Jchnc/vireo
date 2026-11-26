@@ -1,7 +1,7 @@
 //! Unix file permissions, in numbers and in letters.
 
 use crate::args::after_keyword;
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 pub(crate) struct Chmod;
 
@@ -122,8 +122,9 @@ impl PaletteTool for Chmod {
         Glyph::Lock
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["chmod 755", "chmod 644", "chmod rwxr-xr-x", "chmod 1777"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[Usage::new("chmod", "<755 | rwxr-xr-x>", "chmod 755")];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {

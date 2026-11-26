@@ -1,7 +1,7 @@
 //! What an HTTP status code means.
 
 use crate::args::after_keyword;
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 pub(crate) struct Http;
 
@@ -332,8 +332,12 @@ impl PaletteTool for Http {
         Glyph::Info
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["404", "http 503", "http teapot", "status too many"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[
+            Usage::new("http", "<code | phrase>", "http 404"),
+            Usage::new("", "<code>", "503"),
+        ];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {

@@ -56,7 +56,7 @@ pub(crate) fn catalogue_hits() -> Vec<Hit> {
     palette::tools()
         .iter()
         .map(|tool| {
-            let example = tool.examples().first().copied().unwrap_or_default();
+            let example = tool.usage().first().map_or("", |usage| usage.example);
             Hit {
                 tag: Some(example.into()),
                 ..Hit::new(

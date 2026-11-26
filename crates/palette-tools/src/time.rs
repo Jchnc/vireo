@@ -2,12 +2,12 @@
 //! Everything is UTC, or a fixed offset from it that was asked for.
 
 use crate::args::split_word;
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 pub(crate) struct Time;
 
 const MS_PER_SECOND: i64 = 1000;
-const MS_PER_DAY: i64 = 86_400_000;
+pub(crate) const MS_PER_DAY: i64 = 86_400_000;
 /// The first millisecond of the year 1 and the last of the year 9999, the
 /// farthest dates shown.
 const FIRST_MS: i64 = -62_135_596_800_000;
@@ -30,7 +30,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// The year, month and day of the day `days` after 1970-01-01.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let day_of_era = z - era * 146_097;
@@ -261,6 +261,46 @@ enum Given {
     Date,
 }
 
+/// How long a unit of time is, in milliseconds.
+fn unit_ms(unit: &str) -> Option<i64> {
+    Some(match unit {
+        "s" | "sec" | "secs" | "second" | "seconds" => MS_PER_SECOND,
+        "m" | "min" | "mins" | "minute" | "minutes" => 60 * MS_PER_SECOND,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600 * MS_PER_SECOND,
+        "d" | "day" | "days" => MS_PER_DAY,
+        "w" | "week" | "weeks" => 7 * MS_PER_DAY,
+        _ => return None,
+    })
+}
+
+/// A span such as `3d`, `2h 30m` or `1 week`, in milliseconds.
+fn parse_span(text: &str) -> Option<i64> {
+    let mut total = 0_i64;
+    let mut words = text.split_whitespace().peekable();
+    let mut any = false;
+    while let Some(word) = words.next() {
+        let digits = word.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, unit) = word.split_at(digits);
+        // The unit is the rest of the word, or the next word.
+        let unit = if unit.is_empty() { words.next()? } else { unit };
+        total = total.checked_add(number.parse::<i64>().ok()?.checked_mul(unit_ms(unit)?)?)?;
+        any = true;
+    }
+    any.then_some(total)
+}
+
+/// A moment and the span added to it or taken from it: `now + 3d`,
+/// `2024-11-24 - 2w`, `tomorrow + 9h 30m`. The two spaces around the sign
+/// keep the dashes of a date apart from it.
+fn split_shift(text: &str) -> Option<(&str, i64)> {
+    let (at, sign) = [(" + ", 1), (" - ", -1)]
+        .into_iter()
+        .filter_map(|(sign, direction)| text.find(sign).map(|at| (at, direction)))
+        .min_by_key(|&(at, _)| at)?;
+    let span = parse_span(&text[at + 3..])?;
+    Some((text[..at].trim(), sign * span))
+}
+
 /// The moment a query names.
 fn parse(text: &str, now_ms: i64, forced: bool) -> Option<Moment> {
     let text = text.trim();
@@ -269,6 +309,21 @@ fn parse(text: &str, now_ms: i64, forced: bool) -> Option<Moment> {
         Some((head, zone)) => (head.trim(), Some(parse_offset(zone)?)),
         None => (lower.as_str(), None),
     };
+    if let Some((base, shift)) = split_shift(head) {
+        let base = parse(base, now_ms, forced)?;
+        // The time now is told to the second, as it is without a sum.
+        let start = if base.given == Given::Now {
+            base.ms - base.ms.rem_euclid(MS_PER_SECOND)
+        } else {
+            base.ms
+        };
+        let ms = start.checked_add(shift)?;
+        return (FIRST_MS..=LAST_MS).contains(&ms).then_some(Moment {
+            ms,
+            offset: zone.unwrap_or(base.offset),
+            given: Given::Date,
+        });
+    }
     let (word, rest) = split_word(head);
     let keyword = matches!(
         word,
@@ -351,8 +406,13 @@ impl PaletteTool for Time {
         Glyph::Clock
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["now", "1732450000", "2024-11-24 13:46", "now in +05:30"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[
+            Usage::new("now", "[+ 3d] [- 2h]", "now + 3d"),
+            Usage::new("timestamp", "<unix time | date>", "timestamp 1732450000"),
+            Usage::new("", "<date> [in +05:30]", "2024-11-24 13:46"),
+        ];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {
@@ -384,6 +444,30 @@ mod tests {
         }
         assert_eq!(days_in_month(1900, 2), 28);
         assert_eq!(days_in_month(2000, 2), 29);
+    }
+
+    #[test]
+    fn a_span_is_added_to_a_moment_or_taken_from_it() {
+        assert_eq!(ask("now + 3d")[0].text, "2024-11-27T12:06:40Z");
+        assert_eq!(ask("now + 90m")[0].text, "2024-11-24T13:36:40Z");
+        assert_eq!(ask("now - 2h 30m")[0].text, "2024-11-24T09:36:40Z");
+        assert_eq!(ask("2024-11-24 + 1 week")[0].text, "2024-12-01T00:00:00Z");
+        assert_eq!(ask("tomorrow + 9h")[0].text, "2024-11-25T09:00:00Z");
+        assert_eq!(ask("2024-11-24 - 90d")[0].text, "2024-08-26T00:00:00Z");
+        assert_eq!(
+            ask("now + 1d in +02:00")[0].text,
+            "2024-11-25T14:06:40+02:00"
+        );
+        // The sum is also told how far from now it is.
+        assert!(ask("now + 3d").iter().any(|a| a.text == "in 3 days"));
+    }
+
+    #[test]
+    fn what_is_no_span_is_no_sum_of_time() {
+        assert!(ask("now + soon").is_empty());
+        assert!(ask("now + 3").is_empty());
+        assert!(ask("now + 3x").is_empty());
+        assert!(ask("main - 3d").is_empty());
     }
 
     #[test]

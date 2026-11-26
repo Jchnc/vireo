@@ -1,7 +1,7 @@
 //! How much text there is: characters, words, lines and bytes.
 
 use crate::args::{Input, after_keyword};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 pub(crate) struct Stats;
 
@@ -54,8 +54,9 @@ impl PaletteTool for Stats {
         Glyph::Counter
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["count the quick brown fox", "wc", "count"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[Usage::new("count", "<text>", "count the quick brown fox")];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {

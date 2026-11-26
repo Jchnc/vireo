@@ -2,7 +2,7 @@
 //! `kebab-case` and the rest.
 
 use crate::args::{Input, split_word};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 pub(crate) struct Case;
 
@@ -153,13 +153,14 @@ impl PaletteTool for Case {
         Glyph::Case
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &[
-            "snake getUserName",
-            "camel user_name",
-            "case Hello World",
-            "kebab",
-        ]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[
+            Usage::new("case", "<text>", "case Hello World"),
+            Usage::new("snake", "<text>", "snake getUserName"),
+            Usage::new("camel", "<text>", "camel user_name"),
+            Usage::new("kebab", "<text>", "kebab Hello World"),
+        ];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {
