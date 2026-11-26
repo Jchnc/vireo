@@ -342,6 +342,10 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// Moves every caret one character toward the end of the text.
     fn move_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // At the end of the text a suggestion is what lies ahead.
+        if self.accept_ghost(window, cx) {
+            return;
+        }
         // Mirror `move_backward`: a lone cursor at the end of the text has nowhere to
         // move, so let the keystroke bubble to an ancestor.
         if self.selections.is_single()

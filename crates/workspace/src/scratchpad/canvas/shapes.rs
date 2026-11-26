@@ -1,7 +1,7 @@
 //! Painting the elements of a drawing, in the order they are stacked.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use vireo_scratchpad::{Element, HATCH_WIDTH, Pt, Seg, Shape, TINT_ALPHA, simplify, text_extent};
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme};
@@ -32,6 +32,8 @@ struct Made {
     solid: Option<Path<Pixels>>,
     tint: Option<Path<Pixels>>,
     hatch: Option<Path<Pixels>>,
+    /// The letters of words that are turned, which a window cannot draw turned itself.
+    words: Option<Path<Pixels>>,
 }
 
 /// What an element has been tessellated into.
@@ -56,6 +58,24 @@ pub(in crate::scratchpad) struct Live<'a> {
     /// What is painted in place of an element, by its name: what it is becoming, or nothing
     /// for an element that is hidden.
     pub standing_in: &'a HashMap<u64, Option<Element>>,
+}
+
+/// The font that words are drawn from when they are turned, read once: the same file a picture
+/// of the drawing takes its text from.
+fn outline_font() -> Option<&'static [u8]> {
+    static FONT: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    FONT.get_or_init(|| {
+        vireo_platform::system_font_file().and_then(|file| std::fs::read(file).ok())
+    })
+    .as_deref()
+}
+
+/// Whether the words of the element are drawn from outlines rather than as text: they are turned,
+/// and there is a font to take the outlines from.
+fn drawn_as_outlines(element: &Element) -> bool {
+    element.angle.abs() > 1e-4
+        && (matches!(element.shape, Shape::Text { .. }) || !element.label.is_empty())
+        && outline_font().is_some()
 }
 
 /// The scale to make triangles at for a zoom: the power of two nearest to it.
@@ -133,6 +153,9 @@ impl Made {
             solid: filled(&parts.solid, scale),
             tint: filled(&parts.tint, scale),
             hatch: stroked(&parts.hatch, HATCH_WIDTH, None, scale),
+            words: outline_font()
+                .filter(|_| drawn_as_outlines(element))
+                .and_then(|font| filled(&element.words_outline(font), scale)),
         }
     }
 
@@ -144,6 +167,7 @@ impl Made {
             (&self.hatch, fill.opacity(element.opacity)),
             (&self.line, ink),
             (&self.solid, ink),
+            (&self.words, ink),
         ];
         for (path, color) in parts {
             if let Some(path) = path {
@@ -242,15 +266,16 @@ impl Tessellations {
 
 /// Paints the text of an element: all of a text element, the label of a shape.
 fn paint_words(window: &mut Window, cx: &mut App, element: &Element, frame: &Frame, theme: &Theme) {
+    if drawn_as_outlines(element) {
+        return;
+    }
     let color = ink_color(element.ink, theme).opacity(element.opacity);
     match &element.shape {
         Shape::Text { at, text, size } => {
-            let extent = text_extent(text, *size);
             let block = Block {
                 text,
                 at: frame.to_window(*at),
                 size: px(size * frame.zoom),
-                width: px(extent[0] * frame.zoom),
                 align: Align::Left,
                 color,
             };
@@ -261,13 +286,11 @@ fn paint_words(window: &mut Window, cx: &mut App, element: &Element, frame: &Fra
                 return;
             };
             let extent = text_extent(&element.label, element.label_size);
-            let top_left =
-                frame.to_window([middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0]);
+            let top = frame.to_window([middle[0], middle[1] - extent[1] / 2.0]);
             let block = Block {
                 text: &element.label,
-                at: top_left,
+                at: top,
                 size: px(element.label_size * frame.zoom),
-                width: px(extent[0] * frame.zoom),
                 align: Align::Center,
                 color,
             };
@@ -365,8 +388,10 @@ fn paint_element(
     if pass.off_screen(frame, bounds) || (!words && Pass::speck(frame, bounds)) {
         return;
     }
-    if let Shape::Image { min, max, file } = &element.shape {
-        pictures.paint(window, cx, file, (*min, *max), *frame);
+    if let Shape::Image { file, .. } = &element.shape
+        && let Some(shape) = element.frame()
+    {
+        pictures.paint(window, cx, file, &shape, *frame);
         return;
     }
     match cached {

@@ -17,6 +17,7 @@ use vireo_editor_core::{Buffer, Point, Selections};
 use crate::bookmarks::SavedBookmarks;
 use crate::debug::saved::{SavedBreakpoints, SavedExceptionFilters};
 use crate::go_to::frecency::Frecency;
+use crate::go_to::habits::Habits;
 use crate::group::SavedGroups;
 use crate::nav_history::NavHistories;
 use crate::persist;
@@ -651,6 +652,8 @@ pub(crate) struct State {
     pub saved_groups: SavedGroups,
     /// How often and how lately files were visited, for ranking them.
     pub frecency: Frecency,
+    /// The commands and tools run from the palette, for ranking them.
+    pub habits: Habits,
     /// The places Back and Forward lead to in each folder.
     pub navs: NavHistories,
     /// The breakpoints of each folder.
@@ -681,6 +684,8 @@ struct Document {
     #[serde(default)]
     frecency: Frecency,
     #[serde(default)]
+    habits: Habits,
+    #[serde(default)]
     navs: NavHistories,
     #[serde(default)]
     breakpoints: SavedBreakpoints,
@@ -703,6 +708,8 @@ struct DocumentRef<'a> {
     saved_groups: &'a SavedGroups,
     #[serde(skip_serializing_if = "Frecency::is_empty")]
     frecency: &'a Frecency,
+    #[serde(skip_serializing_if = "Habits::is_empty")]
+    habits: &'a Habits,
     #[serde(skip_serializing_if = "NavHistories::is_empty")]
     navs: &'a NavHistories,
     #[serde(skip_serializing_if = "SavedBreakpoints::is_empty")]
@@ -756,6 +763,7 @@ impl State {
         document.tasks.truncate();
         document.saved_groups.truncate();
         document.frecency.truncate();
+        document.habits.truncate();
         document.navs.truncate();
         document.breakpoints.truncate();
         document.bookmarks.truncate();
@@ -766,6 +774,7 @@ impl State {
             tasks: document.tasks,
             saved_groups: document.saved_groups,
             frecency: document.frecency,
+            habits: document.habits,
             navs: document.navs,
             breakpoints: document.breakpoints,
             bookmarks: document.bookmarks,
@@ -781,6 +790,7 @@ impl State {
             tasks: &self.tasks,
             saved_groups: &self.saved_groups,
             frecency: &self.frecency,
+            habits: &self.habits,
             navs: &self.navs,
             breakpoints: &self.breakpoints,
             bookmarks: &self.bookmarks,
@@ -925,6 +935,27 @@ mod tests {
         // Without any, nothing is said.
         let none = State::default().to_json().expect("serializes");
         assert!(!none.contains("saved_groups"), "{none}");
+    }
+
+    #[test]
+    fn what_was_run_in_the_palette_is_saved_and_older_files_still_load() {
+        use crate::go_to::habits::{Kind, Used};
+
+        let mut remembered = State::default();
+        let used = Used {
+            kind: Kind::Command,
+            name: "File: Save".to_owned(),
+            request: String::new(),
+        };
+        remembered.habits.note(&used, 1_800_000_000);
+        let json = remembered.to_json().expect("serializes");
+        assert!(json.contains(r#""habits":[{"kind":"command""#), "{json}");
+        assert_eq!(State::parse(&json), Ok(remembered));
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("habits"), "{none}");
+        // A file written before there were any still loads.
+        let old = State::parse(&none).expect("loads");
+        assert!(old.habits.is_empty());
     }
 
     #[test]

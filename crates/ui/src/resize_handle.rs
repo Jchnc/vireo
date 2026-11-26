@@ -8,10 +8,10 @@ use crate::zoom::{self, zoomed};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Bounds, Context, CursorStyle, DispatchPhase, Div, ElementId, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, Point, RenderOnce, StatefulInteractiveElement as _, Styled, WeakEntity, Window, canvas,
-    deferred, div, px,
+    App, Bounds, Context, CursorStyle, DispatchPhase, Div, ElementId, Entity,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Point, RenderOnce, StatefulInteractiveElement as _,
+    Styled, WeakEntity, Window, canvas, deferred, div, px,
 };
 
 /// Width of the area that takes the pointer, centered on the border, at a
@@ -27,6 +27,12 @@ const GRIP: f32 = 4.0;
 
 /// Length of the grip along the border, at a zoom of one.
 const GRIP_LENGTH: f32 = 28.0;
+
+/// Width of the dot that stands for the grip of a corner, at a zoom of one.
+const DOT: f32 = 8.0;
+
+/// How strongly the mark of a [marked](ResizeHandle::marked) handle shows at rest.
+const MARK_OPACITY: f32 = 0.5;
 
 /// How strongly the line shows under the pointer, before a drag takes hold
 /// of it.
@@ -45,6 +51,10 @@ pub enum Edge {
     Right,
     /// The top border, which resizes the height.
     Top,
+    /// The bottom border, which resizes the height.
+    Bottom,
+    /// The bottom right corner, which resizes the width and the height.
+    Corner,
 }
 
 impl Edge {
@@ -57,10 +67,10 @@ impl Edge {
     /// The pointer shown over the handle and while dragging.
     #[must_use]
     pub fn cursor(self) -> CursorStyle {
-        if self.is_vertical() {
-            CursorStyle::ResizeLeftRight
-        } else {
-            CursorStyle::ResizeUpDown
+        match self {
+            Self::Left | Self::Right => CursorStyle::ResizeLeftRight,
+            Self::Top | Self::Bottom => CursorStyle::ResizeUpDown,
+            Self::Corner => CursorStyle::ResizeUpLeftDownRight,
         }
     }
 }
@@ -133,6 +143,43 @@ fn crisp(size: f32, within: f32) -> f32 {
     }
 }
 
+/// How far the strip of a handle `reach` wide reaches out of its parent: `reach` if it lies
+/// `outside` the border, which is the size of the strip, half of it if it straddles the border.
+fn overhang(reach: f32, outside: bool) -> f32 {
+    if outside {
+        reach
+    } else {
+        (reach / 2.0).floor()
+    }
+}
+
+/// The pointer came onto the handle held by `rest`, or left it: the line and the grip show once
+/// it has rested for [`HOVER_DELAY`], and are put away when it leaves.
+fn rest_on(rest: &Entity<Rest>, hovered: bool, window: &mut Window, cx: &mut App) {
+    if hovered {
+        let visit = rest.update(cx, |rest, _| rest.enter());
+        let rest = rest.clone();
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(HOVER_DELAY).await;
+                cx.update(|_, cx| {
+                    rest.update(cx, |rest, cx| {
+                        if rest.settle(visit) {
+                            cx.notify();
+                        }
+                    });
+                })
+                .ok();
+            })
+            .detach();
+    } else {
+        rest.update(cx, |rest, cx| {
+            rest.leave();
+            cx.notify();
+        });
+    }
+}
+
 type Handler = Box<dyn Fn(&Press, &mut Window, &mut App) + 'static>;
 
 /// An invisible strip along `edge` of its parent, which must be positioned.
@@ -146,6 +193,10 @@ type Handler = Box<dyn Fn(&Press, &mut Window, &mut App) + 'static>;
 /// [`Press::Reset`]. Show [`ResizeHandle::overlay`] meanwhile to keep the
 /// resize pointer everywhere.
 ///
+/// A handle straddles the border by default; one [outside](Self::outside) lies beside it, for a
+/// border that something covers, such as a native window. A [marked](Self::marked) one also
+/// shows its grip faintly at rest, for a border nobody would think to look at.
+///
 /// ```ignore
 /// ResizeHandle::new("sidebar-resize", Edge::Right)
 ///     .active(self.sidebar.resizing)
@@ -156,6 +207,8 @@ pub struct ResizeHandle {
     id: ElementId,
     edge: Edge,
     active: bool,
+    outside: bool,
+    marked: bool,
     on_press: Option<Handler>,
 }
 
@@ -167,8 +220,25 @@ impl ResizeHandle {
             id: id.into(),
             edge,
             active: false,
+            outside: false,
+            marked: false,
             on_press: None,
         }
+    }
+
+    /// Lays the handle beside the border, in the space outside the parent, rather than
+    /// across it, so that what covers the parent's edge does not take half of it.
+    #[must_use]
+    pub fn outside(mut self) -> Self {
+        self.outside = true;
+        self
+    }
+
+    /// Shows a faint grip at rest, which grows into the line and the grip under the pointer.
+    #[must_use]
+    pub fn marked(mut self) -> Self {
+        self.marked = true;
+        self
     }
 
     /// Whether a drag is under way, which keeps the line showing.
@@ -205,13 +275,23 @@ impl RenderOnce for ResizeHandle {
             id,
             edge,
             active,
+            outside,
+            marked,
             on_press,
         } = self;
         let rest = window.use_keyed_state((id.clone(), "rest"), cx, |_, _| Rest::default());
         let showing = active || rest.read(cx).shown;
         let ring = cx.theme().ring;
+        let muted = cx.theme().muted_foreground.opacity(MARK_OPACITY);
         let hit = zoom::scale(HIT).round().max(2.0);
+        // A corner is caught by a square, which is wider than a strip is thick.
+        let reach = if edge == Edge::Corner {
+            (hit * 1.5).round()
+        } else {
+            hit
+        };
         let (line, grip) = (crisp(zoom::scale(LINE), hit), crisp(zoom::scale(GRIP), hit));
+        let dot = crisp(zoom::scale(DOT), reach);
         let across = px(((hit - line) / 2.0).floor());
         let line_color = if active {
             ring
@@ -225,13 +305,18 @@ impl RenderOnce for ResizeHandle {
                 stroke.left_0().right_0().top(across).h(px(line))
             }
         });
-        let grip = div().flex_none().bg(ring).rounded_full().map(|pill| {
-            if edge.is_vertical() {
-                pill.w(px(grip)).h(zoomed(GRIP_LENGTH))
-            } else {
-                pill.h(px(grip)).w(zoomed(GRIP_LENGTH))
-            }
-        });
+        let mark = |color| {
+            div()
+                .flex_none()
+                .bg(color)
+                .rounded_full()
+                .map(|pill| match edge {
+                    Edge::Corner => pill.size(px(dot)),
+                    _ if edge.is_vertical() => pill.w(px(grip)).h(zoomed(GRIP_LENGTH)),
+                    _ => pill.h(px(grip)).w(zoomed(GRIP_LENGTH)),
+                })
+        };
+        let reaching = px(-overhang(reach, outside));
         // Deferred, so that the neighbouring pane, which paints after the handle, neither
         // covers its outer half nor takes the pointer from it.
         deferred(
@@ -242,39 +327,23 @@ impl RenderOnce for ResizeHandle {
                 .items_center()
                 .justify_center()
                 .cursor(edge.cursor())
+                .map(|handle| match edge {
+                    Edge::Left => handle.top_0().bottom_0().left(reaching).w(px(reach)),
+                    Edge::Right => handle.top_0().bottom_0().right(reaching).w(px(reach)),
+                    Edge::Top => handle.left_0().right_0().top(reaching).h(px(reach)),
+                    Edge::Bottom => handle.left_0().right_0().bottom(reaching).h(px(reach)),
+                    Edge::Corner => handle.right(reaching).bottom(reaching).size(px(reach)),
+                })
                 .map(|handle| {
-                    let outside = px(-(hit / 2.0).floor());
-                    match edge {
-                        Edge::Left => handle.top_0().bottom_0().left(outside).w(px(hit)),
-                        Edge::Right => handle.top_0().bottom_0().right(outside).w(px(hit)),
-                        Edge::Top => handle.left_0().right_0().top(outside).h(px(hit)),
-                    }
-                })
-                .when(showing, |handle| handle.child(line).child(grip))
-                .on_hover(move |hovered, window, cx| {
-                    if *hovered {
-                        let visit = rest.update(cx, |rest, _| rest.enter());
-                        let rest = rest.clone();
-                        window
-                            .spawn(cx, async move |cx| {
-                                cx.background_executor().timer(HOVER_DELAY).await;
-                                cx.update(|_, cx| {
-                                    rest.update(cx, |rest, cx| {
-                                        if rest.settle(visit) {
-                                            cx.notify();
-                                        }
-                                    });
-                                })
-                                .ok();
-                            })
-                            .detach();
+                    if showing {
+                        handle
+                            .when(edge != Edge::Corner, |handle| handle.child(line))
+                            .child(mark(ring))
                     } else {
-                        rest.update(cx, |rest, cx| {
-                            rest.leave();
-                            cx.notify();
-                        });
+                        handle.when(marked, |handle| handle.child(mark(muted)))
                     }
                 })
+                .on_hover(move |hovered, window, cx| rest_on(&rest, *hovered, window, cx))
                 .on_mouse_down(
                     MouseButton::Left,
                     move |event: &MouseDownEvent, window, cx| {
@@ -349,8 +418,18 @@ mod tests {
         assert!(Edge::Left.is_vertical());
         assert!(Edge::Right.is_vertical());
         assert!(!Edge::Top.is_vertical());
+        assert!(!Edge::Bottom.is_vertical());
         assert_eq!(Edge::Right.cursor(), CursorStyle::ResizeLeftRight);
         assert_eq!(Edge::Top.cursor(), CursorStyle::ResizeUpDown);
+        assert_eq!(Edge::Bottom.cursor(), CursorStyle::ResizeUpDown);
+        assert_eq!(Edge::Corner.cursor(), CursorStyle::ResizeUpLeftDownRight);
+    }
+
+    #[test]
+    fn a_strip_beside_the_border_reaches_out_by_all_of_its_width() {
+        assert!((overhang(8.0, true) - 8.0).abs() < f32::EPSILON);
+        assert!((overhang(8.0, false) - 4.0).abs() < f32::EPSILON);
+        assert!((overhang(9.0, false) - 4.0).abs() < f32::EPSILON);
     }
 
     #[test]

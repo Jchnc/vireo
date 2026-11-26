@@ -15,6 +15,7 @@ use super::{Workspace, is_markdown};
 use crate::bookmarks::Bookmarks;
 use crate::bottom_tabs::Tab;
 use crate::go_to::frecency::{Ranked, Spot};
+use crate::go_to::habits::{Habits, Used};
 use crate::group::SavedGroup;
 use crate::nav_history::NavHistory;
 use crate::sidebar_views::ViewPrefs;
@@ -191,6 +192,19 @@ impl Workspace {
         self.remembered_state().frecency.visit(folder, spot, now);
         self.remembered.unsaved = true;
         self.remember_soon(cx);
+    }
+
+    /// Notes that the palette ran `used` at `now`, to be written soon. What
+    /// is run counts for the user, in every window.
+    pub(super) fn record_habit(&mut self, used: &Used, now: u64, cx: &mut Context<Self>) {
+        self.remembered_state().habits.note(used, now);
+        self.remembered.unsaved = true;
+        self.remember_soon(cx);
+    }
+
+    /// The commands and tools run from the palette, as they are kept.
+    pub(super) fn remembered_habits(&self) -> Habits {
+        self.remembered_state().habits.clone()
     }
 
     /// The files and places visited in `folder`, best first.

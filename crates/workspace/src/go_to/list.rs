@@ -20,6 +20,9 @@ use crate::file_icons;
 /// A group of hits of one kind, under a header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Section {
+    /// The commands and tools run most, and lately, before anything is
+    /// typed.
+    Frequent,
     /// Files and places visited lately, before anything is typed.
     Recent,
     /// Files matching what is typed.
@@ -49,7 +52,8 @@ impl Section {
     /// The name in the header.
     pub(crate) fn title(self) -> &'static str {
         match self {
-            Self::Recent => "Recent",
+            Self::Frequent => "Recent",
+            Self::Recent => "Recent files",
             Self::Files => "Files",
             Self::Symbols => "Symbols",
             Self::Commands => "Commands",
@@ -67,7 +71,7 @@ impl Section {
     pub(crate) fn peek(self) -> usize {
         match self {
             Self::Recent | Self::Kind(_) => 8,
-            Self::Files | Self::Tools => 6,
+            Self::Frequent | Self::Files | Self::Tools => 6,
             Self::Symbols | Self::Workspace | Self::Commands | Self::Suggested => 5,
             Self::Line => 1,
             Self::Branches | Self::Prefixes => 4,
@@ -149,6 +153,8 @@ pub(crate) struct Hit {
     /// What Tab puts in the box in place of the text typed: the hit,
     /// completed as far as it can be without being chosen.
     pub complete: Option<SharedString>,
+    /// The tool whose answer the hit is, which choosing it counts as a run of.
+    pub tool: Option<&'static str>,
 }
 
 impl Hit {
@@ -173,6 +179,7 @@ impl Hit {
             ghost: None,
             mono_detail: false,
             complete: None,
+            tool: None,
         }
     }
 

@@ -68,7 +68,7 @@ fn commands(count: usize) -> Vec<CommandEntry> {
             id: CommandId::Extension(format!("command-{at}")),
             label: format!("Category {}: Command number {at}", at % 12).into(),
             keys: None,
-            recent: None,
+            frecency: 0.0,
             suggested: false,
         })
         .collect()
@@ -133,6 +133,7 @@ fn timing_of_typing_into_the_picker() {
                 files_total: total,
                 jump: None,
                 commands: &commands,
+                frequent: &[],
                 tools: &[],
                 symbols: &symbols,
                 branches: &branches,

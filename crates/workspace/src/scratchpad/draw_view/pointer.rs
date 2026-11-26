@@ -58,6 +58,7 @@ impl DrawView {
         };
         if !matches!(tool, Tool::Select | Tool::Hand) {
             self.selected.clear();
+            self.entered = None;
         }
         let placed = self.placed(at);
         self.gesture = match tool {
@@ -117,16 +118,33 @@ impl DrawView {
         }
         let zoom = self.view().zoom;
         if let Some(key) = pick(self.board.elements(), at, PICK_SLACK / zoom) {
+            let groups = self.board.groups();
+            // A click outside the group that was entered leaves it.
+            if self
+                .entered
+                .is_some_and(|inside| !groups.members(inside).contains(&key))
+            {
+                self.entered = None;
+            }
+            // What is clicked is picked with the rest of its group.
+            let members = groups.click(key, self.entered);
             let mut clicked = None;
-            if shift && self.selected.contains(&key) {
-                self.selected.retain(|picked| *picked != key);
+            if shift && members.iter().all(|member| self.selected.contains(member)) {
+                self.selected.retain(|picked| !members.contains(picked));
                 return Gesture::Idle;
             } else if shift {
-                self.selected.push(key);
+                let missing: Vec<u64> = members
+                    .into_iter()
+                    .filter(|member| !self.selected.contains(member))
+                    .collect();
+                self.selected.extend(missing);
             } else if !self.selected.contains(&key) {
-                self.selected = vec![key];
+                self.selected = members;
             } else if self.selected.len() > 1 {
-                clicked = Some(key);
+                clicked = Some(members);
+            }
+            if event.modifiers.alt {
+                cx.emit(DrawEvent::AltUsed);
             }
             return Gesture::Moving(self.start_move(at, event.modifiers.alt, clicked));
         }
@@ -137,6 +155,9 @@ impl DrawView {
             && at[1] >= min[1]
             && at[1] <= max[1]
         {
+            if event.modifiers.alt {
+                cx.emit(DrawEvent::AltUsed);
+            }
             return Gesture::Moving(self.start_move(at, event.modifiers.alt, None));
         }
         let base = if shift {
@@ -145,6 +166,7 @@ impl DrawView {
             Vec::new()
         };
         self.selected.clone_from(&base);
+        self.entered = None;
         Gesture::Marquee {
             from: at,
             to: at,
@@ -197,7 +219,7 @@ impl DrawView {
 
     /// What dragging what is picked starts: the box it is in, and the boxes of the rest, which
     /// it lines up with.
-    fn start_move(&self, from: Pt, copy: bool, clicked: Option<u64>) -> Moving {
+    fn start_move(&self, from: Pt, copy: bool, clicked: Option<Vec<u64>>) -> Moving {
         let picked = self.picked();
         let bounds = self.picked_bounds().unwrap_or(([0.0; 2], [0.0; 2]));
         let others = self
@@ -218,10 +240,19 @@ impl DrawView {
         }
     }
 
-    /// What double clicking at `at` with the select tool does: types the text of what has some,
-    /// types a label in a shape, and puts new text on empty canvas.
+    /// What double clicking at `at` with the select tool does: enters the group of what is
+    /// clicked, when it is in one, so that what is in it is picked alone; types the text of what
+    /// has some, types a label in a shape, and puts new text on empty canvas.
     fn double_click(&mut self, at: Pt, window: &mut Window, cx: &mut Context<Self>) -> Gesture {
         let key = pick(self.board.elements(), at, PICK_SLACK / self.view().zoom);
+        let groups = self.board.groups();
+        if let Some(key) = key
+            && let Some(group) = groups.picked(key, self.entered)
+        {
+            self.entered = Some(group);
+            self.selected = groups.click(key, self.entered);
+            return Gesture::Idle;
+        }
         match key.and_then(|key| self.board.element(key)).map(|e| {
             (
                 e.key,
@@ -404,7 +435,8 @@ impl DrawView {
                         }
                     }
                 }
-                self.selected = picked;
+                // What is boxed is picked with the rest of its group.
+                self.selected = self.board.groups().expand(&picked, None);
             }
             Gesture::Moving(moving) => self.finish_move(&moving, cx),
             Gesture::Resizing { .. } | Gesture::Turning { .. } => {
@@ -436,8 +468,8 @@ impl DrawView {
     fn finish_move(&mut self, moving: &Moving, cx: &mut Context<Self>) {
         let far = moving.delta[0].hypot(moving.delta[1]) * self.view().zoom;
         if far < MOVE_THRESHOLD {
-            if let Some(key) = moving.clicked {
-                self.selected = vec![key];
+            if let Some(keys) = &moving.clicked {
+                self.selected.clone_from(keys);
             }
             return;
         }
@@ -466,6 +498,7 @@ impl DrawView {
             if tool == Tool::Line {
                 style.start_head = vireo_scratchpad::Head::None;
                 style.end_head = vireo_scratchpad::Head::None;
+                style.route = vireo_scratchpad::Route::Straight;
             }
             self.board.add_tied(
                 shape,

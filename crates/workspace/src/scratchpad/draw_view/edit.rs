@@ -15,7 +15,7 @@ use vireo_ui::toast::Toast;
 
 use super::{
     BringForward, BringToFront, CopyPicked, CutPicked, DeleteSelected, DrawEvent, DrawView,
-    Duplicate, Paste, SelectAll, SendBackward, SendToBack,
+    Duplicate, GroupPicked, Paste, SelectAll, SendBackward, SendToBack, UngroupPicked,
 };
 use crate::scratchpad::canvas::ink_color;
 use vireo_ui::gpui::component::ActiveTheme as _;
@@ -92,6 +92,36 @@ impl DrawView {
             .board
             .duplicate(&self.selected, [DUPLICATE_OFFSET, DUPLICATE_OFFSET]);
         self.changed(cx);
+    }
+
+    /// Puts what is picked in a group, which is then picked, moved, turned and deleted as one.
+    pub(super) fn group_picked(&mut self, _: &GroupPicked, _: &mut Window, cx: &mut Context<Self>) {
+        if self.board.group(&self.selected).is_some() {
+            self.entered = None;
+            self.changed(cx);
+        }
+    }
+
+    /// Takes apart the groups that what is picked is all of.
+    pub(super) fn ungroup_picked(
+        &mut self,
+        _: &UngroupPicked,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.board.ungroup(&self.selected) > 0 {
+            self.entered = None;
+            self.changed(cx);
+        }
+    }
+
+    /// Whether what is picked can be put in a group, and whether it holds one to take apart.
+    pub(super) fn grouping(&self) -> (bool, bool) {
+        let groups = self.board.groups();
+        (
+            self.selected.len() > 1,
+            !groups.whole(&self.selected).is_empty(),
+        )
     }
 
     /// Puts what the clipboard holds on the canvas: elements that were copied, pictures, or
@@ -324,6 +354,36 @@ impl DrawView {
         cx.notify();
     }
 
+    /// The items of the submenu that moves what is picked in the stack.
+    fn order_menu(view: WeakEntity<Self>) -> impl Fn(Menu) -> Menu + 'static {
+        move |menu: Menu| {
+            menu.item(
+                MenuItem::new("Bring to Front")
+                    .icon(IconName::BringToFront)
+                    .keys("Ctrl+Shift+]")
+                    .on_view(&view, |this, _, cx| this.order(Order::Front, cx)),
+            )
+            .item(
+                MenuItem::new("Bring Forward")
+                    .icon(IconName::ChevronUp)
+                    .keys("Ctrl+]")
+                    .on_view(&view, |this, _, cx| this.order(Order::Forward, cx)),
+            )
+            .item(
+                MenuItem::new("Send Backward")
+                    .icon(IconName::ChevronDown)
+                    .keys("Ctrl+[")
+                    .on_view(&view, |this, _, cx| this.order(Order::Backward, cx)),
+            )
+            .item(
+                MenuItem::new("Send to Back")
+                    .icon(IconName::SendToBack)
+                    .keys("Ctrl+Shift+[")
+                    .on_view(&view, |this, _, cx| this.order(Order::Back, cx)),
+            )
+        }
+    }
+
     /// The menu of the canvas, for what is under the pointer: the menu of a chip when there is
     /// one there.
     pub(super) fn canvas_menu(view: &WeakEntity<Self>, window: &Window, cx: &mut App) -> Menu {
@@ -333,39 +393,11 @@ impl DrawView {
         if let Some(menu) = Self::chip_menu_at(view, window, cx) {
             return menu;
         }
-        let picked = entity.update(cx, |this, cx| {
+        let (picked, (can_group, can_ungroup)) = entity.update(cx, |this, cx| {
             this.pick_under_pointer(cx);
-            !this.selected.is_empty()
+            (!this.selected.is_empty(), this.grouping())
         });
-        let order = {
-            let view = view.clone();
-            move |menu: Menu| {
-                menu.item(
-                    MenuItem::new("Bring to Front")
-                        .icon(IconName::BringToFront)
-                        .keys("Ctrl+Shift+]")
-                        .on_view(&view, |this, _, cx| this.order(Order::Front, cx)),
-                )
-                .item(
-                    MenuItem::new("Bring Forward")
-                        .icon(IconName::ChevronUp)
-                        .keys("Ctrl+]")
-                        .on_view(&view, |this, _, cx| this.order(Order::Forward, cx)),
-                )
-                .item(
-                    MenuItem::new("Send Backward")
-                        .icon(IconName::ChevronDown)
-                        .keys("Ctrl+[")
-                        .on_view(&view, |this, _, cx| this.order(Order::Backward, cx)),
-                )
-                .item(
-                    MenuItem::new("Send to Back")
-                        .icon(IconName::SendToBack)
-                        .keys("Ctrl+Shift+[")
-                        .on_view(&view, |this, _, cx| this.order(Order::Back, cx)),
-                )
-            }
-        };
+        let order = Self::order_menu(view.clone());
         Menu::new()
             .item(
                 MenuItem::new("Copy")
@@ -397,6 +429,24 @@ impl DrawView {
                     }),
             )
             .separator()
+            .item(
+                MenuItem::new("Group")
+                    .icon(IconName::Group)
+                    .keys("Ctrl+G")
+                    .disabled(!can_group)
+                    .on_view(view, |this, window, cx| {
+                        this.group_picked(&GroupPicked, window, cx);
+                    }),
+            )
+            .item(
+                MenuItem::new("Ungroup")
+                    .icon(IconName::Ungroup)
+                    .keys("Ctrl+Shift+G")
+                    .disabled(!can_ungroup)
+                    .on_view(view, |this, window, cx| {
+                        this.ungroup_picked(&UngroupPicked, window, cx);
+                    }),
+            )
             .when(picked, |menu| {
                 menu.item(MenuItem::submenu("Order", order).icon(IconName::Layers))
             })

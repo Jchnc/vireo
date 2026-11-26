@@ -12,10 +12,12 @@ use vireo_search::TextMatcher;
 use vireo_ui::gpui::SharedString;
 use vireo_ui::gpui::assets::IconName;
 
+use super::habits::{FADED, Kind, Ranked};
 use super::icons::command_icon;
 use super::kinds::{Family, describe};
 use super::list::{Group, Hit, HitIcon, Section, Target};
 use super::query::PREFIXES;
+use super::tools::used_hit;
 use crate::breadcrumbs::glyph;
 
 /// The most hits one source gives.
@@ -24,9 +26,16 @@ pub(crate) const HIT_LIMIT: usize = 200;
 /// How many commands are offered before anything is typed.
 const SUGGESTED: usize = 5;
 
-/// What a command used lately adds to its score, by how lately: the latest
-/// run is worth a second word-start match.
-const RECENT_BONUS: [i64; 5] = [14, 11, 8, 5, 3];
+/// How many commands and tools run lately are offered before anything is
+/// typed.
+const HABITS_SHOWN: usize = 6;
+
+/// What frecency adds to the score of a command: each point of its natural
+/// logarithm is worth this much, up to [`FRECENCY_MAX`], which is about a
+/// second word-start match. A command run lately wins a close call, and
+/// never a clear one.
+const FRECENCY_SCALE: f64 = 10.0;
+const FRECENCY_MAX: f64 = 15.0;
 
 /// The most commands listed among the files, and how well they must match:
 /// how many letters are typed at least, and the score each letter must
@@ -53,8 +62,11 @@ pub(crate) struct CommandEntry {
     pub id: CommandId,
     pub label: SharedString,
     pub keys: Option<SharedString>,
-    /// How lately it was run, 0 being the latest; `None` when not lately.
-    pub recent: Option<usize>,
+    /// How often and how lately it was run, as [`Habits::score`] has it; 0
+    /// when never.
+    ///
+    /// [`Habits::score`]: super::habits::Habits::score
+    pub frecency: f64,
     /// Whether it is offered before anything is typed when too few were run
     /// lately to fill the list.
     pub suggested: bool,
@@ -263,24 +275,30 @@ pub(crate) fn branch_hits(branches: &[Branch], text: &str) -> Vec<Hit> {
     )
 }
 
-/// How much more a command is worth for having been run lately.
-fn recent_bonus(entry: &CommandEntry) -> i64 {
-    entry
-        .recent
-        .and_then(|recent| RECENT_BONUS.get(recent))
-        .copied()
-        .unwrap_or(0)
+/// How much more a command is worth for being run often and lately: nothing
+/// for one never run, and less and less for each run more.
+fn frecency_bonus(frecency: f64) -> i64 {
+    #[expect(clippy::cast_possible_truncation, reason = "clamped to a few points")]
+    let points = (frecency.max(0.0).ln_1p() * FRECENCY_SCALE)
+        .round()
+        .clamp(0.0, FRECENCY_MAX) as i64;
+    points
+}
+
+/// Where a command stands among the others when nothing is typed: the more
+/// it was run, the better, to a thousandth of a point.
+fn frecency_rank(frecency: f64) -> i64 {
+    #[expect(clippy::cast_possible_truncation, reason = "clamped to a billion")]
+    let rank = (frecency * 1000.0).round().clamp(0.0, 1e9) as i64;
+    rank
 }
 
 /// The score of `entry`: its label first, else, when `keys` is set, its
 /// shortcut.
 fn command_score(entry: &CommandEntry, matcher: &mut TextMatcher, keys: bool) -> Scored {
     if matcher.is_empty() {
-        // The commands run lately first, the latest on top.
-        let rank = entry
-            .recent
-            .map_or(0, |recent| i64::try_from(recent).unwrap_or(0) - 1_000);
-        return Some((-rank, Vec::new()));
+        // The commands run most, and lately, first.
+        return Some((frecency_rank(entry.frecency), Vec::new()));
     }
     let found = matcher
         .score_with_ranges(&entry.label)
@@ -290,7 +308,7 @@ fn command_score(entry: &CommandEntry, matcher: &mut TextMatcher, keys: bool) ->
         let score = matcher.score(shortcut)?;
         Some((i64::from(score) - KEYS_PENALTY, Vec::new()))
     })?;
-    Some((score + recent_bonus(entry), ranges))
+    Some((score + frecency_bonus(entry.frecency), ranges))
 }
 
 /// A command label split into its category and its name: `File: Save` is
@@ -324,8 +342,8 @@ fn command_hit(entry: &CommandEntry, ranges: Vec<Range<usize>>) -> Hit {
     }
 }
 
-/// The commands matching `text`, best first, those run lately ahead of equal
-/// matches; with nothing typed, those run lately and then the rest in order.
+/// The commands matching `text`, best first, those run often and lately ahead
+/// of equal matches; with nothing typed, those and then the rest in order.
 pub(crate) fn command_hits(commands: &[CommandEntry], text: &str) -> Vec<Hit> {
     ranked(
         commands,
@@ -357,23 +375,36 @@ pub(crate) fn mixed_command_hits(commands: &[CommandEntry], text: &str) -> Vec<H
     hits
 }
 
-/// The commands offered before anything is typed: those run lately, then
+/// The commands offered before anything is typed that were not run lately,
 /// the ones worth knowing about, a few in all.
 pub(crate) fn suggested_hits(commands: &[CommandEntry]) -> Vec<Hit> {
-    let mut chosen: Vec<&CommandEntry> = commands
+    commands
         .iter()
-        .filter(|command| command.recent.is_some())
-        .collect();
-    chosen.sort_by_key(|command| command.recent);
-    chosen.extend(
-        commands
-            .iter()
-            .filter(|command| command.recent.is_none() && command.suggested),
-    );
-    chosen
-        .into_iter()
+        .filter(|command| command.suggested && command.frecency < FADED)
         .take(SUGGESTED)
         .map(|command| command_hit(command, Vec::new()))
+        .collect()
+}
+
+/// The commands and tools run most, and lately, best first, as they are
+/// offered before anything is typed. A command that is no longer there, or a
+/// tool that was taken out, is left out.
+pub(crate) fn habit_hits(commands: &[CommandEntry], habits: &[Ranked]) -> Vec<Hit> {
+    habits
+        .iter()
+        .filter_map(|habit| match habit.kind {
+            Kind::Command | Kind::Extension => commands
+                .iter()
+                .find(|command| match (&command.id, habit.kind) {
+                    (CommandId::Builtin(label), Kind::Command) => *label == habit.name,
+                    (CommandId::Extension(id), Kind::Extension) => *id == habit.name,
+                    _ => false,
+                })
+                .map(|command| command_hit(command, Vec::new())),
+            Kind::Tool => used_hit(&habit.name, &habit.request),
+            Kind::Unknown => None,
+        })
+        .take(HABITS_SHOWN)
         .collect()
 }
 
@@ -381,12 +412,12 @@ pub(crate) fn suggested_hits(commands: &[CommandEntry]) -> Vec<Hit> {
 mod tests {
     use super::*;
 
-    fn command(label: &'static str, recent: Option<usize>) -> CommandEntry {
+    fn command(label: &'static str, frecency: f64) -> CommandEntry {
         CommandEntry {
             id: CommandId::Builtin(label),
             label: label.into(),
             keys: None,
-            recent,
+            frecency,
             suggested: false,
         }
     }
@@ -418,10 +449,10 @@ mod tests {
     #[test]
     fn better_matching_commands_come_first() {
         let commands = [
-            command("Editor: Select All", None),
-            command("File: Save", None),
-            command("File: Save As…", None),
-            command("Tabs: Close Saved", None),
+            command("Editor: Select All", 0.0),
+            command("File: Save", 0.0),
+            command("File: Save As…", 0.0),
+            command("Tabs: Close Saved", 0.0),
         ];
         let hits = command_hits(&commands, "save");
         assert_eq!(labels(&hits)[..2], ["Save", "Save As…"]);
@@ -444,7 +475,7 @@ mod tests {
             "Merge: Accept Incoming Change",
         ]
         .into_iter()
-        .map(|label| command(label, None))
+        .map(|label| command(label, 0.0))
         .collect()
     }
 
@@ -502,7 +533,7 @@ mod tests {
     #[test]
     fn the_commands_among_the_files_never_pass_the_cap() {
         let commands: Vec<CommandEntry> = (0..10)
-            .map(|at| command(Box::leak(format!("Save {at}").into_boxed_str()), None))
+            .map(|at| command(Box::leak(format!("Save {at}").into_boxed_str()), 0.0))
             .collect();
         assert_eq!(mixed_command_hits(&commands, "save").len(), MIXED_COMMANDS);
         assert_eq!(command_hits(&commands, "save").len(), 10);
@@ -511,8 +542,8 @@ mod tests {
     #[test]
     fn a_command_run_lately_wins_a_close_match() {
         let commands = [
-            command("File: Save As…", None),
-            command("File: Save All", Some(0)),
+            command("File: Save As…", 0.0),
+            command("File: Save All", 1.0),
         ];
         assert_eq!(
             full_labels(&command_hits(&commands, "file save")),
@@ -523,8 +554,8 @@ mod tests {
     #[test]
     fn a_bad_match_is_not_rescued_by_having_been_run() {
         let commands = [
-            command("View: Toggle Sidebar", Some(0)),
-            command("File: Save", None),
+            command("View: Toggle Sidebar", 500.0),
+            command("File: Save", 0.0),
         ];
         assert_eq!(
             full_labels(&command_hits(&commands, "save")),
@@ -535,19 +566,19 @@ mod tests {
     #[test]
     fn nothing_typed_lists_the_latest_commands_first() {
         let commands = [
-            command("A", None),
-            command("B", Some(1)),
-            command("C", Some(0)),
-            command("D", None),
+            command("A", 0.0),
+            command("B", 2.0),
+            command("C", 3.0),
+            command("D", 0.0),
         ];
         assert_eq!(labels(&command_hits(&commands, "")), ["C", "B", "A", "D"]);
     }
 
     #[test]
     fn a_shortcut_finds_its_command_below_the_name_matches() {
-        let mut duplicate = command("Editor: Duplicate Lines", None);
+        let mut duplicate = command("Editor: Duplicate Lines", 0.0);
         duplicate.keys = Some("Ctrl+Shift+D".into());
-        let commands = [command("Editor: Undo", None), duplicate];
+        let commands = [command("Editor: Undo", 0.0), duplicate];
         let hits = command_hits(&commands, "ctrl+shift+d");
         assert_eq!(full_labels(&hits), ["Editor: Duplicate Lines"]);
         assert_eq!(hits[0].label_ranges, Vec::<Range<usize>>::new());
@@ -555,22 +586,105 @@ mod tests {
     }
 
     #[test]
-    fn suggestions_are_the_latest_commands_topped_up_with_the_worth_knowing() {
-        let mut commands = vec![
-            command("Run", Some(1)),
-            command("Save", Some(0)),
-            command("Open", None),
-        ];
-        for label in ["Terminal", "Search", "Settings", "Branch"] {
-            let mut entry = command(label, None);
+    fn suggestions_are_the_worth_knowing_commands_not_run_lately() {
+        let mut commands = vec![command("Run", 2.0), command("Open", 0.0)];
+        for label in ["Terminal", "Search", "Settings", "Branch", "Tasks", "Git"] {
+            let mut entry = command(label, 0.0);
             entry.suggested = true;
             commands.push(entry);
         }
+        // One of them is run so often that the recent commands list it.
+        commands[2].frecency = 4.0;
         let hits = suggested_hits(&commands);
         assert_eq!(
             labels(&hits),
-            ["Save", "Run", "Terminal", "Search", "Settings"]
+            ["Search", "Settings", "Branch", "Tasks", "Git"]
         );
+    }
+
+    fn ranked(kind: Kind, name: &str, request: &str, score: f64) -> Ranked {
+        Ranked {
+            kind,
+            name: name.to_owned(),
+            request: request.to_owned(),
+            score,
+        }
+    }
+
+    #[test]
+    fn habits_become_hits_for_the_commands_and_tools_still_there() {
+        let mut extension = command("Word Count", 0.0);
+        extension.id = CommandId::Extension("acme.count".into());
+        let commands = [command("File: Save", 0.0), extension];
+        let habits = [
+            ranked(Kind::Command, "File: Save", "", 5.0),
+            ranked(Kind::Tool, "Password", "password 20", 4.0),
+            ranked(Kind::Command, "Gone", "", 3.0),
+            ranked(Kind::Tool, "Gone", "x", 3.0),
+            ranked(Kind::Extension, "acme.count", "", 2.0),
+            ranked(Kind::Extension, "File: Save", "", 1.0),
+            ranked(Kind::Unknown, "x", "", 1.0),
+        ];
+        let hits = habit_hits(&commands, &habits);
+        assert_eq!(labels(&hits), ["Save", "Password", "Word Count"]);
+        assert_eq!(hits[1].target, Target::Fill("= password 20".into()));
+    }
+
+    #[test]
+    fn no_more_habits_are_shown_than_the_limit() {
+        let commands: Vec<CommandEntry> = (0..10)
+            .map(|at| command(Box::leak(format!("C{at}").into_boxed_str()), 0.0))
+            .collect();
+        let habits: Vec<Ranked> = commands
+            .iter()
+            .map(|command| ranked(Kind::Command, &command.label, "", 1.0))
+            .collect();
+        assert_eq!(habit_hits(&commands, &habits).len(), HABITS_SHOWN);
+    }
+
+    #[test]
+    fn what_was_run_adds_a_little_that_grows_slower_and_stops() {
+        assert_eq!(frecency_bonus(0.0), 0);
+        assert_eq!(frecency_bonus(-3.0), 0);
+        assert_eq!(frecency_bonus(f64::NAN), 0);
+        let points: Vec<i64> = [0.1, 0.5, 1.0, 2.0, 4.0, 8.0]
+            .into_iter()
+            .map(frecency_bonus)
+            .collect();
+        assert!(
+            points.windows(2).all(|pair| pair[0] <= pair[1]),
+            "{points:?}"
+        );
+        assert!(points[0] >= 1 && points[2] > points[0]);
+        assert_eq!(frecency_bonus(1e9), 15);
+        // A run once is worth less than one word-start match of a few.
+        assert!(frecency_bonus(1.0) < 10);
+    }
+
+    #[test]
+    fn the_more_a_command_was_run_the_higher_it_stands_with_nothing_typed() {
+        assert_eq!(frecency_rank(0.0), 0);
+        assert!(frecency_rank(1.0) < frecency_rank(1.5));
+        assert_eq!(frecency_rank(-1.0), 0);
+        assert!(frecency_rank(1e30) <= 1_000_000_000);
+    }
+
+    #[test]
+    fn often_run_commands_win_between_equal_matches_but_not_over_better_ones() {
+        // An equal match goes to the one run most.
+        let equal = [command("File: Save A", 0.0), command("File: Save B", 6.0)];
+        assert_eq!(
+            full_labels(&command_hits(&equal, "file save")),
+            ["File: Save B", "File: Save A"]
+        );
+        // Letters spread over words are a worse match than the word itself,
+        // however often the command is run.
+        let apart = [
+            command("Select: Add Variable Everywhere", 500.0),
+            command("File: Save", 0.0),
+        ];
+        let hits = command_hits(&apart, "save");
+        assert_eq!(full_labels(&hits)[0], "File: Save");
     }
 
     #[test]

@@ -1601,8 +1601,12 @@ impl<M: InputModeKind> TextElement<M> {
             return (None, vec![]);
         }
 
-        let Some(completion_item) = state.extras.inline_completion_item() else {
-            return (None, vec![]);
+        // A suggestion set on the input comes first: it is the one thing a
+        // single line shows, always after the caret and on one line.
+        let completion_text = match (state.visible_ghost(), state.extras.inline_completion_item()) {
+            (Some(ghost), _) => ghost.as_ref(),
+            (None, Some(item)) => item.insert_text.as_str(),
+            (None, None) => return (None, vec![]),
         };
 
         // Get cursor row from cursor position
@@ -1613,8 +1617,10 @@ impl<M: InputModeKind> TextElement<M> {
             return (None, vec![]);
         }
 
-        let completion_text = &completion_item.insert_text;
-        let completion_color = state.editor_style.muted_foreground.opacity(0.5);
+        let completion_color = state
+            .editor_style
+            .muted_foreground
+            .opacity(if state.visible_ghost().is_some() { 0.75 } else { 0.5 });
 
         let text_style = window.text_style();
         let font = text_style.font();
@@ -2965,6 +2971,9 @@ pub(super) struct PrepaintState {
     /// First line of inline completion (painted after cursor on same line)
     ghost_first_line: Option<ShapedLine>,
     ghost_lines_height: Pixels,
+    /// Whether the first line is a suggestion for the end of a single line of
+    /// text, which has nothing after the caret to cover.
+    ghost_at_end: bool,
 }
 
 impl PrepaintState {
@@ -3486,6 +3495,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
         );
         let ghost_line_count = ghost_lines.len();
         let ghost_lines_height = ghost_line_count as f32 * line_height;
+        let ghost_at_end = state.visible_ghost().is_some();
 
         let total_wrapped_lines = state.display_map.wrap_row_count();
         let empty_bottom_height = empty_bottom_height(
@@ -3816,6 +3826,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             ghost_first_line,
             ghost_lines,
             ghost_lines_height,
+            ghost_at_end,
         }
     }
 
@@ -4163,9 +4174,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     let first_line_x = cursor_bounds.origin.x + cursor_bounds.size.width;
                     let p = point(first_line_x, cursor_row_y);
 
-                    // Paint background to cover any existing text
-                    let bg_bounds = Bounds::new(p, size(first_line.width + px(4.), line_height));
-                    window.paint_quad(fill(bg_bounds, editor_background));
+                    // Paint background to cover any existing text; a suggestion
+                    // after the end of a line covers none.
+                    if !prepaint.ghost_at_end {
+                        let bg_bounds =
+                            Bounds::new(p, size(first_line.width + px(4.), line_height));
+                        window.paint_quad(fill(bg_bounds, editor_background));
+                    }
 
                     // Paint first line completion text
                     _ = first_line.paint(p, line_height, text_align, None, window, cx);

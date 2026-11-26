@@ -47,6 +47,7 @@ use crate::actions::{
 };
 use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
 use crate::file_icons;
+use crate::go_to::habits::{Habits, Kind};
 use crate::go_to::{CommandEntry, CommandId};
 use crate::group::Batch;
 use crate::group_actions::{
@@ -58,9 +59,6 @@ use crate::group_actions::{
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem, items_with_current};
 use crate::shortcuts::{self, Command as ShortcutCommand};
-
-/// Commands remembered as recently used in the palette.
-const RECENT_COMMANDS: usize = 5;
 
 /// Commands offered before anything is typed when too few were run lately.
 const SUGGESTED_COMMANDS: [&str; 5] = [
@@ -466,17 +464,16 @@ impl Workspace {
         self.show_go_to(">".to_owned(), window, cx);
     }
 
-    /// The commands the picker lists, with their keys and how lately each
-    /// was run.
-    pub(super) fn command_entries(&self, cx: &App) -> Vec<CommandEntry> {
-        let recent = |label: &str| self.recent_commands.iter().position(|run| *run == label);
+    /// The commands the picker lists, with their keys and how often and how
+    /// lately each was run, as `habits` have it at `now`.
+    pub(super) fn command_entries(habits: &Habits, now: u64, cx: &App) -> Vec<CommandEntry> {
         let mut entries: Vec<CommandEntry> = commands()
             .into_iter()
             .map(|command| CommandEntry {
                 id: CommandId::Builtin(command.label),
                 label: command.label.into(),
                 keys: shortcut(&*(command.action)(), cx).map(Into::into),
-                recent: recent(command.label),
+                frecency: habits.score(Kind::Command, command.label, now),
                 suggested: SUGGESTED_COMMANDS.contains(&command.label),
             })
             .collect();
@@ -485,14 +482,14 @@ impl Workspace {
                 id: CommandId::Extension(id.clone()),
                 label: title.clone().into(),
                 keys: None,
-                recent: None,
+                frecency: habits.score(Kind::Extension, id, now),
                 suggested: false,
             }));
         }
         entries
     }
 
-    /// Runs the command `id` names, remembering it as used lately.
+    /// Runs the command `id` names.
     pub(super) fn run_command(
         &mut self,
         id: &CommandId,
@@ -511,9 +508,6 @@ impl Workspace {
                 else {
                     return;
                 };
-                self.recent_commands.retain(|run| *run != command.label);
-                self.recent_commands.insert(0, command.label);
-                self.recent_commands.truncate(RECENT_COMMANDS);
                 let action = (command.action)();
                 window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
             }

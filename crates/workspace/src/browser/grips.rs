@@ -1,49 +1,35 @@
-//! The grips around the responsive frame, which resize it by hand: a small mark in the margin
-//! at the right edge, the bottom edge and the corner, that grows under the pointer, resizes while
-//! it is held wherever the pointer goes, and fits the frame to the space on a double click.
+//! The grips around the responsive frame, which resize it by hand: the resize handles every
+//! border of Vireo has, in the margin at the right edge, the bottom edge and the corner. They
+//! resize the frame while held wherever the pointer goes, and fit it to the space on a double
+//! click.
 
-use vireo_ui::gpui::component::{ActiveTheme as _, Theme};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, CursorStyle, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Point, Styled as _, div, px,
+    AnyElement, Context, IntoElement, ParentElement as _, Pixels, Point, Styled as _, div, px,
 };
-use vireo_ui::zoom::zoomed;
+use vireo_ui::{Edge, Press, ResizeHandle};
 use vireo_webview::device::{self, Drag, Grip, Size};
 
 use super::page::{MARGIN, placement};
 use super::{BrowserView, Resizing};
 
-/// The mark of a grip at rest and under the pointer or held, as (across, along) in pixels.
-const RESTING: [(f32, f32); 3] = [(3.0, 24.0), (24.0, 3.0), (6.0, 6.0)];
-const GROWN: [(f32, f32); 3] = [(4.0, 40.0), (40.0, 4.0), (9.0, 9.0)];
-
-/// The pointer shown over a grip and while it is held.
-fn cursor_of(grip: Grip) -> CursorStyle {
+/// The border of the frame a grip is on, which gives it its shape and its pointer.
+fn edge_of(grip: Grip) -> Edge {
     match grip {
-        Grip::Right => CursorStyle::ResizeLeftRight,
-        Grip::Bottom => CursorStyle::ResizeUpDown,
-        Grip::Corner => CursorStyle::ResizeUpLeftDownRight,
-    }
-}
-
-/// The place of a grip among the arrays above.
-fn index_of(grip: Grip) -> usize {
-    match grip {
-        Grip::Right => 0,
-        Grip::Bottom => 1,
-        Grip::Corner => 2,
+        Grip::Right => Edge::Right,
+        Grip::Bottom => Edge::Bottom,
+        Grip::Corner => Edge::Corner,
     }
 }
 
 impl BrowserView {
-    /// Starts resizing the frame by `grip`, from where the pointer is; a second press in a row
-    /// fits the frame to the space instead.
-    fn press_grip(&mut self, grip: Grip, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    /// Starts resizing the frame by `grip`, from where the pointer is, `at`; a second press in a
+    /// row fits the frame to the space instead.
+    fn press_grip(&mut self, grip: Grip, press: Press, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(frame) = self.frame.clone() else {
             return;
         };
-        if event.click_count >= 2 {
+        if press == Press::Reset {
             self.fit_side(grip, cx);
             return;
         }
@@ -53,10 +39,7 @@ impl BrowserView {
             drag: Drag {
                 grip,
                 start: frame.size(),
-                from: (
-                    f64::from(f32::from(event.position.x)),
-                    f64::from(f32::from(event.position.y)),
-                ),
+                from: (f64::from(f32::from(at.x)), f64::from(f32::from(at.y))),
                 zoom: self.paint.shrunk.get(),
             },
             origin: frame,
@@ -117,57 +100,23 @@ impl BrowserView {
         true
     }
 
-    /// One grip: a mark in the margin, in `rect` (left, top, width, height) of the page area,
-    /// that starts a drag when the pointer goes down on it.
-    fn grip_handle(
-        kind: Grip,
-        (left, top, width, height): (f32, f32, f32, f32),
-        held: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// One grip: a handle in the margin beside the frame, that starts a drag when the pointer
+    /// goes down on it.
+    fn grip_handle(kind: Grip, held: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = match kind {
             Grip::Right => "browser-grip-right",
             Grip::Bottom => "browser-grip-bottom",
             Grip::Corner => "browser-grip-corner",
         };
-        let (accent, rest) = (theme.ring, theme.muted_foreground.opacity(0.5));
-        let (rest_size, grown_size) = (RESTING[index_of(kind)], GROWN[index_of(kind)]);
-        let size = if held { grown_size } else { rest_size };
-        div()
-            .id(id)
-            .group(id)
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(width))
-            .h(px(height))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor(cursor_of(kind))
-            .child(
-                div()
-                    .w(zoomed(size.0))
-                    .h(zoomed(size.1))
-                    .rounded_full()
-                    .bg(if held { accent } else { rest })
-                    .when(!held, |mark| {
-                        mark.group_hover(id, move |style| {
-                            style
-                                .w(zoomed(grown_size.0))
-                                .h(zoomed(grown_size.1))
-                                .bg(accent)
-                        })
-                    }),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.press_grip(kind, event, cx);
-                }),
-            )
+        ResizeHandle::new(id, edge_of(kind))
+            .outside()
+            .marked()
+            .active(held)
+            .on_press(cx.listener(move |this, press: &Press, window, cx| {
+                // Pressing a grip takes the keyboard from the page and leaves it with the tab,
+                // whose Escape gives the drag up.
+                this.press_grip(kind, *press, window.mouse_position(), cx);
+            }))
             .into_any_element()
     }
 
@@ -177,7 +126,6 @@ impl BrowserView {
             return div().into_any_element();
         };
         let placed = placement(frame, self.paint.space.get());
-        let theme = cx.theme().clone();
         // Pixels of the page area.
         #[allow(clippy::cast_possible_truncation)]
         let (x, y, width, height) = (
@@ -187,23 +135,25 @@ impl BrowserView {
             placed.size.height as f32,
         );
         let held = self.drag.as_ref().map(|held| held.drag.grip);
-        let edge = MARGIN - 2.0;
-        let grips = [
-            (Grip::Right, (x + width + 1.0, y, edge, height)),
-            (Grip::Bottom, (x, y + height + 1.0, width, edge)),
-            (
-                Grip::Corner,
-                (x + width + 1.0, y + height + 1.0, edge, edge),
-            ),
-        ]
-        .map(|(kind, rect)| Self::grip_handle(kind, rect, held == Some(kind), &theme, cx));
+        let grips = [Grip::Right, Grip::Bottom, Grip::Corner]
+            .map(|kind| Self::grip_handle(kind, held == Some(kind), cx));
+        // The handles lie along the borders of a box the size of the frame, in the margin
+        // around it.
         div()
             .absolute()
             .size_full()
             .top_0()
             .left_0()
-            .children(grips)
-            .when_some(held.map(cursor_of), |el, cursor| {
+            .child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(width))
+                    .h(px(height))
+                    .children(grips),
+            )
+            .when_some(held.map(edge_of), |el, edge| {
                 // The pointer leaves the grip as it drags, and this keeps its shape and
                 // follows it until the button is up, wherever it goes.
                 el.child(vireo_ui::follow_pointer_event(
@@ -211,7 +161,7 @@ impl BrowserView {
                     |this, event, _, cx| this.drag_to(event.position, event.modifiers.alt, cx),
                     BrowserView::end_drag,
                 ))
-                .child(div().absolute().size_full().top_0().left_0().cursor(cursor))
+                .child(ResizeHandle::overlay(edge))
             })
             .into_any_element()
     }
