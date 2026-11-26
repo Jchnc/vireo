@@ -78,7 +78,8 @@ Inputs and buttons come from `vireo_ui::form`. Do not style a component-library 
 - Every field sits in one `FieldFrame`: height, radius, 1 px border, lighter border on hover, focus color while anything inside has the focus, error color when invalid, faded when disabled. A new kind of field builds on `FieldFrame` instead of drawing its own border.
 - Pick the size with `FieldSize`: `Small` (24 px) in dense bars and panels, `Medium` (28 px) in forms and the sidebar, `Large` (32 px) for a prominent field. Buttons share the heights; use `IconButton::inside` in a field and `IconButton::row` in a list row.
 - The components draw only. The caller keeps the state (`InputState`, `SelectState`, ...), subscribes to its events and owns focus, so key handling stays in the panel.
-- Put a shortcut in a tooltip with `.shortcut("Alt+C")`, not in the label text, so it is drawn as key caps.
+- Put a shortcut in a tooltip with `.shortcut("Alt+C")`, not in the label text, so it is drawn as muted text beside the label. A tooltip that only repeats the visible label of its button is left out.
+- Menus and tips are placed by `vireo_ui::placement`, never by hand: below the trigger with a 4 px gap and the trigger's left edge (a tip centered), above it, or against its other edge, where the window ends first, and always inside the window. A menu is only as tall as the room there is, and scrolls its rows beyond that. A control that opens a menu or a tip must be measured with `measure::probe`, which lies exactly over it.
 - An icon a component draws must be listed in `icon_assets!` in `crates/ui/src/assets.rs`; a test checks it.
 
 ### Waiting
@@ -115,7 +116,7 @@ Lists, tabs and status entries come from `vireo_ui::list`. Do not hand-roll a cl
 - `.actions([...])` takes `IconButton`s that show over the end of the row while the pointer is on it. On a `.passive()` row, a section header, they sit in the row instead.
 - With a `.detail(...)` the label keeps its width and the detail is cut off first; without one the label is. Put emphasis (weight, color, highlights) in the element passed to `.label(...)`.
 - `TabItem::on_close` makes a tab closable: a close button on the selected tab and under the pointer, a dirty dot in its place with `.dirty(true)`, and a middle click. Handlers take `cx.listener` closures directly.
-- `StatusItem` is quiet until it has an `on_click`, then it lights under the pointer. Use `.tooltip`, or `.tooltip_with_keys` for a shortcut drawn as key caps.
+- `StatusItem` is quiet until it has an `on_click`, then it lights under the pointer. Use `.tooltip`, or `.tooltip_with_keys` for a shortcut drawn beside the label.
 - The split commit button and the diff fold bars are drawn by hand because their colors come from the diff palette or a split control; keep other things out of them.
 
 ## Performance
