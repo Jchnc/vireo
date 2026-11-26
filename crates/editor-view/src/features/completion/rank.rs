@@ -182,4 +182,24 @@ mod tests {
         // `val` is typed in full, which no preselection outweighs.
         assert_eq!(rank(&list, "val"), [2, 1, 0]);
     }
+
+    #[test]
+    fn five_thousand_items_are_ranked_in_a_fraction_of_a_frame() {
+        let labels: Vec<String> = (0..5_000)
+            .map(|number| format!("method_{number}_with_a_long_name_{}", number % 37))
+            .collect();
+        let list: Vec<Completion> = labels.iter().map(|label| item(label)).collect();
+
+        for typed in ["", "m", "mwal", "method_12"] {
+            let started = std::time::Instant::now();
+            let ranked = rank(&list, typed);
+            eprintln!(
+                "{:?} of 5,000 items for {typed:?}: {} match",
+                started.elapsed(),
+                ranked.len()
+            );
+            // A debug build is far slower than the one that is used.
+            assert!(started.elapsed() < std::time::Duration::from_millis(400));
+        }
+    }
 }
