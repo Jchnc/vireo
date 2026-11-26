@@ -5,6 +5,7 @@ mod assemble;
 mod entries;
 pub(crate) mod files;
 pub(crate) mod frecency;
+mod ghost;
 pub(crate) mod habits;
 mod icons;
 mod kinds;

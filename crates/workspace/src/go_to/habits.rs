@@ -145,6 +145,18 @@ impl Habits {
         ranked
     }
 
+    /// The requests the tools were asked that start with a word, best first,
+    /// as a keyword does: what the user types again, and so what is worth
+    /// suggesting. A sum or a color has no word to start from.
+    pub(crate) fn requests(&self, now: u64) -> Vec<String> {
+        self.ranked(now)
+            .into_iter()
+            .filter(|ranked| ranked.kind == Kind::Tool)
+            .map(|ranked| ranked.request)
+            .filter(|request| request.chars().next().is_some_and(char::is_alphabetic))
+            .collect()
+    }
+
     /// Keeps what a file edited by hand may have grown past the limit.
     pub(crate) fn truncate(&mut self) {
         self.habits.truncate(MAX_HABITS);
@@ -208,6 +220,18 @@ mod tests {
         assert_eq!(habits.score(Kind::Command, "Save", NOW), 0.0);
         assert!(habits.is_empty());
         assert_eq!(habits.ranked(NOW).len(), 0);
+    }
+
+    #[test]
+    fn the_requests_of_tools_that_start_with_a_word_are_listed_best_first() {
+        let mut habits = Habits::default();
+        habits.note(&tool("Calculator", "2+3"), NOW);
+        habits.note(&tool("UUID", "uuid v7"), NOW);
+        habits.note(&tool("Password", "password 20"), NOW + 1);
+        habits.note(&tool("Password", "password 20"), NOW + 2);
+        habits.note(&tool("Color", "#ff8800"), NOW + 3);
+        habits.note(&command("Save"), NOW + 4);
+        assert_eq!(habits.requests(NOW + 4), ["password 20", "uuid v7"]);
     }
 
     #[test]
