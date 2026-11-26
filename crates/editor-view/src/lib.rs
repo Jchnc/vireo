@@ -20,6 +20,7 @@ mod commands;
 mod conflicts;
 mod debug;
 mod display;
+mod drop_caret;
 mod edit_map;
 mod element;
 mod features;
@@ -58,6 +59,7 @@ pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use bookmarks::BookmarkMark;
 pub use changes::Hunk;
 pub use debug::{BreakpointChange, BreakpointKind, BreakpointMark, BreakpointState, ExecutionMark};
+pub use drop_caret::DropPoint;
 pub use features::{
     Completion, CompletionDocs, CompletionKind, Diagnostic, DiagnosticDetails, Fix, LineChangeKind,
     RelatedPlace, ResolvedCompletion, Severity, code_highlights,

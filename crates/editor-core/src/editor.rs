@@ -495,6 +495,23 @@ impl Editor {
         self.replace_newest(Selection::cursor(ranges[0].end));
     }
 
+    /// Inserts `text` at `offset`, wherever the cursors are, as an undo step of its own, and
+    /// puts the cursor after it: for what is dropped on a place of the text. Returns false,
+    /// changing nothing, when `offset` is not a place in the text.
+    pub fn insert_at(&mut self, offset: usize, text: &str) -> bool {
+        let text = LineEnding::normalize(text).into_owned();
+        let end = offset + text.len();
+        let edit = Edit {
+            range: offset..offset,
+            text,
+        };
+        if !self.apply_edits(vec![edit]) {
+            return false;
+        }
+        self.set_cursor(end, false);
+        true
+    }
+
     /// Splits the line, copying its indentation and trimming trailing blanks.
     ///
     /// The new line gets one more indent level after `{`, `(`, `[` or `:`.
@@ -2094,6 +2111,16 @@ mod tests {
             run("a|b\nc|d", |e| e.replace_range(4..5, "XY")),
             "a|b\ncXY|"
         );
+    }
+
+    #[test]
+    fn insert_at_drops_text_in_one_undo_step() {
+        let mut e = editor("a|b\ncd");
+        assert!(e.insert_at(3, "./x/y"));
+        assert_eq!(render(&e), "ab\n./x/y|cd");
+        e.undo();
+        assert_eq!(e.buffer().rope().to_string(), "ab\ncd");
+        assert!(!e.insert_at(100, "z"));
     }
 
     #[test]
