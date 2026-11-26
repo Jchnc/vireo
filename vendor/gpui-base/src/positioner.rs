@@ -448,6 +448,9 @@ impl Element for Positioner {
         if let Some(callback) = &self.on_position {
             callback(position);
         }
+        // Every popup, menu and tooltip is placed here, so this is where a native window
+        // below the interface, such as a web page, is told what the popup covers.
+        crate::occlusion::report(window, cx, position.bounds, px(6.));
         // Ahead of the children so it blocks what is behind the popup without
         // blocking the popup's own content.
         if self.occlude {

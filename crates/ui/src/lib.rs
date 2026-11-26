@@ -19,6 +19,7 @@ pub mod list;
 pub mod loading;
 pub mod menu;
 pub mod motion;
+pub mod overlay;
 pub mod popup;
 mod resize_handle;
 mod scrollbar;

@@ -1,8 +1,9 @@
 //! Telling a native window which parts of it the interface draws over.
 //!
-//! Added by Vireo; the dialogs, sheets and toasts of this crate report what
-//! they cover through it, and Vireo's own menus and panels through the
-//! re-export in `vireo-ui`.
+//! Added by Vireo; the dialogs, sheets, toasts and popups of this crate report
+//! what they cover through it, the popups from the [`Positioner`](crate::Positioner)
+//! that places every one of them, and Vireo's own menus and panels through the
+//! re-export in `vireo-ui`, whose overlays use [`covering`].
 //!
 //! A web page lives in a window of the operating system, and such a window
 //! is always above what GPUI draws in its parent. A menu, a toast or the
@@ -20,7 +21,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use gpui::{App, Bounds, Global, IntoElement, Pixels, Styled as _, Window, WindowId, canvas, px};
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, Global, GlobalElementId, InspectorElementId,
+    IntoElement, LayoutId, Pixels, Styled as _, Window, WindowId, canvas, px,
+};
 
 /// More reports than a frame can have: a leak guard for frames that nobody
 /// takes the reports of.
@@ -100,4 +104,88 @@ pub fn occluder(radius: Pixels) -> impl IntoElement {
 /// An occluder for a thing with square corners.
 pub fn occluder_square() -> impl IntoElement {
     occluder(px(0.0))
+}
+
+/// An element that reports the rectangle it is laid out at as covered, and otherwise is its
+/// child. See [`covering`].
+pub struct Covering {
+    child: AnyElement,
+    radius: Pixels,
+}
+
+/// Wraps `child`, which is something that opens over the page, so that what it covers is
+/// reported wherever it ends up: the bounds are those it has once an anchor or a positioner
+/// has placed it, which a canvas laid beside it would not know.
+pub fn covering(child: impl IntoElement) -> Covering {
+    Covering {
+        child: child.into_any_element(),
+        radius: px(6.0),
+    }
+}
+
+impl Covering {
+    /// The radius of the corners of what is covered.
+    #[must_use]
+    pub fn radius(mut self, radius: Pixels) -> Self {
+        self.radius = radius;
+        self
+    }
+}
+
+impl Element for Covering {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        report(window, cx, bounds, self.radius);
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut Self::RequestLayoutState,
+        (): &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+#[cfg(not(feature = "gpui-fast"))]
+impl IntoElement for Covering {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
 }

@@ -17,9 +17,10 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Point, ScrollHandle, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Task,
-    UniformListScrollHandle, Window, anchored, deferred, div, point, px, uniform_list,
+    UniformListScrollHandle, Window, anchored, div, point, px, uniform_list,
 };
 use vireo_ui::list::ListRow;
+use vireo_ui::overlay::overlay;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use self::insert::plan;
@@ -445,12 +446,11 @@ impl EditorView {
         .track_scroll(&scroll)
         .h(zoomed(height - 8.0));
 
-        deferred(
+        overlay(
             anchored()
                 .position(position)
-                .snap_to_window_with_margin(zoomed(8.0))
-                .child(
-                    div()
+                .snap_to_window_with_margin(zoomed(8.0)),
+            div()
                         .id("completion-menu")
                         .occlude()
                         .w(zoomed(MENU_WIDTH))
@@ -466,7 +466,6 @@ impl EditorView {
                         .font_family(mono)
                         .text_size(zoomed(13.0))
                         .child(list),
-                ),
         )
         .with_priority(1)
         .into_any_element()

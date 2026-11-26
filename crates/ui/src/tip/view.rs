@@ -6,14 +6,14 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, Entity, FontWeight, Hsla, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, anchored, canvas, deferred, div, font, point, px,
+    Styled as _, Window, anchored, canvas, div, font, point, px,
 };
 
 use super::Tip;
 use super::state::TipState;
 use crate::form::IconButton;
 use crate::keys::Shortcut;
-use crate::occlusion;
+use crate::overlay::overlay;
 use crate::scrollbar::popup_scrollbar;
 use crate::selectable_text::SelectableText;
 use crate::theme::{ActiveVireoTheme as _, color};
@@ -65,7 +65,7 @@ pub(super) fn popup(
     let probe = {
         let state = state.clone();
         canvas(
-            |bounds, window, cx| occlusion::report(window, cx, bounds, zoomed(6.0)),
+            |_, _, _| (),
             move |bounds, (), _, cx| {
                 state.update(cx, |state, _| state.set_popup_bounds(bounds));
             },
@@ -105,14 +105,13 @@ pub(super) fn popup(
             selection,
         ));
     }
-    deferred(
+    overlay(
         anchored()
             .attach(trigger, Anchor::BottomCenter)
             .anchor(Anchor::TopCenter)
             .offset(point(px(0.0), zoomed(GAP)))
-            .snap_to_window_with_margin(zoomed(MARGIN))
-            .child(
-                div()
+            .snap_to_window_with_margin(zoomed(MARGIN)),
+        div()
                     .id("tip")
                     .relative()
                     .occlude()
@@ -142,7 +141,6 @@ pub(super) fn popup(
                             .track_scroll(scroll)
                             .child(body),
                     ),
-            ),
     )
     .with_priority(PRIORITY)
     .into_any_element()

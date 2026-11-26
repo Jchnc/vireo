@@ -10,9 +10,9 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _};
 use vireo_ui::gpui::{
     Anchor, AnyElement, ClipboardItem, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
-    point, px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, anchored, div, point, px,
 };
+use vireo_ui::overlay::overlay;
 use vireo_ui::{OnLink, popup_scrollbar};
 
 use super::layout::PanelPlace;
@@ -229,19 +229,17 @@ impl EditorView {
             Anchor::TopLeft
         };
         Some(
-            deferred(
+            overlay(
                 anchored()
                     .position(point(px(place.x), px(place.y)))
                     .anchor(anchor)
-                    .snap_to_window_with_margin(zoomed(8.0))
-                    .child(
-                        card(card_id, cx)
-                            .w(px(place.width))
-                            .max_h(px(place.max_height))
-                            .child(popup_scrollbar("completion-panel-bar", &scroll))
-                            .child(header)
-                            .child(body),
-                    ),
+                    .snap_to_window_with_margin(zoomed(8.0)),
+                card(card_id, cx)
+                    .w(px(place.width))
+                    .max_h(px(place.max_height))
+                    .child(popup_scrollbar("completion-panel-bar", &scroll))
+                    .child(header)
+                    .child(body),
             )
             .with_priority(1)
             .into_any_element(),
