@@ -38,9 +38,9 @@ pub(crate) const TEMPLATE: &str = "\
 //
 // Each configuration has:
 //   name           what the list shows; required, and different for each configuration
-//   adapter        codelldb, lldb-dap, debugpy or js-debug; chosen by the program when left out
+//   adapter        codelldb, lldb-dap, debugpy, js-debug or java; chosen by the program when left out
 //   program        the executable, or the script of Python, Node and TypeScript; required to
-//                  launch
+//                  launch (Java names its class with mainClass, or the file it is in here)
 //   args           words passed to the program
 //   cwd            the folder to run in; the project's by default
 //   env            environment variables, as { \"NAME\": \"value\" }
@@ -79,7 +79,7 @@ pub(crate) struct Template {
 }
 
 /// The starting points, for the languages that can be debugged.
-pub(crate) const TEMPLATES: [Template; 8] = [
+pub(crate) const TEMPLATES: [Template; 9] = [
     Template {
         label: "Node: launch a program",
         detail: "Runs a script with Node, and debugs it",
@@ -150,6 +150,16 @@ pub(crate) const TEMPLATES: [Template; 8] = [
     "adapter": "debugpy",
     "request": "attach",
     "port": 5678
+}"#,
+    },
+    Template {
+        label: "Java: launch a class",
+        detail: "Runs a class with a main method, through the Java language server",
+        text: r#"{
+    "name": "Debug Java class",
+    "adapter": "java",
+    "mainClass": "Main",
+    "args": []
 }"#,
     },
     Template {

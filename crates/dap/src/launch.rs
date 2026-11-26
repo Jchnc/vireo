@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::DapError;
 use crate::adapter::AdapterKind;
+use crate::java;
 
 /// What `${workspaceFolder}` stands for in a configuration.
 const FOLDER_VARIABLE: &str = "${workspaceFolder}";
@@ -86,6 +87,7 @@ impl LaunchConfig {
         match extension.as_str() {
             "py" => AdapterKind::DebugPy,
             "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" => AdapterKind::JsDebug,
+            "java" => AdapterKind::JavaDebug,
             _ => AdapterKind::CodeLldb,
         }
     }
@@ -98,6 +100,25 @@ impl LaunchConfig {
             .get("console")
             .and_then(Value::as_str)
             .unwrap_or("internalConsole")
+    }
+
+    /// The class of a Java program that the configuration names with `mainClass`.
+    pub fn main_class(&self) -> Option<&str> {
+        self.extra.get("mainClass").and_then(Value::as_str)
+    }
+
+    /// This configuration for the Java class `class`, with where the language server says its
+    /// classes and libraries are, as the Java debugger takes them.
+    #[must_use]
+    pub fn for_java_class(mut self, class: &java::MainClass, paths: &java::ClassPaths) -> Self {
+        self.extra.insert("mainClass".to_owned(), json!(class.name));
+        self.extra
+            .insert("projectName".to_owned(), json!(class.project));
+        self.extra
+            .insert("classPaths".to_owned(), json!(paths.classes));
+        self.extra
+            .insert("modulePaths".to_owned(), json!(paths.modules));
+        self
     }
 
     /// The adapters to try, in order: the one named, or the ones that suit the program.
@@ -161,6 +182,43 @@ impl LaunchConfig {
         Some((host.to_owned(), port))
     }
 
+    /// The arguments of the Java debugger, which `arguments` has started with the fields the
+    /// configuration has besides: to launch, the class to run, or to attach, the port.
+    fn java_arguments(&self, mut arguments: Map<String, Value>) -> Result<Value, DapError> {
+        let missing = |what: &str| {
+            Err(DapError::Config(format!(
+                "\"{}\" has no {what}, which Java Debug needs.",
+                self.name
+            )))
+        };
+        arguments.insert("name".to_owned(), json!(self.name));
+        arguments.insert("type".to_owned(), json!("java"));
+        match self.request {
+            RequestKind::Launch => {
+                // The class is named, or worked out from the file by the editor.
+                if !self.extra.contains_key("mainClass") {
+                    return missing("mainClass");
+                }
+                arguments.insert("request".to_owned(), json!("launch"));
+                arguments.insert("args".to_owned(), json!(java::arguments_text(&self.args)));
+                arguments.insert("cwd".to_owned(), json!(self.cwd));
+                arguments.insert("env".to_owned(), json!(self.env));
+                arguments.insert("stopOnEntry".to_owned(), json!(self.stop_on_entry));
+                arguments.insert("console".to_owned(), json!(self.console()));
+            }
+            RequestKind::Attach => {
+                let Some(port) = self.port else {
+                    return missing("port");
+                };
+                arguments.insert("request".to_owned(), json!("attach"));
+                let host = self.host.as_deref().unwrap_or("127.0.0.1");
+                arguments.insert("hostName".to_owned(), json!(host));
+                arguments.insert("port".to_owned(), json!(port));
+            }
+        }
+        Ok(Value::Object(arguments))
+    }
+
     /// The arguments of the `launch` or `attach` request for `adapter`.
     pub fn arguments(&self, adapter: AdapterKind) -> Result<Value, DapError> {
         let missing = |what: &str| {
@@ -171,6 +229,9 @@ impl LaunchConfig {
             )))
         };
         let mut arguments = self.extra.clone();
+        if adapter == AdapterKind::JavaDebug {
+            return self.java_arguments(arguments);
+        }
         let mut set = |key: &str, value: Value| {
             arguments.insert(key.to_owned(), value);
         };
@@ -189,6 +250,8 @@ impl LaunchConfig {
                         set("type", json!("lldb"));
                         set("request", json!("launch"));
                         set("env", json!(self.env));
+                        // CodeLLDB runs the program in a terminal unless it is told not to.
+                        set("console", json!(self.console()));
                     }
                     AdapterKind::LldbDap => set("env", json!(env_list(&self.env))),
                     AdapterKind::DebugPy => {
@@ -203,6 +266,7 @@ impl LaunchConfig {
                         set("env", json!(self.env));
                         set("console", json!(self.console()));
                     }
+                    AdapterKind::JavaDebug => unreachable!("Java is read by `java_arguments`"),
                 }
             }
             (AdapterKind::DebugPy, RequestKind::Attach) => {
@@ -305,11 +369,65 @@ mod tests {
         assert_eq!(lldb["type"], "lldb");
         assert_eq!(lldb["env"], json!({"A": "1"}));
         assert_eq!(lldb["sourceLanguages"], json!(["rust"]));
+        assert_eq!(lldb["console"], "internalConsole");
         let dap = config.arguments(AdapterKind::LldbDap).expect("arguments");
         assert_eq!(dap["env"], json!(["A=1"]));
         assert_eq!(dap["stopOnEntry"], true);
         let python = config.arguments(AdapterKind::DebugPy).expect("arguments");
         assert_eq!(python["console"], "internalConsole");
+    }
+
+    #[test]
+    fn a_java_program_is_launched_by_its_class_with_what_the_language_server_resolved() {
+        let config = config(
+            r#"{"name": "Tool", "adapter": "java", "mainClass": "app.Tool",
+                "args": ["-v", "two words"], "vmArgs": "-Xmx1g", "env": {"A": "1"}}"#,
+        );
+        assert_eq!(
+            config.adapters().expect("adapters"),
+            [AdapterKind::JavaDebug]
+        );
+        let class = java::MainClass {
+            name: "app.Tool".to_owned(),
+            project: "proj".to_owned(),
+            file: None,
+        };
+        let paths = java::ClassPaths {
+            modules: Vec::new(),
+            classes: vec!["C:/data/bin".to_owned()],
+        };
+        let arguments = config
+            .for_java_class(&class, &paths)
+            .arguments(AdapterKind::JavaDebug)
+            .expect("arguments");
+        assert_eq!(arguments["type"], "java");
+        assert_eq!(arguments["request"], "launch");
+        assert_eq!(arguments["mainClass"], "app.Tool");
+        assert_eq!(arguments["projectName"], "proj");
+        assert_eq!(arguments["classPaths"], json!(["C:/data/bin"]));
+        assert_eq!(arguments["modulePaths"], json!([]));
+        assert_eq!(arguments["args"], "-v \"two words\"");
+        assert_eq!(arguments["vmArgs"], "-Xmx1g");
+        assert_eq!(arguments["console"], "internalConsole");
+    }
+
+    #[test]
+    fn a_java_launch_needs_its_class_and_an_attach_its_port() {
+        let launch = config(r#"{"name": "A", "adapter": "java", "program": "src/App.java"}"#);
+        let err = launch
+            .arguments(AdapterKind::JavaDebug)
+            .expect_err("no class");
+        assert!(err.to_string().contains("mainClass"), "{err}");
+        let attach =
+            config(r#"{"name": "A", "adapter": "java", "request": "attach", "port": 5005}"#);
+        let arguments = attach.arguments(AdapterKind::JavaDebug).expect("arguments");
+        assert_eq!(arguments["request"], "attach");
+        assert_eq!(arguments["hostName"], "127.0.0.1");
+        assert_eq!(arguments["port"], 5005);
+        assert_eq!(
+            LaunchConfig::guess_adapter("src/App.java"),
+            AdapterKind::JavaDebug
+        );
     }
 
     #[test]

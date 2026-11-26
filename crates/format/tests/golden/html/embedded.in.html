@@ -1,0 +1,26 @@
+---
+layout: page
+title: Embedded
+---
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Embedded</title>
+<style>
+body{margin:0;font:16px/1.5 Arial,sans-serif}
+.a,.b{color:#FFF;background:URL(x.png);transition:opacity .3s ease,transform .3s ease}
+@media (min-width:768px){.nav{display:none}}
+</style>
+<script>
+const items = [1,2,3].map(n=>({id:n,label:'item '+n}));
+function  render(list,target){for(const item of list){target.append(item.label)}}
+document.addEventListener('DOMContentLoaded',()=>render(items,document.body))
+</script>
+<script type="module">import {a,b} from './x.js'
+a(b)</script>
+<script type="application/json">{"imports":{"vue":"./vue.js"},"list":[1,2,3]}</script>
+<script type="text/template"><div   class="keep"> {{ this }} </div></script>
+<script src="app.js"></script>
+</head>
+<body class="home   page
+  other"><div id=x class=" a  b ">hi</div>
+<p class="{{ klass }}  kept">x</p>
+</body></html>

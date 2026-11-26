@@ -90,7 +90,7 @@ impl Workspace {
             cx,
             Box::new(move |this, changed, window, cx| {
                 if !changed {
-                    this.told_of_conflict.remove(&this.doc_id(&target));
+                    this.told.conflicts.remove(&this.doc_id(&target));
                     this.write_file(&target, window, cx, then);
                 } else if !is_dirty(&target, cx) {
                     // Nothing here to lose: the file is what there is to save.
@@ -165,7 +165,7 @@ impl Workspace {
     ) {
         self.activate_editor(editor, window, cx);
         // They are asked, so they need not be told again later.
-        self.told_of_conflict.remove(&self.doc_id(editor));
+        self.told.conflicts.remove(&self.doc_id(editor));
         let name = file_name(editor.read(cx).path());
         let toast = Toast::warning(format!(
             "{name} was changed by another program after you opened it. Saving now would replace those changes."
@@ -182,7 +182,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.told_of_conflict.insert(self.doc_id(editor)) {
+        if !self.told.conflicts.insert(self.doc_id(editor)) {
             return;
         }
         let name = file_name(editor.read(cx).path());
@@ -414,7 +414,7 @@ impl Workspace {
         if self.group_of(editor).is_none() {
             return;
         }
-        self.told_of_conflict.remove(&self.doc_id(editor));
+        self.told.conflicts.remove(&self.doc_id(editor));
         self.write_file(
             editor,
             window,
@@ -473,7 +473,7 @@ impl Workspace {
         if self.group_of(editor).is_none() {
             return;
         }
-        self.told_of_conflict.remove(&self.doc_id(editor));
+        self.told.conflicts.remove(&self.doc_id(editor));
         let kept = self.take_text(editor, cx).is_some();
         let target = editor.clone();
         let done: Reloaded = Box::new(move |_, reloaded, window, cx| {

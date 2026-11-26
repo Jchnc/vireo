@@ -35,13 +35,17 @@ impl Printer<'_> {
             }
             self.node(root, 0, 0);
         }
+        let mut line_comment_open = false;
         for comment in &document.after {
-            if comment.trailing {
+            if comment.trailing && !line_comment_open {
                 self.out.push(' ');
                 let text = self.comment_text(&comment.range, 0);
                 self.out.push_str(&text);
+                line_comment_open = text.starts_with("//");
             } else {
+                // What follows a line comment cannot stay on its line.
                 self.comment_line(comment, 0);
+                line_comment_open = false;
             }
         }
         if !self.out.is_empty() {
@@ -252,12 +256,19 @@ impl Printer<'_> {
 
     /// Writes the comments that follow on the line of what was just written.
     fn trailing_comments(&mut self, entries: &mut Entries<'_>, level: usize) {
+        let mut line_comment_open = false;
         while let Some(Entry::Comment(comment)) =
             entries.next_if(|entry| matches!(entry, Entry::Comment(comment) if comment.trailing))
         {
-            self.out.push(' ');
+            // What follows a line comment cannot stay on its line.
+            if line_comment_open {
+                self.new_line(level, false);
+            } else {
+                self.out.push(' ');
+            }
             let text = self.comment_text(&comment.range, level);
             self.out.push_str(&text);
+            line_comment_open = text.starts_with("//");
         }
     }
 

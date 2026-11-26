@@ -15,6 +15,7 @@ pub mod adapter;
 mod breakpoints;
 mod client;
 mod error;
+pub mod java;
 mod launch;
 pub mod protocol;
 pub mod session;

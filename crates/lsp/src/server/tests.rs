@@ -122,6 +122,24 @@ fn handshake_sends_root_and_client_capabilities_then_initialized() {
 }
 
 #[test]
+fn the_options_a_server_starts_with_go_in_its_handshake() {
+    let wiring = Wiring {
+        local: true,
+        initialization_options: Some(json!({"bundles": ["java-debug.jar"]})),
+        ..Wiring::default()
+    };
+    let harness = start_wired(FakeOptions::new(json!({})), wiring, ignore);
+    let messages = harness.finish();
+    assert_eq!(
+        messages[0]["params"]["initializationOptions"],
+        json!({"bundles": ["java-debug.jar"]})
+    );
+    // Without any, the handshake has none.
+    let plain = start(json!({}), ignore).finish();
+    assert!(plain[0]["params"].get("initializationOptions").is_none());
+}
+
+#[test]
 fn client_capabilities_are_valid_lsp() {
     let capabilities: ClientCapabilities =
         serde_json::from_value(client_capabilities()).expect("valid capabilities");

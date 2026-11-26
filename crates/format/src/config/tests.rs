@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::{Found, Tool, discover};
+use super::{Found, Programs, Tool, discover, discover_with, find_node};
 use crate::{ArrowParens, Indent, Options, Quotes, Semicolons, TrailingCommas};
 
 fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -190,4 +190,59 @@ fn a_file_that_is_not_a_configuration_is_passed_over() {
     let broken = found(&dir, "src/a.js").expect("found");
     assert_eq!(broken.path, dir.path().join(".prettierrc"));
     assert!(discover(Path::new("nowhere/at/all.js")).is_none());
+}
+
+#[test]
+fn a_configuration_that_is_a_program_is_found_and_left_unread() {
+    let dir = project(&[("prettier.config.js", "module.exports = { semi: false };")]);
+    let found = found(&dir, "src/a.ts").expect("found");
+    assert_eq!(found.tool, Tool::Prettier);
+    assert!(found.unread);
+    assert_eq!(found.path, dir.path().join("prettier.config.js"));
+    // What the program would say is not guessed: the options stay what they were.
+    assert_eq!(options_of(&found), Options::default());
+}
+
+#[test]
+fn a_configuration_that_is_a_program_is_run_when_node_is_given() {
+    let Some(node) = find_node() else { return };
+    let dir = project(&[
+        (
+            ".prettierrc.cjs",
+            "module.exports = { semi: false, singleQuote: true, overrides: [\
+             { files: '*.md', options: { printWidth: 40 } }] };",
+        ),
+        ("src/keep.txt", ""),
+    ]);
+    let found = discover_with(&dir.path().join("src/a.ts"), Programs::Node(&node))
+        .expect("runs")
+        .expect("found");
+    assert!(!found.unread);
+    let options = options_of(&found);
+    assert_eq!(options.semicolons, Semicolons::AsNeeded);
+    assert_eq!(options.quotes, Quotes::Single);
+    assert_eq!(options.print_width, 80);
+    let markdown = discover_with(&dir.path().join("README.md"), Programs::Node(&node))
+        .expect("runs")
+        .expect("found");
+    assert_eq!(options_of(&markdown).print_width, 40);
+}
+
+#[test]
+fn a_configuration_that_fails_stops_the_formatting_and_says_why() {
+    let Some(node) = find_node() else { return };
+    let dir = project(&[("prettier.config.js", "throw new Error('broken');")]);
+    let err = discover_with(&dir.path().join("a.js"), Programs::Node(&node)).expect_err("fails");
+    assert_eq!(err.to_string(), "prettier.config.js: broken");
+}
+
+#[test]
+fn a_plain_configuration_nearer_than_a_program_wins() {
+    let dir = project(&[
+        ("prettier.config.js", "module.exports = { semi: false };"),
+        ("packages/web/.prettierrc", r#"{ "singleQuote": true }"#),
+    ]);
+    let found = found(&dir, "packages/web/a.ts").expect("found");
+    assert!(!found.unread);
+    assert_eq!(options_of(&found).quotes, Quotes::Single);
 }

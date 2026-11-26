@@ -7,9 +7,11 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use vireo_dap::adapter::{self, Adapter};
+use vireo_dap::java;
 use vireo_dap::session::Plan;
 use vireo_dap::{AdapterKind, Client, DapError, Direction, Events, LaunchConfig, LogSink};
 use vireo_editor_view::{Runnable, RunnableKind};
+use vireo_lsp::LanguageServer;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{AppContext as _, Context, Window};
 use vireo_ui::toast::Toast;
@@ -146,7 +148,20 @@ pub(in crate::workspace) fn launch_for(
                 .to_owned(),
         ),
         Setup::Go { .. } => Err("Go cannot be debugged yet.".to_owned()),
-        Setup::Java { .. } => Err("Java cannot be debugged yet.".to_owned()),
+        Setup::Java { file: source, .. } if runnable.kind == RunnableKind::Main => {
+            let config = LaunchConfig {
+                name,
+                adapter: Some(AdapterKind::JavaDebug.id().to_owned()),
+                program: Some(root.join(source).display().to_string()),
+                ..LaunchConfig::default()
+            };
+            Ok(Launch::Config(Box::new(config)))
+        }
+        Setup::Java { .. } => Err(
+            "Java tests cannot be debugged yet. A class with a main method can be, with the \
+             play button beside it or with a configuration of the launch file."
+                .to_owned(),
+        ),
     }
 }
 
@@ -385,6 +400,10 @@ impl Workspace {
                 return;
             }
         };
+        if kinds == [AdapterKind::JavaDebug] {
+            self.connect_java(config, id, window, cx);
+            return;
+        }
         let (sink, traffic) = traffic_log();
         let path = config.adapter_path.clone().map(PathBuf::from);
         let server = config.server_address();
@@ -397,6 +416,47 @@ impl Workspace {
                             .map(|(client, events)| (client, events, AdapterKind::DebugPy)),
                         None => connect(&kinds, path.as_deref(), sink),
                     }
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.debug_connected(id, &config, connected, log, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Starts the Java debugger, which is a plugin of the Java language server: the server is
+    /// asked which class to run and where its classes are, and to start a debug server, which
+    /// the session connects to as it does to any adapter.
+    fn connect_java(
+        &mut self,
+        config: LaunchConfig,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.debug.running_in.clone().unwrap_or_default();
+        let source = config
+            .program
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|path| path.extension().is_some_and(|ext| ext == "java"));
+        let probe = source.clone().unwrap_or_else(|| root.join("Main.java"));
+        let Some((_, server)) = self.server_for("Java", &probe, window, cx) else {
+            let hint = AdapterKind::JavaDebug.install_hint();
+            let message = format!("The Java language server could not be started. {hint}");
+            self.debug_failed(id, &message, window, cx);
+            return;
+        };
+        if let Some(source) = &source {
+            self.open_java_source(&server, source);
+        }
+        let (sink, traffic) = traffic_log();
+        let log = self.forward_traffic(traffic, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let (config, connected) = cx
+                .background_spawn(async move {
+                    prepare_java(&server, &root, config, source.as_deref(), sink)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -551,9 +611,108 @@ fn connect(
     Err(DapError::NotFound(missing.join(" ")))
 }
 
+/// How often the Java language server is asked which class to run, a second apart: it answers
+/// with nothing until it has read the project, which takes longer on a large one.
+const JAVA_ATTEMPTS: u32 = 90;
+
+/// What the Java language server says to a command of the debugger plugin.
+fn ask(
+    server: &LanguageServer,
+    command: &str,
+    arguments: Vec<serde_json::Value>,
+) -> Result<serde_json::Value, DapError> {
+    let command = vireo_lsp::lsp_types::Command {
+        title: String::new(),
+        command: command.to_owned(),
+        arguments: Some(arguments),
+    };
+    futures::executor::block_on(server.execute_command(command)).map_err(|error| {
+        let text = error.to_string();
+        if text.contains("delegateCommandHandler") {
+            DapError::Config(format!(
+                "The Java language server runs without the plugin of the Java debugger. {} \
+                 Restart Language Servers after that.",
+                AdapterKind::JavaDebug.install_hint()
+            ))
+        } else {
+            DapError::Config(text)
+        }
+    })
+}
+
+/// Asks the Java language server for the class, where its classes are and a debug server, and
+/// connects to that: the configuration with all that filled in, and the connection. Waits for
+/// the language server, so it belongs in the background.
+fn prepare_java(
+    server: &LanguageServer,
+    root: &Path,
+    config: LaunchConfig,
+    source: Option<&Path>,
+    log: LogSink,
+) -> (
+    LaunchConfig,
+    Result<(Client, Events, AdapterKind), DapError>,
+) {
+    let connected = (|| {
+        let folder =
+            vireo_lsp::uri_from_path(root).map_err(|error| DapError::Config(error.to_string()))?;
+        let mut class = None;
+        for attempt in 0..JAVA_ATTEMPTS {
+            let answer = ask(
+                server,
+                java::RESOLVE_MAIN_CLASS,
+                vec![serde_json::json!(folder.as_str())],
+            );
+            let classes = match answer {
+                Ok(answer) => java::main_classes(&answer),
+                // A command that is not known is no use asking again.
+                Err(error @ DapError::Config(_))
+                    if error.to_string().contains("without the plugin") =>
+                {
+                    return Err(error);
+                }
+                Err(_) => Vec::new(),
+            };
+            class = java::pick_main_class(&classes, source, config.main_class())?;
+            if class.is_some() {
+                break;
+            }
+            if attempt + 1 < JAVA_ATTEMPTS {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        let class = class.ok_or_else(|| {
+            DapError::Config(
+                "The Java language server found no class with a main method. It may still be \
+                 reading the project: try again in a moment."
+                    .to_owned(),
+            )
+        })?;
+        let paths = java::class_paths(&ask(
+            server,
+            java::RESOLVE_CLASSPATH,
+            vec![
+                serde_json::json!(class.name),
+                serde_json::json!(class.project),
+            ],
+        )?)?;
+        let port = java::session_port(&ask(server, java::START_SESSION, Vec::new())?)?;
+        let (client, events) = Client::connect_tcp("127.0.0.1", port, Some(log))?;
+        Ok((class, paths, client, events))
+    })();
+    match connected {
+        Ok((class, paths, client, events)) => (
+            config.for_java_class(&class, &paths),
+            Ok((client, events, AdapterKind::JavaDebug)),
+        ),
+        Err(error) => (config, Err(error)),
+    }
+}
+
 /// What to tell the user about an adapter that could not be started.
 fn adapter_message(error: &DapError) -> String {
     match error {
+        DapError::Config(message) => message.clone(),
         DapError::NotFound(what) => format!(
             "No debug adapter was found for this program. {what} Vireo does not download \
              adapters; \"adapterPath\" in launch.json names one that is not on the PATH."
@@ -667,6 +826,40 @@ mod tests {
                 .as_deref()
                 .is_some_and(|path| path.ends_with("run.py"))
         );
+    }
+
+    #[test]
+    fn a_java_main_is_launched_through_the_java_debugger_and_its_tests_are_not_yet() {
+        let setup = Setup::Java {
+            file: "src/app/Main.java".to_owned(),
+            build: None,
+        };
+        let file = Path::new("/p/src/app/Main.java");
+
+        let launch = launch_for(
+            &runnable(RunnableKind::Main, &["main"]),
+            &setup,
+            file,
+            Path::new("/p"),
+        );
+
+        let Ok(Launch::Config(config)) = launch else {
+            panic!("a configuration");
+        };
+        assert_eq!(config.adapter.as_deref(), Some("java"));
+        assert!(
+            config
+                .program
+                .as_deref()
+                .is_some_and(|path| path.ends_with("Main.java"))
+        );
+        let test = launch_for(
+            &runnable(RunnableKind::Test, &["adds"]),
+            &setup,
+            file,
+            Path::new("/p"),
+        );
+        assert!(matches!(test, Err(message) if message.contains("tests cannot be debugged")));
     }
 
     #[test]

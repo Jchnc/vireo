@@ -6,6 +6,11 @@
 //! - `VIREO_TEST_DEBUGPY`: a folder that has `debugpy`, put on the `PYTHONPATH`; not needed
 //!   when `python` imports it already.
 //! - `VIREO_TEST_CODELLDB`: the `codelldb` executable.
+//! - `VIREO_TEST_LLDB_DAP`: the `lldb-dap` executable, of an LLVM or llvm-mingw distribution.
+//! - `VIREO_TEST_JDTLS` and `VIREO_TEST_JAVA_DEBUG`: the folder an Eclipse JDT language server
+//!   (`jdt-language-server-*.tar.gz`) is unpacked to, and the jar of the java-debug plugin
+//!   (`com.microsoft.java.debug.plugin`), which run with the `java` of the `PATH`; the session
+//!   starts as the editor does, through the language server.
 //! - `VIREO_TEST_JSDEBUG`: js-debug's `dapDebugServer.js`, or the folder of a js-debug-dap
 //!   release that holds it; Node has to be on the `PATH`.
 //! - `VIREO_TEST_RECORD`: a folder that receives the transcript of each session as
@@ -28,9 +33,14 @@ use regex::Regex;
 use serde_json::{Value, json};
 use support::{
     INSPECTOR_PORT, Options, Run, SCENARIOS, Scenario, attach_and_pause, node_attach_and_pause,
+    plan, variable,
 };
 use vireo_dap::adapter;
-use vireo_dap::{AdapterCommand, AdapterKind, Client, Connection, Direction, LogSink};
+use vireo_dap::protocol::Continue;
+use vireo_dap::session::Plan;
+use vireo_dap::{
+    AdapterCommand, AdapterKind, Breakpoint, Breakpoints, Client, Connection, Direction, LogSink,
+};
 
 const APP: &str = include_str!("fixtures/app.py");
 const SPIN: &str = include_str!("fixtures/spin.py");
@@ -38,6 +48,7 @@ const DEMO: &str = include_str!("fixtures/demo.rs");
 const APP_JS: &str = include_str!("fixtures/app.js");
 const SPIN_JS: &str = include_str!("fixtures/spin.js");
 const APP_TS: &str = include_str!("fixtures/app.ts");
+const MAIN_JAVA: &str = include_str!("fixtures/Main.java");
 
 /// What a recording keeps of the traffic, and how it keeps the machine out of it: the folder
 /// of the sample programs becomes `${WORK}`, the folders the adapters are installed in become
@@ -124,9 +135,12 @@ impl Scrub {
             Value::Array(items) => {
                 Value::Array(items.iter().map(|item| self.value(item)).collect())
             }
+            // `lldb-dap` adds statistics of the debugger to what it says, which are large and
+            // change with every run.
             Value::Object(fields) => Value::Object(
                 fields
                     .iter()
+                    .filter(|(name, _)| !name.starts_with("$__lldb"))
                     .map(|(name, field)| (name.clone(), self.value(field)))
                     .collect(),
             ),
@@ -189,17 +203,26 @@ impl Recording {
             fs::write(file, "").expect("an empty transcript");
         }
         let (scrub, order) = (self.scrub.clone(), self.order.clone());
+        let shares_streams = self.name.starts_with("codelldb");
         let lines = Arc::new(Mutex::new(String::new()));
         Arc::new(move |direction, text| {
             let Some(file) = &file else {
                 return;
             };
-            let from = match direction {
-                Direction::Sent => "sent",
-                Direction::Received => "received",
+            let (from, message) = match direction {
+                Direction::Sent => ("sent", serde_json::from_str::<Value>(text).ok()),
+                Direction::Received => ("received", serde_json::from_str::<Value>(text).ok()),
+                // What the program prints on the streams it shares with `CodeLLDB`, which
+                // Vireo reads as output.
+                Direction::AdapterError if shares_streams => (
+                    "received",
+                    Some(json!({"type": "event", "event": "output",
+                        "body": {"category": "stdout", "output": format!("{text}
+")}})),
+                ),
                 Direction::AdapterError => return,
             };
-            let Ok(message) = serde_json::from_str::<Value>(text) else {
+            let Some(message) = message else {
                 return;
             };
             if !Scrub::keeps(&message) {
@@ -246,6 +269,17 @@ fn codelldb() -> Option<AdapterCommand> {
     })
 }
 
+fn lldb_dap() -> Option<AdapterCommand> {
+    let program = PathBuf::from(std::env::var_os("VIREO_TEST_LLDB_DAP")?);
+    Some(AdapterCommand {
+        program,
+        args: Vec::new(),
+        cwd: None,
+        env: Vec::new(),
+        connection: Connection::Stdio,
+    })
+}
+
 fn js_debug() -> Option<AdapterCommand> {
     let script = PathBuf::from(std::env::var_os("VIREO_TEST_JSDEBUG")?);
     adapter::find(AdapterKind::JsDebug, Some(&script))
@@ -286,7 +320,7 @@ fn run_scenarios(adapter: &str, command: Option<AdapterCommand>) {
         eprintln!("skipped: {adapter} is not available");
         return;
     };
-    let folder = workspace(adapter == "codelldb");
+    let folder = workspace(adapter == "codelldb" || adapter == "lldbdap");
     for Scenario { name, plan, drive } in SCENARIOS {
         if !name.starts_with(adapter) {
             continue;
@@ -319,6 +353,12 @@ fn node_sessions_with_js_debug() {
 #[ignore = "needs CodeLLDB"]
 fn rust_session_with_codelldb() {
     run_scenarios("codelldb", codelldb());
+}
+
+#[test]
+#[ignore = "needs lldb-dap"]
+fn rust_session_with_lldb_dap() {
+    run_scenarios("lldbdap", lldb_dap());
 }
 
 /// A program that ends with the test, however it ends.
@@ -436,4 +476,148 @@ fn codelldb_ends_with_the_application() {
         Some(command) => adapters_end_with_the_application(&command),
         None => eprintln!("skipped: CodeLLDB is not available"),
     }
+}
+
+/// A Java program: a breakpoint in the method that three iterations call.
+fn java_plan(work: &Path, arguments: Value) -> Plan {
+    let source = work.join("src").join("Main.java");
+    let mut breakpoints = Breakpoints::default();
+    breakpoints.set(&source, Breakpoint::new(3));
+    plan("java", arguments, breakpoints)
+}
+
+/// Stops at each of the three calls, reads the argument and goes on, until the program ends
+/// with what it prints.
+fn java_session(mut run: Run) {
+    for expected in 0..3 {
+        let stop = run.stops("breakpoint");
+        let thread = stop.thread_id.expect("a thread");
+        let top = run.top(thread);
+        assert_eq!(top.line, 3, "{top:?}");
+        let argument = run.locals(top.id, "Local");
+        assert_eq!(variable(&argument, "n").value, expected.to_string());
+        run.go::<Continue>(thread);
+    }
+    run.terminates();
+    assert!(run.output.contains("total 5"), "{}", run.output);
+    run.end();
+}
+
+/// The Java language server and the plugin of the Java debugger, when they are named.
+fn jdtls() -> Option<(PathBuf, PathBuf)> {
+    let server = PathBuf::from(std::env::var_os("VIREO_TEST_JDTLS")?);
+    let plugin = PathBuf::from(std::env::var_os("VIREO_TEST_JAVA_DEBUG")?);
+    Some((server, plugin))
+}
+
+/// What the editor sends the language server to start a session, as the plugin answers it.
+fn ask(server: &vireo_lsp::LanguageServer, command: &str, arguments: Vec<Value>) -> Value {
+    let command = vireo_lsp::lsp_types::Command {
+        title: String::new(),
+        command: command.to_owned(),
+        arguments: Some(arguments),
+    };
+    futures::executor::block_on(server.execute_command(command)).unwrap_or(Value::Null)
+}
+
+#[test]
+#[ignore = "needs the Java language server, the java-debug plugin and a JDK"]
+fn java_session_with_java_debug() {
+    use vireo_dap::java;
+    let Some((jdtls, plugin)) = jdtls() else {
+        eprintln!("skipped: jdtls and the java-debug plugin are not available");
+        return;
+    };
+    let folder = workspace(false);
+    let root = folder.path();
+    let source = root.join("src").join("Main.java");
+    fs::create_dir_all(source.parent().expect("a folder")).expect("src");
+    fs::write(&source, MAIN_JAVA).expect("Main.java");
+    let launcher = fs::read_dir(jdtls.join("plugins"))
+        .expect("the plugins of jdtls")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .starts_with("org.eclipse.equinox.launcher_")
+            })
+        })
+        .expect("the launcher of jdtls");
+    let os = if cfg!(windows) {
+        "config_win"
+    } else {
+        "config_linux"
+    };
+    let config = vireo_lsp::ServerConfig {
+        name: "jdtls".to_owned(),
+        command: which::which("java").expect("java"),
+        args: [
+            "-Declipse.application=org.eclipse.jdt.ls.core.id1",
+            "-Dosgi.bundles.defaultStartLevel=4",
+            "-Declipse.product=org.eclipse.jdt.ls.core.product",
+            "-Xmx1G",
+            "--add-modules=ALL-SYSTEM",
+            "--add-opens",
+            "java.base/java.util=ALL-UNNAMED",
+            "--add-opens",
+            "java.base/java.lang=ALL-UNNAMED",
+            "-jar",
+            &launcher.display().to_string(),
+            "-configuration",
+            &jdtls.join(os).display().to_string(),
+            "-data",
+            &root.join(".jdtls").display().to_string(),
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        language_ids: vec!["java".to_owned()],
+    };
+    let server = vireo_lsp::LanguageServer::start_with_options(
+        &vireo_lsp::LocalLauncher,
+        &config,
+        root,
+        Some(java::initialization_options(&plugin)),
+        |_| {},
+    )
+    .expect("the language server starts");
+    server
+        .did_open(&source, "java", 1, &MAIN_JAVA.into())
+        .expect("the file opens");
+    // The language server answers with nothing until it has read the project.
+    let folder_uri = vireo_lsp::uri_from_path(root).expect("a uri");
+    let mut class = None;
+    for _ in 0..60 {
+        let answer = ask(
+            &server,
+            java::RESOLVE_MAIN_CLASS,
+            vec![json!(folder_uri.as_str())],
+        );
+        class = java::pick_main_class(&java::main_classes(&answer), Some(&source), None)
+            .expect("a class");
+        if class.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let class = class.expect("the language server lists the class with a main");
+    let paths = java::class_paths(&ask(
+        &server,
+        java::RESOLVE_CLASSPATH,
+        vec![json!(class.name), json!(class.project)],
+    ))
+    .expect("class paths");
+    let port = java::session_port(&ask(&server, java::START_SESSION, Vec::new())).expect("a port");
+    let launch: vireo_dap::LaunchConfig = serde_json::from_value(
+        json!({"name": "Main", "adapter": "java", "mainClass": class.name, "cwd": root}),
+    )
+    .expect("a configuration");
+    let arguments = launch
+        .for_java_class(&class, &paths)
+        .arguments(AdapterKind::JavaDebug)
+        .expect("arguments");
+    let connected = Client::connect_tcp("127.0.0.1", port, None).expect("the debug server answers");
+    let run = Run::begin_with(connected, java_plan(root, arguments), Options::default());
+    java_session(run);
+    server.shutdown();
 }

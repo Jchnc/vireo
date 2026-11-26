@@ -1,0 +1,103 @@
+use super::*;
+
+fn format(text: &str) -> String {
+    super::format(text, &Options::default()).expect("formats")
+}
+
+#[test]
+fn blocks_are_indented_and_statements_have_one_line_each() {
+    assert_eq!(
+        format("a{color:red;b{margin:0 auto}}"),
+        "a {\n  color: red;\n  b {\n    margin: 0 auto;\n  }\n}\n"
+    );
+}
+
+#[test]
+fn selector_lists_have_a_selector_to_a_line() {
+    assert_eq!(
+        format(".a,.b ,\n.c>.d{x:y}"),
+        ".a,\n.b,\n.c > .d {\n  x: y;\n}\n"
+    );
+}
+
+#[test]
+fn variables_and_mixins_are_read_as_they_are_written() {
+    let less = "@color:#FF0000;\n.mixin(@a;@b:2){width:@a}\n.box{.mixin(1px;2px);&:extend(.b all);\n  .inner when (@pad>5){padding:@pad}}\n";
+    assert_eq!(
+        format(less),
+        "@color: #FF0000;\n.mixin(@a; @b: 2) {\n  width: @a;\n}\n.box {\n  .mixin(1px; 2px);\n  &:extend(.b all);\n  .inner when (@pad>5) {\n    padding: @pad;\n  }\n}\n"
+    );
+}
+
+#[test]
+fn interpolation_escapes_and_urls_are_left_alone() {
+    let less = ".@{name}-x{background:url(data:image/png;base64,AA,BB);prop-@{p}:1;width:~\"calc(100% - @{pad})\"}";
+    assert_eq!(
+        format(less),
+        ".@{name}-x {\n  background: url(data:image/png;base64,AA,BB);\n  prop-@{p}: 1;\n  width: ~\"calc(100% - @{pad})\";\n}\n"
+    );
+}
+
+#[test]
+fn values_with_several_parts_go_one_to_a_line() {
+    assert_eq!(
+        format("a{box-shadow:inset 0 1px 0 red,0 0 2px blue;font-family:A,B}"),
+        "a {\n  box-shadow:\n    inset 0 1px 0 red,\n    0 0 2px blue;\n  font-family: A, B;\n}\n"
+    );
+}
+
+#[test]
+fn numbers_are_as_short_as_they_go_and_important_is_spaced() {
+    assert_eq!(
+        format("a{opacity:.50;margin:-.5em 1.0px;color:red ! important;width:a-1.0}"),
+        "a {\n  opacity: 0.5;\n  margin: -0.5em 1px;\n  color: red !important;\n  width: a-1.0;\n}\n"
+    );
+}
+
+#[test]
+fn comments_stay_where_they_were_and_blank_lines_are_kept_once() {
+    let less = "// top\n.a{ // after the brace\n  color:red; // trailing\n\n\n  /* block */\n  b:c}\n\n.d{}";
+    assert_eq!(
+        format(less),
+        "// top\n.a {\n  // after the brace\n  color: red; // trailing\n\n  /* block */\n  b: c;\n}\n\n.d {\n}\n"
+    );
+}
+
+#[test]
+fn at_rules_keep_their_queries_on_a_line() {
+    assert_eq!(
+        format(
+            "@media (min-width:768px) and (max-width:1024px),print{a{b:c}}\n@import (reference)  \"foo\";"
+        ),
+        "@media (min-width: 768px) and (max-width: 1024px),print {\n  a {\n    b: c;\n  }\n}\n@import (reference) \"foo\";\n"
+    );
+}
+
+#[test]
+fn formatting_again_changes_nothing() {
+    let less = "@a:1;.m(@x;@y){c:d;e:f,g h}.b{.m(1;2);>li{x:y}}";
+    let once = format(less);
+    assert_eq!(format(&once), once);
+}
+
+#[test]
+fn text_that_does_not_close_is_refused() {
+    let options = Options::default();
+    assert!(super::format("a{b:c", &options).is_err());
+    assert!(super::format("a{b:c}}", &options).is_err());
+    assert!(super::format("a{b:\"c}", &options).is_err());
+    assert!(super::format("a{b:`js`}", &options).is_err());
+    assert!(super::format("a{b: /* c */ d; e // f\n :g}", &options).is_err());
+}
+
+#[test]
+fn tabs_indent_when_the_options_say_so() {
+    let options = Options {
+        indent: crate::Indent::Tabs,
+        ..Options::default()
+    };
+    assert_eq!(
+        super::format("a{b:c}", &options).expect("formats"),
+        "a {\n\tb: c;\n}\n"
+    );
+}

@@ -2,7 +2,7 @@
 //! [`Job`], so that it can be sent to a thread of its own, and what comes back is the changes to
 //! make, not the whole text.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::PathBuf;
 
 use crate::external::{self, Installed};
@@ -47,6 +47,10 @@ pub struct Job {
     pub project_config: bool,
     /// The bytes of the text whose lines are formatted, or all of it.
     pub range: Option<Range<usize>>,
+    /// The Node that runs a configuration of the project that is a program, such as
+    /// `prettier.config.js`, which the user allows by giving it; without one such a
+    /// configuration is not read.
+    pub node: Option<PathBuf>,
 }
 
 /// Formats the text of the job and returns the changes that make the result of it, none when it
@@ -62,45 +66,74 @@ pub fn run(job: &Job) -> Result<Vec<Change>, Error> {
     let text = job.text.replace("\r\n", "\n");
     let mut options = job.options.clone();
     if job.project_config
-        && let (Engine::Builtin(_), Some(found)) =
-            (&job.engine, job.path.as_deref().and_then(config::discover))
+        && let (Engine::Builtin(_), Some(path)) = (&job.engine, job.path.as_deref())
     {
-        found.apply(&mut options);
+        let programs = job
+            .node
+            .as_deref()
+            .map_or(config::Programs::Skip, config::Programs::Node);
+        if let Some(found) = config::discover_with(path, programs)? {
+            found.apply(&mut options);
+        }
     }
     let formatted = produce(job, &options, &text)?;
     let changes = diff(&text, &formatted);
     let Some(range) = &job.range else {
         return Ok(changes);
     };
-    let mut taken: Vec<bool> = changes.iter().map(|change| change.touches(range)).collect();
-    // Each step takes a neighbour of what is taken, so there are at most as many as changes.
-    for _ in 0..=changes.len() {
-        if taken.iter().all(|taken| *taken) || taken.iter().all(|taken| !*taken) {
-            break;
-        }
-        let partial = apply(&text, &chosen(&changes, &taken));
-        if produce(job, &options, &partial).is_ok_and(|again| again == formatted) {
-            break;
-        }
-        let first = taken.iter().position(|taken| *taken).unwrap_or(0);
-        let last = taken.iter().rposition(|taken| *taken).unwrap_or(0);
-        if last + 1 < taken.len() {
-            taken[last + 1] = true;
-        } else if first > 0 {
-            taken[first - 1] = true;
-        }
-    }
-    Ok(chosen(&changes, &taken))
+    let touched: Vec<usize> = (0..changes.len())
+        .filter(|at| changes[*at].touches(range))
+        .collect();
+    let (Some(&first), Some(&last)) = (touched.first(), touched.last()) else {
+        return Ok(Vec::new());
+    };
+    let formats_the_same =
+        |partial: &str| produce(job, &options, partial).is_ok_and(|again| again == formatted);
+    Ok(smallest_valid(
+        &text,
+        &changes,
+        first..=last,
+        formats_the_same,
+    ))
 }
 
-/// The changes that are `taken`.
-fn chosen(changes: &[Change], taken: &[bool]) -> Vec<Change> {
-    changes
-        .iter()
-        .zip(taken)
-        .filter(|(_, taken)| **taken)
-        .map(|(change, _)| change.clone())
-        .collect()
+/// How many windows of changes are tried before all of them are taken.
+const MAX_TRIES: usize = 48;
+
+/// The fewest changes, next to each other and around `touched`, that leave a text `valid` accepts:
+/// the ones that were asked for, and then the nearest neighbours on either side, since which of
+/// them belongs with a change is not known beforehand.
+fn smallest_valid(
+    text: &str,
+    changes: &[Change],
+    touched: RangeInclusive<usize>,
+    valid: impl Fn(&str) -> bool,
+) -> Vec<Change> {
+    let (first, last) = touched.into_inner();
+    let mut tries = 0;
+    for extra in 0..changes.len() {
+        for before in 0..=extra {
+            let Some(from) = first.checked_sub(before) else {
+                continue;
+            };
+            let to = last + (extra - before);
+            if to >= changes.len() {
+                continue;
+            }
+            let window = &changes[from..=to];
+            if from == 0 && to + 1 == changes.len() {
+                return window.to_vec();
+            }
+            tries += 1;
+            if tries > MAX_TRIES {
+                return changes.to_vec();
+            }
+            if valid(&apply(text, window)) {
+                return window.to_vec();
+            }
+        }
+    }
+    changes.to_vec()
 }
 
 /// The text formatted by the engine of the job.
@@ -134,6 +167,7 @@ mod tests {
             options: Options::default(),
             project_config: true,
             range: None,
+            node: None,
         }
     }
 
@@ -176,6 +210,43 @@ mod tests {
     }
 
     #[test]
+    fn a_configuration_that_is_a_program_is_run_only_when_node_is_given() {
+        let Some(node) = config::find_node() else {
+            return;
+        };
+        let dir = tempfile::tempdir().expect("folder");
+        std::fs::write(
+            dir.path().join("prettier.config.cjs"),
+            "module.exports = { semi: false };",
+        )
+        .expect("file");
+        let mut with = job(
+            Language::JavaScript,
+            "const a = 1;
+",
+        );
+        with.path = Some(dir.path().join("a.js"));
+        assert_eq!(run(&with), Ok(Vec::new()));
+        with.node = Some(node);
+        let changes = run(&with).expect("formats");
+        assert_eq!(
+            apply(
+                "const a = 1;
+",
+                &changes
+            ),
+            "const a = 1
+"
+        );
+        std::fs::write(
+            dir.path().join("prettier.config.cjs"),
+            "throw new Error('no');",
+        )
+        .expect("file");
+        assert!(matches!(run(&with), Err(Error::External(_))));
+    }
+
+    #[test]
     fn text_that_is_too_long_is_refused() {
         let text = " ".repeat(MAX_TEXT + 1);
         assert_eq!(run(&job(Language::Json, &text)), Err(Error::TooLarge));
@@ -209,6 +280,32 @@ mod tests {
         let partial = apply(css, &run(&first).expect("formats"));
         assert_eq!(partial.matches("@media").count(), 1);
         assert_eq!(partial, all);
+    }
+
+    #[test]
+    fn the_neighbour_that_is_needed_is_found_on_either_side() {
+        // Five lines that each change; the third needs the second, which the first and the
+        // fourth do not.
+        let old = "a\nb\nc\nd\ne\n";
+        let lines: Vec<Change> = (0..5)
+            .map(|at| {
+                let (start, end) = (at * 2, at * 2 + 2);
+                Change {
+                    lines: start..end,
+                    edits: vec![crate::Edit {
+                        range: start..end - 1,
+                        text: old[start..end - 1].to_uppercase(),
+                    }],
+                }
+            })
+            .collect();
+        let valid = |partial: &str| partial.contains('B') == partial.contains('C');
+        let taken = smallest_valid(old, &lines, 2..=2, valid);
+        assert_eq!(taken, lines[1..=2]);
+        let none_needed = smallest_valid(old, &lines, 3..=3, |_| true);
+        assert_eq!(none_needed, lines[3..=3]);
+        let everything = smallest_valid(old, &lines, 2..=2, |_| false);
+        assert_eq!(everything, lines);
     }
 
     #[test]

@@ -19,11 +19,20 @@ pub enum AdapterKind {
     /// `js-debug` (`vscode-js-debug`), for Node and TypeScript, run by Node as a server that
     /// takes one connection for each session it opens.
     JsDebug,
+    /// The Java debugger, a plugin of the Java language server, which starts a debug server
+    /// of its own for each session and says which port it listens on; see [`crate::java`].
+    JavaDebug,
 }
 
 impl AdapterKind {
     /// Every adapter, in the order they are preferred for the languages they share.
-    pub const ALL: [Self; 4] = [Self::CodeLldb, Self::LldbDap, Self::DebugPy, Self::JsDebug];
+    pub const ALL: [Self; 5] = [
+        Self::CodeLldb,
+        Self::LldbDap,
+        Self::DebugPy,
+        Self::JsDebug,
+        Self::JavaDebug,
+    ];
 
     /// The name launch configurations call it by.
     pub fn id(self) -> &'static str {
@@ -32,6 +41,7 @@ impl AdapterKind {
             Self::LldbDap => "lldb-dap",
             Self::DebugPy => "debugpy",
             Self::JsDebug => "js-debug",
+            Self::JavaDebug => "java",
         }
     }
 
@@ -42,6 +52,7 @@ impl AdapterKind {
             Self::LldbDap => "LLDB DAP",
             Self::DebugPy => "debugpy",
             Self::JsDebug => "js-debug",
+            Self::JavaDebug => "Java Debug",
         }
     }
 
@@ -51,6 +62,7 @@ impl AdapterKind {
             Self::CodeLldb | Self::LldbDap => "Rust, C and C++",
             Self::DebugPy => "Python",
             Self::JsDebug => "JavaScript and TypeScript",
+            Self::JavaDebug => "Java",
         }
     }
 
@@ -65,6 +77,13 @@ impl AdapterKind {
                  releases of microsoft/vscode-js-debug, and name its src/dapDebugServer.js as \
                  the \"adapterPath\". The copy that VS Code carries is found by itself."
             }
+            Self::JavaDebug => {
+                "It runs inside the Java language server: put `jdtls` on the PATH, and the jar \
+                 of the java-debug plugin (com.microsoft.java.debug.plugin, from Maven Central) \
+                 in the java-debug folder of Vireo's configuration, or name it in \
+                 VIREO_JAVA_DEBUG_PLUGIN. The one that VS Code's Java debugger carries is found \
+                 by itself."
+            }
         }
     }
 
@@ -75,6 +94,7 @@ impl AdapterKind {
             "lldb-dap" | "lldb-vscode" => Some(Self::LldbDap),
             "debugpy" | "python" => Some(Self::DebugPy),
             "js-debug" | "pwa-node" | "node" | "node2" => Some(Self::JsDebug),
+            "java" | "java-debug" | "jdtls" => Some(Self::JavaDebug),
             _ => None,
         }
     }
@@ -86,6 +106,7 @@ impl AdapterKind {
             Self::LldbDap => &["lldb-dap", "lldb-vscode"],
             Self::DebugPy => &["python", "python3", "py"],
             Self::JsDebug => &["node"],
+            Self::JavaDebug => &[],
         }
     }
 
@@ -96,7 +117,9 @@ impl AdapterKind {
                 vec!["--port".to_owned(), "{port}".to_owned()],
                 Connection::Tcp,
             ),
-            Self::LldbDap => (Vec::new(), Connection::Stdio),
+            // The adapter of a Java session is the language server's, which is no process of
+            // its own: [`find`] never answers with this.
+            Self::LldbDap | Self::JavaDebug => (Vec::new(), Connection::Stdio),
             Self::DebugPy => (
                 vec!["-m".to_owned(), "debugpy.adapter".to_owned()],
                 Connection::Stdio,
@@ -161,6 +184,10 @@ impl Adapter {
 pub fn find(kind: AdapterKind, configured: Option<&Path>) -> Result<Adapter, DapError> {
     if kind == AdapterKind::JsDebug {
         return find_js_debug(configured);
+    }
+    if kind == AdapterKind::JavaDebug {
+        // It runs inside the language server, which the editor asks for it.
+        return Err(DapError::NotFound(kind.label().to_owned()));
     }
     if let Some(path) = configured {
         let program =

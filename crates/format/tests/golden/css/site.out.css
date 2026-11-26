@@ -11,7 +11,7 @@
   box-sizing: border-box;
 }
 html {
-  font: 16px / 1.5 var(--font);
+  font: 16px/1.5 var(--font);
 }
 a:hover,
 a:focus-visible {

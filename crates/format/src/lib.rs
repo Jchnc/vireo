@@ -9,11 +9,12 @@
 //! as one undo step and keep the cursor, the selections and the marks where
 //! they were, and so that only the edits of a selection can be applied.
 //!
-//! XML and JSON (with comments) are written here. JavaScript, TypeScript,
-//! CSS, HTML and Markdown are formatted by Biome's crates, whose output
-//! agrees with Prettier's on nearly every line; YAML by `pretty_yaml`, which does too, and
-//! TOML by `taplo`. [`config`] reads the options
-//! a project already has in its `.prettierrc`, `biome.json` or `dprint.json`,
+//! XML, JSON (with comments) and Less are written here. JavaScript, TypeScript, CSS, SCSS,
+//! HTML, Vue, Svelte and Markdown are formatted by Biome's crates, whose output agrees with
+//! Prettier's on nearly every line, and the scripts and styles of HTML, Vue and Svelte by the
+//! formatters of their languages; YAML by `pretty_yaml`, which agrees too, and TOML by `taplo`.
+//! [`config`] reads the options a project already has in its `.prettierrc`, `biome.json` or
+//! `dprint.json`, running a configuration that is a program with Node when it is allowed to,
 //! and [`external`] runs the `prettier` or `biome` a project has installed.
 //!
 //! Every formatter checks its own work: the result must parse again, and
@@ -29,6 +30,7 @@ pub mod external;
 mod job;
 mod json;
 mod language;
+mod less;
 mod options;
 mod text;
 mod xml;
@@ -58,7 +60,13 @@ fn dispatch(language: Language, text: &str, options: &Options) -> Result<String,
     let formatted = once(language, text, options)?;
     let to_check = matches!(
         language,
-        Language::Html | Language::Markdown | Language::Yaml | Language::Toml
+        Language::Html
+            | Language::Vue
+            | Language::Svelte
+            | Language::Less
+            | Language::Markdown
+            | Language::Yaml
+            | Language::Toml
     );
     if to_check && once(language, &formatted, options).as_deref() != Ok(&formatted) {
         return Err(Error::Unsafe("formatting its result changes it".to_owned()));
@@ -76,7 +84,11 @@ fn once(language: Language, text: &str, options: &Options) -> Result<String, Err
         | Language::TypeScript
         | Language::Tsx
         | Language::Css
+        | Language::Scss
+        | Language::Less
         | Language::Html
+        | Language::Vue
+        | Language::Svelte
         | Language::Markdown => biome::format(language, text, options),
         Language::Yaml | Language::Toml => data::format(language, text, options),
     }

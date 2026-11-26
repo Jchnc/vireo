@@ -540,7 +540,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::Restricted,
         group: "Formatter",
         title: "Formatter",
-        description: "Who formats the file. Auto uses Vireo's own formatter for XML, JSON, JavaScript, TypeScript, CSS, HTML, Markdown, YAML and TOML, and the language server for the rest; Prettier and Biome are the ones the project has installed. Set it for one language in a \"[language]\" block.",
+        description: "Who formats the file. Auto uses Vireo's own formatter for XML, JSON, JavaScript, TypeScript, CSS, SCSS, Less, HTML, Vue, Svelte, Markdown, YAML and TOML, and the language server for the rest; Prettier and Biome are the ones the project has installed. Set it for one language in a \"[language]\" block.",
         kind: Kind::Enum(&[
             ("auto", "Auto"),
             ("builtin", "Vireo"),
@@ -556,7 +556,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::Restricted,
         group: "Formatter",
         title: "Prefer the Project's Tool",
-        description: "With Auto, run the Prettier or Biome the project has installed, when it has one, instead of Vireo's own formatter.",
+        description: "With Auto, run the Prettier or Biome the project has installed, when it has one, instead of Vireo's own formatter. It also lets Vireo run a prettier.config.js or another configuration of the project that is a program, with Node, to read its options; without it such a file is not read.",
         kind: Kind::Bool,
     },
     SettingSpec {

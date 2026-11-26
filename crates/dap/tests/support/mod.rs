@@ -161,10 +161,15 @@ impl Run {
             Event::StartDebugging(request) => self.open_child(from, request),
             Event::RunInTerminal(request) if self.options.run_programs => {
                 let program = request.arguments.args.first().expect("a program");
+                // CodeLLDB sends no folder, and leaves the program to run where it is launched.
+                let cwd = match request.arguments.cwd.as_str() {
+                    "" => self.plan.arguments["cwd"].as_str().unwrap_or("."),
+                    cwd => cwd,
+                };
                 let mut command = Command::new(program);
                 command
                     .args(&request.arguments.args[1..])
-                    .current_dir(&request.arguments.cwd)
+                    .current_dir(cwd)
                     .stdin(Stdio::null());
                 for (name, value) in request.arguments.env.iter().flatten() {
                     match value {
@@ -439,7 +444,7 @@ pub struct Scenario {
 }
 
 /// Every session there is.
-pub const SCENARIOS: [Scenario; 9] = [
+pub const SCENARIOS: [Scenario; 10] = [
     Scenario {
         name: "debugpy-session",
         plan: python_session_plan,
@@ -484,6 +489,11 @@ pub const SCENARIOS: [Scenario; 9] = [
         name: "codelldb-session",
         plan: rust_session_plan,
         drive: rust_session,
+    },
+    Scenario {
+        name: "lldbdap-session",
+        plan: lldb_dap_session_plan,
+        drive: lldb_dap_session,
     },
 ];
 
@@ -617,6 +627,15 @@ fn python_exception(mut run: Run, work: &Path) {
 }
 
 fn rust_session_plan(work: &Path) -> Plan {
+    native_plan(work, "codelldb")
+}
+
+fn lldb_dap_session_plan(work: &Path) -> Plan {
+    native_plan(work, "lldb-dap")
+}
+
+/// The Rust program of `work` under the LLDB adapter `adapter`.
+fn native_plan(work: &Path, adapter: &str) -> Plan {
     let source = work.join("main.rs");
     let mut breakpoints = Breakpoints::default();
     breakpoints.set(&source, Breakpoint::new(47));
@@ -630,14 +649,26 @@ fn rust_session_plan(work: &Path) -> Plan {
     let arguments = json!({
         "name": "demo", "type": "lldb", "request": "launch", "program": work.join("demo.exe"),
         "cwd": work, "args": [], "stopOnEntry": false, "sourceLanguages": ["rust"],
+        "console": "internalConsole",
     });
-    plan("codelldb", arguments, breakpoints)
+    plan(adapter, arguments, breakpoints)
 }
 
 /// A native program: a conditional breakpoint, nested values, stepping and the program's own
 /// output, which `CodeLLDB` does not send as events.
-fn rust_session(mut run: Run, work: &Path) {
+fn rust_session(run: Run, work: &Path) {
     let _ = work;
+    native_session(run, true);
+}
+
+/// The same under `lldb-dap`, which has no formatters for Rust: a `String` is its fields.
+fn lldb_dap_session(run: Run, work: &Path) {
+    let _ = work;
+    native_session(run, false);
+}
+
+/// The native session; `formatted` when the adapter shows Rust values as Rust does.
+fn native_session(mut run: Run, formatted: bool) {
     let stop = run.stops("breakpoint");
     let thread = stop.thread_id.expect("a thread");
     let top = run.top(thread);
@@ -652,9 +683,14 @@ fn rust_session(mut run: Run, work: &Path) {
     let shape = variable(&locals, "shape");
     assert!(shape.variables_reference > 0, "{shape:?}");
     let fields = run.children(shape.variables_reference);
-    assert_eq!(variable(&fields, "name").value.trim_matches('"'), "square");
-    let corners = run.children(variable(&fields, "corners").variables_reference);
-    assert!(corners.len() >= 4, "{corners:?}");
+    let name = variable(&fields, "name");
+    if formatted {
+        assert_eq!(name.value.trim_matches('"'), "square");
+        let corners = run.children(variable(&fields, "corners").variables_reference);
+        assert!(corners.len() >= 4, "{corners:?}");
+    } else {
+        assert!(name.variables_reference > 0, "{name:?}");
+    }
     run.step::<Next>(thread);
     run.step::<StepIn>(thread);
     assert!(run.frames(thread).len() >= 2);

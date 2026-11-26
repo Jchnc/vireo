@@ -1,4 +1,5 @@
-//! JavaScript, TypeScript, CSS, HTML and Markdown, formatted by Biome's formatters.
+//! JavaScript, TypeScript, CSS, SCSS, Less, HTML, Vue, Svelte and Markdown, formatted by
+//! Biome's formatters.
 //!
 //! Biome's output agrees with Prettier's on all but a few lines of a large corpus, which is
 //! what projects expect, and it is as fast as the file is long. The result is parsed again, and
@@ -6,8 +7,7 @@
 //! reaches the file.
 
 use biome_formatter::{IndentStyle, IndentWidth, LineWidth};
-use biome_languages::css::CssFileSource;
-use biome_languages::html::HtmlFileSource;
+use biome_languages::css::{CssEmbeddingKind, CssFileSource, EmbeddingHtmlKind};
 use biome_languages::javascript::JsFileSource;
 
 use crate::{ArrowParens, Error, Indent, Language, Options, Quotes, Semicolons, TrailingCommas};
@@ -17,8 +17,11 @@ pub fn format(language: Language, text: &str, options: &Options) -> Result<Strin
         Language::JavaScript | Language::Jsx | Language::TypeScript | Language::Tsx => {
             javascript(language, text, options)?
         }
-        Language::Css => css(text, options)?,
-        Language::Html => html(text, options)?,
+        Language::Css | Language::Scss => stylesheet(language, text, options)?,
+        Language::Less => crate::less::format(text, options)?,
+        Language::Html | Language::Vue | Language::Svelte => {
+            markup::format(language, text, options)?
+        }
         Language::Markdown => markdown(text, options)?,
         Language::Xml | Language::Json | Language::Jsonc | Language::Yaml | Language::Toml => {
             return Err(Error::Unsafe(format!(
@@ -27,12 +30,18 @@ pub fn format(language: Language, text: &str, options: &Options) -> Result<Strin
             )));
         }
     };
-    if matches!(language, Language::Html | Language::Markdown)
-        && letters(text) != letters(&formatted)
-    {
-        return Err(Error::Unsafe("its words differ".to_owned()));
+    let same = match language {
+        Language::Html | Language::Vue | Language::Svelte | Language::Markdown | Language::Scss => {
+            letters(text) == letters(&formatted)
+        }
+        Language::Less => skeleton(text) == skeleton(&formatted),
+        _ => true,
+    };
+    if same {
+        Ok(formatted)
+    } else {
+        Err(Error::Unsafe("its words differ".to_owned()))
     }
-    Ok(formatted)
 }
 
 /// The letters of `text`, in order and in lower case: what formatting must not change in
@@ -40,6 +49,15 @@ pub fn format(language: Language, text: &str, options: &Options) -> Result<Strin
 fn letters(text: &str) -> Vec<char> {
     text.chars()
         .filter(|ch| ch.is_alphabetic())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// What of a Less file formatting must not change: everything but the spaces, the numbers, the
+/// quotes and the punctuation that is written or left out to taste.
+fn skeleton(text: &str) -> Vec<char> {
+    text.chars()
+        .filter(|ch| !ch.is_whitespace() && !ch.is_ascii_digit() && !".+-'\";,".contains(*ch))
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -57,9 +75,13 @@ fn width(options: &Options) -> LineWidth {
     LineWidth::try_from(options.clamped_width()).unwrap_or_default()
 }
 
-/// The first error of a parse as a syntax error of `text`.
+/// The first error of a parse as a syntax error of `text`; `base` is where in `text` the parsed
+/// code begins, when it is a part of it.
 macro_rules! syntax_error {
-    ($text:expr, $parse:expr) => {{
+    ($text:expr, $parse:expr) => {
+        syntax_error!($text, $parse, 0)
+    };
+    ($text:expr, $parse:expr, $base:expr) => {{
         let first = $parse.diagnostics().first();
         let offset = first
             .and_then(|diagnostic| diagnostic.span())
@@ -68,7 +90,7 @@ macro_rules! syntax_error {
             || "the file does not parse".to_owned(),
             |diagnostic| diagnostic.message.to_string(),
         );
-        Error::syntax_at($text, offset, message)
+        Error::syntax_at($text, $base + offset, message)
     }};
 }
 
@@ -83,28 +105,25 @@ macro_rules! code {
     };
 }
 
-fn javascript(language: Language, text: &str, options: &Options) -> Result<String, Error> {
+mod markup;
+mod slashes;
+
+/// How JavaScript or TypeScript of `source` is formatted.
+fn js_options(
+    source: JsFileSource,
+    options: &Options,
+) -> biome_js_formatter::context::JsFormatOptions {
     use biome_formatter::QuoteStyle;
     use biome_js_formatter::context::{
         ArrowParentheses, JsFormatOptions, Semicolons as JsSemicolons,
         trailing_commas::TrailingCommas as JsCommas,
     };
-    let source = match language {
-        Language::TypeScript => JsFileSource::ts(),
-        Language::Tsx => JsFileSource::tsx(),
-        // JSX is written in files that are called JavaScript, so those may have it.
-        _ => JsFileSource::jsx(),
-    };
-    let parse = biome_js_parser::parse(text, source, biome_js_parser::JsParserOptions::default());
-    if parse.has_errors() {
-        return Err(syntax_error!(text, parse));
-    }
     let (style, indent_width) = indent(options);
     let quote = match options.quotes {
         Quotes::Double => QuoteStyle::Double,
         Quotes::Single => QuoteStyle::Single,
     };
-    let formatting = JsFormatOptions::new(source)
+    JsFormatOptions::new(source)
         .with_indent_style(style)
         .with_indent_width(indent_width)
         .with_line_width(width(options))
@@ -122,9 +141,22 @@ fn javascript(language: Language, text: &str, options: &Options) -> Result<Strin
             ArrowParens::Always => ArrowParentheses::Always,
             ArrowParens::AsNeeded => ArrowParentheses::AsNeeded,
         })
-        .with_bracket_spacing(options.bracket_spacing.into());
+        .with_bracket_spacing(options.bracket_spacing.into())
+}
+
+fn javascript(language: Language, text: &str, options: &Options) -> Result<String, Error> {
+    let source = match language {
+        Language::TypeScript => JsFileSource::ts(),
+        Language::Tsx => JsFileSource::tsx(),
+        // JSX is written in files that are called JavaScript, so those may have it.
+        _ => JsFileSource::jsx(),
+    };
+    let parse = biome_js_parser::parse(text, source, biome_js_parser::JsParserOptions::default());
+    if parse.has_errors() {
+        return Err(syntax_error!(text, parse));
+    }
     let formatted = code!(biome_js_formatter::format_node(
-        formatting,
+        js_options(source, options),
         &parse.syntax(),
         Vec::new()
     ));
@@ -139,59 +171,64 @@ fn javascript(language: Language, text: &str, options: &Options) -> Result<Strin
     Ok(formatted)
 }
 
-fn css(text: &str, options: &Options) -> Result<String, Error> {
+/// How CSS or SCSS of `source` is formatted.
+fn css_options(
+    source: CssFileSource,
+    options: &Options,
+) -> biome_css_formatter::context::CssFormatOptions {
     use biome_css_formatter::context::CssFormatOptions;
-    let source = CssFileSource::css();
-    let parse =
-        biome_css_parser::parse_css(text, source, biome_css_parser::CssParserOptions::default());
-    if parse.has_errors() {
-        return Err(syntax_error!(text, parse));
-    }
     let (style, indent_width) = indent(options);
-    let formatting = CssFormatOptions::new(source)
+    CssFormatOptions::new(source)
         .with_indent_style(style)
         .with_indent_width(indent_width)
         .with_line_width(width(options))
         .with_quote_style(match options.quotes {
             Quotes::Double => biome_formatter::QuoteStyle::Double,
             Quotes::Single => biome_formatter::QuoteStyle::Single,
-        });
+        })
+}
+
+/// What the parser takes of a stylesheet of `source`: Vue and Svelte styles have pseudo-classes
+/// of their own.
+fn css_parser_options(source: CssFileSource) -> biome_css_parser::CssParserOptions {
+    let mut options = biome_css_parser::CssParserOptions::default();
+    if source.is_vue_embedded() {
+        options.css_modules = biome_css_parser::CssModulesKind::Vue;
+    } else if matches!(
+        source.as_embedding_kind(),
+        CssEmbeddingKind::Html(EmbeddingHtmlKind::Svelte { .. })
+    ) {
+        options.css_modules = biome_css_parser::CssModulesKind::Classic;
+    }
+    options
+}
+
+/// The grammar that reads a stylesheet of `language`.
+fn css_source(language: Language) -> CssFileSource {
+    match language {
+        Language::Scss => CssFileSource::scss(),
+        _ => CssFileSource::css(),
+    }
+}
+
+fn stylesheet(language: Language, text: &str, options: &Options) -> Result<String, Error> {
+    let source = css_source(language);
+    let parse =
+        biome_css_parser::parse_css(text, source, biome_css_parser::CssParserOptions::default());
+    if parse.has_errors() {
+        return Err(syntax_error!(text, parse));
+    }
     let formatted = code!(biome_css_formatter::format_node(
-        formatting,
+        css_options(source, options),
         &parse.syntax()
     ));
+    let formatted = slashes::restore(text, &formatted, source);
     let again = biome_css_parser::parse_css(
         &formatted,
         source,
         biome_css_parser::CssParserOptions::default(),
     );
     if again.has_errors() {
-        return Err(Error::Unsafe("the result does not parse".to_owned()));
-    }
-    Ok(formatted)
-}
-
-fn html(text: &str, options: &Options) -> Result<String, Error> {
-    use biome_html_formatter::context::{HtmlFormatOptions, SelfCloseVoidElements};
-    let parse =
-        biome_html_parser::parse_html(text, biome_html_parser::HtmlParserOptions::default());
-    if parse.has_errors() {
-        return Err(syntax_error!(text, parse));
-    }
-    let (style, indent_width) = indent(options);
-    let formatting = HtmlFormatOptions::new(HtmlFileSource::html())
-        .with_indent_style(style)
-        .with_indent_width(indent_width)
-        .with_line_width(width(options))
-        .with_self_close_void_elements(SelfCloseVoidElements::Always);
-    let formatted = code!(biome_html_formatter::format_node(
-        formatting,
-        &parse.syntax(),
-        Vec::new()
-    ));
-    if biome_html_parser::parse_html(&formatted, biome_html_parser::HtmlParserOptions::default())
-        .has_errors()
-    {
         return Err(Error::Unsafe("the result does not parse".to_owned()));
     }
     Ok(formatted)

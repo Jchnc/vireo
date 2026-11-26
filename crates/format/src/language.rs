@@ -19,8 +19,16 @@ pub enum Language {
     Tsx,
     /// CSS.
     Css,
+    /// SCSS, which is CSS with variables, nesting and mixins.
+    Scss,
+    /// Less, which is CSS with variables, nesting and mixins of its own kind.
+    Less,
     /// HTML.
     Html,
+    /// Vue single-file components: a template, a script and styles.
+    Vue,
+    /// Svelte components: markup, a script and styles.
+    Svelte,
     /// Markdown.
     Markdown,
     /// YAML.
@@ -84,6 +92,15 @@ impl Language {
             .and_then(|ext| ext.to_str())
             .map(str::to_ascii_lowercase);
         let extension = extension.as_deref();
+        // The editor reads these as the language they are built on, and a stylesheet or a
+        // component is formatted as the language it is written in.
+        match extension {
+            Some("scss") => return Some(Self::Scss),
+            Some("less") => return Some(Self::Less),
+            Some("vue") => return Some(Self::Vue),
+            Some("svelte") => return Some(Self::Svelte),
+            _ => {}
+        }
         match name {
             Some("XML") => return Some(Self::Xml),
             Some("JSON") => return Some(Self::Json),
@@ -98,7 +115,11 @@ impl Language {
             Some("TypeScript") => return Some(Self::TypeScript),
             Some("TSX") => return Some(Self::Tsx),
             Some("CSS") => return Some(Self::Css),
+            Some("SCSS") => return Some(Self::Scss),
+            Some("Less") => return Some(Self::Less),
             Some("HTML") => return Some(Self::Html),
+            Some("Vue") => return Some(Self::Vue),
+            Some("Svelte") => return Some(Self::Svelte),
             Some("Markdown") => return Some(Self::Markdown),
             Some("YAML") => return Some(Self::Yaml),
             Some("TOML") => return Some(Self::Toml),
@@ -113,7 +134,11 @@ impl Language {
             "ts" | "mts" | "cts" => Self::TypeScript,
             "tsx" => Self::Tsx,
             "css" => Self::Css,
+            "scss" => Self::Scss,
+            "less" => Self::Less,
             "html" | "htm" => Self::Html,
+            "vue" => Self::Vue,
+            "svelte" => Self::Svelte,
             "md" | "markdown" => Self::Markdown,
             "yml" | "yaml" => Self::Yaml,
             "toml" => Self::Toml,
@@ -132,7 +157,11 @@ impl Language {
             Self::TypeScript => "TypeScript",
             Self::Tsx => "TSX",
             Self::Css => "CSS",
+            Self::Scss => "SCSS",
+            Self::Less => "Less",
             Self::Html => "HTML",
+            Self::Vue => "Vue",
+            Self::Svelte => "Svelte",
             Self::Markdown => "Markdown",
             Self::Yaml => "YAML",
             Self::Toml => "TOML",
@@ -148,7 +177,11 @@ impl Language {
             Self::JavaScript | Self::Jsx => "babel",
             Self::TypeScript | Self::Tsx => "typescript",
             Self::Css => "css",
+            Self::Scss => "scss",
+            Self::Less => "less",
             Self::Html => "html",
+            Self::Vue => "vue",
+            Self::Svelte => "svelte",
             Self::Markdown => "markdown",
             Self::Yaml => "yaml",
             Self::Toml => "toml",
@@ -169,8 +202,23 @@ mod tests {
         assert_eq!(detect("tsconfig.json"), Some(Language::Json));
         assert_eq!(detect("x.jsonc"), Some(Language::Jsonc));
         assert_eq!(detect("main.mts"), Some(Language::TypeScript));
+        assert_eq!(detect("theme/_vars.SCSS"), Some(Language::Scss));
+        assert_eq!(detect("a.less"), Some(Language::Less));
+        assert_eq!(detect("App.vue"), Some(Language::Vue));
+        assert_eq!(detect("Page.svelte"), Some(Language::Svelte));
         assert_eq!(detect("README"), None);
         assert_eq!(detect("a.rs"), None);
+    }
+
+    #[test]
+    fn a_stylesheet_or_component_is_what_its_extension_says_not_what_the_editor_reads_it_as() {
+        let path = |file: &str| Some(Path::new(file).to_owned());
+        let detect = |file: &str, name: &str| Language::detect(path(file).as_deref(), Some(name));
+        assert_eq!(detect("a.scss", "CSS"), Some(Language::Scss));
+        assert_eq!(detect("a.less", "CSS"), Some(Language::Less));
+        assert_eq!(detect("App.vue", "HTML"), Some(Language::Vue));
+        assert_eq!(detect("Page.svelte", "HTML"), Some(Language::Svelte));
+        assert_eq!(detect("a.css", "CSS"), Some(Language::Css));
     }
 
     #[test]

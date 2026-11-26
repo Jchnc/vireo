@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::io::{BufReader, Read, Write};
 use std::marker::PhantomData;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
@@ -115,6 +115,9 @@ struct Shared {
     initialized: Mutex<Option<oneshot::Receiver<()>>>,
     log: Option<LogSink>,
     child: Mutex<Option<Child>>,
+    /// The connection to a debug server that is not a process of this client, such as the one
+    /// the Java language server starts, which has no end but the connection's.
+    stream: Mutex<Option<TcpStream>>,
     /// How to open another connection to the same adapter, for the sessions it asks for.
     opener: Mutex<Option<Opener>>,
     /// Whether the adapter is a server that goes on listening when a session is over, so that it
@@ -237,10 +240,23 @@ impl Client {
         })?;
         // Requests are small and waiting for more of them only slows stepping down.
         let _ = stream.set_nodelay(true);
-        let writer = stream
-            .try_clone()
-            .map_err(|error| DapError::Spawn(error.to_string()))?;
-        Self::connect(&format!("{host}-{port}"), stream, writer, log)
+        let (writer, kept) = (stream.try_clone(), stream.try_clone());
+        let (Ok(writer), Ok(kept)) = (writer, kept) else {
+            return Err(DapError::Spawn(
+                "the connection cannot be shared".to_owned(),
+            ));
+        };
+        let (client, events) = Self::connect(&format!("{host}-{port}"), stream, writer, log)?;
+        *lock(&client.shared.stream) = Some(kept);
+        Ok((client, events))
+    }
+
+    /// Ends the connection to a debug server that has no process to end, which has nothing
+    /// else to tell it that the session is over.
+    fn shutdown_stream(&self) {
+        if let Some(stream) = lock(&self.shared.stream).take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 
     /// Connects over a pair of streams, such as the ends of an in-process adapter.
@@ -286,6 +302,7 @@ impl Client {
                 initialized: Mutex::new(Some(initialized)),
                 log,
                 child: Mutex::new(child),
+                stream: Mutex::new(None),
                 opener: Mutex::new(None),
                 serves: AtomicBool::new(false),
                 attached: AtomicBool::new(false),
@@ -393,6 +410,7 @@ impl Client {
                     client.terminate_and_wait();
                 }
                 let answered = client.disconnect(terminate);
+                client.shutdown_stream();
                 if answered && client.shared.serves.load(Ordering::Relaxed) {
                     // A server does not end by itself: what the session asked of it is done.
                     std::thread::sleep(Duration::from_millis(100));
