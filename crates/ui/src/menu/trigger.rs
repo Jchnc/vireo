@@ -13,6 +13,8 @@ use gpui_kit::{
 
 use super::view::MenuView;
 use super::{Menu, ShowContextMenu};
+use crate::placement::{Place, placed};
+use crate::tip;
 
 pub(super) type Build = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
@@ -72,27 +74,42 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> ContextMenu<
     }
 }
 
-/// Where the menu of one trigger stands: closed, or open at a point.
+/// Where the menu of one trigger stands: closed, or open.
 #[derive(Default)]
 pub(super) struct Slot {
     pub(super) open: Option<Open>,
-    /// Where the trigger was last drawn, for menus that open beside it.
+    /// Where the trigger was last drawn, for menus that open under it.
     pub(super) bounds: Cell<Bounds<Pixels>>,
 }
 
+/// What an open menu hangs from.
+#[derive(Clone, Copy)]
+pub(super) enum Origin {
+    /// The pointer, or the point the keyboard names, as a context menu does.
+    Point(Point<Pixels>),
+    /// The trigger, where it is drawn now, as a dropdown does.
+    Trigger,
+}
+
 pub(super) struct Open {
-    at: Point<Pixels>,
+    origin: Origin,
     view: Entity<MenuView>,
+}
+
+impl Open {
+    /// Where the menu goes, with the trigger at `trigger`.
+    fn place(&self, trigger: Bounds<Pixels>) -> Place {
+        match self.origin {
+            Origin::Point(at) => Place::pointer(at),
+            Origin::Trigger => Place::dropdown(trigger),
+        }
+    }
 }
 
 impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce for ContextMenu<E> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let slot = window.use_keyed_state(self.id, cx, |_, _| Slot::default());
-        let overlay = slot
-            .read(cx)
-            .open
-            .as_ref()
-            .map(|open| overlay(open, window));
+        let overlay = overlay(&slot, window, cx);
         let build = self.build;
         let key = (self.anchor, slot.clone(), build.clone());
         self.element
@@ -103,14 +120,21 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce f
                     return;
                 }
                 window.prevent_default();
-                open_at(&slot, &build, event.position, false, window, cx);
+                open_at(
+                    &slot,
+                    &build,
+                    Origin::Point(event.position),
+                    false,
+                    window,
+                    cx,
+                );
             })
             .when_some(key.0, |element, anchor| {
                 let (slot, build) = (key.1, key.2);
                 element.on_action(move |_: &ShowContextMenu, window, cx| {
                     if let Some(at) = anchor(window, cx) {
                         cx.stop_propagation();
-                        open_at(&slot, &build, at, true, window, cx);
+                        open_at(&slot, &build, Origin::Point(at), true, window, cx);
                     }
                 })
             })
@@ -118,13 +142,13 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce f
     }
 }
 
-/// Builds the menu and shows it at `at` once the click has been handled
+/// Builds the menu and shows it at `origin` once the click has been handled
 /// everywhere, so the focus it returns to is the one the click settled on.
 /// A menu opened from the `keyboard` starts with its first row selected.
 pub(super) fn open_at(
     slot: &Entity<Slot>,
     build: &Build,
-    at: Point<Pixels>,
+    origin: Origin,
     keyboard: bool,
     window: &mut Window,
     cx: &mut App,
@@ -135,6 +159,8 @@ pub(super) fn open_at(
     }
     let slot = slot.clone();
     window.defer(cx, move |window, cx| {
+        // A tip that is up gives way to the menu, and the next ones start from cold.
+        tip::hide(cx);
         let restore = window.focused(cx);
         let view = cx.new(|cx| MenuView::new(menu, restore, cx));
         window
@@ -154,25 +180,37 @@ pub(super) fn open_at(
             view.update(cx, |view, cx| view.select_first(window, cx));
         }
         slot.update(cx, |slot, cx| {
-            slot.open = Some(Open { at, view });
+            slot.open = Some(Open { origin, view });
             cx.notify();
         });
     });
 }
 
-/// The menu over a backdrop that takes every click and scroll aimed at
-/// what is below, and closes the menu.
-pub(super) fn overlay(open: &Open, window: &Window) -> AnyElement {
-    overlay_of(&open.view, open.at, window, |backdrop| backdrop)
+/// The open menu of `slot`, if it has one, over a backdrop that takes every click and scroll
+/// aimed at what is below, and closes the menu.
+pub(super) fn overlay(slot: &Entity<Slot>, window: &Window, cx: &App) -> Option<AnyElement> {
+    let slot = slot.read(cx);
+    let open = slot.open.as_ref()?;
+    let place = open.place(slot.bounds.get());
+    Some(overlay_of(
+        &open.view,
+        place,
+        window,
+        cx,
+        std::convert::identity,
+    ))
 }
 
-/// [`overlay`] for the menu `view` at `at`, with `extend` to give the backdrop more to listen to.
+/// [`overlay`] for the menu `view` hung from `place`, with `extend` to give the backdrop more to
+/// listen to.
 pub(super) fn overlay_of(
     view: &Entity<MenuView>,
-    at: Point<Pixels>,
+    place: Place,
     window: &Window,
+    cx: &App,
     extend: impl FnOnce(Div) -> Div,
 ) -> AnyElement {
+    view.read(cx).set_place(place);
     let backdrop = {
         let mut backdrop = div()
             .w(window.viewport_size().width)
@@ -191,13 +229,7 @@ pub(super) fn overlay_of(
         anchored()
             .position(point(px(0.0), px(0.0)))
             .anchor(Anchor::TopLeft)
-            .child(
-                backdrop.child(
-                    anchored()
-                        .position(at)
-                        .child(crate::occlusion::covering(view.clone())),
-                ),
-            ),
+            .child(backdrop.child(placed(place).child(crate::occlusion::covering(view.clone())))),
     )
     .with_priority(gpui_kit::base::POPUP_PRIORITY)
     .into_any_element()

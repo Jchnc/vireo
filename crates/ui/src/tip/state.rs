@@ -1,15 +1,22 @@
 //! What one trigger knows about its tip: whether the pointer rests on it,
 //! whether the tip is up and whether the pointer went into it.
 
+use std::time::Instant;
+
 use gpui_kit::base::TextSelection;
 use gpui_kit::{
     AnyElement, App, Bounds, ClipboardItem, Context, DispatchPhase, Entity, Global, Hitbox,
     HitboxBehavior, IntoElement as _, Keystroke, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
-    Pixels, Point, ScrollEvent, ScrollHandle, Styled as _, Subscription, WeakEntity, Window,
-    canvas,
+    Pixels, Point, ScrollEvent, ScrollHandle, Subscription, WeakEntity, Window, canvas,
 };
 
-use crate::popup::{Delay, Pointer, Step, Sticky, Target, types_text};
+use super::warmup::{SHOW_AFTER, Warmup};
+use crate::measure::cover;
+use crate::popup::{Delay, GRACE, Pointer, Step, Sticky, Target};
+
+/// How long a tip that only names a button lingers after the pointer left: nobody goes into it,
+/// so it goes with the pointer.
+const QUICK_GRACE: std::time::Duration = std::time::Duration::from_millis(80);
 
 /// The trigger, which a tip is for: there is only ever one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,12 +34,30 @@ struct Showing(Option<WeakEntity<TipState>>);
 
 impl Global for Showing {}
 
+/// Whether the user has been reading tips, which makes the next one come at once.
+#[derive(Default)]
+struct Warmth(Warmup);
+
+impl Global for Warmth {}
+
+/// Takes the tip that is up away, and makes the next one wait for the pointer to rest again:
+/// for what makes tips an interruption, such as a menu opening.
+pub(crate) fn hide(cx: &mut App) {
+    cx.default_global::<Warmth>().0.cooled();
+    let showing = cx
+        .default_global::<Showing>()
+        .0
+        .as_ref()
+        .and_then(WeakEntity::upgrade);
+    if let Some(showing) = showing {
+        showing.update(cx, TipState::dismiss);
+    }
+}
+
 /// What a keystroke means for an open tip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyAction {
-    /// Not the tip's business.
-    Pass,
-    /// Close it and let the key do its work.
+    /// Close it and let the key do its work: the user has moved on to something else.
     Dismiss,
     /// Close it and swallow the key: Escape.
     Escape,
@@ -52,16 +77,13 @@ impl KeyAction {
             && !modifiers.alt
         {
             Self::Copy
-        } else if types_text(keystroke) {
-            Self::Dismiss
         } else {
-            Self::Pass
+            Self::Dismiss
         }
     }
 }
 
 /// The state of one trigger's tip, kept between frames.
-#[derive(Default)]
 pub(super) struct TipState {
     /// When the tip opens and closes, and where it was drawn.
     sticky: Sticky<OnTrigger>,
@@ -76,6 +98,22 @@ pub(super) struct TipState {
     keys: Option<Subscription>,
     /// How far a tip that is taller than it may be is scrolled.
     scroll: ScrollHandle,
+    /// The tip has something to select or copy, so the pointer may want to go into it.
+    interactive: bool,
+}
+
+impl Default for TipState {
+    fn default() -> Self {
+        Self {
+            sticky: Sticky::after(SHOW_AFTER),
+            trigger: Bounds::default(),
+            suppressed: false,
+            copied: false,
+            keys: None,
+            scroll: ScrollHandle::new(),
+            interactive: false,
+        }
+    }
 }
 
 impl TipState {
@@ -139,16 +177,20 @@ impl TipState {
         self.step(step, window, cx);
     }
 
-    /// The trigger was drawn at `bounds`. A tip whose trigger moved from
-    /// under the pointer goes away.
+    /// The trigger was drawn at `bounds`, with a tip that `interactive` says the
+    /// pointer may want to go into. A tip whose trigger moved from under the
+    /// pointer goes away.
     fn painted(
         &mut self,
         bounds: Bounds<Pixels>,
         hovered: bool,
+        interactive: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.trigger = bounds;
+        self.interactive = interactive;
+        self.sticky.grace = if interactive { GRACE } else { QUICK_GRACE };
         if !hovered && !self.sticky.tracker.is_idle() {
             self.moved(window.mouse_position(), false, window, cx);
         }
@@ -173,13 +215,25 @@ impl TipState {
         self.dismiss(cx);
     }
 
-    /// Does what the tracker asked for.
+    /// Does what the tracker asked for. While tips are warm the wait to open is no wait.
     fn step(&mut self, step: Step<OnTrigger>, window: &mut Window, cx: &mut Context<Self>) {
+        let step = match step {
+            Step::Wait(Delay::Show) if Self::is_warm(cx) => {
+                self.sticky.elapsed(Delay::Show, window.mouse_position())
+            }
+            step => step,
+        };
         match self.sticky.settle(step, window, cx, Self::elapsed) {
             Some(Step::Open(_)) => self.open(window, cx),
-            Some(Step::Close) => self.close(cx),
+            Some(Step::Close) => self.close(true, cx),
             _ => {}
         }
+    }
+
+    /// Whether a tip comes up at once: one is up, or one just went.
+    fn is_warm(cx: &mut Context<Self>) -> bool {
+        let wait = cx.default_global::<Warmth>().0.wait(Instant::now());
+        wait.is_zero()
     }
 
     fn elapsed(&mut self, delay: Delay, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,6 +257,7 @@ impl TipState {
         if let Some(previous) = previous.and_then(|previous| previous.upgrade()) {
             previous.update(cx, TipState::dismiss);
         }
+        cx.default_global::<Warmth>().0.opened();
         self.keys = Some(cx.intercept_keystrokes(move |event, window, cx| {
             if let Some(this) = this.upgrade() {
                 Self::key(&this, &event.keystroke, window, cx);
@@ -215,7 +270,6 @@ impl TipState {
     fn key(this: &Entity<Self>, keystroke: &Keystroke, window: &mut Window, cx: &mut App) {
         let pinned = this.read(cx).sticky.tracker.is_pinned();
         match KeyAction::of(keystroke, pinned) {
-            KeyAction::Pass => {}
             KeyAction::Dismiss => this.update(cx, TipState::dismiss),
             KeyAction::Escape => {
                 this.update(cx, |this, cx| {
@@ -237,11 +291,19 @@ impl TipState {
     /// Takes the tip away; it comes back once the pointer rests again.
     pub(super) fn dismiss(&mut self, cx: &mut Context<Self>) {
         if self.sticky.reset() {
-            self.close(cx);
+            self.close(false, cx);
         }
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    /// The tip is gone. When the pointer `left` it, the tip of the next button still comes up
+    /// at once for a moment; when something else sent it away, the next one waits.
+    fn close(&mut self, left: bool, cx: &mut Context<Self>) {
+        let warmth = &mut cx.default_global::<Warmth>().0;
+        if left {
+            warmth.closed(Instant::now());
+        } else {
+            warmth.cooled();
+        }
         self.copied = false;
         self.keys = None;
         self.sticky.set_bounds(None);
@@ -266,18 +328,18 @@ impl TipState {
 }
 
 /// An invisible layer over the trigger that reports where it is and what
-/// the pointer does.
-pub(super) fn watch(state: Entity<TipState>) -> AnyElement {
-    canvas(
+/// the pointer does. `interactive` says the tip has text to select or copy.
+pub(super) fn watch(state: Entity<TipState>, interactive: bool) -> AnyElement {
+    cover(canvas(
         |bounds, window, _| (bounds, window.insert_hitbox(bounds, HitboxBehavior::Normal)),
         move |_, (bounds, hitbox), window, cx| {
             let hovered = hitbox.is_hovered(window);
-            state.update(cx, |this, cx| this.painted(bounds, hovered, window, cx));
+            state.update(cx, |this, cx| {
+                this.painted(bounds, hovered, interactive, window, cx);
+            });
             listen(&state, &hitbox, window);
         },
-    )
-    .absolute()
-    .size_full()
+    ))
     .into_any_element()
 }
 
@@ -394,25 +456,41 @@ mod tests {
     #[test]
     fn escape_closes_and_is_taken() {
         assert_eq!(KeyAction::of(&key("escape"), false), KeyAction::Escape);
-        assert_eq!(KeyAction::of(&key("shift-escape"), false), KeyAction::Pass);
+        assert_eq!(
+            KeyAction::of(&key("shift-escape"), false),
+            KeyAction::Dismiss
+        );
     }
 
     #[test]
     fn copying_is_taken_only_once_the_tip_was_clicked() {
         assert_eq!(KeyAction::of(&key("ctrl-c"), true), KeyAction::Copy);
-        assert_eq!(KeyAction::of(&key("ctrl-c"), false), KeyAction::Pass);
-        assert_eq!(KeyAction::of(&key("ctrl-shift-c"), true), KeyAction::Pass);
+        assert_eq!(KeyAction::of(&key("ctrl-c"), false), KeyAction::Dismiss);
+        assert_eq!(
+            KeyAction::of(&key("ctrl-shift-c"), true),
+            KeyAction::Dismiss
+        );
     }
 
     #[test]
-    fn typing_closes_the_tip_without_being_taken() {
+    fn any_key_closes_the_tip_without_being_taken() {
         let typed = Keystroke {
             key_char: Some("a".into()),
             ..key("a")
         };
         assert_eq!(KeyAction::of(&typed, false), KeyAction::Dismiss);
         assert_eq!(KeyAction::of(&key("backspace"), true), KeyAction::Dismiss);
-        assert_eq!(KeyAction::of(&key("ctrl-s"), false), KeyAction::Pass);
-        assert_eq!(KeyAction::of(&key("f5"), false), KeyAction::Pass);
+        // Not only typing: a shortcut or a function key is the user moving on too.
+        assert_eq!(KeyAction::of(&key("ctrl-s"), false), KeyAction::Dismiss);
+        assert_eq!(KeyAction::of(&key("f5"), false), KeyAction::Dismiss);
+        assert_eq!(KeyAction::of(&key("up"), false), KeyAction::Dismiss);
+    }
+
+    #[test]
+    fn tips_wait_longer_than_the_editor_popups_and_a_quick_one_leaves_quickly() {
+        let state = TipState::default();
+        assert_eq!(state.sticky.show_delay, SHOW_AFTER);
+        assert!(SHOW_AFTER > Delay::Show.duration());
+        assert!(QUICK_GRACE < GRACE);
     }
 }

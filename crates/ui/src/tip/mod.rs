@@ -7,6 +7,9 @@
 
 mod state;
 mod view;
+mod warmup;
+
+pub(crate) use state::hide;
 
 use std::sync::Arc;
 
@@ -61,7 +64,22 @@ impl Tip {
         }
     }
 
-    /// The shortcut of the action, drawn as key caps, as in `Ctrl+Shift+F`.
+    /// Whether the tip says nothing that the visible text of its trigger, `visible`, does not:
+    /// a button labelled "Save" needs no tip "Save", and one that carries keys, more text or a
+    /// copy button still does.
+    pub fn repeats(&self, visible: &str) -> bool {
+        !self.is_interactive()
+            && self.keys.is_none()
+            && self.label.trim().eq_ignore_ascii_case(visible.trim())
+    }
+
+    /// Whether there is something in the tip to select or copy, which the pointer may go into
+    /// the tip for.
+    fn is_interactive(&self) -> bool {
+        self.copyable || self.detail.is_some()
+    }
+
+    /// The shortcut of the action, drawn as muted text, as in `Ctrl+Shift+F`.
     #[must_use]
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
         self.keys = Some(keys.into());
@@ -182,13 +200,16 @@ pub fn attach<E>(
 where
     E: InteractiveElement + StatefulInteractiveElement + ParentElement,
 {
+    let tip = tip.into();
     let key = ElementId::NamedChild(Arc::new(id.clone()), "tip".into());
     let state = window.use_keyed_state(key, cx, |_, _| TipState::default());
     let popup = state
         .read(cx)
         .is_open()
-        .then(|| view::popup(&state, &tip.into(), state.read(cx).trigger(), cx));
-    element.child(state::watch(state)).children(popup)
+        .then(|| view::popup(&state, &tip, state.read(cx).trigger(), cx));
+    element
+        .child(state::watch(state, tip.is_interactive()))
+        .children(popup)
 }
 
 /// `Label (Keys)` split in two when `Keys` reads as a shortcut.
@@ -277,6 +298,17 @@ mod tests {
         let path = Tip::new("report (1)");
         assert_eq!(path.label, "report (1)");
         assert_eq!(path.keys, None);
+    }
+
+    #[test]
+    fn a_tip_that_repeats_the_visible_label_is_not_needed() {
+        assert!(Tip::new("New").repeats("New"));
+        assert!(Tip::new("Save ").repeats("save"));
+        assert!(!Tip::new("New").repeats("New File"));
+        // Keys, a detail or a copy button give the tip something to say.
+        assert!(!Tip::from("Save (Ctrl+S)").repeats("Save"));
+        assert!(!Tip::new("Save").detail("Writes the file").repeats("Save"));
+        assert!(!Tip::new("Save").copyable().repeats("Save"));
     }
 
     #[test]

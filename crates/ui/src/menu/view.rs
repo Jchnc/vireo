@@ -8,11 +8,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, DismissEvent,
-    Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, anchored, canvas, div,
-    hsla, point, px,
+    AnyElement, App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, DismissEvent, Entity,
+    EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, canvas,
+    div, hsla, point, px,
 };
 
 use super::intent::{Area, Trail, Xy, heading_into};
@@ -25,7 +25,10 @@ use super::{
     SelectFirst, SelectLast, SelectNext, SelectPrevious, ShortcutLookup,
 };
 use crate::Shortcut;
+use crate::measure::{cover, probe};
 use crate::overlay::overlay;
+use crate::placement::{Place, placed};
+use crate::scrollbar::{popup_gutter, popup_scrollbar};
 use crate::tip::{self, Tip};
 use crate::zoom::zoomed;
 
@@ -51,8 +54,6 @@ const QUICK_PRESSED: f32 = 0.22;
 const INTENT_DELAY: Duration = Duration::from_millis(200);
 /// How far a submenu overlaps the menu it opens from, so that the two read as one.
 const SUBMENU_OVERLAP: f32 = 2.0;
-/// Room a submenu keeps to the edge of the window.
-const WINDOW_MARGIN: f32 = 8.0;
 
 /// The submenu a menu has open.
 struct Child {
@@ -84,6 +85,13 @@ pub(super) struct MenuView {
     rows: Vec<Rc<Cell<Bounds<Pixels>>>>,
     /// Where the menu was last drawn.
     frame: Rc<Cell<Bounds<Pixels>>>,
+    /// What the menu hangs from, which tells how tall it may be; set by whatever shows it.
+    place: Cell<Option<Place>>,
+    /// How far the rows are scrolled, when there are more than the menu has room for.
+    scroll: ScrollHandle,
+    /// Whether the rows overflowed the menu when it was last drawn, which gives them the gutter
+    /// of the scrollbar.
+    overflowing: Rc<Cell<bool>>,
     child: Option<Child>,
     /// The menu this one is a submenu of.
     parent: Option<WeakEntity<MenuView>>,
@@ -153,6 +161,9 @@ impl MenuView {
             quick: 0,
             hovered: None,
             frame: Rc::default(),
+            place: Cell::new(None),
+            scroll: ScrollHandle::new(),
+            overflowing: Rc::default(),
             child: None,
             parent,
             sideways,
@@ -163,6 +174,11 @@ impl MenuView {
         };
         closer.bind(cx.weak_entity());
         view
+    }
+
+    /// Tells the menu what it hangs from, so that it keeps to the room there is.
+    pub(super) fn set_place(&self, place: Place) {
+        self.place.set(Some(place));
     }
 
     /// Closes the menu and the submenus around it, returning the focus to where it was.
@@ -324,6 +340,9 @@ impl MenuView {
             self.quick = quick_land(row, self.quick).unwrap_or_default();
         }
         self.selected = ix;
+        if let Some(ix) = ix.filter(|_| window.last_input_was_keyboard()) {
+            self.reveal(ix);
+        }
         if self
             .child
             .as_ref()
@@ -332,6 +351,24 @@ impl MenuView {
             self.close_child(window, cx);
         }
         cx.notify();
+    }
+
+    /// Scrolls row `ix` into view when the menu scrolls, as the keys move the selection.
+    fn reveal(&self, ix: usize) {
+        let (Some(row), view) = (self.scroll.bounds_for_item(ix), self.scroll.bounds()) else {
+            return;
+        };
+        let shift = reveal_shift(
+            row.top().as_f32(),
+            row.bottom().as_f32(),
+            view.top().as_f32(),
+            view.bottom().as_f32(),
+        );
+        if shift != 0.0 {
+            let mut offset = self.scroll.offset();
+            offset.y += px(shift);
+            self.scroll.set_offset(offset);
+        }
     }
 
     /// Moves the selection to the next or previous button of the quick row it is on, when it is
@@ -523,11 +560,7 @@ impl MenuView {
             .when(selected, |row| row.bg(highlight))
             .when(opens, |row| {
                 // Measures the row, to open the submenu beside it.
-                row.child(
-                    canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
-                        .absolute()
-                        .size_full(),
-                )
+                row.child(probe(move |bounds, _, _| measured.set(bounds)))
             })
             .when(self.icon_column, |row| {
                 row.child(
@@ -545,10 +578,14 @@ impl MenuView {
             .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
             .children(keys.map(|keys| div().ml(zoomed(16.0)).child(Shortcut::new(&keys).subtle())))
             .when(opens, |row| {
+                // The arrow has a margin of its own inside its icon; pulling it out by that much
+                // puts its tip where the shortcuts of the other rows end.
                 row.child(
-                    Icon::new(IconName::ChevronRight)
-                        .with_size(zoomed(ICON_SIZE))
-                        .text_color(theme.muted_foreground),
+                    div().flex_none().mr(zoomed(-3.0)).child(
+                        Icon::new(IconName::ChevronRight)
+                            .with_size(zoomed(ICON_SIZE))
+                            .text_color(theme.muted_foreground),
+                    ),
                 )
             })
     }
@@ -583,6 +620,30 @@ impl MenuView {
                 .child(section.view.clone())
                 .into_any_element(),
         }
+    }
+
+    /// The rows, which scroll in a frame of their own that carries the scrollbar: the bar sits
+    /// in a gutter of its own, so it never lies over a row.
+    fn rows_frame(&self, rows: Vec<AnyElement>) -> impl IntoElement + use<> {
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_shrink(1.0)
+            .min_h_0()
+            .child(popup_scrollbar("menu-bar", &self.scroll))
+            .child(
+                div()
+                    .id("menu-rows")
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .gap(px(1.0))
+                    .pr(popup_gutter(&self.scroll))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(rows),
+            )
     }
 
     /// A row of icon buttons dividing the width of the menu evenly; the label and keys of each
@@ -772,26 +833,55 @@ fn header(text: &SharedString, first: bool, muted: Hsla) -> impl IntoElement + u
 
 /// The submenu of the row drawn at `row`: beside it, on the side with room, its first row level
 /// with the row, and kept inside the window.
-fn submenu(child: &Child, row: Bounds<Pixels>) -> impl IntoElement + use<> {
+fn submenu(child: &Child, row: Bounds<Pixels>, cx: &App) -> impl IntoElement + use<> {
     // The row sits inside the padding and border of its menu; the submenu starts at the edge of
     // that menu instead, a little over it.
     let inset = zoomed(PADDING) + px(BORDER);
-    overlay(
-        anchored()
-            .attach(row, Anchor::TopRight)
-            .anchor(Anchor::TopLeft)
-            .offset(point(inset - zoomed(SUBMENU_OVERLAP), -inset))
-            .snap_to_window_with_margin(zoomed(WINDOW_MARGIN)),
-        child.view.clone(),
-    )
-    .with_priority(gpui_kit::base::POPUP_PRIORITY)
+    let place = Place::beside(
+        row,
+        (inset - zoomed(SUBMENU_OVERLAP)).as_f32(),
+        inset.as_f32(),
+    );
+    child.view.read(cx).set_place(place);
+    overlay(placed(place), child.view.clone()).with_priority(gpui_kit::base::POPUP_PRIORITY)
 }
 
 /// An element that measures the menu, which the pointer logic of its parent needs.
 fn measure(frame: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
-    canvas(move |bounds, _, _| frame.set(bounds), |_, (), _, _| {})
-        .absolute()
-        .size_full()
+    probe(move |bounds, _, _| frame.set(bounds))
+}
+
+/// An element that draws the menu once more when the rows came to overflow it, or stopped doing
+/// so: how much there is to scroll is only known once the rows are laid out, and the gutter of
+/// the scrollbar depends on it.
+fn watch_overflow(
+    scroll: ScrollHandle,
+    seen: Rc<Cell<bool>>,
+    menu: EntityId,
+) -> impl IntoElement + use<> {
+    cover(canvas(
+        |_, _, _| (),
+        move |_, (), window, cx| {
+            let overflowing = scroll.max_offset().y > px(0.5);
+            if seen.replace(overflowing) != overflowing {
+                cx.notify(menu);
+                window.refresh();
+            }
+        },
+    ))
+}
+
+/// How far to scroll rows so that the one at `row_top..row_bottom` shows in the view at
+/// `view_top..view_bottom`: nothing when it does, and the least that brings it in when not. A
+/// row taller than the view keeps its top.
+fn reveal_shift(row_top: f32, row_bottom: f32, view_top: f32, view_bottom: f32) -> f32 {
+    if row_top < view_top {
+        view_top - row_top
+    } else if row_bottom > view_bottom {
+        (view_bottom - row_bottom).max(view_top - row_top)
+    } else {
+        0.0
+    }
 }
 
 impl Render for MenuView {
@@ -807,9 +897,14 @@ impl Render for MenuView {
         let open = self
             .child
             .as_ref()
-            .map(|child| submenu(child, self.rows[child.ix].get()));
-        // A menu taller than the window, as every menu is at a large zoom, scrolls its rows.
-        let tallest = window.viewport_size().height - zoomed(2.0 * WINDOW_MARGIN);
+            .map(|child| submenu(child, self.rows[child.ix].get(), cx));
+        // A menu taller than the room where it opens, as every menu is at a large zoom or in a
+        // short window, scrolls its rows.
+        let height = window.viewport_size().height;
+        let tallest = self
+            .place
+            .get()
+            .map_or(height, |place| place.tallest(height));
         div()
             .id("menu")
             .key_context(CONTEXT)
@@ -881,17 +976,40 @@ impl Render for MenuView {
             .rounded(zoomed(8.0))
             .shadow(shadow(theme.is_dark()))
             .child(measure(measured))
-            .child(
-                div()
-                    .id("menu-rows")
-                    .flex()
-                    .flex_col()
-                    .flex_shrink(1.0)
-                    .min_h_0()
-                    .gap(px(1.0))
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
+            .child(watch_overflow(
+                self.scroll.clone(),
+                Rc::clone(&self.overflowing),
+                cx.entity_id(),
+            ))
+            .child(self.rows_frame(rows))
             .children(open)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_in_view_does_not_scroll_the_menu() {
+        assert_eq!(reveal_shift(120.0, 146.0, 100.0, 400.0), 0.0);
+        assert_eq!(reveal_shift(100.0, 126.0, 100.0, 400.0), 0.0);
+        assert_eq!(reveal_shift(374.0, 400.0, 100.0, 400.0), 0.0);
+    }
+
+    #[test]
+    fn a_row_above_the_view_scrolls_down_to_it() {
+        assert_eq!(reveal_shift(80.0, 106.0, 100.0, 400.0), 20.0);
+    }
+
+    #[test]
+    fn a_row_below_the_view_scrolls_up_to_it() {
+        assert_eq!(reveal_shift(390.0, 416.0, 100.0, 400.0), -16.0);
+    }
+
+    #[test]
+    fn a_row_taller_than_the_view_keeps_its_top_in_view() {
+        assert_eq!(reveal_shift(350.0, 750.0, 100.0, 400.0), -250.0);
+        assert_eq!(reveal_shift(350.0, 450.0, 100.0, 140.0), -250.0);
     }
 }

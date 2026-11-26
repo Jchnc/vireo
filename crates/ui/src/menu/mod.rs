@@ -1,4 +1,5 @@
-//! Menus that open at the pointer, drawn in one style everywhere.
+//! Menus drawn in one style everywhere, hung from what opens them: the pointer, a button or a
+//! row (see [`placement`](crate::placement)), and never taller than the room there is.
 //!
 //! A [`Menu`] lists items, separators, headers and [`Section`]s of the caller's own, which
 //! the Tab key stops at; [`ContextMenuExt`] opens

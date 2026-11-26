@@ -196,35 +196,50 @@ const FILE: &[Node] = &[
     Node::Recent("Open Recent"),
     Node::Item(command!("Connect to Host…", ConnectToHost)),
     Node::Separator,
+    Node::Submenu("Workspace", WORKSPACE),
+    Node::Separator,
+    Node::Item(command!("Save", Save).when(When::Editor)),
+    Node::Item(command!("Save As…", SaveAs).when(When::Editor)),
+    Node::Item(command!("Save All", SaveAll).when(When::Unsaved)),
+    Node::Item(command!("Auto Save", ToggleAutoSave).marked(Mark::AutoSave)),
+    Node::Separator,
+    Node::Item(command!("Compare Active File With…", CompareActiveFileWith).when(When::Editor)),
+    Node::Submenu("Browser", BROWSER),
+    Node::Separator,
+    Node::Submenu("Preferences", PREFERENCES),
+    Node::Separator,
+    Node::Item(command!("Close Editor", CloseTab).when(When::Tab)),
+    Node::Submenu("Close More", CLOSE),
+    Node::Item(command!("Close Window", CloseWindow)),
+    Node::Item(command!("Switch Window…", SwitchWindow)),
+    Node::Separator,
+    Node::Item(command!("Exit", Exit)),
+];
+
+/// The folders and files that make up a workspace, which are used less often than the files
+/// themselves.
+const WORKSPACE: &[Node] = &[
     Node::Item(command!("Open Workspace from File…", OpenWorkspaceFile)),
     Node::Item(command!("Add Folder to Workspace…", AddFolderToWorkspace)),
     Node::Item(
         command!("Remove Folder from Workspace…", RemoveFolderFromWorkspace).when(When::Folder),
     ),
+    Node::Separator,
     Node::Item(command!("Save Workspace As…", SaveWorkspaceAs).when(When::Folder)),
-    Node::Separator,
-    Node::Item(command!("Save", Save).when(When::Editor)),
-    Node::Item(command!("Save As…", SaveAs).when(When::Editor)),
-    Node::Item(command!("Save All", SaveAll).when(When::Unsaved)),
-    Node::Separator,
-    Node::Item(command!("Compare Active File With…", CompareActiveFileWith).when(When::Editor)),
-    Node::Separator,
+];
+
+const BROWSER: &[Node] = &[
     Node::Item(command!("New Browser Tab", NewBrowserTab)),
     Node::Item(command!("New Request Tab", NewRequestTab)),
+    Node::Separator,
     Node::Item(command!("Open Active File in Browser", OpenInBrowser).when(When::Editor)),
-    Node::Separator,
-    Node::Item(command!("Auto Save", ToggleAutoSave).marked(Mark::AutoSave)),
-    Node::Separator,
-    Node::Submenu("Preferences", PREFERENCES),
-    Node::Separator,
-    Node::Item(command!("Close Editor", CloseTab).when(When::Tab)),
+];
+
+const CLOSE: &[Node] = &[
     Node::Item(command!("Close All Editors", CloseAllTabs).when(When::Tab)),
     Node::Item(command!("Close Editor Group", CloseGroup).when(When::Tab)),
-    Node::Item(command!("Close Folder", CloseFolder).when(When::Folder)),
-    Node::Item(command!("Close Window", CloseWindow)),
-    Node::Item(command!("Switch Window…", SwitchWindow)),
     Node::Separator,
-    Node::Item(command!("Exit", Exit)),
+    Node::Item(command!("Close Folder", CloseFolder).when(When::Folder)),
 ];
 
 const PREFERENCES: &[Node] = &[

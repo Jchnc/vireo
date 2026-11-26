@@ -22,17 +22,18 @@ use gpui_kit::{
     App, AppContext as _, Bounds, Context, DismissEvent, Div, ElementId, Entity, FocusHandle,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Render,
-    SharedString, Stateful, Styled as _, Subscription, Window, canvas, div, point, px,
+    SharedString, Stateful, Styled as _, Subscription, Window, div, px,
 };
 
 use super::item::Side;
 use super::trigger::overlay_of;
 use super::view::MenuView;
 use super::{BAR_CONTEXT, BarExit, BarNext, BarOpen, BarPrevious, Menu, MenuItem};
+use crate::measure::probe;
+use crate::placement::Place;
+use crate::tip;
 use crate::zoom::zoomed;
 
-/// Gap between a title and the menu below it.
-const GAP: f32 = 2.0;
 /// Height of a title, which fits in the title bar with room around it.
 const HEIGHT: f32 = 26.0;
 const TEXT_SIZE: f32 = 12.5;
@@ -348,6 +349,7 @@ impl MenuBar {
         cx: &mut Context<Self>,
     ) -> Entity<MenuView> {
         self.keep_focus(window, cx);
+        tip::hide(cx);
         let restore = self.restore.clone();
         let view = cx.new(|cx| MenuView::new(menu, restore, cx));
         let dismissed = cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, _, cx| {
@@ -545,9 +547,7 @@ fn button(id: impl Into<ElementId>, cx: &mut Context<MenuBar>) -> Stateful<Div> 
 
 /// Records where its parent is drawn.
 fn measure(frame: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
-    canvas(move |bounds, _, _| frame.set(bounds), |_, (), _, _| {})
-        .absolute()
-        .size_full()
+    probe(move |bounds, _, _| frame.set(bounds))
 }
 
 impl MenuBar {
@@ -573,11 +573,11 @@ impl Render for MenuBar {
         let overlay = self.open.as_ref().map(|open| {
             let (view, index) = (open.view.clone(), open.index);
             let frame = index.map_or_else(|| self.button.get(), |index| self.frames[index].get());
-            let at = point(frame.left(), frame.bottom() + zoomed(GAP));
-            overlay_of(&view, at, window, |backdrop| {
-                backdrop.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                    this.pointer_moved(event.position, window, cx);
-                }))
+            let moved = cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.pointer_moved(event.position, window, cx);
+            });
+            overlay_of(&view, Place::dropdown(frame), window, cx, |backdrop| {
+                backdrop.on_mouse_move(moved)
             })
         });
         self.render_entries(cx)

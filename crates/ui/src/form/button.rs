@@ -299,8 +299,9 @@ impl RenderOnce for Button {
                         .map(|icon| icon.with_size(zoomed(self.size.icon() - 1.0))),
                 )
             })
-            .child(self.label);
-        let button = match self.tooltip {
+            .child(self.label.clone());
+        // A tip that only says what the label already does is noise.
+        let button = match self.tooltip.filter(|tip| !tip.repeats(&self.label)) {
             Some(tip) => tip::attach(button, &self.id, tip, window, cx),
             None => button,
         };

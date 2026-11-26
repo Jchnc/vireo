@@ -4,31 +4,32 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    Anchor, AnyElement, App, Bounds, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, anchored, canvas, div, font, point, px,
+    AnyElement, App, Bounds, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, font,
 };
 
 use super::Tip;
 use super::state::TipState;
 use crate::form::IconButton;
 use crate::keys::Shortcut;
+use crate::measure::probe;
 use crate::overlay::overlay;
+use crate::placement::{Place, placed};
 use crate::scrollbar::{popup_gutter, popup_scrollbar};
 use crate::selectable_text::SelectableText;
 use crate::theme::{ActiveVireoTheme as _, color};
 use crate::zoom::zoomed;
 
 /// The widest a tip grows before its text wraps.
-const MAX_WIDTH: f32 = 360.0;
+const MAX_WIDTH: f32 = 320.0;
 /// The tallest a tip grows before it scrolls.
 const MAX_HEIGHT: f32 = 260.0;
 /// Above the menus and popups a trigger may be in.
 const PRIORITY: usize = 200;
-/// Space between the trigger and its tip, which the pointer crosses.
-const GAP: f32 = 4.0;
-/// Space kept between a tip and the window's edge.
-const MARGIN: f32 = 8.0;
+/// Space between the trigger and its tip, which the pointer crosses: enough that the tip never
+/// touches the trigger it is for.
+const GAP: f32 = 6.0;
 
 /// A run of the tip's text, in reading order `order`.
 fn text(
@@ -64,14 +65,9 @@ pub(super) fn popup(
     let selection = Hsla::from(color(cx.vireo_theme().colors.selection));
     let probe = {
         let state = state.clone();
-        canvas(
-            |_, _, _| (),
-            move |bounds, (), _, cx| {
-                state.update(cx, |state, _| state.set_popup_bounds(bounds));
-            },
-        )
-        .absolute()
-        .size_full()
+        probe(move |bounds, _, cx| {
+            state.update(cx, |state, _| state.set_popup_bounds(bounds));
+        })
     };
     let mut head = h_flex()
         .gap_2()
@@ -89,7 +85,7 @@ pub(super) fn popup(
             selection,
         )));
     if let Some(keys) = &tip.keys {
-        head = head.child(Shortcut::new(keys).small());
+        head = head.child(div().pl_1().child(Shortcut::new(keys).subtle()));
     }
     if tip.copyable {
         head = head.child(copy_button(state, tip.copy_text(), state.read(cx).copied()));
@@ -106,11 +102,7 @@ pub(super) fn popup(
         ));
     }
     overlay(
-        anchored()
-            .attach(trigger, Anchor::BottomCenter)
-            .anchor(Anchor::TopCenter)
-            .offset(point(px(0.0), zoomed(GAP)))
-            .snap_to_window_with_margin(zoomed(MARGIN)),
+        placed(Place::centered(trigger, GAP)),
         div()
                     .id("tip")
                     .relative()

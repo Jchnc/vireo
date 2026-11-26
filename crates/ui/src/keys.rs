@@ -7,8 +7,11 @@ use crate::zoom::zoomed;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
-    Window, div, transparent_black,
+    Window, div,
 };
+
+/// How far the lip of a key cap shows below it.
+const LIP_DEPTH: f32 = 2.0;
 
 /// How large the caps are drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,7 +48,8 @@ impl Shortcut {
         self
     }
 
-    /// Draws flat, muted caps for menus, which already have rows to read.
+    /// Draws the keys as one line of muted text, `Ctrl+Shift+N`, for menus and tips, which
+    /// already have words to read and are not made of boxes.
     #[must_use]
     pub fn subtle(mut self) -> Self {
         self.size = KeySize::Small;
@@ -77,6 +81,15 @@ pub(crate) fn parse(text: &str) -> Vec<Vec<SharedString>> {
         .collect()
 }
 
+/// The keys as one line of text: `Ctrl+Shift+N`, and `Ctrl+K Ctrl+O` for a chord.
+fn plain(strokes: &[Vec<SharedString>]) -> String {
+    strokes
+        .iter()
+        .map(|keys| keys.join("+"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn key_name(key: &str) -> String {
     match key.to_ascii_lowercase().as_str() {
         "escape" | "esc" => "Esc".into(),
@@ -104,31 +117,28 @@ fn key_name(key: &str) -> String {
 impl RenderOnce for Shortcut {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (height, text, pad) = match (self.size, self.subtle) {
-            (KeySize::Small, true) => (16.0, 10.5, 4.0),
-            (KeySize::Small, false) => (18.0, 10.5, 4.0),
-            (KeySize::Regular, _) => (21.0, 11.5, 6.0),
+        if self.subtle {
+            return div()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_size(zoomed(11.5))
+                .text_color(theme.muted_foreground)
+                .child(plain(&self.strokes))
+                .into_any_element();
+        }
+        let (height, text, pad) = match self.size {
+            KeySize::Small => (18.0, 10.5, 4.0),
+            KeySize::Regular => (21.0, 11.5, 6.0),
         };
         // The cap sits on a darker lip that shows below it, like the side of
         // a real key; a translucent gray reads in light and dark themes.
-        // Subtle caps are flat: an outline and muted letters.
-        let (face, edge, label, lip) = if self.subtle {
-            (
-                transparent_black(),
-                theme.border,
-                theme.muted_foreground,
-                None,
-            )
-        } else {
-            (
-                theme.secondary,
-                theme.border,
-                theme.secondary_foreground,
-                Some(theme.muted_foreground.opacity(0.32)),
-            )
-        };
-        let lip_depth = if lip.is_some() { 2.0 } else { 0.0 };
-        let cap_height = height - lip_depth;
+        let (face, edge, label, lip) = (
+            theme.secondary,
+            theme.border,
+            theme.secondary_foreground,
+            theme.muted_foreground.opacity(0.32),
+        );
+        let cap_height = height - LIP_DEPTH;
         div()
             .flex()
             .flex_none()
@@ -156,16 +166,14 @@ impl RenderOnce for Shortcut {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(label)
                             .child(key);
-                        match lip {
-                            Some(lip) => div()
-                                .rounded(zoomed(4.0))
-                                .bg(lip)
-                                .pb(zoomed(lip_depth))
-                                .child(cap),
-                            None => div().child(cap),
-                        }
+                        div()
+                            .rounded(zoomed(4.0))
+                            .bg(lip)
+                            .pb(zoomed(LIP_DEPTH))
+                            .child(cap)
                     }))
             }))
+            .into_any_element()
     }
 }
 
@@ -190,6 +198,15 @@ mod tests {
         assert_eq!(keys("Alt+Up"), vec![vec!["Alt", "\u{2191}"]]);
         assert_eq!(keys("Escape"), vec![vec!["Esc"]]);
         assert_eq!(keys("Shift+F12"), vec![vec!["Shift", "F12"]]);
+    }
+
+    #[test]
+    fn a_shortcut_reads_as_one_line_of_text() {
+        assert_eq!(plain(&parse("Ctrl+Shift+n")), "Ctrl+Shift+N");
+        assert_eq!(plain(&parse("Ctrl+K Ctrl+O")), "Ctrl+K Ctrl+O");
+        assert_eq!(plain(&parse("Alt+Up")), "Alt+\u{2191}");
+        assert_eq!(plain(&parse("Ctrl++")), "Ctrl++");
+        assert_eq!(plain(&parse("")), "");
     }
 
     #[test]
