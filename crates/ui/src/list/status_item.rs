@@ -20,10 +20,15 @@ pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 /// Size of the icons of an entry.
 const ICON: f32 = 13.0;
 
+/// How much shorter than its bar an entry of the status bar is, so that the tint under the
+/// pointer is a rounded chip inset from the edges of the bar instead of a block that touches
+/// them.
+const BAR_INSET: f32 = 4.0;
+
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// An icon and some text or other content that fills the height of its bar,
-/// or with [`chip`](Self::chip) sits rounded in a toolbar. It is quiet until
+/// An icon and some text or other content that sits rounded and inset in the height of its
+/// bar, or with [`chip`](Self::chip) as tall as a small button in a toolbar. It is quiet until
 /// it is given an [`on_click`](Self::on_click): then it lights under the
 /// pointer.
 ///
@@ -77,8 +82,8 @@ impl StatusItem {
         self
     }
 
-    /// Rounded and as tall as a small button instead of as tall as the bar,
-    /// for toolbars of a panel.
+    /// As tall as a small button instead of as tall as the status bar, for toolbars of a
+    /// panel.
     #[must_use]
     pub fn chip(mut self) -> Self {
         self.chip = true;
@@ -139,10 +144,12 @@ impl RenderOnce for StatusItem {
             .px_2()
             .gap_1()
             .whitespace_nowrap()
-            .when(self.chip, |el| {
-                el.h(zoomed(FieldSize::Small.height())).rounded(radius)
-            })
-            .when(!self.chip, Styled::h_full)
+            .rounded(radius)
+            .h(zoomed(if self.chip {
+                FieldSize::Small.height()
+            } else {
+                STATUS_BAR_HEIGHT - BAR_INSET
+            }))
             .when(clickable, |el| {
                 el.cursor_pointer()
                     .hover(move |style| style.bg(hover).text_color(foreground))
