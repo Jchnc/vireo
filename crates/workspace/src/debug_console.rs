@@ -176,6 +176,19 @@ fn strip_escapes(text: &str) -> std::borrow::Cow<'_, str> {
     plain.into()
 }
 
+/// The text of the line `at` of `page`.
+fn text_at<'a>(
+    lines: &'a Transcript,
+    traffic: &'a VecDeque<String>,
+    page: Page,
+    at: usize,
+) -> Option<&'a str> {
+    match page {
+        Page::Console => lines.get(at).map(|line| line.text.as_str()),
+        Page::Protocol => traffic.get(at).map(String::as_str),
+    }
+}
+
 /// What the list of lines was made from, which tells whether a change only added to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Listed {
@@ -206,6 +219,101 @@ fn change_of(was: Listed, now: Listed, (before, count): (usize, usize)) -> Chang
     }
 }
 
+/// The lines of a page that have the text of the filter, kept as the page changes: a line that
+/// comes is read once, where reading all of them again for each would make a console that
+/// prints without end slower the longer a filter is on.
+///
+/// A line is known by its number from the first the page ever had, which does not move when
+/// the oldest lines give way.
+#[derive(Default)]
+struct Matches {
+    /// The page and the text, in lower case, that the lines were read for.
+    read_for: Option<(Page, String)>,
+    /// The lines before this number have been read.
+    read_to: usize,
+    /// The numbers of the lines that have the text.
+    found: VecDeque<usize>,
+}
+
+/// What reading the page again did to the lines it found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    /// They were found anew.
+    Anew,
+    /// The first `gone` went, the last `replaced` were read again, and the lines read again
+    /// have `added` among them, as when a line grows or more come.
+    Followed {
+        gone: usize,
+        replaced: usize,
+        added: usize,
+    },
+}
+
+impl Matches {
+    fn len(&self) -> usize {
+        self.found.len()
+    }
+
+    /// The number of the line that the `at`th one found is.
+    fn number(&self, at: usize) -> Option<usize> {
+        self.found.get(at).copied()
+    }
+
+    /// Forgets what was found, for a filter that went.
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Takes the page as it is now, which has `len` lines after the first `dropped` of its
+    /// lines went, and reads the lines `text` gives that were not read, or that may have
+    /// changed: only the last line grows, or has another put before it.
+    fn update<'a>(
+        &mut self,
+        (page, wanted): (Page, &str),
+        (dropped, len): (usize, usize),
+        text: impl Fn(usize) -> Option<&'a str>,
+    ) -> Found {
+        let end = dropped + len;
+        let same = self
+            .read_for
+            .as_ref()
+            .is_some_and(|(was, words)| *was == page && words == wanted);
+        let (from, gone, replaced) = if same {
+            let before = self.found.len();
+            while self.found.front().is_some_and(|number| *number < dropped) {
+                self.found.pop_front();
+            }
+            let gone = before - self.found.len();
+            let from = self.read_to.saturating_sub(1).max(dropped);
+            let kept = self.found.len();
+            while self.found.back().is_some_and(|number| *number >= from) {
+                self.found.pop_back();
+            }
+            (from, gone, kept - self.found.len())
+        } else {
+            self.found.clear();
+            self.read_for = Some((page, wanted.to_owned()));
+            (dropped, 0, 0)
+        };
+        let kept = self.found.len();
+        for number in from..end {
+            if text(number - dropped).is_some_and(|line| line.to_lowercase().contains(wanted)) {
+                self.found.push_back(number);
+            }
+        }
+        self.read_to = end;
+        if same {
+            Found::Followed {
+                gone,
+                replaced,
+                added: self.found.len() - kept,
+            }
+        } else {
+            Found::Anew
+        }
+    }
+}
+
 /// Which page the console shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -224,7 +332,10 @@ pub(crate) struct DebugConsole {
     list: ListState,
     listed: Listed,
     /// The lines that have the text of the filter, while it has some.
-    matching: Option<Vec<usize>>,
+    matches: Matches,
+    /// How many lines of protocol traffic went from the start, as `Transcript::dropped` counts
+    /// those of the console.
+    traffic_dropped: usize,
     filter: Entity<InputState>,
     problem_count: usize,
     maximized: bool,
@@ -273,7 +384,8 @@ impl DebugConsole {
                 filtering: false,
                 dropped: 0,
             },
-            matching: None,
+            matches: Matches::default(),
+            traffic_dropped: 0,
             filter,
             problem_count: 0,
             maximized: false,
@@ -303,6 +415,7 @@ impl DebugConsole {
         };
         if self.traffic.len() == MAX_TRAFFIC {
             self.traffic.pop_front();
+            self.traffic_dropped += 1;
         }
         self.traffic.push_back(format!("{arrow} {text}"));
         if self.page == Page::Protocol {
@@ -314,14 +427,14 @@ impl DebugConsole {
     /// not about it.
     pub(crate) fn start_afresh(&mut self, cx: &mut Context<Self>) {
         self.lines.clear();
-        self.traffic.clear();
+        self.clear_traffic();
         self.show_lines(cx);
     }
 
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         match self.page {
             Page::Console => self.lines.clear(),
-            Page::Protocol => self.traffic.clear(),
+            Page::Protocol => self.clear_traffic(),
         }
         self.show_lines(cx);
     }
@@ -350,50 +463,81 @@ impl DebugConsole {
         }
     }
 
-    /// The text of the line `at` of the page.
-    fn text_at(&self, at: usize) -> Option<&str> {
+    /// How many lines of the page went from its start.
+    fn dropped(&self) -> usize {
         match self.page {
-            Page::Console => self.lines.get(at).map(|line| line.text.as_str()),
-            Page::Protocol => self.traffic.get(at).map(String::as_str),
+            Page::Console => self.lines.dropped,
+            Page::Protocol => self.traffic_dropped,
         }
     }
 
+    fn clear_traffic(&mut self) {
+        self.traffic_dropped += self.traffic.len();
+        self.traffic.clear();
+    }
+
     /// Takes the lines of the page as they are now: the list is told what changed, which is only
-    /// the end of it while the lines are all shown and only more came.
+    /// the end of it while the lines are all shown, or those that have the text of the filter,
+    /// and only more came.
     fn show_lines(&mut self, cx: &mut Context<Self>) {
         let wanted = self.filter.read(cx).value().trim().to_lowercase();
-        self.matching = (!wanted.is_empty()).then(|| {
-            (0..self.total())
-                .filter(|at| {
-                    self.text_at(*at)
-                        .is_some_and(|text| text.to_lowercase().contains(&wanted))
-                })
-                .collect()
-        });
-        let count = self.matching.as_ref().map_or(self.total(), Vec::len);
         let now = Listed {
             page: self.page,
-            filtering: self.matching.is_some(),
+            filtering: !wanted.is_empty(),
             dropped: self.lines.dropped,
         };
         let before = self.list.item_count();
-        if let Change::Follow { gone } = change_of(self.listed, now, (before, count)) {
-            // The oldest lines went, the last line may have grown, and the ones after it are new.
-            // Lines of a program that prints without end come this way thousands of times a second,
-            // each of which would otherwise measure the list again.
-            self.list.splice(0..gone, 0);
-            let kept = before - gone;
-            if kept > 0 {
-                self.list.remeasure_items(kept - 1..kept);
-            }
-            self.list.splice(kept..kept, count - kept);
+        if now.filtering {
+            self.follow_matches(&wanted, before);
         } else {
-            self.list.reset(count);
-            // A page or a filter that is new is read from its end, as it comes.
-            self.list.set_follow_mode(FollowMode::Tail);
+            self.matches.clear();
+            let count = self.total();
+            if let Change::Follow { gone } = change_of(self.listed, now, (before, count)) {
+                // The oldest lines went, the last line may have grown, and the ones after it are new.
+                // Lines of a program that prints without end come this way thousands of times a
+                // second, each of which would otherwise measure the list again.
+                self.list.splice(0..gone, 0);
+                let kept = before - gone;
+                if kept > 0 {
+                    self.list.remeasure_items(kept - 1..kept);
+                }
+                self.list.splice(kept..kept, count - kept);
+            } else {
+                self.list.reset(count);
+                // A page or a filter that is new is read from its end, as it comes.
+                self.list.set_follow_mode(FollowMode::Tail);
+            }
         }
         self.listed = now;
         cx.notify();
+    }
+
+    /// Brings the list, which has `before` lines, to the lines that have the text `wanted`:
+    /// only the lines that came are read, and the list follows them as long as it showed
+    /// the same filter.
+    fn follow_matches(&mut self, wanted: &str, before: usize) {
+        let known = self.matches.len();
+        let (page, dropped, total) = (self.page, self.dropped(), self.total());
+        let (lines, traffic) = (&self.lines, &self.traffic);
+        let found = self.matches.update((page, wanted), (dropped, total), |at| {
+            text_at(lines, traffic, page, at)
+        });
+        match found {
+            Found::Followed {
+                gone,
+                replaced,
+                added,
+            } if self.listed.filtering && before == known => {
+                self.list.splice(0..gone, 0);
+                let kept = before - gone;
+                self.list.splice(kept - replaced..kept, added);
+            }
+            _ => {
+                self.list.reset(self.matches.len());
+                // A page or a filter that is new is read from its end, as it comes.
+                self.list.set_follow_mode(FollowMode::Tail);
+            }
+        }
     }
 
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -425,7 +569,14 @@ impl DebugConsole {
 
     /// The line `at` of the list: wrapped, as long as it is, in the color of what it is.
     fn render_line(&self, at: usize, theme: &Theme) -> AnyElement {
-        let at = self.matching.as_ref().map_or(at, |shown| shown[at]);
+        let at = if self.listed.filtering {
+            let Some(number) = self.matches.number(at) else {
+                return div().into_any_element();
+            };
+            number - self.dropped()
+        } else {
+            at
+        };
         let (text, color, mark) = match self.page {
             Page::Console => {
                 let Some(line) = self.lines.get(at) else {
@@ -532,7 +683,7 @@ impl Render for DebugConsole {
         let theme = cx.theme().clone();
         let count = self.list.item_count();
         let body: AnyElement = if count == 0 {
-            let text = match (self.page, self.matching.is_some()) {
+            let text = match (self.page, self.listed.filtering) {
                 (_, true) => "No line has this text.",
                 (Page::Console, false) => {
                     "The output of the program and the expressions you evaluate show here."
@@ -711,5 +862,164 @@ mod tests {
         assert_eq!(change_of(protocol, protocol, (4, 5)), Change::Reset);
         // The count that went never goes back.
         assert_eq!(change_of(listed(9), listed(3), (10, 10)), Change::Reset);
+    }
+
+    /// The numbers of the lines that have `wanted`, found by reading every line.
+    fn found_by_reading_all(transcript: &Transcript, wanted: &str) -> Vec<usize> {
+        (0..transcript.len())
+            .filter(|at| {
+                transcript
+                    .get(*at)
+                    .is_some_and(|line| line.text.to_lowercase().contains(wanted))
+            })
+            .map(|at| transcript.dropped + at)
+            .collect()
+    }
+
+    #[test]
+    fn matches_that_follow_a_console_are_those_of_reading_every_line_each_time() {
+        let mut transcript = Transcript::default();
+        let mut matches = Matches::default();
+        let mut state = 7_u64;
+        let mut next = move |bound: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % bound
+        };
+        let mut list_len = 0_usize;
+        for step in 0..30_000 {
+            let word =
+                ["alpha", "Beta", "gamma", "al", "pha"][usize::try_from(next(5)).unwrap_or(0)];
+            match next(40) {
+                0 => transcript.clear(),
+                1 => transcript.push(
+                    &format!(
+                        "{word}
+{word} two"
+                    ),
+                    Tone::Output,
+                ),
+                2 => transcript.push(&format!("{word} typed"), Tone::Input),
+                3 => transcript.write(
+                    "
+",
+                    Tone::Output,
+                ),
+                _ => transcript.write(&format!("{word} {step}"), Tone::Output),
+            }
+            let found = matches.update(
+                (Page::Console, "alpha"),
+                (transcript.dropped, transcript.len()),
+                |at| transcript.get(at).map(|line| line.text.as_str()),
+            );
+            // The list a view keeps in step with the matches, as `follow_matches` does.
+            list_len = match found {
+                Found::Anew => matches.len(),
+                Found::Followed {
+                    gone,
+                    replaced,
+                    added,
+                } => list_len - gone - replaced + added,
+            };
+            assert_eq!(
+                list_len,
+                matches.len(),
+                "step {step} {found:?} {:?} {:?}",
+                matches.found,
+                texts(&transcript)
+            );
+            assert_eq!(
+                matches.found.iter().copied().collect::<Vec<_>>(),
+                found_by_reading_all(&transcript, "alpha"),
+                "step {step}"
+            );
+        }
+        assert!(transcript.dropped > 0, "the console never filled up");
+    }
+
+    #[test]
+    fn a_new_filter_or_page_is_read_from_the_start() {
+        let mut transcript = Transcript::default();
+        transcript.write(
+            "one
+two
+three
+",
+            Tone::Output,
+        );
+        let text = |at: usize| transcript.get(at).map(|line| line.text.as_str());
+        let mut matches = Matches::default();
+
+        assert_eq!(
+            matches.update((Page::Console, "t"), (0, 3), text),
+            Found::Anew
+        );
+        assert_eq!(matches.len(), 2);
+        assert_eq!(
+            matches.update((Page::Console, "e"), (0, 3), text),
+            Found::Anew
+        );
+        assert_eq!(matches.len(), 2);
+        assert_eq!(
+            matches.update((Page::Protocol, "e"), (0, 3), text),
+            Found::Anew
+        );
+        assert_eq!(
+            matches.update((Page::Protocol, "e"), (0, 3), text),
+            Found::Followed {
+                gone: 0,
+                replaced: 1,
+                added: 1
+            }
+        );
+    }
+
+    #[test]
+    fn a_console_at_its_limit_reads_only_the_line_that_came() {
+        let mut transcript = Transcript::default();
+        for number in 0..MAX_LINES + 10 {
+            transcript.write(
+                &format!(
+                    "line {number}
+"
+                ),
+                Tone::Output,
+            );
+        }
+        let mut matches = Matches::default();
+        let reads = std::cell::Cell::new(0_usize);
+        let read = |transcript: &Transcript, matches: &mut Matches| {
+            reads.set(0);
+            matches.update(
+                (Page::Console, "line"),
+                (transcript.dropped, transcript.len()),
+                |at| {
+                    reads.set(reads.get() + 1);
+                    transcript.get(at).map(|line| line.text.as_str())
+                },
+            )
+        };
+        assert_eq!(read(&transcript, &mut matches), Found::Anew);
+        assert_eq!(reads.get(), transcript.len());
+
+        transcript.write(
+            "line more
+",
+            Tone::Output,
+        );
+        let found = read(&transcript, &mut matches);
+
+        // The last line read before, which may have grown, and the one that came.
+        assert_eq!(reads.get(), 2);
+        assert_eq!(
+            found,
+            Found::Followed {
+                gone: 1,
+                replaced: 1,
+                added: 2
+            }
+        );
+        assert_eq!(matches.len(), transcript.len());
     }
 }
