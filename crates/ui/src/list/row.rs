@@ -24,9 +24,9 @@ use crate::zoom::{self, zoomed};
 /// Name of the group the actions of a row appear with.
 const GROUP: &str = "vireo-list-row";
 
-/// How strongly the ring of a selected row shows while its list has the
-/// focus.
-const RING_OPACITY: f32 = 0.6;
+/// How much of its tint the selected row of a list that does not have the focus keeps: the
+/// selection stays in view, and the list that takes the keyboard is the one that is stronger.
+const UNFOCUSED_STRENGTH: f32 = 0.72;
 
 /// The chevron slot at the start of a row of a tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +64,6 @@ enum Align {
 pub(crate) struct Tones {
     pub hover: Hsla,
     pub active: Hsla,
-    pub ring: Hsla,
 }
 
 /// What a row looks like at rest and under the pointer.
@@ -72,29 +71,28 @@ pub(crate) struct Tones {
 pub(crate) struct Look {
     pub background: Hsla,
     pub hover_background: Hsla,
-    pub border: Hsla,
 }
 
 impl Look {
-    /// A selected row keeps its tint under the pointer and rings while its
-    /// list has the focus; a passive one never reacts to the pointer.
+    /// A selected row is told by its tint alone, never by an outline, which is stronger while
+    /// its list has the focus; it keeps the tint under the pointer. A passive row never reacts
+    /// to the pointer.
     pub(crate) fn resolve(tones: Tones, selected: bool, focused: bool, passive: bool) -> Self {
         let clear = Hsla::transparent_black();
         if selected {
+            let tint = if focused {
+                tones.active
+            } else {
+                tones.active.opacity(UNFOCUSED_STRENGTH)
+            };
             Self {
-                background: tones.active,
-                hover_background: tones.active,
-                border: if focused {
-                    tones.ring.opacity(RING_OPACITY)
-                } else {
-                    clear
-                },
+                background: tint,
+                hover_background: tint,
             }
         } else {
             Self {
                 background: clear,
                 hover_background: if passive { clear } else { tones.hover },
-                border: clear,
             }
         }
     }
@@ -244,7 +242,8 @@ impl ListRow {
         self
     }
 
-    /// Rings the selected row, for a list that has the keyboard focus.
+    /// Tells the selected row apart as the one of the list that has the keyboard focus, by a
+    /// stronger tint.
     #[must_use]
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
@@ -406,7 +405,6 @@ impl RenderOnce for ListRow {
         let tones = Tones {
             hover: theme.list_hover,
             active: theme.list_active,
-            ring: theme.ring,
         };
         let passive = self.role == Role::Header;
         let look = Look::resolve(tones, self.selected, self.focused, passive);
@@ -441,7 +439,7 @@ impl RenderOnce for ListRow {
             .gap(zoomed(gap(size)))
             .rounded(radius)
             .border_1()
-            .border_color(look.border)
+            .border_color(Hsla::transparent_black())
             .bg(look.background)
             .text_size(zoomed(size.text()))
             .when(!passive, |el| el.hover(move |style| style.bg(hover)))
@@ -575,7 +573,6 @@ mod tests {
         Tones {
             hover: hsla(0.0, 0.0, 0.2, 1.0),
             active: hsla(0.0, 0.0, 0.3, 1.0),
-            ring: hsla(0.6, 0.8, 0.5, 1.0),
         }
     }
 
@@ -584,23 +581,23 @@ mod tests {
         let look = Look::resolve(tones(), false, false, false);
         assert_eq!(look.background, Hsla::transparent_black());
         assert_eq!(look.hover_background, tones().hover);
-        assert_eq!(look.border, Hsla::transparent_black());
     }
 
     #[test]
     fn a_selected_row_keeps_its_tint_under_the_pointer() {
-        let look = Look::resolve(tones(), true, false, false);
-        assert_eq!(look.background, tones().active);
-        assert_eq!(look.hover_background, tones().active);
-        assert_eq!(look.border, Hsla::transparent_black());
+        for focused in [true, false] {
+            let look = Look::resolve(tones(), true, focused, false);
+            assert_eq!(look.hover_background, look.background);
+        }
     }
 
     #[test]
-    fn only_a_selected_row_of_a_focused_list_rings() {
-        let ringed = Look::resolve(tones(), true, true, false);
-        assert_eq!(ringed.border, tones().ring.opacity(RING_OPACITY));
-        let rest = Look::resolve(tones(), false, true, false);
-        assert_eq!(rest.border, Hsla::transparent_black());
+    fn the_selection_of_a_list_without_the_focus_is_quieter_but_in_view() {
+        let focused = Look::resolve(tones(), true, true, false);
+        let away = Look::resolve(tones(), true, false, false);
+        assert_eq!(focused.background, tones().active);
+        assert!(away.background.a < focused.background.a);
+        assert!(away.background.a > 0.0);
     }
 
     #[test]
