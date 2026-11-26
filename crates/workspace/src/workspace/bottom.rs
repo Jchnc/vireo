@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use vireo_editor_core::Point;
 use vireo_ui::gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement, Subscription, Window,
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement, Render,
+    StyleRefinement, Styled as _, Subscription, Window,
 };
 
 use super::Workspace;
@@ -286,9 +287,9 @@ impl Workspace {
             Tab::Terminal => self
                 .terminal
                 .as_ref()
-                .map(|(terminal, _)| terminal.clone().into_any_element()),
-            Tab::Problems => Some(self.problems.0.clone().into_any_element()),
-            Tab::DebugConsole => Some(self.debug.console.clone().into_any_element()),
+                .map(|(terminal, _)| fills_parent(terminal)),
+            Tab::Problems => Some(fills_parent(&self.problems.0)),
+            Tab::DebugConsole => Some(fills_parent(&self.debug.console)),
         }
     }
 
@@ -321,4 +322,14 @@ impl Workspace {
             .console
             .update(cx, |console, cx| console.set_problem_count(count, cx));
     }
+}
+
+/// `panel`, which fills the space of the bottom panel, as a view that is drawn again only when
+/// it says it changed: a frame for a blinking cursor or a turning spinner elsewhere in the window
+/// reuses what it drew, which for a terminal is a grid of cells.
+fn fills_parent<T: Render>(panel: &Entity<T>) -> AnyElement {
+    panel
+        .clone()
+        .cached(StyleRefinement::default().size_full())
+        .into_any_element()
 }

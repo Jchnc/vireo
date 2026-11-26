@@ -42,6 +42,7 @@ mod onboarding;
 mod operations;
 mod outline;
 mod panel;
+mod parts;
 mod perf;
 mod preferences;
 mod preview;
@@ -88,7 +89,7 @@ use vireo_fs::Fs;
 
 use vireo_editor_core::{Buffer, DiskFacts, Editor, Point};
 use vireo_editor_view::{EditorEvent, EditorView};
-use vireo_ui::gpui::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, AnyWindowHandle, AppContext as _, Context, Div, Entity, EntityId, FocusHandle,
@@ -296,6 +297,8 @@ pub struct Workspace {
     focus_handle: FocusHandle,
     /// The menus in the title bar.
     menu_bar: Entity<vireo_ui::menu::MenuBar>,
+    /// The views that draw the title bar's content, the rail, the sidebar and the status bar.
+    parts: parts::Parts,
     _search_events: Subscription,
     close_confirmed: bool,
     /// The window this workspace is shown in.
@@ -396,10 +399,10 @@ impl Workspace {
             _search_events: search_events,
             focus_handle,
             menu_bar,
+            parts: parts::Parts::new(cx),
             close_confirmed: false,
             window: window.window_handle(),
         };
-        Self::watch_settings(window, cx);
         this.start_background_jobs(window, cx);
         // Only the first window of the run walks through the setup.
         if Self::is_first_run() && crate::windows::count(cx) == 1 {
@@ -421,9 +424,11 @@ impl Workspace {
         Self::watch_user_settings(window, cx);
     }
 
-    /// Starts what a window keeps doing in the background: fetching the
-    /// repositories, watching the snippets, and listing the recent folders.
+    /// Starts what a window keeps doing in the background: reporting the
+    /// problems of the settings and watching them, fetching the repositories,
+    /// watching the snippets, and listing the recent folders.
     fn start_background_jobs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Self::watch_settings(window, cx);
         self.start_autofetch(cx);
         self.watch_snippets(window, cx);
         Self::load_recent_folders(cx);
@@ -1544,6 +1549,8 @@ impl Workspace {
 
     // --- Rendering -------------------------------------------------------
 
+    /// What the title bar holds: the logo, the menus, the history buttons, and the name of the
+    /// folder and the file.
     fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let nav = self.render_nav_buttons(cx);
         let folder = self.folder_name();
@@ -1597,26 +1604,23 @@ impl Workspace {
             .when_some(file, |el, file| {
                 el.child(div().text_color(theme.muted_foreground).child(file))
             });
-        TitleBar::new().child(
-            h_flex()
-                .flex_1()
-                .h_full()
-                .min_w_0()
-                .items_center()
-                .gap(zoomed(6.0))
-                .child(Self::render_logo(cx))
-                .child(self.menu_bar.clone())
-                .child(nav)
-                .child(title)
-                .children(crate::updates::pill(cx)),
-        )
+        h_flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .items_center()
+            .gap(zoomed(6.0))
+            .child(Self::render_logo(cx))
+            .child(self.menu_bar.clone())
+            .child(nav)
+            .child(title)
+            .children(crate::updates::pill(cx))
     }
 }
 
 impl Workspace {
-    /// The editor area and the status bar for the focused group's tab, or
-    /// the empty state without one.
-    fn render_main(&mut self, width: Pixels, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
+    /// The editor area for the focused group's tab, or the empty state without one.
+    fn render_main(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let editor_area = width.as_f32()
             - sidebar::rail::scaled_width(cx)
             - if self.sidebar.visible {
@@ -1624,26 +1628,34 @@ impl Workspace {
             } else {
                 0.0
             };
-        let status = match self
+        self.render_area(editor_area, cx)
+    }
+
+    /// The status bar for the focused group's tab, with the editor it shows and what it shows
+    /// of it, or the one without a file when there is none.
+    fn render_status(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<(Entity<EditorView>, status_bar::Shown)>) {
+        let Some(editor) = self
             .active_editor()
             .filter(|_| !self.is_visiting_welcome())
             .cloned()
-        {
-            Some(editor) => {
-                let view = editor.read(cx);
-                let language = view.language().map(|language| language.name());
-                let mut summary = self.lsp_summary();
-                summary.extra = self.extension_status.values().cloned().collect();
-                summary.branch = self.branch_summary(cx);
-                summary.task = self.task_status();
-                if let Some(activity) = self.remote_activity() {
-                    summary.activity = Some(activity.to_string());
-                }
-                status_bar::render(view.editor(), language, &summary, cx).into_any_element()
-            }
-            None => self.empty_status(cx),
+        else {
+            return (self.empty_status(cx), None);
         };
-        (self.render_area(editor_area, cx), status)
+        let view = editor.read(cx);
+        let language = view.language().map(|language| language.name());
+        let shown = status_bar::Shown::of(view.editor(), language);
+        let mut summary = self.lsp_summary();
+        summary.extra = self.extension_status.values().cloned().collect();
+        summary.branch = self.branch_summary(cx);
+        summary.task = self.task_status();
+        if let Some(activity) = self.remote_activity() {
+            summary.activity = Some(activity.to_string());
+        }
+        let bar = status_bar::render(&shown, &summary, cx).into_any_element();
+        (bar, Some((editor, shown)))
     }
 
     /// The status bar shown with no file in view.
@@ -1791,11 +1803,12 @@ impl Render for Workspace {
         self.hide_unseen_browsers(cx);
         self.crumbs.measure_with(window);
         self.watch_layout(cx);
-        let title = self.render_title(cx);
-        let rail = settings::view_rail(cx).then(|| self.render_view_rail(cx));
-        let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
+        let (title, rail, sidebar, status) = self.parts.chrome(
+            settings::view_rail(cx),
+            self.sidebar.visible.then_some(self.sidebar.width),
+        );
 
-        let (main, status) = self.render_main(window.viewport_size().width, cx);
+        let main = self.render_main(window.viewport_size().width, cx);
         let (body, _) = panel::body_of(window.viewport_size().height.as_f32());
         let bottom = self
             .bottom_view()
