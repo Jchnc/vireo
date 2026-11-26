@@ -9,14 +9,18 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
 };
 
-use super::frame::DISABLED_OPACITY;
 use super::size::FieldSize;
+use super::tone::{DISABLED_OPACITY, Tone};
 use crate::focus::FocusRing as _;
 use crate::tip::{self, Tip};
 use crate::zoom::zoomed;
 
-/// Space between the track and its segments, and between two segments.
-const INSET: f32 = 2.0;
+/// Space between two segments.
+const GAP: f32 = 2.0;
+
+/// How much shorter a segment is than the field it stands beside, so its tint has room around
+/// it and the row of segments centers on the line of the field.
+const TRIM: f32 = 4.0;
 
 /// One choice of a [`SegmentedControl`].
 #[derive(Clone)]
@@ -73,8 +77,10 @@ impl Segment {
 
 type Selected = Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
 
-/// A row of exclusive choices on one track, the chosen one raised in the
-/// accent. Fewer than five short labels read better than a dropdown.
+/// A row of exclusive choices, the chosen one tinted with the accent and the others bare until
+/// the pointer is on them. There is no box around the row, so it sits beside fields and buttons
+/// without adding an outline of its own. Fewer than five short labels read better than a
+/// dropdown.
 ///
 /// ```ignore
 /// SegmentedControl::new("scope", [Segment::new("User"), Segment::new("Folder")])
@@ -145,59 +151,54 @@ impl Styled for SegmentedControl {
 
 impl RenderOnce for SegmentedControl {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let tone = Tone::of(cx.theme());
+        let radius = cx.theme().radius;
+        let chosen = tone.chosen();
         let size = self.size;
-        let radius = theme.radius;
-        let inner_radius = (radius - zoomed(INSET)).max(zoomed(2.0));
         let mut track = div()
             .id(self.id.clone())
             .flex()
             .items_center()
-            .gap(zoomed(INSET))
-            .p(zoomed(INSET))
+            .gap(zoomed(GAP))
             .h(zoomed(size.height()))
-            .rounded(radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary)
             .text_size(zoomed(size.text()))
             .when(self.fill, Styled::w_full)
             .when(!self.fill, Styled::flex_none);
         for (index, segment) in self.segments.into_iter().enumerate() {
-            let chosen = index == self.selected;
+            let is_chosen = index == self.selected;
             let disabled = segment.disabled;
             let id = SharedString::from(format!("{}-{index}", self.id));
-            let (hover, pressed, foreground) =
-                (theme.list_hover, theme.list_active, theme.foreground);
             let mut button = div()
                 .id(id.clone())
                 .flex()
                 .items_center()
                 .justify_center()
                 .gap(zoomed(size.gap()))
-                .h_full()
+                .h(zoomed(size.height() - TRIM))
                 .when(self.fill, |el| el.flex_1().min_w_0())
                 .when(!self.fill, Styled::flex_none)
                 .px(zoomed(size.inset() + 2.0))
-                .rounded(inner_radius)
-                .border_1()
-                .when(chosen, |el| {
-                    el.border_color(theme.primary.opacity(0.5))
-                        .bg(theme.primary.opacity(0.2))
-                        .text_color(theme.foreground)
+                .rounded(radius)
+                .whitespace_nowrap()
+                .when(is_chosen, |el| {
+                    el.bg(chosen.rest)
+                        .text_color(tone.text)
                         .font_weight(FontWeight::MEDIUM)
                 })
-                .when(!chosen, |el| {
-                    el.border_color(gpui_kit::Hsla::transparent_black())
-                        .text_color(theme.muted_foreground)
-                })
+                .when(!is_chosen, |el| el.text_color(tone.muted))
                 .when(disabled, |el| el.opacity(DISABLED_OPACITY))
-                .when(!disabled && !chosen, |el| {
+                .when(!disabled, |el| {
+                    let (hover, pressed) = if is_chosen {
+                        (chosen.hover, chosen.pressed)
+                    } else {
+                        (tone.hover, tone.pressed)
+                    };
                     el.cursor_pointer()
-                        .hover(move |style| style.bg(hover).text_color(foreground))
+                        .tab_index(0)
+                        .focus_ring(tone.ring)
+                        .hover(move |style| style.bg(hover).text_color(tone.text))
                         .active(move |style| style.bg(pressed))
                 })
-                .when(!disabled, |el| el.tab_index(0).focus_ring(theme.ring))
                 .when_some(segment.icon, |el, icon| {
                     el.child(Icon::new(icon).with_size(zoomed(size.icon() - 1.0)))
                 })

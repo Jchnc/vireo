@@ -9,8 +9,8 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-use super::frame::DISABLED_OPACITY;
 use super::size::FieldSize;
+use super::tone::{DISABLED_OPACITY, Tone};
 use crate::focus::FocusRing as _;
 use crate::motion::{self, SNAP};
 use crate::zoom::zoomed;
@@ -95,18 +95,18 @@ fn on_knob(accent: Hsla, text_on_accent: Hsla) -> Hsla {
 
 impl Palette {
     fn of(cx: &App) -> Self {
-        let theme = cx.theme();
+        let tone = Tone::of(cx.theme());
         Self {
             // A step off the surface toward the text, so the track reads on any
             // theme, and a firm outline for when the two are close.
-            off_track: motion::mix(theme.background, theme.foreground, 0.12),
-            off_outline: theme.input,
-            off_knob: theme.muted_foreground,
-            on_track: theme.primary,
-            on_knob: on_knob(theme.primary, theme.primary_foreground),
-            tint: theme.foreground,
-            surface: theme.background,
-            ring: theme.ring,
+            off_track: motion::mix(tone.surface, tone.text, 0.14),
+            off_outline: tone.edge_hover(),
+            off_knob: tone.muted,
+            on_track: tone.accent,
+            on_knob: on_knob(tone.accent, tone.accent_text),
+            tint: tone.text,
+            surface: tone.surface,
+            ring: tone.ring,
         }
     }
 }

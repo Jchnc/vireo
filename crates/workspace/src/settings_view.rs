@@ -951,7 +951,7 @@ impl SettingsView {
                     .text_size(zoomed(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted_foreground)
-                    .child("SETTINGS"),
+                    .child("Settings"),
             )
             .children(items)
             .into_any_element()

@@ -9,8 +9,8 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-use super::frame::DISABLED_OPACITY;
 use super::size::FieldSize;
+use super::tone::{DISABLED_OPACITY, Tone};
 use crate::focus::FocusRing as _;
 use crate::zoom::zoomed;
 
@@ -97,11 +97,11 @@ fn box_side(size: FieldSize) -> f32 {
 
 impl RenderOnce for CheckField {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
+        let tone = Tone::of(cx.theme());
         let (checked, disabled) = (self.checked, self.disabled);
-        let primary = theme.primary;
-        let (foreground, ring) = (theme.foreground, theme.ring);
-        let (border, hover) = (theme.input, theme.muted_foreground.opacity(0.5));
+        let primary = tone.accent;
+        let (foreground, ring) = (tone.text, tone.ring);
+        let (border, hover) = (tone.edge, tone.edge_hover());
         let group: SharedString = format!("check-{}", self.id).into();
         let side = box_side(self.size);
         let check = div()
@@ -113,11 +113,12 @@ impl RenderOnce for CheckField {
             .rounded(zoomed(3.0))
             .border_1()
             .border_color(if checked { primary } else { border })
+            .bg(tone.surface)
             .when(checked, |el| {
                 el.bg(primary).child(
                     Icon::new(IconName::Check)
                         .with_size(zoomed(side - 3.0))
-                        .text_color(theme.primary_foreground),
+                        .text_color(tone.accent_text),
                 )
             })
             .when(!checked && !disabled, |el| {
@@ -136,7 +137,7 @@ impl RenderOnce for CheckField {
             .py(zoomed(2.0))
             .rounded(zoomed(4.0))
             .text_size(zoomed(self.size.text()))
-            .text_color(theme.muted_foreground)
+            .text_color(tone.muted)
             .when(disabled, |el| el.opacity(DISABLED_OPACITY))
             .when(!disabled, |el| {
                 el.cursor_pointer()

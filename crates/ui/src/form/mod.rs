@@ -26,6 +26,7 @@ mod split_button;
 mod switch;
 mod text_area;
 mod text_field;
+pub(crate) mod tone;
 
 pub use button::{Button, ButtonKind};
 pub use check_field::CheckField;

@@ -8,12 +8,8 @@ use gpui_kit::{
     StyleRefinement, Styled, Window, div,
 };
 
-use super::frame::DISABLED_OPACITY;
-
-/// How much a button fades while its action runs, which is less than when it cannot be used,
-/// as the spinner in it has to be seen.
-const BUSY_OPACITY: f32 = 0.85;
 use super::size::FieldSize;
+use super::tone::{BUSY_OPACITY, DISABLED_OPACITY, Tone};
 use crate::focus::FocusRing as _;
 use crate::loading::Spinner;
 use crate::tip::{self, Tip};
@@ -33,21 +29,6 @@ pub enum ButtonKind {
     Danger,
 }
 
-/// The colors a button is drawn from.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Tones {
-    pub primary: Hsla,
-    pub primary_text: Hsla,
-    pub danger: Hsla,
-    pub danger_text: Hsla,
-    pub input: Hsla,
-    pub hover: Hsla,
-    pub active: Hsla,
-    pub foreground: Hsla,
-    pub muted: Hsla,
-    pub ring: Hsla,
-}
-
 /// How a button looks at rest, under the pointer, pressed and with the
 /// keyboard focus.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,56 +37,75 @@ pub(crate) struct Paint {
     pub border: Hsla,
     pub text: Hsla,
     pub hover_background: Hsla,
+    pub hover_border: Hsla,
+    pub hover_text: Hsla,
     pub pressed_background: Hsla,
     pub focus_ring: Hsla,
 }
 
 impl Paint {
-    pub(crate) fn resolve(kind: ButtonKind, tones: Tones) -> Self {
+    /// The look of a `kind` of button. One that cannot be used keeps its shape and does not
+    /// react to the pointer: a filled one goes neutral, the others only fade, which the caller
+    /// does.
+    pub(crate) fn resolve(kind: ButtonKind, tone: Tone, disabled: bool) -> Self {
         let clear = Hsla::transparent_black();
-        match kind {
-            ButtonKind::Primary => Self::filled(tones.primary, tones.primary_text),
-            ButtonKind::Danger => Self::filled(tones.danger, tones.danger_text),
+        let paint = match kind {
+            ButtonKind::Primary => Self::filled(tone.accent, tone.accent_text),
+            ButtonKind::Danger => Self::filled(tone.danger, tone.danger_text),
             ButtonKind::Secondary => Self {
                 background: clear,
-                border: tones.input,
-                text: tones.foreground,
-                hover_background: tones.hover,
-                pressed_background: tones.active,
-                focus_ring: tones.ring,
+                border: tone.edge,
+                text: tone.text,
+                hover_background: tone.hover,
+                hover_border: tone.edge_hover(),
+                hover_text: tone.text,
+                pressed_background: tone.pressed,
+                focus_ring: tone.ring,
             },
             ButtonKind::Ghost => Self {
                 background: clear,
                 border: clear,
-                text: tones.muted,
-                hover_background: tones.hover,
-                pressed_background: tones.active,
-                focus_ring: tones.ring,
+                text: tone.muted,
+                hover_background: tone.hover,
+                hover_border: clear,
+                hover_text: tone.text,
+                pressed_background: tone.pressed,
+                focus_ring: tone.ring,
             },
+        };
+        if !disabled {
+            return paint;
+        }
+        let filled = matches!(kind, ButtonKind::Primary | ButtonKind::Danger);
+        let background = if filled {
+            tone.inert_fill()
+        } else {
+            paint.background
+        };
+        Self {
+            background,
+            text: if filled { tone.muted } else { paint.text },
+            hover_background: background,
+            hover_border: paint.border,
+            hover_text: if filled { tone.muted } else { paint.text },
+            pressed_background: background,
+            ..paint
         }
     }
 
-    /// A button filled with `fill`, which darkens a little under the pointer
-    /// and more when pressed. Its focus ring is drawn outside it, in the
-    /// fill color.
+    /// A button filled with `fill`, which darkens a step under the pointer and one more when
+    /// pressed. Its focus ring is drawn outside it, in the fill color.
     fn filled(fill: Hsla, text: Hsla) -> Self {
+        let shades = Tone::solid(fill);
         Self {
-            background: fill,
+            background: shades.rest,
             border: Hsla::transparent_black(),
             text,
-            hover_background: fill.opacity(0.88),
-            pressed_background: fill.opacity(0.76),
+            hover_background: shades.hover,
+            hover_border: Hsla::transparent_black(),
+            hover_text: text,
+            pressed_background: shades.pressed,
             focus_ring: fill,
-        }
-    }
-
-    /// The text color under the pointer: ghost buttons brighten, the rest
-    /// keep theirs.
-    fn hover_text(self, kind: ButtonKind, foreground: Hsla) -> Hsla {
-        if kind == ButtonKind::Ghost {
-            foreground
-        } else {
-            self.text
         }
     }
 }
@@ -233,30 +233,11 @@ impl Styled for Button {
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let paint = Paint::resolve(
-            self.kind,
-            Tones {
-                primary: theme.primary,
-                primary_text: theme.primary_foreground,
-                danger: theme.danger,
-                danger_text: theme.danger_foreground,
-                input: theme.input,
-                hover: theme.list_hover,
-                active: theme.list_active,
-                foreground: theme.foreground,
-                muted: theme.muted_foreground,
-                ring: theme.ring,
-            },
-        );
-        let hover_text = paint.hover_text(self.kind, theme.foreground);
+        let tone = Tone::of(theme);
+        let paint = Paint::resolve(self.kind, tone, self.disabled);
         let inert = self.disabled || self.busy;
         let filled = matches!(self.kind, ButtonKind::Primary | ButtonKind::Danger);
-        let surface = theme.background;
-        let hover_border = if self.kind == ButtonKind::Secondary {
-            theme.muted_foreground.opacity(0.5)
-        } else {
-            paint.border
-        };
+        let surface = tone.surface;
         let icon_only = self.label.is_empty() && self.icon.is_some();
         let button = div()
             .id(self.id.clone())
@@ -276,7 +257,7 @@ impl RenderOnce for Button {
             .text_size(zoomed(self.size.text()))
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
-            .when(self.disabled, |el| el.opacity(DISABLED_OPACITY))
+            .when(self.disabled && !filled, |el| el.opacity(DISABLED_OPACITY))
             .when(self.busy, |el| el.opacity(BUSY_OPACITY))
             .when_some(self.focus.filter(|_| !inert), |el, handle| {
                 el.track_focus(&handle)
@@ -287,8 +268,8 @@ impl RenderOnce for Button {
                     .hover(move |style| {
                         style
                             .bg(paint.hover_background)
-                            .border_color(hover_border)
-                            .text_color(hover_text)
+                            .border_color(paint.hover_border)
+                            .text_color(paint.hover_text)
                     })
                     .active(move |style| style.bg(paint.pressed_background))
                     .when(filled, |el| el.focus_halo(paint.focus_ring, surface))
@@ -322,74 +303,84 @@ mod tests {
 
     use super::*;
 
-    fn tones() -> Tones {
-        Tones {
-            primary: hsla(0.6, 0.8, 0.5, 1.0),
-            primary_text: hsla(0.0, 0.0, 1.0, 1.0),
+    fn tone() -> Tone {
+        Tone {
+            surface: hsla(0.0, 0.0, 0.1, 1.0),
+            text: hsla(0.0, 0.0, 0.95, 1.0),
+            muted: hsla(0.0, 0.0, 0.6, 1.0),
+            edge: hsla(0.0, 0.0, 0.3, 1.0),
+            ring: hsla(0.6, 0.8, 0.6, 1.0),
+            hover: hsla(0.0, 0.0, 0.2, 1.0),
+            pressed: hsla(0.0, 0.0, 0.25, 1.0),
+            accent: hsla(0.6, 0.8, 0.5, 1.0),
+            accent_text: hsla(0.0, 0.0, 1.0, 1.0),
             danger: hsla(0.0, 0.8, 0.5, 1.0),
             danger_text: hsla(0.0, 0.0, 1.0, 1.0),
-            input: hsla(0.0, 0.0, 0.3, 1.0),
-            hover: hsla(0.0, 0.0, 0.2, 1.0),
-            active: hsla(0.0, 0.0, 0.25, 1.0),
-            foreground: hsla(0.0, 0.0, 0.95, 1.0),
-            muted: hsla(0.0, 0.0, 0.6, 1.0),
-            ring: hsla(0.6, 0.8, 0.6, 1.0),
         }
     }
 
     #[test]
     fn filled_kinds_use_their_color_and_darken() {
-        let tones = tones();
-        let primary = Paint::resolve(ButtonKind::Primary, tones);
-        assert_eq!(primary.background, tones.primary);
-        assert_eq!(primary.text, tones.primary_text);
-        assert_ne!(primary.hover_background, primary.background);
-        let danger = Paint::resolve(ButtonKind::Danger, tones);
-        assert_eq!(danger.background, tones.danger);
+        let tone = tone();
+        let primary = Paint::resolve(ButtonKind::Primary, tone, false);
+        assert_eq!(primary.background, tone.accent);
+        assert_eq!(primary.text, tone.accent_text);
+        assert!(primary.hover_background.l < primary.background.l);
+        assert!(primary.pressed_background.l < primary.hover_background.l);
+        let danger = Paint::resolve(ButtonKind::Danger, tone, false);
+        assert_eq!(danger.background, tone.danger);
     }
 
     #[test]
     fn secondary_is_outlined_and_ghost_is_not() {
-        let tones = tones();
-        let secondary = Paint::resolve(ButtonKind::Secondary, tones);
-        assert_eq!(secondary.border, tones.input);
+        let tone = tone();
+        let secondary = Paint::resolve(ButtonKind::Secondary, tone, false);
+        assert_eq!(secondary.border, tone.edge);
+        assert_eq!(secondary.hover_border, tone.edge_hover());
         assert_eq!(secondary.background, Hsla::transparent_black());
-        let ghost = Paint::resolve(ButtonKind::Ghost, tones);
+        let ghost = Paint::resolve(ButtonKind::Ghost, tone, false);
         assert_eq!(ghost.border, Hsla::transparent_black());
-        assert_eq!(ghost.text, tones.muted);
+        assert_eq!(ghost.text, tone.muted);
     }
 
     #[test]
     fn the_focus_ring_follows_the_kind_of_button() {
-        let tones = tones();
+        let tone = tone();
         // A plain button rings in the theme's ring color; a filled one wears
         // its own color as a halo outside it, which an inset ring could
         // not show against the fill.
         for kind in [ButtonKind::Secondary, ButtonKind::Ghost] {
-            assert_eq!(Paint::resolve(kind, tones).focus_ring, tones.ring);
+            assert_eq!(Paint::resolve(kind, tone, false).focus_ring, tone.ring);
         }
         assert_eq!(
-            Paint::resolve(ButtonKind::Primary, tones).focus_ring,
-            tones.primary
+            Paint::resolve(ButtonKind::Primary, tone, false).focus_ring,
+            tone.accent
         );
         assert_eq!(
-            Paint::resolve(ButtonKind::Danger, tones).focus_ring,
-            tones.danger
+            Paint::resolve(ButtonKind::Danger, tone, false).focus_ring,
+            tone.danger
         );
     }
 
     #[test]
     fn only_ghost_text_changes_under_the_pointer() {
-        let tones = tones();
-        let ghost = Paint::resolve(ButtonKind::Ghost, tones);
-        assert_eq!(
-            ghost.hover_text(ButtonKind::Ghost, tones.foreground),
-            tones.foreground
-        );
-        let primary = Paint::resolve(ButtonKind::Primary, tones);
-        assert_eq!(
-            primary.hover_text(ButtonKind::Primary, tones.foreground),
-            primary.text
-        );
+        let tone = tone();
+        let ghost = Paint::resolve(ButtonKind::Ghost, tone, false);
+        assert_eq!(ghost.hover_text, tone.text);
+        assert_ne!(ghost.hover_text, ghost.text);
+        let primary = Paint::resolve(ButtonKind::Primary, tone, false);
+        assert_eq!(primary.hover_text, primary.text);
+    }
+
+    #[test]
+    fn a_filled_button_that_cannot_be_used_goes_neutral_and_holds_still() {
+        let tone = tone();
+        let paint = Paint::resolve(ButtonKind::Primary, tone, true);
+        assert_eq!(paint.background, tone.inert_fill());
+        assert_eq!(paint.text, tone.muted);
+        assert_eq!(paint.hover_background, paint.background);
+        assert_eq!(paint.pressed_background, paint.background);
+        let outlined = Paint::resolve(ButtonKind::Secondary, tone, true);
+        assert_eq!(outlined.hover_border, outlined.border);
     }
 }

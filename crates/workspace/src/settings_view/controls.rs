@@ -95,7 +95,6 @@ pub(crate) fn group_title(title: &'static str, theme: &Theme) -> Div {
     div()
         .pt_6()
         .pb_2()
-        .px_1()
         .text_size(zoomed(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted_foreground)

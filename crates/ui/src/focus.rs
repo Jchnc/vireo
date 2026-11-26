@@ -1,10 +1,11 @@
 //! The ring a control shows while the keyboard has the focus on it.
 //!
 //! Every focusable control draws the same ring, so Tab always leaves a
-//! clear trail. A plain control gets a [`RING_WIDTH`] band of the ring
-//! color just inside its edge: an inset shadow, which is painted over the
-//! background but under the content, takes no room, is not clipped by what
-//! holds the control and works on a transparent background too.
+//! clear trail. A plain control gets a calm ring: its one pixel edge turns
+//! the ring color and a [`RING_WIDTH`] band, softer, follows just inside it.
+//! The band is an inset shadow, which is painted over the background but
+//! under the content, takes no room, is not clipped by what holds the
+//! control and works on a transparent background too.
 //!
 //! A control filled with the accent would swallow a ring of that color, so
 //! it gets a [`halo`](FocusRing::focus_halo) instead: the ring outside the
@@ -18,8 +19,14 @@ use gpui_kit::{BoxShadow, Hsla, InteractiveElement, Styled as _, point, px};
 
 use crate::zoom;
 
-/// How thick the ring is, in pixels, at a zoom of one.
-pub const RING_WIDTH: f32 = 2.0;
+/// How thick the soft band inside the edge of a ring is, in pixels, at a zoom of one.
+pub const RING_WIDTH: f32 = 1.0;
+
+/// How much of the ring color the soft band has; the edge itself has all of it.
+const RING_SOFTNESS: f32 = 0.45;
+
+/// How thick the band of a halo is, in pixels, at a zoom of one.
+const HALO_WIDTH: f32 = 2.0;
 
 /// The width of the gap between a filled control and its halo, in pixels, at a zoom of one.
 pub const HALO_GAP: f32 = 1.0;
@@ -30,10 +37,10 @@ fn ring_size(size: f32, zoom: f32) -> f32 {
     (size * zoom).max(1.0)
 }
 
-/// The ring as a shadow to draw inside a control, at `zoom`.
-fn ring_shadow(color: Hsla, zoom: f32) -> Vec<BoxShadow> {
+/// The soft band of the ring as a shadow to draw inside a control, at `zoom`.
+pub(crate) fn ring_shadow(color: Hsla, zoom: f32) -> Vec<BoxShadow> {
     vec![BoxShadow {
-        color,
+        color: color.opacity(RING_SOFTNESS),
         offset: point(px(0.0), px(0.0)),
         blur_radius: px(0.0),
         spread_radius: px(ring_size(RING_WIDTH, zoom)),
@@ -51,7 +58,7 @@ fn halo_shadow(color: Hsla, gap: Hsla, zoom: f32) -> Vec<BoxShadow> {
         spread_radius: px(spread),
         inset: false,
     };
-    let (gap_width, ring_width) = (ring_size(HALO_GAP, zoom), ring_size(RING_WIDTH, zoom));
+    let (gap_width, ring_width) = (ring_size(HALO_GAP, zoom), ring_size(HALO_WIDTH, zoom));
     vec![
         outside(color, gap_width + ring_width),
         outside(gap, gap_width),
@@ -98,7 +105,7 @@ mod tests {
         let shadows = ring_shadow(color, 1.0);
         assert_eq!(shadows.len(), 1);
         assert!(shadows[0].inset);
-        assert_eq!(shadows[0].color, color);
+        assert_eq!(shadows[0].color, color.opacity(RING_SOFTNESS));
         assert_eq!(shadows[0].spread_radius, px(RING_WIDTH));
         assert_eq!(shadows[0].blur_radius, px(0.0));
     }
@@ -110,7 +117,7 @@ mod tests {
         assert_eq!(shadows.len(), 2);
         assert!(shadows.iter().all(|shadow| !shadow.inset));
         assert_eq!(shadows[0].color, ring);
-        assert_eq!(shadows[0].spread_radius, px(HALO_GAP + RING_WIDTH));
+        assert_eq!(shadows[0].spread_radius, px(HALO_GAP + HALO_WIDTH));
         // The gap comes later, so it covers the inner part of the band.
         assert_eq!(shadows[1].color, surface);
         assert_eq!(shadows[1].spread_radius, px(HALO_GAP));
@@ -119,7 +126,7 @@ mod tests {
     #[test]
     fn the_ring_grows_with_the_zoom_and_stays_visible_when_small() {
         let color = hsla(0.6, 0.8, 0.5, 1.0);
-        assert_eq!(ring_shadow(color, 1.5)[0].spread_radius, px(3.0));
+        assert_eq!(ring_shadow(color, 1.5)[0].spread_radius, px(1.5));
         assert_eq!(ring_shadow(color, 0.5)[0].spread_radius, px(1.0));
         assert_eq!(ring_shadow(color, 0.25)[0].spread_radius, px(1.0));
         let halo = halo_shadow(color, color, 2.0);

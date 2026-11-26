@@ -9,12 +9,10 @@ use gpui_kit::{
 };
 
 use super::size::FieldSize;
+use super::tone::{DISABLED_OPACITY, Shades, Tone};
 use crate::focus::FocusRing as _;
 use crate::tip::{self, Tip};
 use crate::zoom::zoomed;
-
-/// How much a disabled button fades.
-const DISABLED_OPACITY: f32 = 0.4;
 
 /// Side of the buttons in list rows.
 const ROW_SIDE: f32 = 20.0;
@@ -72,7 +70,8 @@ pub(crate) struct Tones {
     pub foreground: Hsla,
     pub hover: Hsla,
     pub active: Hsla,
-    pub accent: Hsla,
+    /// The fills of a button that is on.
+    pub chosen: Shades,
 }
 
 /// What a button looks like at rest, under the pointer and pressed.
@@ -80,7 +79,6 @@ pub(crate) struct Tones {
 pub(crate) struct Look {
     pub text: Hsla,
     pub background: Hsla,
-    pub border: Hsla,
     pub hover_text: Hsla,
     pub hover_background: Hsla,
     pub pressed_background: Hsla,
@@ -94,17 +92,15 @@ impl Look {
         let mut look = if toggled {
             Self {
                 text: tones.foreground,
-                background: tones.accent.opacity(0.22),
-                border: tones.accent.opacity(0.55),
+                background: tones.chosen.rest,
                 hover_text: tones.foreground,
-                hover_background: tones.accent.opacity(0.32),
-                pressed_background: tones.accent.opacity(0.42),
+                hover_background: tones.chosen.hover,
+                pressed_background: tones.chosen.pressed,
             }
         } else {
             Self {
                 text: tones.muted,
                 background: clear,
-                border: clear,
                 hover_text: tones.foreground,
                 hover_background: tones.hover,
                 pressed_background: tones.active,
@@ -266,19 +262,20 @@ pub(super) fn tip_for(tooltip: Option<Tip>, keys: Option<SharedString>) -> Optio
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let tone = Tone::of(theme);
         let look = Look::resolve(
             Tones {
-                muted: theme.muted_foreground,
-                foreground: theme.foreground,
+                muted: tone.muted,
+                foreground: tone.text,
                 // Rows and tabs already tint under the pointer, so their
                 // buttons step one shade further to stay visible on them.
                 hover: if matches!(self.fit, Fit::Row | Fit::Tab | Fit::Pill) {
-                    theme.list_active
+                    tone.pressed
                 } else {
-                    theme.list_hover
+                    tone.hover
                 },
-                active: theme.list_active,
-                accent: theme.primary,
+                active: tone.pressed,
+                chosen: tone.chosen(),
             },
             self.toggled,
             self.disabled,
@@ -292,7 +289,7 @@ impl RenderOnce for IconButton {
                 (theme.radius - zoomed(2.0)).max(zoomed(2.0))
             }
         };
-        let ring = theme.ring;
+        let ring = tone.ring;
         let disabled = self.disabled;
         let tip = tip_for(self.tooltip, self.shortcut);
         let button = div()
@@ -304,7 +301,7 @@ impl RenderOnce for IconButton {
             .size(side)
             .rounded(radius)
             .border_1()
-            .border_color(look.border)
+            .border_color(Hsla::transparent_black())
             .bg(look.background)
             .text_color(look.text)
             .when(disabled, |el| el.opacity(DISABLED_OPACITY))
@@ -348,7 +345,11 @@ mod tests {
             foreground: hsla(0.0, 0.0, 0.95, 1.0),
             hover: hsla(0.0, 0.0, 0.2, 1.0),
             active: hsla(0.0, 0.0, 0.3, 1.0),
-            accent: hsla(0.6, 0.8, 0.5, 1.0),
+            chosen: Shades {
+                rest: hsla(0.6, 0.8, 0.5, 0.16),
+                hover: hsla(0.6, 0.8, 0.5, 0.24),
+                pressed: hsla(0.6, 0.8, 0.5, 0.32),
+            },
         }
     }
 
@@ -374,12 +375,11 @@ mod tests {
     }
 
     #[test]
-    fn a_toggled_button_wears_the_accent() {
+    fn a_toggled_button_is_tinted_with_the_accent() {
         let tones = tones();
         let look = Look::resolve(tones, true, false);
         assert_eq!(look.text, tones.foreground);
-        assert_eq!(look.background, tones.accent.opacity(0.22));
-        assert_ne!(look.border, Hsla::transparent_black());
+        assert_eq!(look.background, tones.chosen.rest);
         assert_ne!(look.hover_background, look.background);
     }
 
