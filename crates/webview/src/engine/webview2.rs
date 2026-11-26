@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Once;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedSender;
@@ -42,19 +43,21 @@ use webview2_com::{
     take_pwstr,
 };
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, HGLOBAL, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    COLORREF, ERROR_FILE_NOT_FOUND, HGLOBAL, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    CombineRgn, CreateRectRgn, DeleteObject, HGDIOBJ, RGN_DIFF, SetWindowRgn,
+    CombineRgn, CreateRectRgn, DC_BRUSH, DeleteObject, FillRect, GetStockObject, HBRUSH, HDC,
+    HGDIOBJ, RGN_DIFF, SetDCBrushColor, SetWindowRgn,
 };
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HMENU, IsChild, RegisterClassW, SW_HIDE,
-    SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSW,
-    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, HMENU, IsChild, RegisterClassW,
+    SW_HIDE, SW_SHOWNA, SWP_DEFERERASE, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOSENDCHANGING,
+    SWP_NOZORDER, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_ERASEBKGND, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
 };
 use windows::core::{BOOL, HSTRING, Interface as _, PCWSTR, PWSTR, w};
 
@@ -65,8 +68,18 @@ const MIN_SCALE: f64 = 0.5;
 
 /// The longest a page is left at the size it has while it is resized: every change of size
 /// makes it lay out again, so a drag that moves the pointer a hundred times a second sets
-/// the size a few dozen times.
-const RESIZE_INTERVAL: Duration = Duration::from_millis(30);
+/// the size a few dozen times. The window that holds the page follows every change at once, so
+/// what shows of the page is always the size of its frame, and only what is drawn in it waits.
+/// This is the least wait, a frame of a 60 Hz screen; a page that takes long to be sized waits
+/// [`RESIZE_COST_FACTOR`] times as long as that took, up to [`RESIZE_INTERVAL_MAX`].
+const RESIZE_INTERVAL: Duration = Duration::from_millis(16);
+const RESIZE_INTERVAL_MAX: Duration = Duration::from_millis(100);
+const RESIZE_COST_FACTOR: u32 = 3;
+
+/// The color the host window is painted in where the page does not reach yet, as the system
+/// wants it: blue, green and red. It is the page's own background, so a page that is being
+/// stretched shows no seam.
+static HOST_COLOR: AtomicU32 = AtomicU32::new(0);
 
 /// The schemes a page may be taken to. `edge:` and its relatives would open
 /// the browser's own pages, which can change the profile.
@@ -88,10 +101,19 @@ struct State {
     webview: Option<ICoreWebView2>,
     parent: HWND,
     host: HWND,
-    /// Where the page is, as it was last put there.
+    /// Where the page is wanted.
     layout: Option<Layout>,
-    /// When the page was last given a size of its own.
+    /// Where the host window was last put, and whether it was shown.
+    placed: Option<(Rect, bool)>,
+    /// What the web view was last sized to, which trails `layout` while a resize is waiting.
+    settled: Option<Settled>,
+    /// When the web view was last given a size of its own, and how long that took.
     resized_at: Option<Instant>,
+    resize_cost: Duration,
+    /// Whether the controller was last told it is visible.
+    visible: Option<bool>,
+    /// Where the web view was last told its window is, to know when it moved alone.
+    notified: Option<(i32, i32)>,
     /// What the host window was last cut to, with the size it was cut for.
     cut: (Vec<Hole>, (i32, i32)),
     /// The rasterization scale and the zoom factor last handed over.
@@ -118,6 +140,26 @@ struct State {
     chords: Chords,
     /// Whether the controller was closed, after which nothing is done.
     closed: bool,
+}
+
+/// What a web view is sized to: everything that makes the page lay out and draw again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Settled {
+    size: (i32, i32),
+    zoom: f64,
+    dpi: f64,
+    viewport: Option<(u32, u32)>,
+}
+
+impl Settled {
+    fn of(layout: &Layout) -> Self {
+        Self {
+            size: (layout.bounds.width.max(1), layout.bounds.height.max(1)),
+            zoom: layout.zoom,
+            dpi: layout.dpi,
+            viewport: layout.viewport,
+        }
+    }
 }
 
 struct Shared {
@@ -165,6 +207,7 @@ impl WebView {
                 ..State::default()
             }),
         });
+        paint_host_in(options.background);
         match create_host(parent) {
             Ok(host) => {
                 shared.state.borrow_mut().host = host;
@@ -231,38 +274,20 @@ impl WebView {
 
     /// Puts the page where `layout` says and cuts away what it covers.
     ///
-    /// A page that is moved follows at once, but one that is resized lays itself out again each
-    /// time, so a resize that follows another too soon is left undone and the answer is how
-    /// long to wait before asking again.
+    /// The window that holds the page is moved, sized and cut at once, so it is where the
+    /// interface draws its frame whatever else happens. The page inside is laid out again for
+    /// each size it is given, which is slow, so a size that follows another too soon is left
+    /// undone and the answer is how long to wait before asking again.
     pub fn set_layout(&self, layout: &Layout) -> Option<Duration> {
         let mut state = self.shared.state.borrow_mut();
-        let Some(now) = state.layout.as_ref() else {
-            state.layout = Some(layout.clone());
-            state.apply_layout();
-            return None;
-        };
-        if now == layout {
-            return None;
-        }
-        let resizing = (now.bounds.width, now.bounds.height, now.zoom, now.viewport)
-            != (
-                layout.bounds.width,
-                layout.bounds.height,
-                layout.zoom,
-                layout.viewport,
-            );
-        if resizing {
-            if let Some(wait) = state
-                .resized_at
-                .and_then(|at| RESIZE_INTERVAL.checked_sub(at.elapsed()))
-            {
-                return Some(wait);
+        if state.layout.as_ref() != Some(layout) {
+            match &mut state.layout {
+                Some(now) => now.clone_from(layout),
+                none => *none = Some(layout.clone()),
             }
-            state.resized_at = Some(Instant::now());
+            state.place_host();
         }
-        state.layout = Some(layout.clone());
-        state.apply_layout();
-        None
+        state.settle()
     }
 
     /// Asks for a picture of the page as it is now, which arrives as [`Event::Snapshot`].
@@ -304,7 +329,7 @@ impl WebView {
             && layout.visible
         {
             layout.visible = false;
-            state.apply_layout();
+            state.place_host();
         }
     }
 
@@ -385,72 +410,154 @@ impl State {
         self.controller.is_some() && !self.closed
     }
 
-    /// Moves and cuts the host window, and sizes the page to it.
-    fn apply_layout(&mut self) {
-        let (Some(layout), true) = (self.layout.clone(), !self.host.is_invalid()) else {
+    /// Moves, shows and cuts the host window, and tells the controller whether it is visible.
+    /// These are cheap and have nothing to lay out, so they follow every change.
+    fn place_host(&mut self) {
+        let Some(layout) = self.layout.take() else {
             return;
         };
-        let bounds = layout.bounds;
-        let (width, height) = (bounds.width.max(1), bounds.height.max(1));
-        // SAFETY: `host` is our live window; the controller, when there is
-        // one, is used on its own thread.
-        unsafe {
-            let _ = SetWindowPos(
-                self.host,
-                None,
-                bounds.x,
-                bounds.y,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            );
-            let _ = ShowWindow(self.host, if layout.visible { SW_SHOWNA } else { SW_HIDE });
+        let (width, height) = (layout.bounds.width.max(1), layout.bounds.height.max(1));
+        let rect = Rect {
+            width,
+            height,
+            ..layout.bounds
+        };
+        let before = self.placed;
+        if !self.host.is_invalid() {
+            // SAFETY: `host` is our live window.
+            unsafe {
+                if before.map(|(rect, _)| rect) != Some(rect) {
+                    let _ = SetWindowPos(
+                        self.host,
+                        None,
+                        rect.x,
+                        rect.y,
+                        width,
+                        height,
+                        // Nothing of the host's own is worth keeping or asking about, and
+                        // the sync of painting between threads is not wanted at every step.
+                        SWP_NOACTIVATE
+                            | SWP_NOZORDER
+                            | SWP_NOCOPYBITS
+                            | SWP_NOSENDCHANGING
+                            | SWP_DEFERERASE,
+                    );
+                }
+                if before.map(|(_, shown)| shown) != Some(layout.visible) {
+                    let _ = ShowWindow(self.host, if layout.visible { SW_SHOWNA } else { SW_HIDE });
+                }
+            }
+            self.placed = Some((rect, layout.visible));
+            if layout.visible {
+                self.cut_host(&layout, (width, height));
+            }
         }
-        if layout.visible {
-            self.cut_host(&layout, (width, height));
+        if self.ready() && self.visible != Some(layout.visible) {
+            self.visible = Some(layout.visible);
+            if let Some(controller) = &self.controller {
+                // SAFETY: a live controller used on its own thread.
+                let _ = unsafe { controller.SetIsVisible(layout.visible) };
+            }
         }
-        if !self.ready() {
+        // A window that only moved is no resize, so its page is told now; one that was
+        // resized tells it along with the new size.
+        let moved_alone = before.is_some_and(|(before, _)| {
+            (before.width, before.height) == (width, height)
+                && (before.x, before.y) != (rect.x, rect.y)
+        });
+        self.layout = Some(layout);
+        if moved_alone {
+            self.notify_moved();
+        }
+    }
+
+    /// Tells the web view that its window has moved, so that what it opens over the page, such as
+    /// the choices of a menu, lands in the right place.
+    fn notify_moved(&mut self) {
+        let Some((rect, _)) = self.placed else {
             return;
+        };
+        if let Some(controller) = self.controller.as_ref().filter(|_| self.ready())
+            && self.notified != Some((rect.x, rect.y))
+        {
+            // SAFETY: a live controller used on its own thread.
+            let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
+            self.notified = Some((rect.x, rect.y));
         }
+    }
+
+    /// Sizes the web view to the layout, unless it was sized a moment ago: then how long to wait.
+    fn settle(&mut self) -> Option<Duration> {
+        if !self.ready() {
+            return None;
+        }
+        let wanted = Settled::of(self.layout.as_ref()?);
+        if self.settled == Some(wanted) {
+            return None;
+        }
+        let interval =
+            (self.resize_cost * RESIZE_COST_FACTOR).clamp(RESIZE_INTERVAL, RESIZE_INTERVAL_MAX);
+        if self.settled.is_some()
+            && let Some(wait) = self
+                .resized_at
+                .and_then(|at| interval.checked_sub(at.elapsed()))
+        {
+            return Some(wait);
+        }
+        let started = Instant::now();
+        self.size_page(wanted);
+        self.resized_at = Some(started);
+        // Smoothed, so that one slow call does not slow the next ones for long.
+        self.resize_cost = (self.resize_cost + started.elapsed()) / 2;
+        None
+    }
+
+    /// Sizes the web view to `wanted`: its scale, its zoom, its bounds, and the screen the page
+    /// sees.
+    fn size_page(&mut self, wanted: Settled) {
         let Some(controller) = self.controller.clone() else {
             return;
         };
+        let (width, height) = wanted.size;
         let mut changed_scale = false;
-        // SAFETY: as above.
+        // SAFETY: a live controller used on its own thread.
         unsafe {
-            let _ = controller.SetIsVisible(layout.visible);
             // The web view does not draw at less than half a pixel to a CSS pixel; what a page
             // shrunk further needs is made up with its zoom, on top of the user's own.
-            let wanted = layout.dpi * layout.zoom;
-            let (scale, fit) = if wanted < MIN_SCALE {
-                (MIN_SCALE, wanted / MIN_SCALE)
+            let wanted_scale = wanted.dpi * wanted.zoom;
+            let (scale, fit) = if wanted_scale < MIN_SCALE {
+                (MIN_SCALE, wanted_scale / MIN_SCALE)
             } else {
-                (wanted, 1.0)
+                (wanted_scale, 1.0)
             };
             self.fit_zoom = fit;
             if (scale - self.scale).abs() > f64::EPSILON
                 && let Ok(controller) = controller.cast::<ICoreWebView2Controller3>()
             {
-                let _ = controller.SetShouldDetectMonitorScaleChanges(false);
                 let _ = controller.SetRasterizationScale(scale);
                 self.scale = scale;
                 // The page's density and size were worked out with the old scale.
                 changed_scale = true;
             }
-            let factor = self.user_zoom * fit;
-            if (factor - self.zoom_factor).abs() > f64::EPSILON {
-                let _ = controller.SetZoomFactor(factor);
-                self.zoom_factor = factor;
-            }
-            // The scale comes first, so that the new size is laid out with it.
-            let _ = controller.SetBounds(RECT {
+            let bounds = RECT {
                 left: 0,
                 top: 0,
                 right: width,
                 bottom: height,
-            });
-            let _ = controller.NotifyParentWindowPositionChanged();
+            };
+            // The scale comes first, so that the new size is laid out with it; the zoom and
+            // the bounds go together, so that the page lays out once for both.
+            let factor = self.user_zoom * fit;
+            if (factor - self.zoom_factor).abs() > f64::EPSILON {
+                let _ = controller.SetBoundsAndZoomFactor(bounds, factor);
+                self.zoom_factor = factor;
+            } else {
+                let _ = controller.SetBounds(bounds);
+            }
         }
+        self.settled = Some(wanted);
+        self.notified = None;
+        self.notify_moved();
         if changed_scale {
             self.metrics = None;
         }
@@ -484,6 +591,8 @@ impl State {
                 })
             })
             .collect();
+        // Without holes there is nothing to cut, whatever the size is.
+        let size = if holes.is_empty() { (0, 0) } else { size };
         if self.cut == (holes.clone(), size) {
             return;
         }
@@ -512,10 +621,11 @@ impl State {
     }
 
     fn apply_background(&self) {
+        paint_host_in(self.background);
+        let [red, green, blue] = self.background;
         let Some(controller) = &self.controller else {
             return;
         };
-        let [red, green, blue] = self.background;
         // SAFETY: a live controller used on its own thread.
         unsafe {
             if let Ok(controller) = controller.cast::<ICoreWebView2Controller2>() {
@@ -672,14 +782,34 @@ fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut std::ffi::c_void)
 }
 
-/// The host window has nothing to say about messages: the system's own
-/// handling is all it needs.
+/// Paints the host window in `background`, as red, green and blue, where the page does not reach.
+fn paint_host_in([red, green, blue]: [u8; 3]) {
+    HOST_COLOR.store(
+        u32::from(red) | u32::from(green) << 8 | u32::from(blue) << 16,
+        Ordering::Relaxed,
+    );
+}
+
+/// The host window has one thing to say about messages: where the page does not reach, it is
+/// painted in the page's own background. The system's handling is all it needs otherwise.
 unsafe extern "system" fn host_proc(
     window: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if message == WM_ERASEBKGND {
+        let mut area = RECT::default();
+        // SAFETY: `wparam` is the device context the system asks to be painted, and `window`
+        // is ours; the stock brush is shared and takes its color from the context.
+        unsafe {
+            let _ = GetClientRect(window, &mut area);
+            let context = HDC(wparam.0 as *mut std::ffi::c_void);
+            SetDCBrushColor(context, COLORREF(HOST_COLOR.load(Ordering::Relaxed)));
+            FillRect(context, &area, HBRUSH(GetStockObject(DC_BRUSH).0));
+        }
+        return LRESULT(1);
+    }
     // SAFETY: the arguments are the ones the system passed in.
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
@@ -830,7 +960,12 @@ fn configure(
         state.apply_emulation();
         state.scale = 0.0;
         state.zoom_factor = 1.0;
-        state.apply_layout();
+        if let Ok(controller) = controller.cast::<ICoreWebView2Controller3>() {
+            // The frame's own density is set by hand, which the monitor's must not undo.
+            let _ = controller.SetShouldDetectMonitorScaleChanges(false);
+        }
+        state.place_host();
+        state.settle();
         let pending = state.pending.take();
         drop(state);
         shared.send(Event::Ready);
