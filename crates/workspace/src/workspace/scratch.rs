@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use vireo_scratchpad::{
-    Board, ItemRef, Kind, Palette, Saved, Scope, TodoList, export_png, is_note_path, slug,
+    Board, ImageStore, ItemRef, Kind, Palette, Saved, Scope, TodoList, export_png, is_note_path,
+    slug,
 };
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
@@ -19,17 +20,23 @@ use super::project::ProjectSource;
 use super::sidebar::SidebarView;
 use super::{TabKey, Workspace};
 use crate::actions::{
-    CaptureIdea, NewScratchDrawing, NewScratchNote, NewScratchTodoList, ShowScratchpad,
+    AddScratchHere, CaptureIdea, NewScratchDrawing, NewScratchNote, NewScratchTodoList,
+    ShowScratchpad,
 };
 use crate::group::{Batch, GroupId, TabGroupId};
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::scratchpad::{
-    DrawEvent, DrawView, Library, ScratchEvent, ScratchpadPanel, TodoEvent, TodoView, global_dir,
+    DrawEvent, DrawView, Library, Pick, RefTarget, RefTracker, ScratchEvent, ScratchpadPanel,
+    TodoEvent, TodoView, global_dir,
 };
 
 /// What the scratchpad keeps in a window.
 pub(super) struct ScratchState {
     pub(super) library: Entity<Library>,
+    /// What is known of the files that references point at.
+    pub(super) tracker: Entity<RefTracker>,
+    /// Who the file the picker is choosing is for, when it is choosing one for a reference.
+    pub(super) referencing: Option<RefTarget>,
     pub(super) panel: Entity<ScratchpadPanel>,
     /// The todo lists and drawings that are open in tabs.
     tabs: Vec<ScratchTab>,
@@ -130,6 +137,9 @@ impl Workspace {
                 }))
                 .on_action(cx.listener(|this, _: &NewScratchDrawing, window, cx| {
                     this.new_scratch_of(Kind::Drawing, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &AddScratchHere, window, cx| {
+                    this.add_scratch_here_command(window, cx);
                 })),
             cx,
         )
@@ -137,6 +147,7 @@ impl Workspace {
 
     pub(super) fn new_scratch(window: &mut Window, cx: &mut Context<Self>) -> ScratchState {
         let library = cx.new(|_| Library::new());
+        let tracker = cx.new(RefTracker::new);
         let panel = cx.new(|cx| ScratchpadPanel::new(library.clone(), window, cx));
         let events = cx.subscribe_in(
             &panel,
@@ -147,6 +158,8 @@ impl Workspace {
         );
         ScratchState {
             library,
+            tracker,
+            referencing: None,
             panel,
             tabs: Vec::new(),
             places: HashMap::new(),
@@ -417,7 +430,7 @@ impl Workspace {
             return;
         }
         let library = self.scratch.library.clone();
-        let root = (item.scope == Scope::Project)
+        let home = (item.scope == Scope::Project)
             .then(|| {
                 library
                     .read(cx)
@@ -428,8 +441,18 @@ impl Workspace {
             .flatten();
         let (body, events) = match read {
             Read::Todo(list) => {
-                let view =
-                    cx.new(|cx| TodoView::new(item.clone(), path, root, list, library, window, cx));
+                let tracker = self.scratch.tracker.clone();
+                let view = cx.new(|cx| {
+                    TodoView::new(
+                        item.clone(),
+                        path,
+                        home,
+                        list,
+                        (library, tracker),
+                        window,
+                        cx,
+                    )
+                });
                 let events = cx.subscribe_in(
                     &view,
                     window,
@@ -444,8 +467,12 @@ impl Workspace {
                     cx.new(|cx| DrawView::new(item.clone(), path, board, library, window, cx));
                 let events =
                     cx.subscribe_in(&view, window, |_, _, event: &DrawEvent, window, cx| {
-                        let DrawEvent::Export { drawing, palette } = event;
-                        Self::export_drawing(drawing.clone(), *palette, window, cx);
+                        let DrawEvent::Export {
+                            drawing,
+                            palette,
+                            images,
+                        } = event;
+                        Self::export_drawing(drawing.clone(), *palette, images.clone(), window, cx);
                     });
                 (Body::Draw(view), events)
             }
@@ -729,59 +756,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let weak = view.downgrade();
         match event {
-            TodoEvent::OpenLink(link) => {
-                let item = view.read(cx).item().clone();
-                let root = (item.scope == Scope::Project)
-                    .then(|| {
-                        self.scratch
-                            .library
-                            .read(cx)
-                            .store()
-                            .project_root()
-                            .map(Path::to_path_buf)
-                    })
-                    .flatten();
-                let path = link.resolve(root.as_deref());
-                if path.is_file() {
-                    self.open_at(&path, link.line.saturating_sub(1), 0..0, window, cx);
-                } else {
-                    window.push_notification(
-                        Toast::warning(path.display().to_string()).title("That file is not there"),
-                        cx,
-                    );
-                }
+            TodoEvent::OpenLink { id, link } => {
+                let home = view.read(cx).home().map(Path::to_path_buf);
+                let relink = RefTarget::Todo {
+                    view: weak,
+                    pick: Pick::Todo(*id),
+                };
+                self.open_file_ref(link, home.as_deref(), relink, window, cx);
             }
-            TodoEvent::LinkHere(id) => match self.last_cursor(cx) {
-                Some((path, line)) => {
-                    view.update(cx, |view, cx| view.link(*id, &path, line, cx));
-                }
-                None => window.push_notification(
-                    Toast::info("Open a file and put the cursor on the line first."),
-                    cx,
-                ),
-            },
+            TodoEvent::PickFile(pick) => {
+                let target = RefTarget::Todo {
+                    view: weak,
+                    pick: *pick,
+                };
+                self.pick_reference(target, window, cx);
+            }
         }
     }
 
-    /// The file and line of the cursor in the editor nearest the tab showing: the one before it
-    /// in the group, which is where a todo list was opened from, else any other.
-    fn last_cursor(&self, cx: &App) -> Option<(PathBuf, u32)> {
-        let group = self.area.groups.focused_group();
-        let (before, after) = group
-            .tabs
-            .split_at((group.active + 1).min(group.tabs.len()));
-        let editor = before
-            .iter()
-            .rev()
-            .chain(after)
-            .find_map(|key| self.editor_for(*key))
-            .or_else(|| self.tabs().next())?;
-        let view = editor.read(cx);
-        let path = view.path()?.to_path_buf();
-        let head = view.editor().selections().newest().head;
-        let row = view.editor().buffer().offset_to_point(head).row;
-        Some((path, u32::try_from(row + 1).unwrap_or(1)))
+    /// The view of the todo list `item` when it is open in a tab.
+    pub(super) fn scratch_todo_view(&self, item: &ItemRef) -> Option<Entity<TodoView>> {
+        self.scratch.tabs.iter().find_map(|tab| match &tab.body {
+            Body::Todo(view) if &tab.item == item => Some(view.clone()),
+            _ => None,
+        })
     }
 
     // --- Pictures -------------------------------------------------------------
@@ -790,6 +790,7 @@ impl Workspace {
     fn export_drawing(
         drawing: Saved,
         palette: Palette,
+        images: Option<ImageStore>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -804,16 +805,19 @@ impl Workspace {
                 .background_spawn(async move {
                     let font = vireo_platform::system_font_file()
                         .and_then(|file| std::fs::read(file).ok());
-                    let exported = export_png(&drawing, &palette, font.as_deref(), 2.0)?;
+                    let exported =
+                        export_png(&drawing, &palette, font.as_deref(), 2.0, images.as_ref())?;
                     std::fs::write(&path, &exported.png)?;
-                    Ok::<_, std::io::Error>((path, exported.text_skipped))
+                    Ok::<_, std::io::Error>((path, exported.text_skipped, exported.images_skipped))
                 })
                 .await;
             let _ = this.update_in(cx, |_, window, cx| {
                 let toast = match written {
-                    Ok((path, false)) => Toast::file(&path).title("Drawing exported"),
-                    Ok((path, true)) => Toast::file(&path)
+                    Ok((path, false, 0)) => Toast::file(&path).title("Drawing exported"),
+                    Ok((path, true, _)) => Toast::file(&path)
                         .title("Drawing exported without its text, which had no font"),
+                    Ok((path, false, _)) => Toast::file(&path)
+                        .title("Drawing exported without the pictures that could not be read"),
                     Err(err) => Toast::error(err.to_string()).title("The drawing was not exported"),
                 };
                 window.push_notification(toast, cx);

@@ -11031,8 +11031,10 @@ dependencies = [
 name = "vireo-scratchpad"
 version = "0.0.0"
 dependencies = [
+ "image",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "tiny-skia",
  "tracing",
@@ -11136,6 +11138,7 @@ dependencies = [
  "anyhow",
  "futures",
  "ignore",
+ "image",
  "regex",
  "ropey 1.6.1",
  "roxmltree 0.21.2",

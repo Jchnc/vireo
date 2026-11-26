@@ -6,15 +6,25 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::drawing::{Board, Shape};
+use crate::images::ImageStore;
 use crate::index::{Index, Meta};
 use crate::item::{FOLDER, ItemRef, Kind, Scope, slug};
+use crate::reference::{FileRef, plain_text};
+use crate::renames::RenameLog;
 use crate::search::Doc;
 use crate::todo::TodoList;
 
+/// The title of the list that the todos made from a place in a file go to.
+pub const INBOX: &str = "Inbox";
 /// The folder removed items are moved to, inside a scope's folder.
 const TRASH: &str = ".trash";
 /// The file of a scope's folder that keeps its pins and tags.
 const INDEX: &str = "index.json";
+/// The file of the user's folder that keeps where renamed files went.
+const RENAMES: &str = "renames.json";
+/// What the name of a drawing's file ends in, without its extension, to name the folder of its
+/// pictures.
+const IMAGES: &str = "images";
 /// How long a title taken from a note's first line is.
 const TITLE_LENGTH: usize = 80;
 
@@ -79,6 +89,41 @@ impl Store {
         Some(self.dir(item.scope)?.join(item.kind.dir()).join(&item.file))
     }
 
+    /// The folder of the pictures of a drawing, beside its file. Only a drawing has one.
+    pub fn images_dir(&self, item: &ItemRef) -> Option<PathBuf> {
+        if item.kind != Kind::Drawing {
+            return None;
+        }
+        let stem = item
+            .file
+            .rsplit_once('.')
+            .map_or(item.file.as_str(), |(stem, _)| stem);
+        Some(
+            self.dir(item.scope)?
+                .join(item.kind.dir())
+                .join(format!("{stem}.{IMAGES}")),
+        )
+    }
+
+    /// The pictures of a drawing.
+    pub fn images(&self, item: &ItemRef) -> Option<ImageStore> {
+        self.images_dir(item).map(ImageStore::new)
+    }
+
+    /// Where renamed files went, as far as Vireo saw them go.
+    pub fn renames(&self) -> RenameLog {
+        fs::read(self.global.join(RENAMES))
+            .map_or_else(|_| RenameLog::default(), |bytes| RenameLog::parse(&bytes))
+    }
+
+    /// Remembers that the file or folder `from` went to `to`, so that references to it follow it.
+    pub fn record_rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let mut log = self.renames();
+        log.record(from, to);
+        fs::create_dir_all(&self.global)?;
+        vireo_fs::write_atomic(&self.global.join(RENAMES), &log.to_bytes()?)
+    }
+
     /// The `index.json` of a scope.
     pub fn index_path(&self, scope: Scope) -> Option<PathBuf> {
         Some(self.dir(scope)?.join(INDEX))
@@ -137,6 +182,48 @@ impl Store {
             Kind::Drawing => Board::new(title).saved().to_bytes()?,
         };
         self.create_with(scope, kind, &slug(title, kind), &contents)
+    }
+
+    /// The list that todos made from a place in a file go to: the one of a scope that is titled
+    /// [`INBOX`], made when there is none.
+    pub fn inbox(&self, scope: Scope) -> io::Result<ItemRef> {
+        let dir = self
+            .dir(scope)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no project is open"))?
+            .join(Kind::Todo.dir());
+        let mut files: Vec<_> = fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|file| file.file_name().to_string_lossy().into_owned())
+            .filter(|file| is_item_file(file, Kind::Todo))
+            .collect();
+        files.sort();
+        for file in files {
+            let titled = fs::read(dir.join(&file))
+                .ok()
+                .and_then(|bytes| TodoList::parse(&bytes).ok())
+                .is_some_and(|list| list.title == INBOX);
+            if titled {
+                return Ok(ItemRef {
+                    scope,
+                    kind: Kind::Todo,
+                    file,
+                });
+            }
+        }
+        self.create(scope, Kind::Todo, INBOX)
+    }
+
+    /// Adds a todo about a place to a list that is not open anywhere, and writes the list.
+    pub fn add_todo(&self, item: &ItemRef, text: &str, link: Option<FileRef>) -> io::Result<()> {
+        let path = self
+            .path(item)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let mut list = self.read_todos(item)?;
+        list.add_linked(text, link)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the todo is blank"))?;
+        vireo_fs::write_atomic(&path, &list.to_bytes()?)
     }
 
     /// Jots down an idea: a file of its own holding `text`.
@@ -212,6 +299,17 @@ impl Store {
         fs::create_dir_all(&dir)?;
         let (target, _) = reserve(&dir, &format!("{}-{}", now(), item.file), "")?;
         fs::rename(&path, &target)?;
+        // A drawing's pictures go with it, under the same name with the folder's.
+        if let Some(images) = self.images_dir(item).filter(|images| images.is_dir()) {
+            let beside = dir.join(format!(
+                "{}.{IMAGES}",
+                target.file_name().map_or_else(
+                    || item.file.clone(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            ));
+            fs::rename(images, beside)?;
+        }
         self.update_meta(item, |meta| *meta = Meta::default())?;
         Ok(target)
     }
@@ -230,6 +328,9 @@ impl Store {
             .rsplit_once('.')
             .map_or(item.file.as_str(), |(stem, _)| stem);
         let moved = self.create_with(scope, item.kind, stem, &fs::read(&path)?)?;
+        if let (Some(from), Some(to)) = (self.images_dir(item), self.images_dir(&moved)) {
+            copy_files(&from, &to)?;
+        }
         self.update_meta(&moved, |new| *new = meta)?;
         self.delete(item)?;
         Ok(moved)
@@ -271,6 +372,21 @@ fn is_item_file(file: &str, kind: Kind) -> bool {
         && Path::new(file)
             .extension()
             .is_some_and(|ext| ext == kind.extension())
+}
+
+/// Copies the files of the folder `from`, when there is one, into `to`, which is made. The
+/// folder holds files only: the pictures of a drawing.
+fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
+    let Ok(files) = fs::read_dir(from) else {
+        return Ok(());
+    };
+    fs::create_dir_all(to)?;
+    for file in files.flatten() {
+        if file.file_type().is_ok_and(|kind| kind.is_file()) {
+            fs::copy(file.path(), to.join(file.file_name()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Takes a name no file has, `stem` with a number after it when it is taken, by creating the
@@ -332,7 +448,9 @@ fn read_entry(path: &Path, item: ItemRef, meta: Meta) -> io::Result<(Entry, Doc)
     let bytes = fs::read(path)?;
     let (title, body, progress) = match item.kind {
         Kind::Note | Kind::Idea => {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let text = String::from_utf8_lossy(&bytes);
+            // What a title and a search see is what is read: a reference as its label.
+            let text = plain_text(&text).into_owned();
             (note_title(&text), text, None)
         }
         Kind::Todo => {
@@ -658,5 +776,124 @@ mod tests {
             .update_meta(&b, |meta| meta.tags = vec!["rust".into()])
             .expect("writes");
         assert_eq!(Store::tags(&store.load().entries), ["idea", "rust"]);
+    }
+
+    /// A drawing with one picture kept beside it.
+    fn drawing_with_picture(store: &Store) -> (ItemRef, String) {
+        let drawing = store
+            .create(Scope::Global, Kind::Drawing, "Sketch")
+            .expect("creates");
+        let mut picture = tiny_skia::Pixmap::new(4, 4).expect("a pixmap");
+        picture.fill(tiny_skia::Color::from_rgba8(0, 128, 255, 255));
+        let added = store
+            .images(&drawing)
+            .expect("a drawing has pictures")
+            .add(&picture.encode_png().expect("encodes"))
+            .expect("added");
+        (drawing, added.file)
+    }
+
+    #[test]
+    fn only_a_drawing_has_a_folder_of_pictures_beside_its_file() {
+        let (_dir, store) = store(false);
+        let note = store
+            .create(Scope::Global, Kind::Note, "N")
+            .expect("creates");
+        assert!(store.images(&note).is_none());
+        let (drawing, _) = drawing_with_picture(&store);
+        let images = store.images_dir(&drawing).expect("a folder");
+        assert_eq!(
+            images.parent(),
+            store.path(&drawing).as_deref().and_then(Path::parent)
+        );
+        assert!(images.is_dir());
+        assert!(
+            images
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".images"))
+        );
+        // The folder is not taken for an item.
+        assert_eq!(store.load().entries.len(), 2);
+    }
+
+    #[test]
+    fn a_removed_drawing_takes_its_pictures_to_the_trash() {
+        let (_dir, store) = store(false);
+        let (drawing, file) = drawing_with_picture(&store);
+        let folder = store.images_dir(&drawing).expect("a folder");
+        let trashed = store.delete(&drawing).expect("deletes");
+        assert!(!folder.exists());
+        let beside = trashed.with_file_name(format!(
+            "{}.images",
+            trashed.file_name().expect("a name").to_string_lossy()
+        ));
+        assert!(
+            beside.join(&file).is_file(),
+            "the picture is kept in the trash"
+        );
+    }
+
+    #[test]
+    fn a_drawing_moved_to_the_other_scope_brings_its_pictures() {
+        let (_dir, store) = store(true);
+        let (drawing, file) = drawing_with_picture(&store);
+        let moved = store.move_to(&drawing, Scope::Project).expect("moves");
+        let pictures = store.images(&moved).expect("a drawing has pictures");
+        assert!(pictures.path(&file).expect("a name of ours").is_file());
+        assert!(!store.images_dir(&drawing).expect("a folder").exists());
+    }
+
+    #[test]
+    fn todos_from_a_place_go_to_one_list_that_is_made_once() {
+        let (_dir, store) = store(true);
+        let first = store.inbox(Scope::Project).expect("made");
+        assert_eq!(store.inbox(Scope::Project).expect("found"), first);
+        assert_ne!(
+            store.inbox(Scope::Global).expect("made").scope,
+            first.scope,
+            "each scope has its own"
+        );
+        let at = FileRef::new(None, "src/main.rs", Some(7), "let a = 1;");
+        store
+            .add_todo(&first, "  handle the error  ", Some(at.clone()))
+            .expect("added");
+        store.add_todo(&first, "second", None).expect("added");
+        let list = store.read_todos(&first).expect("reads");
+        assert_eq!(list.title, INBOX);
+        assert_eq!(list.items.len(), 2);
+        assert_eq!(list.items[0].text, "handle the error");
+        assert_eq!(list.items[0].link.as_ref(), Some(&at));
+        assert!(store.add_todo(&first, "   ", None).is_err());
+        assert_eq!(
+            store.load().entries.len(),
+            2,
+            "still one list in each scope"
+        );
+    }
+
+    #[test]
+    fn the_inbox_is_found_among_other_lists_by_its_title() {
+        let (_dir, store) = store(false);
+        let other = store
+            .create(Scope::Global, Kind::Todo, "Chores")
+            .expect("creates");
+        let inbox = store.inbox(Scope::Global).expect("made");
+        assert_ne!(inbox, other);
+        assert_eq!(store.inbox(Scope::Global).expect("found"), inbox);
+        assert_eq!(store.load().entries.len(), 2);
+    }
+
+    #[test]
+    fn renames_are_kept_and_followed_across_stores() {
+        let (dir, store) = store(false);
+        assert!(store.renames().is_empty());
+        store
+            .record_rename(Path::new("/p/a.rs"), Path::new("/p/b.rs"))
+            .expect("recorded");
+        let again = Store::new(dir.path().join("config").join(FOLDER), None);
+        assert_eq!(
+            again.renames().follow(Path::new("/p/a.rs")),
+            Some(PathBuf::from("/p/b.rs"))
+        );
     }
 }

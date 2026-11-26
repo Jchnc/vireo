@@ -58,6 +58,7 @@ mod requests;
 mod save_conflict;
 mod saved_groups;
 mod scratch;
+mod scratch_refs;
 mod search_index;
 mod search_replace;
 mod sections;
@@ -580,6 +581,7 @@ impl Workspace {
             }
             EditorEvent::ChangesRequested => self.show_changes_of(editor, window, cx),
             EditorEvent::HistoryRequested => Self::show_history_of(editor, window, cx),
+            EditorEvent::ScratchRequested => self.add_scratch_here(editor, window, cx),
             EditorEvent::ConflictCompareRequested {
                 current_label,
                 current_text,
@@ -1780,6 +1782,7 @@ impl Render for Workspace {
         window.set_rem_size(vireo_ui::zoom::rem_size());
         self.sync_panel(cx);
         self.sync_bookmarks_visibility(cx);
+        self.sync_ref_roots(cx);
         self.hide_unseen_browsers(cx);
         self.crumbs.measure_with(window);
         self.watch_layout(cx);

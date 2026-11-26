@@ -557,6 +557,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // References to the file follow it, whether or not it was open.
+        self.scratch
+            .tracker
+            .update(cx, |tracker, cx| tracker.note_rename(from, to, cx));
         let moved: Vec<_> = self
             .hosts()
             .filter_map(|editor| {
@@ -621,6 +625,15 @@ impl Workspace {
             self.update_index(root, cx);
         }
         self.project_files_changed(changes, window, cx);
+        // Chips that point at files that were made or deleted look at them again.
+        if changes
+            .iter()
+            .any(|change| change.kind != ChangeKind::Modified)
+        {
+            self.scratch
+                .tracker
+                .update(cx, crate::scratchpad::RefTracker::files_changed);
+        }
         self.browsers_files_changed(changes, cx);
         self.refresh_git_of(root, cx);
         let Some(project) = self.project_at(root) else {

@@ -241,6 +241,9 @@ pub enum EditorEvent {
     ChangesRequested,
     /// The user asked for the commits that changed the file.
     HistoryRequested,
+    /// The user asked to keep a todo or an idea about the line of the cursor, which the
+    /// workspace asks about and keeps in the scratchpad.
+    ScratchRequested,
     /// The user asked to stage the changes in `rows` of the text at buffer `version`; the
     /// workspace stages them in the index and tells nothing back unless it fails.
     StageHunks {

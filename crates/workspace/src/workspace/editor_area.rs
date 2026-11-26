@@ -26,6 +26,9 @@ use crate::settings::{self, TabPosition};
 use crate::{breadcrumbs, explain_panel, markdown_preview, tab_bar};
 use vireo_ui::zoom::zoomed;
 
+/// How wide the button that points a note at a file is, for the breadcrumbs to leave room for
+/// it beside the one that opens the preview.
+const REFERENCE_WIDTH: f32 = 96.0;
 /// The most of a group's width that the panel explaining a diagnostic may take.
 const EXPLAIN_MAX_SHARE: f32 = 0.5;
 
@@ -383,13 +386,22 @@ fn render_editor(
     // Markdown preview, or the pill that shows the values of a `.env` file.
     let trailing = diff.is_none().then(|| {
         if is_markdown(editor, cx) {
-            Some(Trailing {
-                element: markdown_preview::toggle::button(
-                    editor.entity_id().as_u64(),
-                    previewing,
-                    cx,
-                ),
-                width: markdown_preview::toggle::WIDTH,
+            let toggle =
+                markdown_preview::toggle::button(editor.entity_id().as_u64(), previewing, cx);
+            // A note or an idea of the scratchpad has the way to point at a file beside it.
+            Some(match Workspace::reference_button(editor, cx) {
+                Some(reference) => Trailing {
+                    element: h_flex()
+                        .gap_1()
+                        .child(reference)
+                        .child(toggle)
+                        .into_any_element(),
+                    width: REFERENCE_WIDTH + markdown_preview::toggle::WIDTH + 4.0,
+                },
+                None => Trailing {
+                    element: toggle,
+                    width: markdown_preview::toggle::WIDTH,
+                },
             })
         } else {
             env_values::pill(workspace, editor, cx).map(|element| Trailing {
@@ -411,6 +423,10 @@ fn render_editor(
             )
         })
         .flatten();
+    let references = diff
+        .is_none()
+        .then(|| workspace.note_references_bar(editor, cx))
+        .flatten();
     let preview = previewing.then(|| render_preview(workspace, cx)).flatten();
     h_flex()
         .size_full()
@@ -425,6 +441,7 @@ fn render_editor(
                         .min_w_0()
                         .h_full()
                         .children(crumbs)
+                        .children(references)
                         .child(div().flex_1().min_h_0().child(editor.clone())),
                 )
                 .children(preview)

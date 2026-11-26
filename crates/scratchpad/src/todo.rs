@@ -1,51 +1,8 @@
 //! A checklist.
 
-use std::path::{Path, PathBuf};
-
 use serde::{Deserialize, Serialize};
 
-/// A place in a file a todo points at.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Link {
-    /// The file: relative to the project's folder when it is inside it, so that the list still
-    /// works for a teammate who has the project somewhere else, and absolute otherwise.
-    pub path: String,
-    /// The line, counted from 1.
-    pub line: u32,
-}
-
-impl Link {
-    /// A link to `line` of `path`, kept relative to `root` when the file is inside it.
-    pub fn new(path: &Path, line: u32, root: Option<&Path>) -> Self {
-        let inside = root.and_then(|root| path.strip_prefix(root).ok());
-        let path = inside.map_or_else(
-            || path.to_string_lossy().into_owned(),
-            |relative| {
-                relative
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("/")
-            },
-        );
-        Self { path, line }
-    }
-
-    /// The file the link points at, given the folder the list's project is in.
-    pub fn resolve(&self, root: Option<&Path>) -> PathBuf {
-        let path = Path::new(&self.path);
-        match root {
-            Some(root) if path.is_relative() => root.join(path),
-            _ => path.to_path_buf(),
-        }
-    }
-
-    /// The link as it is shown: the name of the file and the line.
-    pub fn label(&self) -> String {
-        let name = self.path.rsplit(['/', '\\']).next().unwrap_or(&self.path);
-        format!("{name}:{}", self.line)
-    }
-}
+use crate::reference::FileRef;
 
 /// One line of a checklist.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +17,7 @@ pub struct Todo {
     pub done: bool,
     /// The place it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub link: Option<Link>,
+    pub link: Option<FileRef>,
 }
 
 /// A titled checklist, in the order the user keeps it.
@@ -95,6 +52,11 @@ impl TodoList {
 
     /// Adds a todo at the end and returns its id; blank text adds nothing.
     pub fn add(&mut self, text: &str) -> Option<u64> {
+        self.add_linked(text, None)
+    }
+
+    /// Adds a todo about a place at the end and returns its id; blank text adds nothing.
+    pub fn add_linked(&mut self, text: &str, link: Option<FileRef>) -> Option<u64> {
         let text = text.trim();
         if text.is_empty() {
             return None;
@@ -109,7 +71,7 @@ impl TodoList {
             id,
             text: text.to_owned(),
             done: false,
-            link: None,
+            link,
         });
         Some(id)
     }
@@ -139,7 +101,7 @@ impl TodoList {
     }
 
     /// Points a todo at a place, or at none.
-    pub fn set_link(&mut self, id: u64, link: Option<Link>) {
+    pub fn set_link(&mut self, id: u64, link: Option<FileRef>) {
         if let Some(todo) = self.find(id) {
             todo.link = link;
         }
@@ -188,29 +150,6 @@ mod tests {
 
     fn texts(list: &TodoList) -> Vec<&str> {
         list.items.iter().map(|todo| todo.text.as_str()).collect()
-    }
-
-    #[test]
-    fn a_link_inside_the_project_is_kept_relative_and_found_again() {
-        let root = Path::new("/work/app");
-        let link = Link::new(Path::new("/work/app/src/main.rs"), 12, Some(root));
-        assert_eq!(link.path, "src/main.rs");
-        assert_eq!(link.label(), "main.rs:12");
-        assert_eq!(
-            link.resolve(Some(Path::new("/elsewhere/app"))),
-            Path::new("/elsewhere/app/src/main.rs")
-        );
-    }
-
-    #[test]
-    fn a_link_outside_the_project_stays_absolute() {
-        let link = Link::new(Path::new("/other/lib.rs"), 3, Some(Path::new("/work/app")));
-        assert_eq!(link.path, "/other/lib.rs");
-        assert_eq!(
-            link.resolve(Some(Path::new("/work/app"))),
-            Path::new("/other/lib.rs")
-        );
-        assert_eq!(Link::new(Path::new("/a/b.rs"), 1, None).path, "/a/b.rs");
     }
 
     #[test]
@@ -273,13 +212,33 @@ mod tests {
         list.toggle(2);
         list.set_link(
             1,
-            Some(Link {
-                path: "src/main.rs".into(),
-                line: 12,
-            }),
+            Some(FileRef::new(None, "src/main.rs", Some(12), "fn main() {")),
         );
         let back = TodoList::parse(&list.to_bytes().expect("serializes")).expect("parses");
         assert_eq!(back, list);
+    }
+
+    #[test]
+    fn a_todo_can_be_added_about_a_place() {
+        let mut list = TodoList::default();
+        let at = FileRef::new(Some("/work/app"), "src/lib.rs", Some(3), "");
+        let id = list
+            .add_linked(" look here ", Some(at.clone()))
+            .expect("added");
+        assert_eq!(list.items[0].link.as_ref(), Some(&at));
+        assert_eq!(list.items[0].text, "look here");
+        assert_eq!(list.add_linked("  ", Some(at)), None);
+        assert_eq!(id, 1);
+    }
+
+    #[test]
+    fn a_link_in_the_old_form_still_reads() {
+        let list = TodoList::parse(
+            br#"{ "items": [ { "id": 1, "text": "x", "link": { "path": "src/a.rs", "line": 9 } } ] }"#,
+        )
+        .expect("parses");
+        let link = list.items[0].link.as_ref().expect("linked");
+        assert_eq!((link.path.as_str(), link.line), ("src/a.rs", Some(9)));
     }
 
     #[test]

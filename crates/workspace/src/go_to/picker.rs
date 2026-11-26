@@ -152,6 +152,9 @@ pub(crate) struct Sources {
     pub query: String,
     /// The text selected in the editor, which the tools work on.
     pub selection: Option<String>,
+    /// Whether the picker is for choosing a file and nothing else: what is typed is always the
+    /// name of a file, and the tools stay quiet.
+    pub files_only: bool,
 }
 
 /// The files the last search found.
@@ -222,12 +225,24 @@ impl Focusable for GoTo {
 }
 
 impl GoTo {
+    /// What the box asks for: a file only when the picker is for choosing one.
+    fn parse<'a>(&self, typed: &'a str) -> Query<'a> {
+        if self.sources.files_only {
+            Query::files(typed)
+        } else {
+            Query::parse(typed)
+        }
+    }
+
     /// Creates a picker over `sources`. The query input is not focused yet.
     pub(crate) fn new(sources: Sources, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder(
-                "Search files   > commands   @ symbols   # workspace   : line   = tools",
-            );
+            let placeholder = if sources.files_only {
+                "Choose a file to point at   add :line for a line"
+            } else {
+                "Search files   > commands   @ symbols   # workspace   : line   = tools"
+            };
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
             state.set_value(sources.query.clone(), window, cx);
             state
         });
@@ -274,7 +289,7 @@ impl GoTo {
     /// other sections hold is matched against it at once.
     fn query_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.text(cx);
-        let query = Query::parse(&typed);
+        let query = self.parse(&typed);
         self.moved = false;
         // An Enter that waited for files is for the text it was pressed on.
         self.confirm_after = None;
@@ -306,7 +321,7 @@ impl GoTo {
     fn run_tools(&mut self, query: &Query<'_>) {
         let text = query.text.trim();
         let found = match query.mode {
-            Mode::All if !text.is_empty() => {
+            Mode::All if !text.is_empty() && !self.sources.files_only => {
                 answers(text, self.sources.selection.as_deref(), false)
             }
             Mode::Tools if !text.is_empty() => {
@@ -439,7 +454,7 @@ impl GoTo {
     /// when the user moved it there.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let typed = self.text(cx);
-        let query = Query::parse(&typed);
+        let query = self.parse(&typed);
         self.groups = self.assemble(&query);
         self.rows = list::rows(&self.groups, &self.expanded, layout_of(&query));
         let kept = self
@@ -529,7 +544,7 @@ impl GoTo {
             return;
         }
         // The hit on top may not be the best one yet: wait for the files.
-        if !self.moved && !self.on_tool() && self.searching(&Query::parse(&self.text(cx))) {
+        if !self.moved && !self.on_tool() && self.searching(&self.parse(&self.text(cx))) {
             self.confirm_after = Some(choice);
             return;
         }
@@ -640,7 +655,7 @@ impl GoTo {
             return;
         }
         let typed = self.text(cx);
-        self.run_tools(&Query::parse(&typed));
+        self.run_tools(&self.parse(&typed));
         let (at, moved) = (self.selected, self.moved);
         self.moved = false;
         self.rebuild(cx);
@@ -889,6 +904,10 @@ impl GoTo {
             Mode::Tools => "Nothing to calculate, convert or generate from that",
             Mode::Help => "",
             Mode::All if self.searching(query) => "",
+            Mode::All if self.sources.files_only && query.text.trim().is_empty() => {
+                "Type the name of a file"
+            }
+            Mode::All if self.sources.files_only => "No matching files",
             Mode::All if query.text.trim().is_empty() => {
                 "Type to search files, symbols and commands"
             }

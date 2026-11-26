@@ -1,0 +1,186 @@
+//! The chip of a reference: the icon of the file, its name and the line, which opens the file
+//! there. A file that is gone is struck through, and one in a folder that is not open is dimmed
+//! and says so.
+
+use std::rc::Rc;
+
+// The derive of `IntoElement` expands to `gpui::...` paths.
+use vireo_scratchpad::FileRef;
+use vireo_ui::gpui;
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::{ActiveTheme as _, Sizable as _};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
+use vireo_ui::gpui::{
+    App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, StatefulInteractiveElement as _, Styled, Window, div,
+};
+use vireo_ui::menu::{ContextMenuExt as _, Menu};
+use vireo_ui::tip::{self, Tip};
+use vireo_ui::zoom::zoomed;
+
+use super::tracker::State;
+use crate::file_icons;
+
+/// How tall a chip is, at a zoom of one.
+pub(crate) const HEIGHT: f32 = 22.0;
+/// The widest the name of a chip grows before it is cut off, at a zoom of one.
+const NAME_WIDTH: f32 = 220.0;
+/// How faint a chip is whose folder is not open.
+const DIMMED: f32 = 0.55;
+
+type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type MenuOf = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
+
+/// What a chip says on hover.
+fn tip_of(reference: &FileRef, state: &State) -> Tip {
+    let place = match (&reference.root, reference.line) {
+        (Some(root), Some(line)) => format!("{root}\nLine {line}"),
+        (Some(root), None) => root.clone(),
+        (None, Some(line)) => format!("Line {line}"),
+        (None, None) => String::new(),
+    };
+    let (label, detail) = match state {
+        State::Fine => (reference.path.clone(), place),
+        State::Renamed(name) => (
+            reference.path.clone(),
+            format!("Renamed in Vireo to {name}: the reference follows the file."),
+        ),
+        State::Missing => (
+            format!("{} is not there", reference.path),
+            "Deleted or moved away. Click to choose where it is.".to_owned(),
+        ),
+        State::Closed => (
+            reference.path.clone(),
+            format!(
+                "{}\nIts folder is not open. Click to open it.",
+                reference.root.clone().unwrap_or_default()
+            ),
+        ),
+    };
+    let tip = Tip::new(label);
+    if detail.is_empty() {
+        tip
+    } else {
+        tip.detail(detail)
+    }
+}
+
+/// The chip for a reference whose file is in a state. What a click and a right click do is for
+/// the caller to say.
+#[derive(IntoElement)]
+pub(crate) struct Chip {
+    id: ElementId,
+    reference: FileRef,
+    state: State,
+    on_click: Option<Click>,
+    menu: Option<MenuOf>,
+}
+
+/// The chip for `reference`, whose file is in `state`.
+pub(crate) fn chip(id: impl Into<ElementId>, reference: &FileRef, state: State) -> Chip {
+    Chip {
+        id: id.into(),
+        reference: reference.clone(),
+        state,
+        on_click: None,
+        menu: None,
+    }
+}
+
+impl Chip {
+    /// What a click does.
+    #[must_use]
+    pub(crate) fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// The menu of a right click, made anew each time it opens.
+    #[must_use]
+    pub(crate) fn menu(mut self, build: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Rc::new(build));
+        self
+    }
+}
+
+impl RenderOnce for Chip {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            reference,
+            state,
+            on_click,
+            menu,
+        } = self;
+        let theme = cx.theme().clone();
+        // A file that Vireo renamed is shown by the name it has now.
+        let name: String = match &state {
+            State::Renamed(name) => name.to_string(),
+            _ => reference.name().to_owned(),
+        };
+        let icon = file_icons::of_name(&name, IconName::File, cx);
+        let tint = match state {
+            State::Missing => theme.danger,
+            _ => icon.color(cx).unwrap_or(theme.muted_foreground),
+        };
+        let (missing, closed) = (state == State::Missing, state == State::Closed);
+        let element = div()
+            .id(id.clone())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .h(zoomed(HEIGHT))
+            .px_1p5()
+            .rounded(theme.radius)
+            .bg(theme.list_hover)
+            .text_size(zoomed(11.5))
+            .text_color(theme.muted_foreground)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.list_active).text_color(theme.foreground))
+            .when(closed, |chip| chip.opacity(DIMMED))
+            .child(icon.glyph().with_size(zoomed(13.0)).text_color(tint))
+            .child(
+                div()
+                    .max_w(zoomed(NAME_WIDTH))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .when(missing, Styled::line_through)
+                    .child(name),
+            )
+            .when_some(reference.line, |chip, line| {
+                chip.child(
+                    div()
+                        .flex_none()
+                        .text_size(zoomed(10.5))
+                        .opacity(0.8)
+                        .child(format!(":{line}")),
+                )
+            })
+            .when(closed, |chip| {
+                chip.child(
+                    div()
+                        .flex_none()
+                        .pl_1()
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .text_size(zoomed(10.5))
+                        .child("Open project"),
+                )
+            })
+            .when_some(on_click, |chip, handler| {
+                chip.on_click(move |event, window, cx| handler(event, window, cx))
+            });
+        let element = tip::attach(element, &id, tip_of(&reference, &state), window, cx);
+        match menu {
+            Some(build) => element
+                .context_menu(move |window, cx| build(window, cx))
+                .into_any_element(),
+            None => element.into_any_element(),
+        }
+    }
+}

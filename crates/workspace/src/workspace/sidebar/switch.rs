@@ -73,6 +73,13 @@ pub(super) const SWITCHES: [Switch; 8] = [
         action: || Box::new(ShowDebug),
     },
     Switch {
+        id: "view-requests",
+        icon: Lucide::SendHorizontal,
+        target: SidebarView::Requests,
+        tip: "Requests",
+        action: || Box::new(ShowRequests),
+    },
+    Switch {
         id: "view-bookmarks",
         icon: Lucide::Bookmark,
         target: SidebarView::Bookmarks,
@@ -85,13 +92,6 @@ pub(super) const SWITCHES: [Switch; 8] = [
         target: SidebarView::Scratchpad,
         tip: "Scratchpad",
         action: || Box::new(ShowScratchpad),
-    },
-    Switch {
-        id: "view-requests",
-        icon: Lucide::SendHorizontal,
-        target: SidebarView::Requests,
-        tip: "Requests",
-        action: || Box::new(ShowRequests),
     },
 ];
 

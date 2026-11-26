@@ -25,6 +25,7 @@ use crate::go_to::tools::MAX_SELECTION;
 use crate::go_to::{GoTo, GoToEvent, Sources, SymbolEntry, Target};
 use crate::group::{GroupId, Side};
 use crate::scm_panel;
+use crate::scratchpad::RefTarget;
 use crate::workspace::file_name;
 
 /// How many files and places the picker offers before anything is typed.
@@ -102,6 +103,33 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.scratch.referencing = None;
+        self.open_go_to(query, start, false, window, cx);
+    }
+
+    /// Opens the picker over the files of the folders to choose one for a reference, which
+    /// [`Self::reference_chosen`] then gives to `target`. It lists files only: no commands,
+    /// no symbols and nothing of the file being edited.
+    pub(super) fn pick_file_for(
+        &mut self,
+        target: RefTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_go_to(String::new(), None, true, window, cx);
+        // After the picker opened, which forgets any pick asked before.
+        self.scratch.referencing = Some(target);
+    }
+
+    /// Opens the picker; with `files_only` it lists the files and nothing else.
+    fn open_go_to(
+        &mut self,
+        query: String,
+        start: Option<usize>,
+        files_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_editor_popups(cx);
         // A picker still open is replaced: its editor goes back as it was.
         self.finish_preview(false, cx);
@@ -120,19 +148,28 @@ impl Workspace {
         let sources = Sources {
             recent: recent_hits(&folders, &paths, &visits, relative.as_deref(), RECENT),
             boosts: standing::boosts(&paths, &visits, &open).into(),
-            editing: editor
-                .is_some()
+            editing: (editor.is_some() && !files_only)
                 .then(|| file_name(path.as_deref()).to_string()),
-            symbols: known.clone().unwrap_or_default(),
+            symbols: if files_only {
+                Vec::new()
+            } else {
+                known.clone().unwrap_or_default()
+            },
             selection: editor
                 .as_ref()
+                .filter(|_| !files_only)
                 .and_then(|editor| selected_text(editor.read(cx))),
-            commands: self.command_entries(cx),
+            commands: if files_only {
+                Vec::new()
+            } else {
+                self.command_entries(cx)
+            },
             branches: Vec::new(),
-            workspace: !self.workspace_symbol_servers().is_empty(),
+            workspace: !files_only && !self.workspace_symbol_servers().is_empty(),
             folders,
             paths,
             query,
+            files_only,
         };
         let picker = cx.new(|cx| GoTo::new(sources, window, cx));
         let events = cx.subscribe_in(&picker, window, |this, picker, event, window, cx| {
@@ -148,6 +185,12 @@ impl Workspace {
                 GoToEvent::Chosen { target, beside } => {
                     this.go_to = None;
                     this.finish_preview(true, cx);
+                    if let Some(wanted) = this.scratch.referencing.take() {
+                        if let Target::File { path, jump } = target {
+                            this.reference_chosen(wanted, path, *jump, window, cx);
+                        }
+                        return;
+                    }
                     let comparing = this.comparing.take();
                     match (this.area.joining.take(), target) {
                         (_, Target::File { path, .. }) if comparing.is_some() => {
@@ -164,6 +207,7 @@ impl Workspace {
                 GoToEvent::Dismissed => {
                     this.go_to = None;
                     this.comparing = None;
+                    this.scratch.referencing = None;
                     this.finish_preview(false, cx);
                     this.area.joining = None;
                     this.focus_active(window, cx);
@@ -176,10 +220,12 @@ impl Workspace {
         }
         let handle = picker.focus_handle(cx);
         window.focus(&handle, cx);
-        if let (None, Some(editor)) = (known, editor) {
-            self.request_symbols(&editor, picker.downgrade(), window, cx);
+        if !files_only {
+            if let (None, Some(editor)) = (known, editor) {
+                self.request_symbols(&editor, picker.downgrade(), window, cx);
+            }
+            self.request_branches(picker.downgrade(), window, cx);
         }
-        self.request_branches(picker.downgrade(), window, cx);
         // The picker said what it rests on before this listened.
         self.preview_place(picker.read(cx).place(), cx);
         self.go_to = Some((picker, events));

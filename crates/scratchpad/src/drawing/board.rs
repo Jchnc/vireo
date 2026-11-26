@@ -57,6 +57,8 @@ enum Edit {
     Added(Arc<Element>),
     /// Elements taken away, each with the place it had when it was, in the order they went.
     Removed(Vec<(usize, Arc<Element>)>),
+    /// Elements put in the place of others: each pair is what was and what is.
+    Replaced(Vec<(Arc<Element>, Arc<Element>)>),
 }
 
 /// A drawing with its history.
@@ -193,6 +195,79 @@ impl Board {
         }
     }
 
+    /// The element called `id`.
+    pub fn element(&self, id: u64) -> Option<&Arc<Element>> {
+        self.elements.iter().find(|element| element.id == id)
+    }
+
+    /// Takes the elements called `ids` off the canvas, as one step that can be undone, and
+    /// returns how many there were.
+    pub fn remove(&mut self, ids: &[u64]) -> usize {
+        self.finish_erase();
+        let mut removed = Vec::new();
+        let mut at = 0;
+        while at < self.elements.len() {
+            if ids.contains(&self.elements[at].id) {
+                removed.push((at, self.elements.remove(at)));
+            } else {
+                at += 1;
+            }
+        }
+        let count = removed.len();
+        if count > 0 {
+            self.record(Edit::Removed(removed));
+        }
+        count
+    }
+
+    /// Moves the elements called `ids` by `delta` as one step that can be undone, and returns
+    /// the names the moved elements have now, in the same order. An element that is moved is
+    /// a new one, so that what was worked out for the old one is not taken for it.
+    pub fn translate(&mut self, ids: &[u64], delta: Pt) -> Vec<u64> {
+        self.replace_with(ids, |element, id| element.moved(delta, id))
+    }
+
+    /// Changes the box of the picture `id` as one step that can be undone, and returns the
+    /// name it has now.
+    pub fn resize_image(&mut self, id: u64, min: Pt, max: Pt) -> Option<u64> {
+        let named = self.replace_with(&[id], |element, new| element.with_box(min, max, new));
+        named.first().copied()
+    }
+
+    /// Puts what `make` builds from each element of `ids` in its place, under a new name, as
+    /// one step of the history, and returns the new names in the order of `ids`.
+    fn replace_with(&mut self, ids: &[u64], make: impl Fn(&Element, u64) -> Element) -> Vec<u64> {
+        self.finish_erase();
+        let mut pairs = Vec::new();
+        for slot in &mut self.elements {
+            if ids.contains(&slot.id) {
+                let new = Arc::new(make(slot, self.next_id));
+                self.next_id += 1;
+                pairs.push((std::mem::replace(slot, Arc::clone(&new)), new));
+            }
+        }
+        let names = ids
+            .iter()
+            .filter_map(|id| pairs.iter().find(|(old, _)| old.id == *id))
+            .map(|(_, new)| new.id)
+            .collect();
+        if !pairs.is_empty() {
+            self.record(Edit::Replaced(pairs));
+        }
+        names
+    }
+
+    /// The names of the files of the pictures on the canvas.
+    pub fn image_files(&self) -> Vec<&str> {
+        self.elements
+            .iter()
+            .filter_map(|element| match &element.shape {
+                Shape::Image { file, .. } => Some(file.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Takes everything off the canvas, as one step that can be undone.
     pub fn clear(&mut self) {
         self.finish_erase();
@@ -230,6 +305,7 @@ impl Board {
                         .insert((*at).min(self.elements.len()), Arc::clone(element));
                 }
             }
+            Edit::Replaced(pairs) => self.swap(pairs.iter().map(|(old, new)| (new.id, old))),
         }
         self.redo.push(edit);
         true
@@ -247,9 +323,19 @@ impl Board {
                     self.take_out(element.id);
                 }
             }
+            Edit::Replaced(pairs) => self.swap(pairs.iter().map(|(old, new)| (old.id, new))),
         }
         self.undo.push(edit);
         true
+    }
+
+    /// Puts each element of `with` where the element called by its first half is.
+    fn swap<'a>(&mut self, with: impl Iterator<Item = (u64, &'a Arc<Element>)>) {
+        for (id, element) in with {
+            if let Some(slot) = self.elements.iter_mut().find(|slot| slot.id == id) {
+                *slot = Arc::clone(element);
+            }
+        }
     }
 
     fn take_out(&mut self, id: u64) {
@@ -373,6 +459,87 @@ mod tests {
         rect(&mut board, 100.0);
         let (min, max) = board.bounds().expect("not empty");
         assert!(min[0] <= 0.0 && max[0] >= 150.0);
+    }
+
+    fn picture(board: &mut Board, x: f32) -> u64 {
+        board
+            .add(Shape::image([x, 0.0], [40.0, 30.0], "a.png"), Ink::Ink, 1.0)
+            .id
+    }
+
+    #[test]
+    fn removing_elements_is_one_step_that_puts_them_back_in_their_places() {
+        let mut board = Board::new("d");
+        let a = rect(&mut board, 0.0);
+        let b = rect(&mut board, 100.0);
+        let c = rect(&mut board, 200.0);
+        assert_eq!(board.remove(&[a, c, 99]), 2);
+        assert_eq!(ids(&board), [b]);
+        assert_eq!(board.remove(&[99]), 0, "nothing to take is no step");
+        assert!(board.undo());
+        assert_eq!(ids(&board), [a, b, c]);
+        assert!(board.redo());
+        assert_eq!(ids(&board), [b]);
+    }
+
+    #[test]
+    fn moving_elements_renames_them_and_can_be_undone_and_redone() {
+        let mut board = Board::new("d");
+        let a = rect(&mut board, 0.0);
+        let b = rect(&mut board, 100.0);
+        let moved = board.translate(&[a, b], [5.0, 7.0]);
+        assert_eq!(moved.len(), 2);
+        assert_eq!(ids(&board), moved, "they keep their places in the stack");
+        assert_ne!(moved, [a, b]);
+        let (min, _) = board.element(moved[0]).expect("there").bounds();
+        assert!((min[0] - 4.0).abs() < 0.01, "moved right by 5 from -1");
+        assert!(board.undo());
+        assert_eq!(ids(&board), [a, b]);
+        assert!(board.redo());
+        assert_eq!(ids(&board), moved);
+        assert!(board.element(a).is_none());
+    }
+
+    #[test]
+    fn moving_nothing_is_no_step() {
+        let mut board = Board::new("d");
+        assert_eq!(board.translate(&[7], [1.0, 1.0]), Vec::<u64>::new());
+        assert!(!board.can_undo());
+    }
+
+    #[test]
+    fn a_new_element_after_a_move_never_takes_a_name_in_use() {
+        let mut board = Board::new("d");
+        let a = rect(&mut board, 0.0);
+        let moved = board.translate(&[a], [1.0, 1.0]);
+        let fresh = rect(&mut board, 50.0);
+        assert!(fresh > moved[0]);
+        let bytes = board.saved().to_bytes().expect("serializes");
+        let mut again = Board::parse(&bytes).expect("parses");
+        assert!(rect(&mut again, 70.0) > fresh);
+    }
+
+    #[test]
+    fn a_picture_is_resized_as_one_step() {
+        let mut board = Board::new("d");
+        let image = picture(&mut board, 10.0);
+        let resized = board
+            .resize_image(image, [10.0, 0.0], [110.0, 75.0])
+            .expect("a picture");
+        let (min, max) = board.element(resized).expect("there").bounds();
+        assert_eq!((min, max), ([10.0, 0.0], [110.0, 75.0]));
+        assert!(board.undo());
+        let (_, max) = board.element(image).expect("back").bounds();
+        assert_eq!(max, [50.0, 30.0]);
+        assert_eq!(board.resize_image(404, [0.0, 0.0], [20.0, 20.0]), None);
+    }
+
+    #[test]
+    fn the_files_of_the_pictures_are_listed() {
+        let mut board = Board::new("d");
+        rect(&mut board, 0.0);
+        picture(&mut board, 0.0);
+        assert_eq!(board.image_files(), ["a.png"]);
     }
 
     #[test]
