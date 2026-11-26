@@ -821,13 +821,9 @@ impl GoTo {
             .justify_between()
             .px(zoomed(FieldSize::Medium.inset() + 2.0))
             .pb(zoomed(3.0))
-            .text_size(zoomed(10.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(
-                div()
-                    .text_color(muted)
-                    .child(group.section.title().to_uppercase()),
-            )
+            .text_size(zoomed(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .child(div().text_color(muted).child(group.section.title()))
             .children(count.map(|count| div().text_color(muted.opacity(0.7)).child(count)))
             .into_any_element()
     }
