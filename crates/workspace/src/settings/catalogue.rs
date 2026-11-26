@@ -810,7 +810,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::Folder,
         group: "Window Accent",
         title: "Accent Color",
-        description: "A color that tells this window from the others: a hex code such as #5b8def, or auto to derive one from the repository's remote or the folder's name. Kept in the folder's own settings, it goes with the folder. Use Window Accent: Choose Color to pick one.",
+        description: "A color that tells this window from the others: a hex code such as #5b8def, or auto to derive one from the repository's remote or the folder's name. Kept in the folder's own settings, it goes with the folder. Click the dot beside the folder's name in the title bar to pick one.",
         kind: Kind::Text {
             placeholder: "None",
         },
@@ -821,7 +821,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Window Accent",
         title: "Accent Intensity",
-        description: "Subtle marks the window with a dot beside the folder's name and the mark of the view showing; bold adds a thin line along the top edge of the window.",
+        description: "How firmly the accent marks the window: subtle is a dot beside the folder's name, the mark of the view showing and a one pixel border around the window; bold makes the border two pixels thick.",
         kind: Kind::Enum(&[("subtle", "Subtle"), ("bold", "Bold")]),
     },
     SettingSpec {

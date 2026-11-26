@@ -77,6 +77,7 @@ mod testing;
 mod views;
 mod visits;
 mod welcome;
+mod window_border;
 mod windowing;
 mod zoom;
 
@@ -130,7 +131,7 @@ use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::session::Session;
 use crate::settings::layers::Layers;
-use crate::settings::{self, AccentIntensity, Settings};
+use crate::settings::{self, Settings};
 use crate::status_bar;
 use crate::terminal_panel::TerminalPanel;
 use crate::view_state::{
@@ -142,10 +143,6 @@ use vireo_ui::zoom::zoomed;
 const UNTITLED: &str = "Untitled";
 // Where the quick-open panel hangs from: just below the title bar.
 const TITLE_BAR_HEIGHT: f32 = 34.0;
-/// The width of the accent dot beside the folder's name in the title bar, at a zoom of one.
-const TITLE_DOT: f32 = 7.0;
-/// The height of the line the bold accent draws along the top edge of the window.
-const ACCENT_LINE: f32 = 2.0;
 
 // Continuation run once a save or a confirmation completes. Boxed so that
 // chained confirmations (saving several files in turn) have a nameable type.
@@ -273,9 +270,9 @@ pub struct Workspace {
     /// them, and what a menu or a button changed since.
     window_settings: Settings,
     /// The color that tells this window from the others, which its settings give it.
-    accent: Option<crate::accent::Accent>,
-    /// What a picker of the accent shows in its place while it is open.
-    accent_preview: accent::Preview,
+    accent: accent::Shown,
+    /// The border the system draws around the window, in the accent's color.
+    border: window_border::Native,
     /// What the settings files make of this window's settings, to tell when
     /// they change for it.
     files_settings: Settings,
@@ -383,8 +380,8 @@ impl Workspace {
             browsers: Vec::new(),
             offered_servers: std::collections::HashMap::new(),
             window_settings: settings::settings(cx),
-            accent: None,
-            accent_preview: accent::Preview::default(),
+            accent: accent::Shown::default(),
+            border: window_border::Native::default(),
             files_settings: settings::settings(cx),
             settings_folders: Vec::new(),
             held_workspace_file: None,
@@ -462,6 +459,8 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         crate::windows::register(window.window_handle(), workspace.clone(), cx);
         cx.observe_window_activation(window, |this, window, cx| {
+            // The border of the window dims while it is not the one in use.
+            cx.notify();
             if window.is_window_active() {
                 crate::windows::activated(window.window_handle(), cx);
                 // Another window may have opened folders meanwhile.
@@ -1539,7 +1538,11 @@ impl Workspace {
 
     // --- Rendering -------------------------------------------------------
 
-    fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_title(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let nav = self.render_nav_buttons(cx);
         let folder = self.folder_name();
         // The path inside the folder tells apart files of the same name.
@@ -1569,7 +1572,7 @@ impl Workspace {
         self.menu_bar.update(cx, |bar, cx| {
             bar.set_layout(settings::menu_bar_style(cx).layout(), cx);
         });
-        let accent = self.accent_color(cx);
+        let folder = folder.map(|folder| self.title_folder(folder.into(), window, cx));
         let theme = cx.theme();
         let title = h_flex()
             .flex_1()
@@ -1579,16 +1582,7 @@ impl Workspace {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_size(zoomed(12.0))
-            .when_some(folder, |el, folder| {
-                el.child(
-                    h_flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(zoomed(6.0))
-                        .children(accent.map(|color| vireo_ui::swatch::dot(TITLE_DOT, color)))
-                        .child(div().text_color(theme.foreground).child(folder)),
-                )
-            })
+            .children(folder)
             .when_some(file, |el, file| {
                 el.child(div().text_color(theme.muted_foreground).child(file))
             });
@@ -1774,7 +1768,7 @@ impl Render for Workspace {
         self.hide_unseen_browsers(cx);
         self.crumbs.measure_with(window);
         self.watch_layout(cx);
-        let title = self.render_title(cx);
+        let title = self.render_title(window, cx);
         let rail = settings::view_rail(cx).then(|| self.render_view_rail(cx));
         let sidebar = self.sidebar.visible.then(|| self.render_sidebar(cx));
 
@@ -1811,9 +1805,7 @@ impl Render for Workspace {
             ),
             cx,
         );
-        let accent_line = self
-            .accent_color(cx)
-            .filter(|_| self.window_settings.workbench.accent_intensity == AccentIntensity::Bold);
+        let border = self.window_border(window, cx);
         let theme = cx.theme();
         root.key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -1846,17 +1838,7 @@ impl Render for Workspace {
                     ),
             )
             .child(status)
-            .when_some(accent_line, |el, color| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(ACCENT_LINE))
-                        .bg(color),
-                )
-            })
+            .children(border)
             .when_some(dragging, |el, edge| el.child(ResizeHandle::overlay(edge)))
             .children(self.render_debug_toolbar(cx))
             .when_some(self.quick_input.as_ref(), |el, (input, _)| {

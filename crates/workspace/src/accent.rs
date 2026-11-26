@@ -210,23 +210,24 @@ impl Accent {
     /// The hex code of the color as it is drawn on a dark theme, which is what the settings
     /// file keeps.
     pub fn hex(self) -> String {
-        let color = Rgba::from(self.color(true));
-        let channel = |value: f32| {
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "a channel is within 0 to 1, so the product is within 0 to 255"
-            )]
-            let byte = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-            byte
-        };
-        format!(
-            "#{:02x}{:02x}{:02x}",
-            channel(color.r),
-            channel(color.g),
-            channel(color.b)
-        )
+        let [red, green, blue] = rgb8(self.color(true));
+        format!("#{red:02x}{green:02x}{blue:02x}")
     }
+}
+
+/// The red, green and blue of `color` as bytes, which is how the system takes a color.
+pub(crate) fn rgb8(color: Hsla) -> [u8; 3] {
+    let color = Rgba::from(color);
+    let channel = |value: f32| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a channel is within 0 to 1, so the product is within 0 to 255"
+        )]
+        let byte = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        byte
+    };
+    [channel(color.r), channel(color.g), channel(color.b)]
 }
 
 /// What `workbench.accent_color` says.
