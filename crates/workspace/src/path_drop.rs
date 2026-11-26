@@ -1,0 +1,463 @@
+//! What a file dropped into the text of an editor becomes. Dropped files are
+//! written as a path that fits where they land: relative to the file being
+//! edited inside a string or an `import`, a link in Markdown, a path from the
+//! root of the workspace anywhere else. All of it is text in, text out; the
+//! editor only tells what surrounds the drop.
+
+mod context;
+mod tsconfig;
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use self::context::{Context, Family};
+pub(crate) use self::tsconfig::TsConfig;
+
+/// Pictures that Markdown shows with `![]()`.
+const IMAGES: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "bmp", "ico", "apng",
+];
+
+/// Where a drop lands.
+pub(crate) struct Spot<'a> {
+    /// The file being edited; `None` for a document that has none yet, which
+    /// gets paths from the root of the workspace.
+    pub file: Option<&'a Path>,
+    /// The folders of the workspace.
+    pub roots: &'a [PathBuf],
+    /// The language of a document that has no file.
+    pub language: Option<&'a str>,
+    /// The text of the line before the drop, and after it.
+    pub before: &'a str,
+    pub after: &'a str,
+}
+
+/// The text that dropping `files` at `spot` inserts.
+pub(crate) fn text_for(files: &[PathBuf], spot: &Spot) -> String {
+    let family = Family::of(spot.file, spot.language);
+    let config = (family == Family::Script)
+        .then(|| spot.file.and_then(|file| TsConfig::near(file, spot.roots)))
+        .flatten();
+    write(files, spot, family, config.as_ref())
+}
+
+fn write(files: &[PathBuf], spot: &Spot, family: Family, config: Option<&TsConfig>) -> String {
+    let context = Context::at(family, spot.before, spot.after);
+    let name =
+        |file: &PathBuf, import: bool, dot: bool| module_path(file, spot, config, import, dot);
+    match context {
+        Context::Quoted { quote, import } => {
+            let separator = format!("{quote}, {quote}");
+            join_with(files, &separator, |file| {
+                escape(&name(file, import, true), quote, family)
+            })
+        }
+        Context::Bare => join_with(files, ", ", |file| name(file, false, false)),
+        Context::Import { quote } => join_with(files, ", ", |file| {
+            let path = escape(&name(file, true, true), quote, family);
+            format!("{quote}{path}{quote}")
+        }),
+        Context::Link => join_with(files, "\n", |file| link(file, &name(file, false, false))),
+        Context::Plain => join_with(files, "\n", |file| {
+            let path = workspace_path(file, spot.roots);
+            if path.contains(char::is_whitespace) {
+                format!("\"{path}\"")
+            } else {
+                path
+            }
+        }),
+    }
+}
+
+fn join_with(files: &[PathBuf], separator: &str, each: impl Fn(&PathBuf) -> String) -> String {
+    files.iter().map(each).collect::<Vec<_>>().join(separator)
+}
+
+/// How `file` is named from the file being edited: relative to it, or from
+/// the root of the workspace when there is none or the two are on different
+/// drives. A script that imports leaves out the extension the project
+/// resolves by itself, and names a file far up by its alias, if it has one.
+/// `dot` puts `./` before what is not above the file.
+fn module_path(
+    file: &Path,
+    spot: &Spot,
+    config: Option<&TsConfig>,
+    import: bool,
+    dot: bool,
+) -> String {
+    let config = config.filter(|_| import);
+    let target = if import {
+        script_name(file, config.is_some_and(|config| config.strict_esm))
+    } else {
+        file.to_path_buf()
+    };
+    let relative = spot
+        .file
+        .and_then(Path::parent)
+        .and_then(|dir| relative_path(dir, &target));
+    let Some(relative) = relative else {
+        return workspace_path(&target, spot.roots);
+    };
+    if relative.starts_with("../") {
+        config
+            .and_then(|config| config.alias_for(&target))
+            .unwrap_or(relative)
+    } else if dot {
+        format!("./{relative}")
+    } else {
+        relative
+    }
+}
+
+/// `file` as a script imports it: without an extension that the project
+/// resolves, or with the one the compiled file has when it resolves none.
+fn script_name(file: &Path, strict: bool) -> PathBuf {
+    let extension = file
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+    match (extension.as_deref(), strict) {
+        (Some("ts" | "tsx" | "js" | "jsx"), false) => file.with_extension(""),
+        (Some("ts" | "tsx" | "jsx"), true) => file.with_extension("js"),
+        (Some("mts"), true) => file.with_extension("mjs"),
+        (Some("cts"), true) => file.with_extension("cjs"),
+        _ => file.to_path_buf(),
+    }
+}
+
+/// A link to `file` at `destination`, or the picture itself for one.
+fn link(file: &Path, destination: &str) -> String {
+    let text = file
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let picture = file.extension().is_some_and(|extension| {
+        IMAGES
+            .iter()
+            .any(|image| extension.eq_ignore_ascii_case(image))
+    });
+    let destination = if destination.contains(|c: char| c.is_whitespace() || "()<>".contains(c)) {
+        format!("<{destination}>")
+    } else {
+        destination.to_owned()
+    };
+    if picture {
+        let alt = file
+            .file_stem()
+            .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+        format!("![{}]({destination})", alt.replace(['[', ']'], ""))
+    } else {
+        format!("[{}]({destination})", text.replace(['[', ']'], ""))
+    }
+}
+
+/// `text` for the inside of a string quoted with `quote`.
+fn escape(text: &str, quote: char, family: Family) -> String {
+    if family == Family::Markup {
+        return text.to_owned();
+    }
+    text.replace(quote, &format!("\\{quote}"))
+}
+
+/// `path` from the root of the workspace that holds it, or all of it when it
+/// is in none, with `/` on every platform.
+fn workspace_path(path: &Path, roots: &[PathBuf]) -> String {
+    let own = parts(path);
+    let below = roots
+        .iter()
+        .filter_map(|root| own.strip_prefix(parts(root).as_slice()))
+        .min_by_key(|rest| rest.len());
+    match below {
+        Some(rest) if !rest.is_empty() => join(rest),
+        _ => {
+            let text = path.to_string_lossy();
+            let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+            if cfg!(windows) {
+                text.replace('\\', "/")
+            } else {
+                text.to_owned()
+            }
+        }
+    }
+}
+
+/// How to get from the folder `dir` to `target`, with `/`; `None` when they
+/// have no folder in common, as on two drives.
+fn relative_path(dir: &Path, target: &Path) -> Option<String> {
+    let (from, to) = (parts(dir), parts(target));
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    if shared == 0 {
+        return None;
+    }
+    let up = std::iter::repeat_n("..", from.len() - shared).map(str::to_owned);
+    let down = to[shared..].iter().map(Part::text);
+    Some(up.chain(down).collect::<Vec<_>>().join("/"))
+}
+
+/// A part of a path. Parts are the same when they differ only in case on
+/// Windows, where file names are.
+#[derive(Debug, Clone, Copy)]
+struct Part<'a>(&'a OsStr);
+
+impl PartialEq for Part<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        if cfg!(windows) {
+            self.0.eq_ignore_ascii_case(other.0)
+        } else {
+            self.0 == other.0
+        }
+    }
+}
+
+impl Part<'_> {
+    fn text(&self) -> String {
+        self.0.to_string_lossy().into_owned()
+    }
+}
+
+fn parts(path: &Path) -> Vec<Part<'_>> {
+    path.components()
+        .map(|part| Part(part.as_os_str()))
+        .collect()
+}
+
+fn join(parts: &[Part]) -> String {
+    parts.iter().map(Part::text).collect::<Vec<_>>().join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An absolute path made of `names`, as the platform writes it.
+    fn abs(path: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:\\{}", path.replace('/', "\\")))
+        } else {
+            PathBuf::from(format!("/{path}"))
+        }
+    }
+
+    /// What dropping `dropped` at the `|` of `line` in `file` inserts, in
+    /// the workspace `w`.
+    fn drop_at(file: Option<&str>, line: &str, dropped: &[&str]) -> String {
+        let (before, after) = line.split_once('|').expect("a | marks the drop");
+        let file = file.map(abs);
+        let roots = [abs("w")];
+        let files: Vec<PathBuf> = dropped.iter().map(|path| abs(path)).collect();
+        let spot = Spot {
+            file: file.as_deref(),
+            roots: &roots,
+            language: None,
+            before,
+            after,
+        };
+        text_for(&files, &spot)
+    }
+
+    #[test]
+    fn relative_paths_climb_and_descend() {
+        let rel = |dir: &str, target: &str| relative_path(&abs(dir), &abs(target));
+        assert_eq!(rel("w/src", "w/src/a.ts"), Some("a.ts".into()));
+        assert_eq!(
+            rel("w/src/ui", "w/src/lib/a.ts"),
+            Some("../lib/a.ts".into())
+        );
+        assert_eq!(rel("w/src/ui", "w/x.png"), Some("../../x.png".into()));
+        assert_eq!(rel("w/a", "w/a/b/c.txt"), Some("b/c.txt".into()));
+    }
+
+    #[test]
+    fn another_drive_has_no_relative_path() {
+        if cfg!(windows) {
+            let other = Path::new(r"D:\x\a.ts");
+            assert_eq!(relative_path(Path::new(r"C:\w"), other), None);
+            let spot = Spot {
+                file: Some(Path::new(r"C:\w\a.ts")),
+                roots: &[PathBuf::from(r"C:\w")],
+                language: None,
+                before: "\"",
+                after: "\"",
+            };
+            assert_eq!(text_for(&[other.to_path_buf()], &spot), "D:/x/a.ts");
+        }
+    }
+
+    #[test]
+    fn case_does_not_matter_on_windows() {
+        if cfg!(windows) {
+            let spot = Spot {
+                file: Some(Path::new(r"C:\W\src\a.rs")),
+                roots: &[PathBuf::from(r"c:\w")],
+                language: None,
+                before: "\"",
+                after: "\"",
+            };
+            assert_eq!(
+                text_for(&[PathBuf::from(r"c:\w\src\b\c.txt")], &spot),
+                "./b/c.txt"
+            );
+        }
+    }
+
+    #[test]
+    fn a_string_gets_the_path_from_the_file() {
+        assert_eq!(
+            drop_at(Some("w/src/a.rs"), "let p = \"|\";", &["w/data/x.json"]),
+            "../data/x.json"
+        );
+        assert_eq!(
+            drop_at(Some("w/src/a.rs"), "let p = \"|\";", &["w/src/x.json"]),
+            "./x.json"
+        );
+        assert_eq!(
+            drop_at(Some("w/index.html"), "<img src=\"|\">", &["w/img/a b.png"]),
+            "./img/a b.png"
+        );
+        assert_eq!(
+            drop_at(Some("w/a.css"), "a { background: url(|) }", &["w/i/a.svg"]),
+            "i/a.svg"
+        );
+    }
+
+    #[test]
+    fn several_files_close_and_open_the_string_between_them() {
+        assert_eq!(
+            drop_at(
+                Some("w/a.json"),
+                "{ \"files\": [\"|\"] }",
+                &["w/b.txt", "w/c/d.txt"]
+            ),
+            "./b.txt\", \"./c/d.txt"
+        );
+    }
+
+    #[test]
+    fn a_quote_in_the_name_is_escaped() {
+        assert_eq!(
+            drop_at(Some("w/a.rs"), "let p = '|';", &["w/it's.txt"]),
+            "./it\\'s.txt"
+        );
+    }
+
+    #[test]
+    fn imports_leave_out_the_extension() {
+        let ts = Some("w/src/a.ts");
+        assert_eq!(
+            drop_at(ts, "import { b } from './|';", &["w/src/lib/b.ts"]),
+            "./lib/b"
+        );
+        assert_eq!(drop_at(ts, "import b from \"|\";", &["w/src/B.tsx"]), "./B");
+        assert_eq!(
+            drop_at(ts, "import s from '|';", &["w/src/s.css"]),
+            "./s.css"
+        );
+        assert_eq!(
+            drop_at(ts, "const j = require('|');", &["w/j.json"]),
+            "../j.json"
+        );
+        // Reading a file by its name is no import.
+        assert_eq!(
+            drop_at(ts, "const t = readFileSync('|');", &["w/src/b.ts"]),
+            "./b.ts"
+        );
+    }
+
+    #[test]
+    fn an_import_without_quotes_brings_its_own() {
+        let ts = Some("w/src/a.ts");
+        assert_eq!(drop_at(ts, "import { b } from |", &["w/src/b.ts"]), "'./b'");
+        assert_eq!(
+            drop_at(ts, "import { b } from |;\nlet a = \"x\"", &["w/src/b.ts"]),
+            "\"./b\""
+        );
+        assert_eq!(
+            drop_at(Some("w/a.scss"), "@import |", &["w/b.scss", "w/c.scss"]),
+            "\"./b.scss\", \"./c.scss\""
+        );
+    }
+
+    #[test]
+    fn markdown_links_files_and_shows_pictures() {
+        let md = Some("w/docs/guide.md");
+        assert_eq!(drop_at(md, "See |", &["w/docs/api.md"]), "[api.md](api.md)");
+        assert_eq!(
+            drop_at(md, "|", &["w/src/lib.rs", "w/img/logo.PNG"]),
+            "[lib.rs](../src/lib.rs)\n![logo](../img/logo.PNG)"
+        );
+        assert_eq!(
+            drop_at(md, "|", &["w/docs/my notes.md"]),
+            "[my notes.md](<my notes.md>)"
+        );
+        assert_eq!(drop_at(md, "[a](|)", &["w/docs/b.md"]), "b.md");
+    }
+
+    #[test]
+    fn elsewhere_the_path_starts_at_the_workspace() {
+        assert_eq!(
+            drop_at(Some("w/src/a.rs"), "// see |", &["w/docs/x.md", "w/y.md"]),
+            "docs/x.md\ny.md"
+        );
+        assert_eq!(
+            drop_at(Some("w/src/a.rs"), "// see |", &["w/docs/my x.md"]),
+            "\"docs/my x.md\""
+        );
+        assert_eq!(
+            drop_at(Some("w/notes.txt"), "it's |", &["w/a.txt"]),
+            "a.txt"
+        );
+    }
+
+    #[test]
+    fn a_document_without_a_file_gets_paths_from_the_workspace() {
+        assert_eq!(drop_at(None, "|", &["w/src/a.ts"]), "src/a.ts");
+        assert_eq!(drop_at(None, "'|'", &["w/src/a.ts"]), "src/a.ts");
+    }
+
+    #[test]
+    fn a_file_outside_the_workspace_keeps_its_whole_path() {
+        let whole = abs("elsewhere/a.txt").to_string_lossy().replace('\\', "/");
+        assert_eq!(drop_at(None, "|", &["elsewhere/a.txt"]), whole);
+        assert_eq!(
+            drop_at(Some("w/a.rs"), "\"|\"", &["elsewhere/a.txt"]),
+            "../elsewhere/a.txt"
+        );
+    }
+
+    #[test]
+    fn the_project_decides_how_scripts_name_each_other() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let root = dir.path().to_path_buf();
+        let write = |name: &str, text: &str| {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("folders");
+            std::fs::write(path, text).expect("a file");
+        };
+        write(
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }"#,
+        );
+        let roots = [root.clone()];
+        let from = root.join("src/deep/er/a.ts");
+        let spot = |before| Spot {
+            file: Some(&from),
+            roots: &roots,
+            language: None,
+            before,
+            after: "';",
+        };
+        let files = [root.join("src/lib/b.ts")];
+        // Far up, the alias is shorter; close by, relative is as it was.
+        assert_eq!(text_for(&files, &spot("import b from '")), "@/lib/b");
+        assert_eq!(
+            text_for(&[root.join("src/deep/er/c.ts")], &spot("import b from '")),
+            "./c"
+        );
+        // A path read at run time is relative to the file, which no alias is.
+        assert_eq!(text_for(&files, &spot("read('")), "../../lib/b.ts");
+
+        write(
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "moduleResolution": "nodenext" } }"#,
+        );
+        assert_eq!(text_for(&files, &spot("import b from '")), "../../lib/b.js");
+    }
+}

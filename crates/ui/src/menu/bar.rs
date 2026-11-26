@@ -215,6 +215,15 @@ impl MenuBar {
         }
     }
 
+    /// Notes that Alt held down is used for something else than a tap, such as a drag with it,
+    /// so that letting go of it does not hand the keys to the bar.
+    pub fn use_alt(&mut self, cx: &mut Context<Self>) {
+        if self.alt == Alt::Held {
+            self.alt = Alt::Used;
+            cx.notify();
+        }
+    }
+
     /// Follows the keys pressed in the window. Returns whether it took the key, which opened the
     /// menu a mnemonic letter names with Alt.
     pub fn key_down(
@@ -224,10 +233,7 @@ impl MenuBar {
         cx: &mut Context<Self>,
     ) -> bool {
         // Alt used with a key is not a tap on Alt.
-        if self.alt == Alt::Held {
-            self.alt = Alt::Used;
-            cx.notify();
-        }
+        self.use_alt(cx);
         let stroke = &event.keystroke;
         let modifiers = stroke.modifiers;
         if !modifiers.alt

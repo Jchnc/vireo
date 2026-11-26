@@ -34,6 +34,7 @@ mod local_history;
 mod markdown_preview;
 mod menus;
 mod nav_history;
+mod path_drop;
 mod perf_overlay;
 mod persist;
 mod problems_panel;

@@ -2,14 +2,16 @@
 //! open there or split at an edge. Dropping on a tab strip is in
 //! [`tab_drag`](super::tab_drag).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use vireo_ui::gpui::{Bounds, Context, Pixels, Point, Window};
+use vireo_editor_view::EditorView;
+use vireo_ui::gpui::{Bounds, Context, DragMoveEvent, Entity, Pixels, Point, WeakEntity, Window};
 
 use super::Workspace;
-use super::groups::{DropTarget, Place, TabKey};
-use crate::drag::DraggedTab;
+use super::groups::{DropTarget, FileDrag, Place, TabKey};
+use crate::drag::{DraggedFile, DraggedTab};
 use crate::group::{GroupId, Zone};
+use crate::path_drop::{self, Spot};
 
 /// What is dragged over the body of a group.
 #[derive(Debug, Clone, Copy)]
@@ -136,6 +138,179 @@ impl Workspace {
         } else {
             self.place_tabs(&tab.keys, tab.key, place, window, cx);
         }
+    }
+
+    /// A file dragged over the body of `group`. With Alt held over the text
+    /// of the editor in front, the drop writes the paths there, and a caret
+    /// shows where; anywhere else it opens the files, in the zone that lights
+    /// up.
+    pub(super) fn drag_file_over_group(
+        &mut self,
+        id: GroupId,
+        event: &DragMoveEvent<DraggedFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drag = FileDrag {
+            group: id,
+            bounds: event.bounds,
+            count: event.drag(cx).files.len(),
+        };
+        self.aim_file_drag(
+            drag,
+            event.event.position,
+            event.event.modifiers.alt,
+            window,
+            cx,
+        );
+    }
+
+    /// Aims files dragged over a group at the pointer, with Alt `held` or not.
+    fn aim_file_drag(
+        &mut self,
+        drag: FileDrag,
+        position: Point<Pixels>,
+        held: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.area.file_drag = Some(drag);
+        let aimed = held
+            && drag.bounds.contains(&position)
+            && self.show_path_drop(drag.group, drag.count, position, window, cx);
+        if held {
+            // Alt held for a drag is no tap on Alt.
+            self.menu_bar_alt_used(cx);
+        }
+        if aimed {
+            if self.area.drop.is_some_and(|drop| drop.group == drag.group) {
+                self.area.drop = None;
+                cx.notify();
+            }
+        } else {
+            self.hide_path_drop(cx);
+            self.drag_over_group(drag.group, drag.bounds, position, Payload::Files, cx);
+        }
+    }
+
+    /// Aims files being dragged again when Alt is pressed or let go, which
+    /// moves nothing but changes what a drop would do.
+    pub(super) fn file_drag_modifiers_changed(
+        &mut self,
+        held: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(drag) = self.area.file_drag.filter(|_| cx.has_active_drag()) {
+            self.aim_file_drag(drag, window.mouse_position(), held, window, cx);
+        }
+    }
+
+    /// The editor that files dropped on `group` write their paths in: the
+    /// one in front, unless it is showing its comparison with the last
+    /// commit instead of the text.
+    fn path_drop_editor(&self, group: GroupId, cx: &Context<Self>) -> Option<Entity<EditorView>> {
+        let key = *self.group(group)?.active_tab()?;
+        let editor = self.editor_for(key)?;
+        self.diff_of(editor, cx).is_none().then(|| editor.clone())
+    }
+
+    /// Shows the caret of a drop of paths at `position` in the editor of
+    /// `group`; whether the pointer is over its text.
+    fn show_path_drop(
+        &mut self,
+        group: GroupId,
+        count: usize,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(editor) = self.path_drop_editor(group, cx) else {
+            return false;
+        };
+        let hint = match count {
+            0 | 1 => "Insert path".to_owned(),
+            count => format!("Insert {count} paths"),
+        };
+        let over = editor.update(cx, |view, cx| {
+            view.show_drop_caret(position, hint.into(), window, cx)
+        });
+        let shown = self.area.path_drop.as_ref().and_then(WeakEntity::upgrade);
+        if shown.is_some_and(|shown| shown != editor) {
+            self.hide_path_drop(cx);
+        }
+        self.area.path_drop = over.then(|| editor.downgrade());
+        over
+    }
+
+    /// Takes the caret of a drop of paths away.
+    pub(super) fn hide_path_drop(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.area.path_drop.take() else {
+            return;
+        };
+        // The editors are not touched in the middle of drawing the window.
+        cx.defer(move |cx| {
+            if let Some(editor) = shown.upgrade() {
+                editor.update(cx, EditorView::hide_drop_caret);
+            }
+        });
+    }
+
+    /// A file dropped on the body of `group`: its path is written in the
+    /// text under the pointer when Alt is held over it, else it is opened.
+    pub(super) fn drop_file_on_group(
+        &mut self,
+        file: &DraggedFile,
+        group: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.modifiers().alt && self.insert_dropped_paths(&file.files, group, window, cx) {
+            self.area.drop = None;
+            cx.notify();
+            return;
+        }
+        self.hide_path_drop(cx);
+        self.drop_files_on_group(vec![file.path.clone()], group, window, cx);
+    }
+
+    /// Writes the paths of `files` where the pointer is over the text of the
+    /// editor of `group`, as the text around it asks for them, as one undo
+    /// step. Returns whether there was text there to write them in.
+    fn insert_dropped_paths(
+        &mut self,
+        files: &[PathBuf],
+        group: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.area.path_drop = None;
+        let Some(editor) = self.path_drop_editor(group, cx) else {
+            return false;
+        };
+        let roots: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .map(|project| project.root.clone())
+            .collect();
+        let position = window.mouse_position();
+        editor.update(cx, |view, cx| {
+            let Some(point) = view.drop_point(position, window) else {
+                view.hide_drop_caret(cx);
+                return false;
+            };
+            let file = view.path().map(Path::to_path_buf);
+            let language = view.language().map(|language| language.name().to_owned());
+            let spot = Spot {
+                file: file.as_deref(),
+                roots: &roots,
+                language: language.as_deref(),
+                before: &point.before,
+                after: &point.after,
+            };
+            let text = path_drop::text_for(files, &spot);
+            view.insert_dropped(point.offset, &text, window, cx)
+        })
     }
 
     /// Files dropped on the body of `group`.

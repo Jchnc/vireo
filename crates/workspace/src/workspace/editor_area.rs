@@ -37,6 +37,7 @@ impl Workspace {
     pub(super) fn render_area(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         if !cx.has_active_drag() {
             self.area.end_drag();
+            self.hide_path_drop(cx);
         }
         self.area.sync_strips();
         let this = &*self;
@@ -326,14 +327,16 @@ fn render_body(
         .on_drag_move::<DraggedTab>(cx.listener(
             move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
                 let copy = event.event.modifiers.alt;
+                if copy {
+                    this.menu_bar_alt_used(cx);
+                }
                 let payload = this.tab_payload(event.drag(cx), id, copy);
                 this.drag_over_group(id, event.bounds, event.event.position, payload, cx);
             },
         ))
         .on_drag_move::<DraggedFile>(cx.listener(
-            move |this, event: &DragMoveEvent<DraggedFile>, _, cx| {
-                let position = event.event.position;
-                this.drag_over_group(id, event.bounds, position, Payload::Files, cx);
+            move |this, event: &DragMoveEvent<DraggedFile>, window, cx| {
+                this.drag_file_over_group(id, event, window, cx);
             },
         ))
         .on_drag_move::<ExternalPaths>(cx.listener(
@@ -346,7 +349,7 @@ fn render_body(
             this.drop_tab_on_group(tab, id, window, cx);
         }))
         .on_drop(cx.listener(move |this, file: &DraggedFile, window, cx| {
-            this.drop_files_on_group(vec![file.path.clone()], id, window, cx);
+            this.drop_file_on_group(file, id, window, cx);
         }))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
             let files = this.open_dropped_folders(paths.paths(), window, cx);
