@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use vireo_scratchpad::ItemRef;
 
+use crate::chirp::Snapshot;
 use crate::group::Shape;
 use crate::persist;
 use crate::view_state::Layout;
@@ -21,6 +22,8 @@ pub(crate) enum Page {
     Browser { url: String },
     /// A todo list or a drawing of the scratchpad.
     Scratch(ItemRef),
+    /// A request tab, with the request as it stood and where it is saved.
+    Request(Box<Snapshot>),
 }
 
 /// What starts the name a page has among the files of the groups.

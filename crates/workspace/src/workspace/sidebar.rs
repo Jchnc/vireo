@@ -18,6 +18,7 @@ use crate::actions::{
     ShowSearch, ShowSourceControl, ToggleSidebar,
 };
 use crate::bookmarks_panel;
+use crate::chirp;
 use crate::project_panel::{self, ProjectPanel};
 use crate::scm_panel::{self, ScmEvent, ScmPanel};
 use crate::scratchpad::{self, Library};
@@ -40,6 +41,7 @@ pub(super) enum SidebarView {
     Debug,
     Bookmarks,
     Scratchpad,
+    Requests,
 }
 
 /// The Source Control panel of one folder.
@@ -225,6 +227,14 @@ impl Workspace {
                 let handle = self.bookmarks.panel.focus_handle(cx);
                 window.focus(&handle, cx);
             }
+            SidebarView::Requests => {
+                // Showing it reads the folder again, for files may have changed.
+                self.sync_requests_root(cx);
+                self.requests.hub.update(cx, chirp::Hub::reload);
+                self.requests
+                    .panel
+                    .update(cx, |panel, cx| panel.focus_search(window, cx));
+            }
             SidebarView::Scratchpad => {
                 // Showing it reads the files again, for another window may have changed them.
                 self.sync_scratch_project(cx);
@@ -323,6 +333,7 @@ impl Workspace {
             (SidebarView::Debug, _) => "RUN AND DEBUG".into(),
             (SidebarView::Bookmarks, _) => "BOOKMARKS".into(),
             (SidebarView::Scratchpad, _) => "SCRATCHPAD".into(),
+            (SidebarView::Requests, _) => "REQUESTS".into(),
         }
     }
 
@@ -345,6 +356,7 @@ impl Workspace {
                 .map(|project| testing_panel::tools(&project.tests.panel))
                 .unwrap_or_default(),
             (SidebarView::Scratchpad, _) => scratchpad::tools(&self.scratch.panel),
+            (SidebarView::Requests, _) => chirp::tools(&self.requests.panel, cx),
             _ => Vec::new(),
         };
         let header = self.render_sidebar_header(title, tools, cx);
@@ -357,6 +369,7 @@ impl Workspace {
             SidebarView::Debug => self.debug.panel.clone().into_any_element(),
             SidebarView::Bookmarks => self.bookmarks.panel.clone().into_any_element(),
             SidebarView::Scratchpad => self.scratch.panel.clone().into_any_element(),
+            SidebarView::Requests => self.requests.panel.clone().into_any_element(),
             // Source Control reads "no repository" for itself without a folder.
             SidebarView::SourceControl if self.projects.is_empty() => div().into_any_element(),
             view => self.render_sections(view, cx),

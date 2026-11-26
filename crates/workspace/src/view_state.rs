@@ -369,6 +369,7 @@ pub(crate) enum SidebarPane {
     Debug,
     Bookmarks,
     Scratchpad,
+    Requests,
 }
 
 /// The view the bottom panel shows.
@@ -535,6 +536,27 @@ pub(crate) struct Layout {
     pub commit_details_height: f32,
     pub commit_columns: CommitColumns,
     pub commit_place: CommitPlace,
+    /// How the request tabs split between the request and its answer.
+    pub requests: RequestsLayout,
+}
+
+/// How the request tabs are laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct RequestsLayout {
+    /// The share of a tab the request takes, the answer taking the rest.
+    pub share: f32,
+    /// Whether the answer sits beside the request in a tab that is wide enough.
+    pub side_by_side: bool,
+}
+
+impl Default for RequestsLayout {
+    fn default() -> Self {
+        Self {
+            share: crate::chirp::SHARE_DEFAULT,
+            side_by_side: false,
+        }
+    }
 }
 
 impl Default for Layout {
@@ -554,6 +576,7 @@ impl Default for Layout {
             commit_details_height: COMMIT_DETAILS_HEIGHT_DEFAULT,
             commit_columns: CommitColumns::default(),
             commit_place: CommitPlace::default(),
+            requests: RequestsLayout::default(),
         }
     }
 }
@@ -588,6 +611,14 @@ impl Layout {
                 fallback.commit_details_height,
             ),
             commit_columns: self.commit_columns.sanitized(),
+            requests: RequestsLayout {
+                share: clamped(
+                    self.requests.share,
+                    &crate::chirp::SHARE,
+                    crate::chirp::SHARE_DEFAULT,
+                ),
+                ..self.requests
+            },
             ..self
         }
     }
@@ -1202,6 +1233,10 @@ mod tests {
             commit_place: CommitPlace {
                 selected: Some("abc123".to_owned()),
                 top: 40,
+            },
+            requests: RequestsLayout {
+                share: 0.3,
+                side_by_side: true,
             },
         };
         let remembered = State {

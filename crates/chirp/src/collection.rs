@@ -3,7 +3,8 @@
 //!
 //! A collection is one file of `.vireo/requests`, and a request in it is a block that starts with
 //! a `###` line holding its title. The same file opens in the editor, where each request has its
-//! send button.
+//! send button. The `.http` files the project holds elsewhere are collections too, which
+//! [`list_project`] finds, and which can be read and changed in the same ways.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,12 @@ use std::path::{Path, PathBuf};
 use crate::model::Request;
 use crate::parse::parse;
 use crate::write::request_text;
+
+mod edit;
+mod scan;
+
+pub use edit::{At, duplicate, move_to, remove, rename, rename_collection, replace};
+pub use scan::list_project;
 
 /// Where a project keeps its collections, below its folder.
 pub const FOLDER: &str = ".vireo/requests";
@@ -34,6 +41,25 @@ pub struct Saved {
     pub request: Request,
 }
 
+impl Saved {
+    /// Where the request is in its file, for the functions that change it.
+    pub fn at(&self) -> At<'_> {
+        At {
+            title: self.title.as_deref(),
+            line: self.line,
+        }
+    }
+}
+
+/// Where a collection is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// In the folder the tool keeps its own collections in, see [`FOLDER`].
+    Saved,
+    /// A `.http` file of the project that the tool did not make.
+    Project,
+}
+
 /// A file of saved requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collection {
@@ -41,34 +67,26 @@ pub struct Collection {
     pub path: PathBuf,
     /// Its name: the name of its file without the extension.
     pub name: String,
+    /// Where it is kept.
+    pub source: Source,
+    /// Its place in the project, with `/` between the folders, to tell files of one name apart.
+    pub relative: String,
     /// Its requests, in file order.
     pub requests: Vec<Saved>,
 }
 
-/// The collections of the project at `root`, by name. A file that cannot be read is left out.
-pub fn list(root: &Path) -> Vec<Collection> {
-    let mut found = Vec::new();
-    let Ok(entries) = std::fs::read_dir(root.join(FOLDER)) else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_http = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                matches!(extension.to_ascii_lowercase().as_str(), "http" | "rest")
-            });
-        if !is_http || !path.is_file() {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
+impl Collection {
+    /// The collection kept in the file at `path`, read from `text`.
+    fn read(root: &Path, path: PathBuf, text: &str, source: Source) -> Self {
         let name = path
             .file_stem()
             .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-        let document = parse(&text);
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let document = parse(text);
         let requests = document
             .entries
             .iter()
@@ -85,11 +103,38 @@ pub fn list(root: &Path) -> Vec<Collection> {
                 request: entry.request.clone(),
             })
             .collect();
-        found.push(Collection {
+        Self {
             path,
             name,
+            source,
+            relative,
             requests,
-        });
+        }
+    }
+}
+
+/// Whether `path` names a file of requests.
+fn is_http(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "http" | "rest"))
+}
+
+/// The collections of the project at `root`, by name. A file that cannot be read is left out.
+pub fn list(root: &Path) -> Vec<Collection> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root.join(FOLDER)) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_http(&path) || !path.is_file() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        found.push(Collection::read(root, path, &text, Source::Saved));
     }
     found.sort_by_key(|collection| collection.name.to_lowercase());
     found
@@ -116,6 +161,38 @@ pub fn file_name(name: &str) -> String {
     }
 }
 
+/// The file of the collection `collection` of the project at `root`.
+pub fn path_of(root: &Path, collection: &str) -> PathBuf {
+    root.join(FOLDER)
+        .join(format!("{}.http", file_name(collection)))
+}
+
+/// Makes an empty collection called `name` in the project at `root`. Returns its file.
+///
+/// # Errors
+/// When there is one of that name already, or the file cannot be written.
+pub fn create(root: &Path, name: &str) -> io::Result<PathBuf> {
+    let path = path_of(root, name);
+    std::fs::create_dir_all(root.join(FOLDER))?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => already(name),
+            _ => error,
+        })?;
+    Ok(path)
+}
+
+/// The error of a name that is taken.
+fn already(name: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("There is already one called {name}"),
+    )
+}
+
 /// Saves `request` as `title` in the collection `collection` of the project at `root`: it
 /// replaces the request of that title if there is one, and goes at the end if not. The folder
 /// and the file are made when they are not there. Returns the file.
@@ -123,74 +200,32 @@ pub fn file_name(name: &str) -> String {
 /// # Errors
 /// When the file cannot be read or written.
 pub fn save(root: &Path, collection: &str, title: &str, request: &Request) -> io::Result<PathBuf> {
-    let folder = root.join(FOLDER);
-    std::fs::create_dir_all(&folder)?;
-    let path = folder.join(format!("{}.http", file_name(collection)));
-    let existing = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error),
-    };
-    let block = request_text(Some(title), request);
-    std::fs::write(&path, replace_or_append(&existing, title, &block))?;
+    let path = path_of(root, collection);
+    save_in(&path, title, request)?;
     Ok(path)
 }
 
-/// Removes the request titled `title` from the file at `path`.
+/// Saves `request` as `title` in the file at `path`, as [`save`] does: in place when the file
+/// has a request of that title, at its end when not. The file is made when it is not there.
 ///
 /// # Errors
 /// When the file cannot be read or written.
-pub fn remove(path: &Path, title: &str) -> io::Result<()> {
-    let text = std::fs::read_to_string(path)?;
-    std::fs::write(path, replace_block(&text, title, ""))
+pub fn save_in(path: &Path, title: &str, request: &Request) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let existing = read_or_empty(path)?;
+    let block = request_text(Some(title), request);
+    std::fs::write(path, edit::replace_or_append(&existing, title, &block))
 }
 
-fn replace_or_append(text: &str, title: &str, block: &str) -> String {
-    if parse(text)
-        .entries
-        .iter()
-        .any(|entry| entry.title.as_deref() == Some(title.trim()))
-    {
-        return replace_block(text, title, block);
+/// The text of the file at `path`; none when it is not there.
+fn read_or_empty(path: &Path) -> io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error),
     }
-    let mut out = text.to_owned();
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    out.push_str(block);
-    out
-}
-
-/// `text` with the block of the request titled `title` replaced by `block`.
-fn replace_block(text: &str, title: &str, block: &str) -> String {
-    let document = parse(text);
-    let Some(entry) = document
-        .entries
-        .iter()
-        .find(|entry| entry.title.as_deref() == Some(title.trim()))
-    else {
-        return text.to_owned();
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out = String::new();
-    for line in &lines[..entry.block.start] {
-        out.push_str(line);
-        out.push('\n');
-    }
-    out.push_str(block);
-    // The blank line that separated the block from the next one stays with the next.
-    let rest = &lines[entry.block.end.min(lines.len())..];
-    if !block.is_empty() && !rest.is_empty() {
-        out.push('\n');
-    }
-    for line in rest {
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
 }
 
 #[cfg(test)]
@@ -228,6 +263,8 @@ mod tests {
         let names: Vec<_> = collections.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["Orders", "Users"]);
         let users = &collections[1];
+        assert_eq!(users.source, Source::Saved);
+        assert_eq!(users.relative, ".vireo/requests/Users.http");
         let labels: Vec<_> = users.requests.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, ["List", "Get one"]);
         assert_eq!(users.requests[1].request.url, "http://x/users/1");
@@ -245,7 +282,7 @@ mod tests {
             urls(root.path()),
             ["http://x/1", "http://x/changed", "http://x/3"]
         );
-        remove(&path, "one").unwrap();
+        remove(&path, At::title("one")).unwrap();
         assert_eq!(urls(root.path()), ["http://x/changed", "http://x/3"]);
     }
 
@@ -267,6 +304,26 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("\n### b\nGET {{host}}/b\n"), "{text}");
+    }
+
+    #[test]
+    fn a_request_is_saved_to_a_file_the_user_picked() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("deep").join("api.http");
+        save_in(&path, "ping", &request("http://x/ping")).unwrap();
+        save_in(&path, "pong", &request("http://x/pong")).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(parse(&text).entries.len(), 2);
+    }
+
+    #[test]
+    fn collections_are_made_once() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), "Fresh").unwrap();
+        assert!(path.is_file());
+        assert_eq!(list(root.path())[0].requests, []);
+        let error = create(root.path(), "Fresh").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     }
 
     #[test]

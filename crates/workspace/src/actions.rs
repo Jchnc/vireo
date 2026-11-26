@@ -73,6 +73,7 @@ actions!(
         ShowKeybindings,
         NewBrowserTab,
         NewRequestTab,
+        ShowRequests,
         SendRequest,
         CopyRequestAsCurl,
         ImportRequestFromCurl,
@@ -313,6 +314,8 @@ fn bind_debugging(cx: &mut App, context: Option<&str>) {
         KeyBinding::new("f9", ToggleBreakpoint, context),
         KeyBinding::new(secondary!("alt-d"), ShowDebug, context),
         KeyBinding::new(secondary!("alt-s"), ShowScratchpad, context),
+        KeyBinding::new(secondary!("alt-q"), ShowRequests, context),
+        KeyBinding::new(secondary!("alt-h"), NewRequestTab, context),
         KeyBinding::new(secondary!("alt-n"), CaptureIdea, context),
         KeyBinding::new(secondary!("shift-y"), ToggleDebugConsole, context),
     ]);

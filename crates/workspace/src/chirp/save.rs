@@ -1,0 +1,178 @@
+//! Where a request of a tab is saved, whether it has changed since, and what of it is kept for
+//! the next start.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use vireo_chirp::Request;
+use vireo_chirp::collection::At;
+use vireo_ui::gpui::{App, Context, Window};
+
+use super::view::ChirpView;
+
+/// Where a request is saved: a request of a `.http` file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SavedAs {
+    /// The file.
+    pub path: PathBuf,
+    /// The title that names the request in the file, when it has one.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// The line its request line was on when it was found, which names a request without a
+    /// title.
+    #[serde(default)]
+    pub line: usize,
+}
+
+impl SavedAs {
+    /// Which request of the file this is.
+    pub(crate) fn at(&self) -> At<'_> {
+        At {
+            title: self.title.as_deref(),
+            line: self.line,
+        }
+    }
+
+    /// What the request is called in the file, when it has a name.
+    pub(crate) fn name(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+}
+
+/// What a request tab keeps of itself between runs: the request as it is now, the one last
+/// saved, and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Snapshot {
+    /// The request as the fields describe it.
+    pub request: Request,
+    /// The request as it was when it was saved or opened, to tell whether it changed.
+    pub baseline: Request,
+    /// Where it is saved.
+    #[serde(default)]
+    pub saved_as: Option<SavedAs>,
+    /// The name the tab was given.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+impl ChirpView {
+    /// Whether the request differs from the one that was saved or opened: what the dot of the
+    /// tab tells. It is worked out again only after something was edited.
+    pub(crate) fn is_dirty(&self, cx: &App) -> bool {
+        if let Some((revision, dirty)) = self.dirty.get()
+            && revision == self.revision
+        {
+            return dirty;
+        }
+        let dirty = self.collected(cx).to_request() != self.baseline;
+        self.dirty.set(Some((self.revision, dirty)));
+        dirty
+    }
+
+    /// Notes that something was edited, so the dot of the tab and the tab itself follow.
+    pub(super) fn edited(&mut self, cx: &mut Context<Self>) {
+        self.revision += 1;
+        cx.notify();
+    }
+
+    /// Takes the request as it is now for the one that is saved.
+    pub(crate) fn mark_clean(&mut self, cx: &mut Context<Self>) {
+        self.baseline = self.collected(cx).to_request();
+        self.dirty.set(None);
+        cx.notify();
+    }
+
+    /// Notes where the request is saved and under what name, so that saving again writes to the
+    /// same place, and that it has not changed since.
+    pub(crate) fn saved(&mut self, saved_as: SavedAs, cx: &mut Context<Self>) {
+        if let Some(name) = saved_as.name() {
+            self.title = Some(name.to_owned());
+        }
+        self.saved_as = Some(saved_as);
+        self.mark_clean(cx);
+    }
+
+    /// Points the tab at the place its request is saved in now, because the request or its
+    /// file was renamed or moved. What was changed in the tab since stays changed.
+    pub(crate) fn rebind(&mut self, saved_as: Option<SavedAs>, cx: &mut Context<Self>) {
+        if let Some(name) = saved_as.as_ref().and_then(SavedAs::name)
+            && self.title.is_some()
+        {
+            self.title = Some(name.to_owned());
+        }
+        self.saved_as = saved_as;
+        cx.notify();
+    }
+
+    /// Where the request is saved, when it is.
+    pub(crate) fn saved_as(&self) -> Option<&SavedAs> {
+        self.saved_as.as_ref()
+    }
+
+    /// What the tab keeps for the next start.
+    pub(crate) fn snapshot(&self, cx: &App) -> Snapshot {
+        Snapshot {
+            request: self.collected(cx).to_request(),
+            baseline: self.baseline.clone(),
+            saved_as: self.saved_as.clone(),
+            title: self.title.clone(),
+        }
+    }
+
+    /// Puts back what [`Self::snapshot`] kept.
+    pub(crate) fn restore(
+        &mut self,
+        snapshot: &Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.load(&snapshot.request, None, snapshot.title.clone(), window, cx);
+        self.saved_as.clone_from(&snapshot.saved_as);
+        self.baseline.clone_from(&snapshot.baseline);
+        self.dirty.set(None);
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_is_found_by_its_title_or_by_its_line() {
+        let named = SavedAs {
+            path: PathBuf::from("a.http"),
+            title: Some("list".to_owned()),
+            line: 7,
+        };
+        assert_eq!(named.at().title, Some("list"));
+        assert_eq!(named.name(), Some("list"));
+        let bare = SavedAs {
+            title: None,
+            ..named
+        };
+        assert_eq!(bare.at().title, None);
+        assert_eq!(bare.at().line, 7);
+        assert_eq!(bare.name(), None);
+    }
+
+    #[test]
+    fn a_snapshot_survives_the_file_it_is_kept_in() {
+        let snapshot = Snapshot {
+            request: Request::get("http://x/a"),
+            baseline: Request::get("http://x/b"),
+            saved_as: Some(SavedAs {
+                path: PathBuf::from("api/users.http"),
+                title: None,
+                line: 3,
+            }),
+            title: None,
+        };
+        let text = serde_json::to_string(&snapshot).unwrap();
+        assert_eq!(serde_json::from_str::<Snapshot>(&text).unwrap(), snapshot);
+        // What an older run did not write reads as nothing.
+        let bare = r#"{"request":{},"baseline":{}}"#;
+        let read: Snapshot = serde_json::from_str(bare).unwrap();
+        assert_eq!(read.saved_as, None);
+    }
+}

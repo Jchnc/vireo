@@ -123,6 +123,8 @@ struct ViewTab {
     carried: Vec<TabKey>,
     /// What a todo list or a drawing is called, with its icon.
     label: Option<(SharedString, Lucide)>,
+    /// Whether the request of a request tab changed since it was saved.
+    dirty: bool,
     is_active: bool,
     styling: Styling,
 }
@@ -290,6 +292,7 @@ fn tab_child(
                 label: workspace
                     .scratch_label(key, cx)
                     .or_else(|| workspace.request_label(key, cx)),
+                dirty: workspace.request_is_dirty(key, cx),
                 is_active,
                 styling,
             },
@@ -712,6 +715,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
         key,
         carried,
         label,
+        dirty,
         is_active,
         styling,
     } = tab;
@@ -745,6 +749,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
     TabItem::new((id, element_id))
         .label(label.clone())
         .selected(is_active)
+        .dirty(dirty)
         .map(|tab| apply(tab, styling, shown))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             click(this, event, window, cx);
@@ -753,7 +758,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
             TabKey::Commits => this.close_commit_graph(window, cx),
             TabKey::Shortcuts => this.close_shortcuts(window, cx),
             TabKey::Scratch(entity) => this.close_scratch(entity, window, cx),
-            TabKey::Request(entity) => this.close_request(entity, window, cx),
+            TabKey::Request(entity) => this.close_request_asking(entity, window, cx),
             TabKey::Settings | TabKey::Editor(_) | TabKey::Browser(_) => {
                 this.close_settings(window, cx);
             }

@@ -1,284 +1,93 @@
-//! The upper half of the tab: the bar with the method, the address and the send button, and the
-//! sections of the request below it.
+//! The upper half of the tab: the sections of the request, one at a time.
 
-use vireo_chirp::draft::{BodyKind, METHODS};
-use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, TextField};
+use vireo_chirp::draft::BodyKind;
+use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
 };
 use vireo_ui::list::{TabItem, TabShape};
-use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
+use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
-use vireo_ui::{ActiveVireoTheme as _, color, scrolled};
 
+use super::bulk::Separator;
+use super::table::Spec;
 use super::view::{AuthKind, ChirpView, Section};
 
-/// Height of the bar.
-const BAR_HEIGHT: f32 = 38.0;
 /// Height of the row of sections.
-const SECTION_HEIGHT: f32 = 30.0;
-/// Width of the labels beside the fields of the sign-in.
-const LABEL_WIDTH: f32 = 84.0;
+const SECTION_HEIGHT: f32 = 32.0;
 
-/// The color a method is written in.
-pub(super) fn method_color(method: &str, cx: &vireo_ui::gpui::App) -> Hsla {
-    let colors = &cx.vireo_theme().colors;
-    Hsla::from(color(match method {
-        "GET" | "HEAD" | "OPTIONS" => colors.success,
-        "DELETE" => colors.error,
-        "POST" | "PUT" | "PATCH" => colors.warning,
-        _ => colors.accent,
-    }))
-}
+/// The headers that are added most.
+const COMMON_HEADERS: &[(&str, &str)] = &[
+    ("Content-Type", "application/json"),
+    ("Accept", "application/json"),
+    ("Authorization", "Bearer "),
+    ("User-Agent", ""),
+];
+
+/// The parameters of the query.
+pub(super) const PARAMS: Spec = Spec {
+    noun: "parameter",
+    about: "They are written into the address after the question mark.",
+    key_hint: "name",
+    value_hint: "value",
+    separator: Separator::Equals,
+    suggestions: &[],
+};
+
+/// The headers.
+pub(super) const HEADERS: Spec = Spec {
+    noun: "header",
+    about: "Headers go with the request, to say what it is and what is wanted back.",
+    key_hint: "Header",
+    value_hint: "value",
+    separator: Separator::Colon,
+    suggestions: COMMON_HEADERS,
+};
+
+/// The fields of a form body.
+pub(super) const FORM: Spec = Spec {
+    noun: "field",
+    about: "They are sent as application/x-www-form-urlencoded.",
+    key_hint: "field",
+    value_hint: "value",
+    separator: Separator::Equals,
+    suggestions: &[],
+};
+
+/// The parts of a multipart body.
+pub(super) const PARTS: Spec = Spec {
+    noun: "part",
+    about: "They are sent as multipart/form-data. A value that starts with @ is the path of a file.",
+    key_hint: "field",
+    value_hint: "value, or @path of a file",
+    separator: Separator::Equals,
+    suggestions: &[],
+};
+
+/// The variables of the request itself.
+pub(super) const VARIABLES: Spec = Spec {
+    noun: "variable",
+    about: "{{name}} in the address, the headers or the body is filled in from them.",
+    key_hint: "name",
+    value_hint: "value",
+    separator: Separator::Equals,
+    suggestions: &[],
+};
 
 impl ChirpView {
-    pub(super) fn render_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let sending = self.sending.is_some();
-        let this = cx.entity().downgrade();
-        let current = self.draft.method.clone();
-        let tint = method_color(&current, cx);
-        let method = div()
-            .id("chirp-method")
-            .h(zoomed(26.0))
-            .px_2()
-            .gap_1()
-            .flex()
-            .items_center()
-            .flex_none()
-            .rounded(theme.radius)
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.list_hover))
-            .child(
-                div()
-                    .min_w(zoomed(46.0))
-                    .text_size(zoomed(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tint)
-                    .child(current.clone()),
-            )
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .small()
-                    .text_color(theme.muted_foreground),
-            )
-            .dropdown_menu(move |_, _| {
-                let mut menu = Menu::new();
-                for method in METHODS {
-                    let chosen = current == method;
-                    menu = menu.item(MenuItem::new(method).checked(chosen).on_view(
-                        &this,
-                        move |this, _, cx| {
-                            method.clone_into(&mut this.draft.method);
-                            cx.notify();
-                        },
-                    ));
-                }
-                menu
-            });
-        let address = TextField::new("chirp-address", &self.url)
-            .size(FieldSize::Small)
-            .flex_1()
-            .min_w(zoomed(90.0));
-        let send = if sending {
-            Button::new("chirp-send", "Cancel")
-                .kind(ButtonKind::Secondary)
-                .size(FieldSize::Small)
-                .icon(IconName::X)
-                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
-        } else {
-            Button::new("chirp-send", "Send")
-                .kind(ButtonKind::Primary)
-                .size(FieldSize::Small)
-                .icon(IconName::SendHorizontal)
-                .tooltip("Send the Request")
-                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-        };
-        h_flex()
-            .flex_none()
-            .h(zoomed(BAR_HEIGHT))
-            .px(zoomed(10.0))
-            .gap(zoomed(6.0))
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(Hsla::from(color(
-                cx.vireo_theme().colors.tab_inactive_background,
-            )))
-            .child(
-                IconButton::new("chirp-rail", IconName::PanelLeft)
-                    .size(FieldSize::Small)
-                    .tooltip("History and Saved Requests")
-                    .toggled(self.rail_open)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.rail_open = !this.rail_open;
-                        cx.notify();
-                    })),
-            )
-            .child(method)
-            .child(address)
-            .child(self.render_environment_picker(cx))
-            .child(send)
-            .child(self.render_more(cx))
-            .into_any_element()
-    }
-
-    /// The button that names the environment and lets another be chosen; nothing when the
-    /// folder has none.
-    fn render_environment_picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        let hub = self.hub.read(cx);
-        let names: Vec<String> = hub.environments.names().map(str::to_owned).collect();
-        if names.is_empty() {
-            return div().into_any_element();
-        }
-        let current = hub.environment.clone();
-        let hub = self.hub.clone();
-        let theme = cx.theme().clone();
-        let label = current
-            .clone()
-            .unwrap_or_else(|| "No environment".to_owned());
-        div()
-            .id("chirp-environment")
-            .h(zoomed(26.0))
-            .px_2()
-            .gap_1()
-            .flex()
-            .items_center()
-            .flex_none()
-            .rounded(theme.radius)
-            .cursor_pointer()
-            .text_size(zoomed(12.0))
-            .text_color(if current.is_some() {
-                theme.foreground
-            } else {
-                theme.muted_foreground
-            })
-            .hover(|style| style.bg(theme.list_hover))
-            .child(Icon::new(IconName::Variable).small())
-            .child(
-                div()
-                    .max_w(zoomed(90.0))
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(label),
-            )
-            .dropdown_menu(move |_, _| {
-                let mut menu = Menu::new().item(
-                    MenuItem::new("No environment")
-                        .checked(current.is_none())
-                        .on_click({
-                            let hub = hub.clone();
-                            move |_, cx| hub.update(cx, |hub, cx| hub.choose(None, cx))
-                        }),
-                );
-                for name in &names {
-                    let chosen = current.as_deref() == Some(name.as_str());
-                    let (hub, name) = (hub.clone(), name.clone());
-                    menu = menu.item(MenuItem::new(name.clone()).checked(chosen).on_click(
-                        move |_, cx| hub.update(cx, |hub, cx| hub.choose(Some(name.clone()), cx)),
-                    ));
-                }
-                menu
-            })
-            .into_any_element()
-    }
-
-    /// The menu at the end of the bar: what the request can be turned into and how the engine
-    /// goes about it.
-    fn render_more(&self, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity().downgrade();
-        let hub = self.hub.clone();
-        let options = self.hub.read(cx).options.clone();
-        div()
-            .id("chirp-more")
-            .child(
-                IconButton::new("chirp-more-button", IconName::Ellipsis)
-                    .size(FieldSize::Small)
-                    .tooltip("More"),
-            )
-            .dropdown_menu(move |_, _| {
-                let toggle =
-                    |label: &'static str, on: bool, change: fn(&mut vireo_chirp::Options)| {
-                        let hub = hub.clone();
-                        MenuItem::new(label).checked(on).on_click(move |_, cx| {
-                            hub.update(cx, |hub, cx| {
-                                change(&mut hub.options);
-                                cx.notify();
-                            });
-                        })
-                    };
-                Menu::new()
-                    .item(
-                        MenuItem::new("Save to Collection…")
-                            .icon(IconName::Save)
-                            .on_view(&this, |this, _, cx| this.save(cx)),
-                    )
-                    .item(
-                        MenuItem::new("Copy as cURL")
-                            .icon(IconName::Copy)
-                            .on_view(&this, ChirpView::copy_curl),
-                    )
-                    .item(
-                        MenuItem::new("Import cURL from Clipboard")
-                            .icon(IconName::ClipboardPaste)
-                            .on_view(&this, ChirpView::paste_curl),
-                    )
-                    .separator()
-                    .item(toggle(
-                        "Follow Redirects",
-                        options.follow_redirects,
-                        |options| {
-                            options.follow_redirects = !options.follow_redirects;
-                        },
-                    ))
-                    .item(toggle(
-                        "Verify Certificates",
-                        options.verify_tls,
-                        |options| {
-                            options.verify_tls = !options.verify_tls;
-                        },
-                    ))
-                    .item(toggle("Keep Cookies", options.cookies, |options| {
-                        options.cookies = !options.cookies;
-                    }))
-                    .item(
-                        MenuItem::new("Clear Cookies")
-                            .icon(IconName::Cookie)
-                            .on_view(&this, |this, _, cx| {
-                                this.hub.read(cx).session.clear_cookies();
-                                cx.notify();
-                            }),
-                    )
-            })
-            .into_any_element()
-    }
-
     /// The row of sections and the one that shows.
-    pub(super) fn render_request(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_request(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let content = match self.section {
-            Section::Params => Self::render_table(
-                &self.params.clone(),
-                "Parameters of the query. They are written into the address.",
-            ),
-            Section::Headers => {
-                Self::render_table(&self.headers.clone(), "Headers sent with the request.")
-            }
-            Section::Body => self.render_request_body(cx),
-            Section::Auth => self.render_auth(cx),
-            Section::Environment => self.render_environment(cx),
-        };
         let count = |section: Section| match section {
             Section::Params => self.params.read(cx).pairs(cx).len(),
             Section::Headers => self.headers.read(cx).pairs(cx).len(),
             Section::Body => usize::from(self.draft.body_kind != BodyKind::None),
             Section::Auth => usize::from(self.auth_kind != AuthKind::None),
-            Section::Environment => self.variables.read(cx).pairs(cx).len(),
+            Section::Variables => self.variables.read(cx).pairs(cx).len(),
         };
         let tab = |section: Section, label: &'static str, id: &'static str| {
             let shown = count(section);
@@ -296,52 +105,52 @@ impl ChirpView {
                     cx.notify();
                 }))
         };
+        let tabs = h_flex()
+            .flex_none()
+            .min_h(zoomed(SECTION_HEIGHT))
+            .px_2()
+            .py_1()
+            .gap_1()
+            .flex_wrap()
+            .items_center()
+            .child(tab(Section::Params, "Params", "chirp-section-params"))
+            .child(tab(Section::Headers, "Headers", "chirp-section-headers"))
+            .child(tab(Section::Body, "Body", "chirp-section-body"))
+            .child(tab(Section::Auth, "Auth", "chirp-section-auth"))
+            .child(tab(
+                Section::Variables,
+                "Variables",
+                "chirp-section-variables",
+            ));
+        let filling = self.section == Section::Body && self.draft.body_kind.is_text();
+        let content = match self.section {
+            Section::Params => self.params.clone().into_any_element(),
+            Section::Headers => self.headers.clone().into_any_element(),
+            Section::Body => self.render_request_body(cx),
+            Section::Auth => self.render_auth(cx),
+            Section::Variables => self.render_variables(cx),
+        };
         v_flex()
             .size_full()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(zoomed(SECTION_HEIGHT))
-                    .px_2()
-                    .gap_1()
-                    .items_center()
-                    .child(tab(Section::Params, "Params", "chirp-section-params"))
-                    .child(tab(Section::Headers, "Headers", "chirp-section-headers"))
-                    .child(tab(Section::Body, "Body", "chirp-section-body"))
-                    .child(tab(Section::Auth, "Auth", "chirp-section-auth"))
-                    .child(tab(
-                        Section::Environment,
-                        "Environment",
-                        "chirp-section-env",
-                    )),
-            )
+            .child(tabs)
             .child(div().h(vireo_ui::gpui::px(1.0)).w_full().bg(theme.border))
-            .child(
-                div().flex_1().min_h_0().child(scrolled(
-                    div()
-                        .id("chirp-request-scroll")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .child(content),
-                    &self.scroll,
-                )),
-            )
-            .into_any_element()
-    }
-
-    /// A table of rows under a line that says what it is for.
-    fn render_table(
-        table: &vireo_ui::gpui::Entity<super::table::PairTable>,
-        note: &'static str,
-    ) -> AnyElement {
-        v_flex()
-            .w_full()
-            .px_2()
-            .py_2()
-            .gap_2()
-            .child(table.clone())
-            .child(note_line(note))
+            .child(if filling {
+                div().flex_1().min_h_0().child(content).into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(scrolled(
+                        div()
+                            .id("chirp-request-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(content),
+                        &self.scroll,
+                    ))
+                    .into_any_element()
+            })
             .into_any_element()
     }
 
@@ -357,38 +166,40 @@ impl ChirpView {
                 }))
         });
         let content: AnyElement = match self.draft.body_kind {
-            BodyKind::None => note_line("This request has no body.").into_any_element(),
+            BodyKind::None => note(
+                IconName::FileX,
+                "This request has no body.",
+                "Pick a kind above to send one: JSON for most APIs, a form for web forms.",
+                &theme,
+            ),
             BodyKind::Json | BodyKind::Text | BodyKind::Xml => div()
-                .h(zoomed(220.0))
-                .w_full()
+                .flex_1()
+                .min_h(zoomed(90.0))
                 .rounded(theme.radius)
                 .border_1()
                 .border_color(theme.border)
                 .overflow_hidden()
                 .child(self.body.clone())
                 .into_any_element(),
-            BodyKind::Form => v_flex()
-                .gap_2()
-                .child(self.form.clone())
-                .child(note_line("Sent as application/x-www-form-urlencoded."))
-                .into_any_element(),
-            BodyKind::Multipart => v_flex()
-                .gap_2()
-                .child(self.parts.clone())
-                .child(note_line("Sent as multipart/form-data. A value that starts with @ is the path of a file."))
-                .into_any_element(),
+            BodyKind::Form => self.form.clone().into_any_element(),
+            BodyKind::Multipart => self.parts.clone().into_any_element(),
             BodyKind::File => v_flex()
                 .gap_2()
+                .p_1()
                 .child(TextField::new("chirp-body-file", &self.file).size(FieldSize::Small))
-                .child(note_line("The bytes of this file are the body. A relative path starts from the folder of the .http file, or of the project."))
+                .child(hint(
+                    "The bytes of this file are the body. A relative path starts from the folder of the .http file, or of the project.",
+                    &theme,
+                ))
                 .into_any_element(),
         };
+        let fills = self.draft.body_kind.is_text();
         v_flex()
-            .w_full()
+            .when(fills, vireo_ui::gpui::Styled::h_full)
             .px_2()
             .py_2()
             .gap_2()
-            .child(h_flex().gap_1().children(kinds))
+            .child(h_flex().gap_1().flex_wrap().children(kinds))
             .child(content)
             .into_any_element()
     }
@@ -405,48 +216,87 @@ impl ChirpView {
                 .shape(TabShape::Pill)
                 .label(label)
                 .selected(self.auth_kind == kind)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.auth_kind = kind;
-                    cx.notify();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_auth_kind(kind, window, cx);
                 }))
         });
-        let field = |label: &'static str, id: &'static str, input: &vireo_ui::gpui::Entity<_>| {
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(
-                    div()
-                        .w(zoomed(LABEL_WIDTH))
-                        .flex_none()
-                        .text_size(zoomed(12.0))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(label),
-                )
-                .child(TextField::new(id, input).size(FieldSize::Small).flex_1())
+        let fields = self.auth_fields(cx);
+        v_flex()
+            .px_2()
+            .py_2()
+            .gap_3()
+            .child(h_flex().gap_1().flex_wrap().children(kinds))
+            .child(fields)
+            .into_any_element()
+    }
+
+    /// The fields of the way the request signs in, which hide what is secret until asked.
+    fn auth_fields(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let secret = self.reveal;
+        let eye = |cx: &mut Context<Self>| {
+            IconButton::new(
+                "chirp-reveal",
+                if secret {
+                    IconName::EyeOff
+                } else {
+                    IconName::Eye
+                },
+            )
+            .inside(FieldSize::Medium)
+            .tooltip(if secret { "Hide It" } else { "Show It" })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_reveal(window, cx)))
         };
-        let fields: AnyElement = match self.auth_kind {
-            AuthKind::None => note_line("This request sends no credentials.").into_any_element(),
+        let plain = |label: &'static str, id: &'static str, input: &Entity<_>| {
+            field(
+                label,
+                TextField::new(id, input).size(FieldSize::Medium),
+                &theme,
+            )
+        };
+        let secret_field =
+            |label: &'static str, id: &'static str, input: &Entity<_>, cx: &mut Context<Self>| {
+                field(
+                    label,
+                    TextField::new(id, input)
+                        .size(FieldSize::Medium)
+                        .trailing(eye(cx)),
+                    &theme,
+                )
+            };
+        match self.auth_kind {
+            AuthKind::None => note(
+                IconName::ShieldCheck,
+                "This request sends no credentials.",
+                "Pick how it signs in: a bearer token, a user and password, or an API key.",
+                &theme,
+            ),
             AuthKind::Bearer => v_flex()
                 .gap_2()
-                .child(field("Token", "chirp-auth-token", &self.auth_a))
-                .child(note_line("Sent as Authorization: Bearer <token>."))
+                .child(secret_field("Token", "chirp-auth-token", &self.auth_a, cx))
+                .child(hint("Sent as Authorization: Bearer <token>.", &theme))
                 .into_any_element(),
             AuthKind::Basic => v_flex()
                 .gap_2()
-                .child(field("User", "chirp-auth-user", &self.auth_a))
-                .child(field("Password", "chirp-auth-password", &self.auth_b))
-                .child(note_line(
+                .child(plain("User", "chirp-auth-user", &self.auth_a))
+                .child(secret_field(
+                    "Password",
+                    "chirp-auth-password",
+                    &self.auth_b,
+                    cx,
+                ))
+                .child(hint(
                     "Sent as Authorization: Basic, with the user and the password encoded.",
+                    &theme,
                 ))
                 .into_any_element(),
             AuthKind::ApiKey => v_flex()
                 .gap_2()
-                .child(field("Name", "chirp-auth-name", &self.auth_a))
-                .child(field("Value", "chirp-auth-value", &self.auth_b))
+                .child(plain("Name", "chirp-auth-name", &self.auth_a))
+                .child(secret_field("Value", "chirp-auth-value", &self.auth_b, cx))
                 .child(
                     h_flex()
                         .gap_1()
-                        .child(div().w(zoomed(LABEL_WIDTH)).flex_none())
                         .child(
                             TabItem::new("chirp-key-header")
                                 .shape(TabShape::Pill)
@@ -454,7 +304,7 @@ impl ChirpView {
                                 .selected(!self.in_query)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.in_query = false;
-                                    cx.notify();
+                                    this.edited(cx);
                                 })),
                         )
                         .child(
@@ -464,72 +314,73 @@ impl ChirpView {
                                 .selected(self.in_query)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.in_query = true;
-                                    cx.notify();
+                                    this.edited(cx);
                                 })),
                         ),
                 )
                 .into_any_element(),
-        };
-        v_flex()
-            .w_full()
-            .px_2()
-            .py_2()
-            .gap_3()
-            .child(h_flex().gap_1().children(kinds))
-            .child(fields)
-            .into_any_element()
+        }
     }
 
-    fn render_environment(&self, cx: &mut Context<Self>) -> AnyElement {
-        let hub = self.hub.read(cx);
-        let names: Vec<String> = hub.environments.names().map(str::to_owned).collect();
-        let current = hub.environment.clone();
-        let has_folder = hub.root.is_some();
+    /// The variables of the request, and what the chosen environment adds to them.
+    fn render_variables(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let choices = std::iter::once(None)
-            .chain(names.iter().cloned().map(Some))
-            .enumerate()
-            .map(|(index, name): (usize, Option<String>)| {
-                let selected = name == current;
-                let label = name.clone().unwrap_or_else(|| "None".to_owned());
-                let hub = self.hub.clone();
-                TabItem::new(("chirp-environment-choice", index))
-                    .shape(TabShape::Pill)
-                    .label(label)
-                    .selected(selected)
-                    .on_click(move |_, _, cx| {
-                        hub.update(cx, |hub, cx| hub.choose(name.clone(), cx));
-                    })
-            });
-        let note = if names.is_empty() {
-            if has_folder {
-                "No environments yet. Put them in http-client.env.json (and private ones in http-client.private.env.json) in .vireo/requests or in the folder."
-            } else {
-                "Open a folder to use environments: http-client.env.json names them."
-            }
-        } else {
-            "The variables of the environment are the ones {{name}} in the request is filled from."
-        };
+        let hub = self.hub.read(cx);
+        let environment = hub.environment.clone();
+        let inherited: Vec<(String, String)> = hub
+            .environments
+            .variables(environment.as_deref())
+            .into_iter()
+            .collect();
+        let rows = inherited.iter().enumerate().map(|(at, (name, value))| {
+            h_flex()
+                .id(("chirp-inherited", at))
+                .px_2()
+                .h(zoomed(24.0))
+                .gap_2()
+                .items_center()
+                .text_size(zoomed(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_color(theme.muted_foreground)
+                        .child(name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(value.clone()),
+                )
+        });
         v_flex()
             .w_full()
-            .px_2()
-            .py_2()
-            .gap_3()
-            .when(!names.is_empty(), |column| {
-                column.child(h_flex().gap_1().flex_wrap().children(choices))
-            })
-            .child(note_line(note))
-            .child(
-                div()
-                    .text_size(zoomed(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.foreground)
-                    .child("Variables of this request"),
-            )
             .child(self.variables.clone())
-            .child(note_line(
-                "They win over the environment's, and lose to the ones the .http file declares.",
-            ))
+            .when_some(
+                environment.filter(|_| !inherited.is_empty()),
+                |column, name| {
+                    column
+                        .child(
+                            div()
+                                .px_3()
+                                .pt_3()
+                                .pb_1()
+                                .text_size(zoomed(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(format!("FROM THE ENVIRONMENT {}", name.to_uppercase())),
+                        )
+                        .children(rows)
+                        .child(div().h(zoomed(8.0)))
+                },
+            )
             .into_any_element()
     }
 
@@ -544,15 +395,69 @@ impl ChirpView {
         let language = language.and_then(|name| vireo_editor_view::languages(cx).by_name(name));
         self.body
             .update(cx, |view, cx| view.set_language(language, cx));
-        cx.notify();
+        self.edited(cx);
     }
 }
 
+/// A field with its label over it.
+fn field(
+    label: &'static str,
+    input: TextField,
+    theme: &vireo_ui::gpui::component::Theme,
+) -> AnyElement {
+    v_flex()
+        .max_w(zoomed(560.0))
+        .gap_1()
+        .child(
+            div()
+                .text_size(zoomed(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .child(label),
+        )
+        .child(input)
+        .into_any_element()
+}
+
 /// A line of small muted text under a control.
-pub(super) fn note_line(text: &'static str) -> impl IntoElement {
+pub(super) fn hint(text: &'static str, theme: &vireo_ui::gpui::component::Theme) -> AnyElement {
     div()
-        .px_1()
         .text_size(zoomed(11.5))
+        .text_color(theme.muted_foreground)
         .child(text)
-        .opacity(0.65)
+        .into_any_element()
+}
+
+/// What a section says when it has nothing in it: an icon, what that means, and what to do.
+pub(super) fn note(
+    icon: IconName,
+    title: &'static str,
+    about: &'static str,
+    theme: &vireo_ui::gpui::component::Theme,
+) -> AnyElement {
+    v_flex()
+        .w_full()
+        .py_4()
+        .gap_1p5()
+        .items_start()
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .text_color(theme.foreground)
+                .child(Icon::new(icon).small().text_color(theme.muted_foreground))
+                .child(
+                    div()
+                        .text_size(zoomed(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title),
+                ),
+        )
+        .child(
+            div()
+                .text_size(zoomed(11.5))
+                .text_color(theme.muted_foreground)
+                .child(about),
+        )
+        .into_any_element()
 }

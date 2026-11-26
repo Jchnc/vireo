@@ -33,10 +33,10 @@ use crate::actions::{
     SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme, SelectIndentation, SelectLanguage,
     SelectLaunchConfiguration, SelectLineEnding, SelectTheme, SendRequest, ShowAbout,
     ShowCommitGraph, ShowDebug, ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowOnboarding,
-    ShowReplace, ShowScratchpad, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting,
-    StartDebugging, StepInto, StepOut, StepOver, StopDebugging, StopTests, SwitchWindow,
-    TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole,
-    ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    ShowReplace, ShowRequests, ShowScratchpad, ShowSearch, ShowSourceControl, ShowTaskOutput,
+    ShowTesting, StartDebugging, StepInto, StepOut, StepOver, StopDebugging, StopTests,
+    SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint,
+    ToggleDebugConsole, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
     ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
@@ -174,6 +174,7 @@ fn code_commands() -> Vec<Command> {
 fn request_commands() -> Vec<Command> {
     vec![
         command!("Request: New Request", NewRequestTab),
+        command!("Request: Show Requests and History", ShowRequests),
         command!("Request: Send", SendRequest),
         command!("Request: Copy as cURL", CopyRequestAsCurl),
         command!("Request: Import cURL from Clipboard", ImportRequestFromCurl),

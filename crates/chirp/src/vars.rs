@@ -107,6 +107,45 @@ pub struct Expanded {
     pub unresolved: Vec<String>,
 }
 
+/// A part of a text: plain text, or a reference to a variable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Piece<'a> {
+    /// Text that is not a reference.
+    Text(&'a str),
+    /// A `{{name}}`, as it is written and by the name inside.
+    Variable {
+        /// With its braces.
+        written: &'a str,
+        /// Without them or the space around it.
+        name: &'a str,
+    },
+}
+
+/// The parts of `text`: what is between the references and each reference, in order, so that
+/// putting them together gives `text` again. A `{{` that is never closed is plain text.
+pub fn pieces(text: &str) -> Vec<Piece<'_>> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find("{{") {
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("}}") else {
+            break;
+        };
+        if open > 0 {
+            found.push(Piece::Text(&rest[..open]));
+        }
+        found.push(Piece::Variable {
+            written: &rest[open..open + close + 4],
+            name: after[..close].trim(),
+        });
+        rest = &after[close + 2..];
+    }
+    if !rest.is_empty() {
+        found.push(Piece::Text(rest));
+    }
+    found
+}
+
 /// Fills the `{{...}}` of `text` in.
 pub fn expand(text: &str, variables: &Variables, dynamic: &mut Dynamic) -> Expanded {
     let mut unresolved = Vec::new();
@@ -170,6 +209,36 @@ mod tests {
 
     fn expand_with(text: &str, variables: &Variables) -> Expanded {
         expand(text, variables, &mut Dynamic::at(1_000_000, 7))
+    }
+
+    #[test]
+    fn a_text_is_taken_apart_at_its_references() {
+        let text = "{{host}}/users/{{ id }}?q={{open";
+        let parts = pieces(text);
+        assert_eq!(
+            parts,
+            [
+                Piece::Variable {
+                    written: "{{host}}",
+                    name: "host"
+                },
+                Piece::Text("/users/"),
+                Piece::Variable {
+                    written: "{{ id }}",
+                    name: "id"
+                },
+                Piece::Text("?q={{open"),
+            ]
+        );
+        let joined: String = parts
+            .iter()
+            .map(|part| match part {
+                Piece::Text(text) => *text,
+                Piece::Variable { written, .. } => written,
+            })
+            .collect();
+        assert_eq!(joined, text);
+        assert_eq!(pieces(""), []);
     }
 
     #[test]

@@ -372,7 +372,7 @@ impl Workspace {
             testing: testing::Testing::default(),
             debug,
             scratch: Self::new_scratch(window, cx),
-            requests: Self::new_requests(cx),
+            requests: Self::new_requests(window, cx),
             panel: panel::Panel::default(),
             preview: None,
             explain: None,
@@ -989,6 +989,7 @@ impl Workspace {
     /// highlight in line with the active tab.
     fn sync_window_title(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_scratch_shown(cx);
+        self.sync_requests_shown(cx);
         // The tabs under a visit of the welcome page are not what the window shows.
         let shown = self.active_editor().filter(|_| !self.is_visiting_welcome());
         let path = shown.and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
@@ -1229,6 +1230,8 @@ impl Workspace {
             self.close_shortcuts(window, cx);
         } else if let Some(id) = self.active_browser().map(Entity::entity_id) {
             self.close_browser(id, window, cx);
+        } else if let Some(id) = self.active_request().map(|view| view.entity_id()) {
+            self.close_request_asking(id, window, cx);
         } else if let Some(editor) = self.active_editor().cloned() {
             self.close_item(&editor, window, cx);
         }
@@ -1457,6 +1460,8 @@ impl Workspace {
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.flush_settings(cx);
         self.flush_scratch(cx);
+        // The requests as they stand, edited since the last time the tabs changed.
+        self.save_session(cx);
         self.remember_before_close(cx);
         if self.close_confirmed {
             return true;
@@ -1484,6 +1489,8 @@ impl Workspace {
     ) {
         self.flush_settings(cx);
         self.flush_scratch(cx);
+        // The requests as they stand, edited since the last time the tabs changed.
+        self.save_session(cx);
         self.remember_before_close(cx);
         if self.hosts().any(|editor| is_dirty(editor, cx)) {
             window.activate_window();

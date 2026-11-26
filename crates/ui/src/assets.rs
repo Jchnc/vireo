@@ -229,6 +229,13 @@ icon_assets!(
         RotateCw,
         Zap,
         Scaling,
+        ListPlus,
+        Rows3,
+        TextWrap,
+        TextAlignStart,
+        Timer,
+        BookMarked,
+        FileX,
     ]
 );
 

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::day;
 use crate::model::Request;
 
 /// How many requests the history keeps.
@@ -35,6 +36,37 @@ pub struct Item {
     pub error: Option<String>,
 }
 
+impl Item {
+    /// Whether the item answers a search: each word of `query` is somewhere in its method, its
+    /// address, its status or the environment it was sent in, whatever the case.
+    pub fn matches(&self, query: &str) -> bool {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        if words.is_empty() {
+            return true;
+        }
+        let text = format!(
+            "{} {} {} {}",
+            self.request.method,
+            self.request.url,
+            self.status
+                .map(|status| status.to_string())
+                .unwrap_or_default(),
+            self.environment.as_deref().unwrap_or_default(),
+        )
+        .to_lowercase();
+        words.iter().all(|word| text.contains(word))
+    }
+}
+
+/// The items of one day of the history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// What the day is called: `Today`, `Yesterday`, a weekday or a date.
+    pub label: String,
+    /// The positions of its items in [`History::items`], newest first.
+    pub items: Vec<usize>,
+}
+
 /// The requests sent, the newest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History {
@@ -54,6 +86,30 @@ impl History {
             .retain(|old| old.request != item.request || old.environment != item.environment);
         self.items.insert(0, item);
         self.items.truncate(LIMIT);
+    }
+
+    /// The items that answer `query`, as the days they were sent on, the newest day first. `now`
+    /// is the moment it is, and `utc_offset` how far ahead of UTC the local time is, in seconds.
+    pub fn groups(&self, query: &str, now: i64, utc_offset: i64) -> Vec<Group> {
+        let today = day::day_of(now, utc_offset);
+        let mut groups: Vec<(i64, Group)> = Vec::new();
+        for (index, item) in self.items.iter().enumerate() {
+            if !item.matches(query) {
+                continue;
+            }
+            let on = day::day_of(item.at, utc_offset).min(today);
+            match groups.last_mut() {
+                Some((day, group)) if *day == on => group.items.push(index),
+                _ => groups.push((
+                    on,
+                    Group {
+                        label: day::label(on, today),
+                        items: vec![index],
+                    },
+                )),
+            }
+        }
+        groups.into_iter().map(|(_, group)| group).collect()
     }
 
     /// Forgets the item at `index`.
@@ -151,6 +207,45 @@ mod tests {
         );
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(History::load(&path), History::default());
+    }
+
+    #[test]
+    fn a_search_needs_every_word_to_be_found() {
+        let mut one = item("http://api.test/users", 1);
+        one.environment = Some("staging".to_owned());
+        assert!(one.matches(""));
+        assert!(one.matches("USERS get"));
+        assert!(one.matches("200 staging"));
+        assert!(!one.matches("users post"));
+        assert!(!one.matches("prod"));
+    }
+
+    #[test]
+    fn the_history_is_grouped_by_day_and_filtered() {
+        const DAY: i64 = 86_400;
+        let now = 100 * DAY + 3_600;
+        let mut history = History::default();
+        history.push(item("http://old/a", 90 * DAY));
+        history.push(item("http://x/b", 99 * DAY + 5));
+        history.push(item("http://x/c", 100 * DAY + 10));
+        history.push(item("http://x/d", 100 * DAY + 20));
+        let groups = history.groups("", now, 0);
+        let shown: Vec<_> = groups
+            .iter()
+            .map(|group| (group.label.as_str(), group.items.clone()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Today", vec![0, 1]),
+                ("Yesterday", vec![2]),
+                ("1 Apr", vec![3])
+            ]
+        );
+        let found = history.groups("old", now, 0);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].items, [3]);
+        assert_eq!(history.groups("nothing like this", now, 0).len(), 0);
     }
 
     #[test]

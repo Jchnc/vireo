@@ -688,26 +688,35 @@ impl Workspace {
         self.area.strips.clear();
         let focused = self.focused_group();
         let ids = self.area.groups.ids();
-        // The web pages, which open at once, with where each was among the tabs of its group.
-        let mut browsers: Vec<(GroupId, usize, TabKey)> = Vec::new();
+        // The web pages and requests, which open at once, with where each was among the tabs of
+        // its group.
+        let mut opened: Vec<(GroupId, usize, TabKey)> = Vec::new();
         for (id, (files, _)) in ids.iter().zip(shape.groups()) {
             for (at, file) in files.iter().enumerate() {
                 let Some(page) = page_index(file) else {
                     self.reopen_file(file, *id, window, cx);
                     continue;
                 };
-                if let Some(Page::Browser { url }) = pages.get(page) {
-                    self.area.groups.focus(*id);
-                    let key = TabKey::Browser(self.open_browser(Some(url.clone()), window, cx));
-                    browsers.push((*id, at, key));
-                }
+                // A todo list or a drawing is read before it has a tab, so it opens further on.
+                let key = match pages.get(page) {
+                    Some(Page::Browser { url }) => {
+                        self.area.groups.focus(*id);
+                        TabKey::Browser(self.open_browser(Some(url.clone()), window, cx))
+                    }
+                    Some(Page::Request(snapshot)) => {
+                        self.area.groups.focus(*id);
+                        TabKey::Request(self.reopen_request(snapshot, window, cx))
+                    }
+                    _ => continue,
+                };
+                opened.push((*id, at, key));
             }
         }
         let tab_groups = shape.tab_groups();
         for (at, (id, (files, active))) in ids.iter().zip(shape.groups()).enumerate() {
             let mut positions = self.positions_of_files(*id, files, cx);
             if let Some(group) = self.area.groups.get(*id) {
-                for (_, written, key) in browsers.iter().filter(|(group, ..)| group == id) {
+                for (_, written, key) in opened.iter().filter(|(group, ..)| group == id) {
                     positions[*written] = group.tabs.iter().position(|tab| tab == key);
                 }
             }
@@ -715,7 +724,7 @@ impl Workspace {
             if let Some(group) = self.area.groups.get_mut(*id) {
                 group.tab_groups = TabGroups::from_positions(group.tabs.len(), written, &positions);
                 // Tabs that did not open moved the others from where the shape counted them.
-                let showing = browsers
+                let showing = opened
                     .iter()
                     .find(|(group, shown, _)| group == id && *shown == active)
                     .and_then(|(.., key)| group.tabs.iter().position(|tab| tab == key))

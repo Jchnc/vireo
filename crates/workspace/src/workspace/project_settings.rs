@@ -430,6 +430,7 @@ impl Workspace {
         self.apply_terminal_settings(cx);
         self.sync_search_index(cx);
         self.sync_browser_devices(cx);
+        self.apply_requests_settings(cx);
         let history = local_history::limits(&self.window_settings.local_history);
         for project in &self.projects {
             project
