@@ -304,6 +304,18 @@ impl Frame {
     pub fn with_fit(self, fit: bool) -> Self {
         Self { fit, ..self }
     }
+
+    /// The frame with touch on or off: whether the page is told it runs on a touch device.
+    #[must_use]
+    pub fn with_touch(self, touch: bool) -> Self {
+        Self {
+            screen: Screen {
+                touch,
+                ..self.screen
+            },
+            ..self
+        }
+    }
 }
 
 impl Screen {
@@ -389,28 +401,186 @@ pub fn density_text(scale: Option<f64>) -> String {
     }
 }
 
-/// A breakpoint on the ruler over the frame.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Tick {
-    /// The width it stands for, in CSS pixels.
-    pub width: u32,
-    /// Where the frame's right edge would be at that width, in pixels from the space's left edge.
-    pub x: f64,
+/// The finest ticks of the ruler stand at least this far apart on screen, in pixels.
+const FINEST_TICK: f64 = 4.0;
+
+/// The numbers of the ruler stand at least this far apart on screen, in pixels.
+const LABEL_ROOM: f64 = 44.0;
+
+/// The distances between ticks the ruler picks from, in CSS pixels of width.
+const FINE_STEPS: [u32; 4] = [10, 20, 50, 100];
+
+/// The distances between numbers the ruler picks from, in CSS pixels of width.
+const LABEL_STEPS: [u32; 6] = [100, 200, 500, 1000, 2000, 5000];
+
+/// How much of the ruler there is on screen for a CSS pixel of width. The frame is centered, so
+/// its edge moves half as far as its width grows: the ruler is a scale of widths laid out from
+/// the frame's axis, and a mark stands where the frame's edge would be at that width.
+fn per_width(zoom: f64) -> f64 {
+    zoom.max(MIN_ZOOM) / 2.0
 }
 
-/// The ruler's ticks for a frame shown at `zoom` in `space_width`: the right edge of a frame
-/// is where the frame, which is centered, would end at each breakpoint, so a tick lines up
-/// with the right-hand handle of a frame of that width. Breakpoints that would end past
-/// `room` from the space's right edge are left out.
-pub fn ticks(space_width: f64, zoom: f64, room: f64) -> Vec<Tick> {
-    BREAKPOINTS
-        .iter()
-        .map(|&width| Tick {
+/// How coarse the ruler is at a zoom: the distances, in CSS pixels of width, between its ticks
+/// and between its numbers. A shrunk page packs more width into a pixel, so its ruler drops the
+/// finest ticks and the numbers in between rather than crowd them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scale {
+    /// Between two ticks.
+    pub fine: u32,
+    /// Between two numbers, which is a whole number of ticks.
+    pub label: u32,
+}
+
+impl Scale {
+    /// The scale a ruler has at `zoom`.
+    pub fn at(zoom: f64) -> Self {
+        let per = per_width(zoom);
+        let fine = FINE_STEPS
+            .iter()
+            .copied()
+            .find(|&step| f64::from(step) * per >= FINEST_TICK)
+            .unwrap_or(FINE_STEPS[FINE_STEPS.len() - 1]);
+        let label = LABEL_STEPS
+            .iter()
+            .copied()
+            .find(|&step| step.is_multiple_of(fine) && f64::from(step) * per >= LABEL_ROOM)
+            .unwrap_or(LABEL_STEPS[LABEL_STEPS.len() - 1]);
+        Self { fine, label }
+    }
+
+    /// How a tick at `width` is drawn.
+    fn weight_of(self, width: u32) -> Weight {
+        if width.is_multiple_of(self.label) {
+            Weight::Label
+        } else if self.label.is_multiple_of(2) && width.is_multiple_of(self.label / 2) {
+            Weight::Half
+        } else {
+            Weight::Fine
+        }
+    }
+}
+
+/// How tall a tick of the ruler is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weight {
+    /// Between the others.
+    Fine,
+    /// Halfway between two numbers.
+    Half,
+    /// At a number, which is written beside it.
+    Label,
+}
+
+/// A tick of the ruler.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    /// The width of a frame whose edge stands here, in CSS pixels.
+    pub width: u32,
+    /// How far from the frame's axis it is, in pixels on screen.
+    pub offset: f64,
+    /// How tall it is drawn.
+    pub weight: Weight,
+}
+
+/// The ticks of the ruler from the axis out to `reach` pixels on screen, at `zoom`. They do not
+/// move while the frame is resized, only when the zoom changes, so the frame's edges move along
+/// a ruler that stays where it is.
+pub fn marks(reach: f64, zoom: f64) -> impl Iterator<Item = Mark> {
+    let scale = Scale::at(zoom);
+    let per = per_width(zoom);
+    // The reach is a few thousand pixels at most, so the count fits.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let count = (reach.max(0.0) / (per * f64::from(scale.fine))).floor() as u32;
+    (0..=count).map(move |step| {
+        let width = step * scale.fine;
+        Mark {
             width,
-            x: (space_width / 2.0 + f64::from(width) * zoom / 2.0).floor(),
+            offset: f64::from(width) * per,
+            weight: scale.weight_of(width),
+        }
+    })
+}
+
+/// Where the ruler's mark for `width` stands, in pixels on screen from the frame's axis.
+pub fn offset_of(width: u32, zoom: f64) -> f64 {
+    f64::from(width) * per_width(zoom)
+}
+
+/// How wide a digit is, in ems, which the room a label needs is judged by.
+const GLYPH: f64 = 0.58;
+
+/// A range of widths between two breakpoints, the way a media query names it. The bar of
+/// bands over the ruler shows them, and a click on one sets the frame's width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Band {
+    /// The breakpoint below the band, or 0.
+    pub from: u32,
+    /// The breakpoint above it; `None` for the band that goes on forever.
+    pub to: Option<u32>,
+}
+
+/// The bands the breakpoints cut the widths into, narrowest first.
+pub fn bands() -> impl Iterator<Item = Band> {
+    std::iter::once(0)
+        .chain(BREAKPOINTS.iter().copied())
+        .zip(BREAKPOINTS.iter().copied().map(Some).chain([None]))
+        .map(|(from, to)| Band { from, to })
+}
+
+impl Band {
+    /// Whether a frame of `width` is in the band: above its lower breakpoint, and up to and
+    /// including its upper one, as a `max-width` query would have it.
+    pub fn holds(self, width: u32) -> bool {
+        width > self.from && self.to.is_none_or(|to| width <= to)
+    }
+
+    /// The width a click on the band gives the frame: the widest the band holds, or where the
+    /// open band begins.
+    pub fn snap(self) -> u32 {
+        self.to.unwrap_or(self.from)
+    }
+
+    /// Where the band's edges are, in pixels on screen from the frame's axis at `zoom`; the
+    /// open band goes on to `reach`, and none goes past it.
+    pub fn edges(self, zoom: f64, reach: f64) -> (f64, f64) {
+        let near = offset_of(self.from, zoom);
+        let far = self.to.map_or(reach, |to| offset_of(to, zoom));
+        (near.min(reach), far.min(reach))
+    }
+
+    /// What fits in `room` pixels of a band, written in type `size` pixels tall: the range, then
+    /// its upper end, or nothing when even that is too wide.
+    pub fn label(self, room: f64, size: f64) -> Option<String> {
+        let candidates = match self.to {
+            Some(to) => [format!("{}\u{2013}{to}", self.from), to.to_string()],
+            None => [format!("{}+", self.from), format!("{}+", self.from)],
+        };
+        candidates.into_iter().find(|text| {
+            // The digits, the dash and the plus are all close to a digit wide.
+            let chars = f64::from(u32::try_from(text.chars().count()).unwrap_or(u32::MAX));
+            chars * GLYPH * size <= room
         })
-        .filter(|tick| tick.x <= space_width - room)
-        .collect()
+    }
+
+    /// What the band is called in a tip.
+    pub fn name(self) -> String {
+        match self.to {
+            Some(to) if self.from == 0 => format!("Up to {to} px"),
+            Some(to) => format!("{} \u{2013} {to} px", self.from),
+            None => format!("Over {} px", self.from),
+        }
+    }
+}
+
+/// The size at which a frame shown at `zoom` fills `space`, with `margin` kept clear: what a
+/// double click on a grip sets. A frame that already fills the space in one direction is
+/// already that size in it.
+pub fn fill(space: Size, margin: f64, zoom: f64) -> (u32, u32) {
+    let zoom = zoom.max(MIN_ZOOM);
+    (
+        side(((space.width - 2.0 * margin) / zoom).floor()),
+        side(((space.height - 2.0 * margin) / zoom).floor()),
+    )
 }
 
 /// The part of a frame a drag takes hold of.
@@ -707,15 +877,147 @@ mod tests {
     }
 
     #[test]
-    fn ticks_stand_where_a_frame_of_that_width_would_end() {
-        let marks = ticks(1000.0, 1.0, 12.0);
-        let seen: Vec<_> = marks.iter().map(|tick| (tick.width, tick.x)).collect();
-        // Nothing is marked where it would end past the room kept at the edge.
-        assert_eq!(seen, [(320, 660.0), (375, 687.0), (768, 884.0)]);
-        // Shrinking the page pulls every tick in.
-        let shrunk = ticks(1000.0, 0.5, 12.0);
-        assert_eq!(shrunk.len(), BREAKPOINTS.len());
-        assert_eq!(shrunk[0].x, 580.0);
+    fn a_ruler_drops_its_finest_ticks_as_the_page_shrinks() {
+        let scale = |fine, label| Scale { fine, label };
+        assert_eq!(Scale::at(1.0), scale(10, 100));
+        // At 69 % a tick every 10 would be 3.5 pixels from the next.
+        assert_eq!(Scale::at(0.69), scale(20, 200));
+        assert_eq!(Scale::at(0.25), scale(50, 500));
+        for zoom in [0.25, 0.4, 0.69, 0.9, 1.0] {
+            let scale = Scale::at(zoom);
+            assert!(scale.label.is_multiple_of(scale.fine), "at {zoom}");
+        }
+    }
+
+    #[test]
+    fn the_marks_run_from_the_axis_and_scale_with_the_zoom() {
+        let marks: Vec<_> = marks(60.0, 1.0).collect();
+        assert_eq!(marks[0].width, 0);
+        assert_eq!(marks[0].weight, Weight::Label);
+        // A pixel of width is half a pixel on screen, and the last mark is within reach.
+        assert!((marks[1].offset - 5.0).abs() < 1e-9);
+        assert_eq!(marks.last().map(|mark| mark.width), Some(120));
+        let shrunk: Vec<_> = super::marks(60.0, 0.5).collect();
+        assert_eq!(shrunk[1].width, 20);
+        assert!((shrunk[1].offset - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn numbers_and_half_numbers_stand_out_from_the_ticks() {
+        let weights: Vec<_> = marks(60.0, 1.0)
+            .filter(|mark| mark.width.is_multiple_of(50))
+            .map(|mark| (mark.width, mark.weight))
+            .collect();
+        assert_eq!(
+            weights,
+            [(0, Weight::Label), (50, Weight::Half), (100, Weight::Label)]
+        );
+    }
+
+    #[test]
+    fn a_mark_stands_where_the_edge_of_a_frame_of_that_width_would() {
+        assert!((offset_of(768, 1.0) - 384.0).abs() < 1e-9);
+        assert!((offset_of(768, 0.5) - 192.0).abs() < 1e-9);
+        // The same place the frame is put in: centered, so its edge is half its width out.
+        let placed = place(space(1000.0, 900.0), (768, 800), 16.0, true);
+        assert!((placed.x + placed.size.width - (500.0 + offset_of(768, 1.0))).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_bands_tile_the_widths_between_the_breakpoints() {
+        let all: Vec<_> = bands().collect();
+        assert_eq!(all.len(), BREAKPOINTS.len() + 1);
+        assert_eq!(
+            all[0],
+            Band {
+                from: 0,
+                to: Some(320)
+            }
+        );
+        assert_eq!(
+            all[all.len() - 1],
+            Band {
+                from: 1440,
+                to: None
+            }
+        );
+        for pair in all.windows(2) {
+            assert_eq!(pair[0].to, Some(pair[1].from));
+        }
+    }
+
+    #[test]
+    fn a_width_is_in_the_band_that_a_max_width_query_would_put_it_in() {
+        let holding = |width| bands().find(|band| band.holds(width)).expect("a band");
+        assert_eq!(holding(320).to, Some(320));
+        assert_eq!(holding(321).from, 320);
+        assert_eq!(holding(393).from, 375);
+        assert_eq!(holding(4000).to, None);
+        // Clicking a band leaves the frame in it.
+        for band in bands().filter(|band| band.to.is_some()) {
+            assert!(band.holds(band.snap()));
+        }
+    }
+
+    #[test]
+    fn a_band_shows_what_fits_in_its_room() {
+        let band = Band {
+            from: 375,
+            to: Some(768),
+        };
+        assert_eq!(band.label(80.0, 10.0).as_deref(), Some("375\u{2013}768"));
+        assert_eq!(band.label(20.0, 10.0).as_deref(), Some("768"));
+        assert_eq!(band.label(8.0, 10.0), None);
+        let open = Band {
+            from: 1440,
+            to: None,
+        };
+        assert_eq!(open.label(40.0, 10.0).as_deref(), Some("1440+"));
+        assert_eq!(band.name(), "375 \u{2013} 768 px");
+        assert_eq!(bands().next().expect("first").name(), "Up to 320 px");
+        assert_eq!(open.name(), "Over 1440 px");
+    }
+
+    #[test]
+    fn a_band_ends_where_a_frame_of_its_width_would() {
+        let band = Band {
+            from: 320,
+            to: Some(375),
+        };
+        assert_eq!(band.edges(1.0, 500.0), (160.0, 187.5));
+        // The open band, and any band past the reach, stop at it.
+        let open = Band {
+            from: 1440,
+            to: None,
+        };
+        assert_eq!(open.edges(1.0, 500.0), (500.0, 500.0));
+        let far = Band {
+            from: 768,
+            to: Some(1024),
+        };
+        assert_eq!(far.edges(1.0, 400.0), (384.0, 400.0));
+    }
+
+    #[test]
+    fn a_double_click_fills_the_space_at_the_zoom_the_frame_has() {
+        assert_eq!(fill(space(1000.0, 800.0), 16.0, 1.0), (968, 768));
+        // A page shrunk to half is twice as large in CSS pixels where it fills the same space.
+        assert_eq!(fill(space(1000.0, 800.0), 16.0, 0.5), (1936, 1536));
+        assert_eq!(
+            fill(space(100.0, 100.0), 16.0, 1.0),
+            (*SIDE.start(), *SIDE.start())
+        );
+        // Nothing changes for a frame that fills the space already.
+        let placed = place(space(1000.0, 800.0), (1936, 700), 16.0, true);
+        assert_eq!(fill(space(1000.0, 800.0), 16.0, placed.zoom).0, 1936);
+    }
+
+    #[test]
+    fn touch_can_be_switched_without_changing_the_device() {
+        let frame = phone().with_touch(false);
+        assert!(!frame.screen.touch);
+        assert_eq!(frame.screen.name.as_deref(), Some("iPhone 15"));
+        assert!(frame.with_touch(true).screen.touch);
     }
 
     fn saved(name: &str, width: u32) -> Saved {

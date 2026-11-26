@@ -3,16 +3,19 @@
 
 use std::time::Duration;
 use vireo_ui::ActiveVireoTheme as _;
-use vireo_ui::form::{FieldSize, IconButton, TextField};
+use vireo_ui::form::{FieldFrame, FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::{ActiveTheme as _, h_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _, div, px, relative,
+    Animation, AnimationExt as _, AnyElement, Context, Focusable as _, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, StyledText, Window, div,
+    px, relative,
 };
 use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
+use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
+use vireo_webview::address::{self, Parts, Security};
 
 use super::{
     BrowserView, CopyAddress, OpenInSystemBrowser, ToggleDevTools, ToggleLiveReload,
@@ -53,17 +56,11 @@ impl Visible {
 }
 
 impl BrowserView {
-    pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let small =
             |id: &'static str, icon: Lucide| IconButton::new(id, icon).size(FieldSize::Small);
-        let secure = self.url.starts_with("https://");
-        let address_icon = if secure { Lucide::Lock } else { Lucide::Globe };
-        let address = TextField::new("browser-address", &self.address)
-            .size(FieldSize::Small)
-            .leading(address_icon)
-            .flex_1()
-            .rounded_full();
+        let address = self.address_element(window, cx);
         let responsive = self.frame.is_some();
         let has_page = !self.url.is_empty();
         let visible = Visible::at(self.paint.space.get().0);
@@ -145,6 +142,143 @@ impl BrowserView {
                     .child(more),
             )
             .when(self.loading, |bar| bar.child(loading_line(theme.accent)))
+            .into_any_element()
+    }
+}
+
+/// The icon that stands for how far an address can be trusted.
+fn security_icon(security: Security) -> Lucide {
+    match security {
+        Security::Secure => Lucide::Lock,
+        Security::Local => Lucide::Server,
+        Security::Open => Lucide::TriangleAlert,
+        Security::File => Lucide::File,
+        Security::Other => Lucide::Globe,
+    }
+}
+
+/// What a tip says of an address's security: a name and a sentence.
+fn security_tip(security: Security) -> Option<Tip> {
+    let (name, detail) = match security {
+        Security::Secure => ("Secure connection", "This page was loaded over HTTPS."),
+        Security::Local => (
+            "Local server",
+            "This page comes from this computer, which needs no encryption.",
+        ),
+        Security::Open => (
+            "Not secure",
+            "This page was loaded over HTTP, which can be read on the way.",
+        ),
+        Security::File => ("Local file", "This page is a file of this computer."),
+        Security::Other => return None,
+    };
+    Some(Tip::new(name).detail(detail))
+}
+
+/// The address written for reading: the host in full weight and the rest, which only says where
+/// in it, muted. The ranges are of the text `lead + name + rest`.
+fn reading_of(
+    parts: &Parts,
+    muted: vireo_ui::gpui::Hsla,
+) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)>) {
+    let text = format!("{}{}{}", parts.lead, parts.name, parts.rest);
+    let name = parts.lead.len()..parts.lead.len() + parts.name.len();
+    let quiet = HighlightStyle {
+        color: Some(muted),
+        ..HighlightStyle::default()
+    };
+    let strong = HighlightStyle {
+        font_weight: Some(FontWeight::MEDIUM),
+        ..HighlightStyle::default()
+    };
+    let mut ranges = Vec::new();
+    if !parts.lead.is_empty() {
+        ranges.push((0..name.start, quiet));
+    }
+    ranges.push((name.clone(), strong));
+    if !parts.rest.is_empty() {
+        ranges.push((name.end..text.len(), quiet));
+    }
+    (text, ranges)
+}
+
+impl BrowserView {
+    /// The address: read, in two weights, until it is clicked, and then a field to type in.
+    fn address_element(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let parts = address::parts(&self.url);
+        let editing = self.url.is_empty() || self.address.focus_handle(cx).is_focused(window);
+        if !editing {
+            return self.address_reading(parts.as_ref(), cx);
+        }
+        let icon = parts
+            .as_ref()
+            .map_or(Lucide::Globe, |parts| security_icon(parts.security));
+        TextField::new("browser-address", &self.address)
+            .size(FieldSize::Small)
+            .quiet(true)
+            .leading(icon)
+            .flex_1()
+            .rounded_full()
+            .into_any_element()
+    }
+
+    /// The address when it is not being edited: a lock for how far the page can be trusted, then
+    /// the host, then the rest of the address muted. A click on it edits it.
+    fn address_reading(&self, parts: Option<&Parts>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let size = FieldSize::Small;
+        let (muted, warning) = (
+            theme.muted_foreground,
+            vireo_ui::color(cx.vireo_theme().colors.warning),
+        );
+        let security = parts.map(|parts| parts.security);
+        let icon = security.map_or(Lucide::Globe, security_icon);
+        let tint = if security == Some(Security::Open) {
+            warning.into()
+        } else {
+            muted
+        };
+        let mark = Tipped::new(
+            "browser-security",
+            security_tip(security.unwrap_or(Security::Other))
+                .unwrap_or_else(|| Tip::new("Address")),
+            div()
+                .id("browser-security")
+                .h_full()
+                .flex()
+                .items_center()
+                .child(Icon::new(icon).size(zoomed(size.icon())).text_color(tint)),
+        );
+        let text = match parts {
+            Some(parts) => {
+                let (text, ranges) = reading_of(parts, muted);
+                StyledText::new(text).with_highlights(ranges)
+            }
+            None => StyledText::new(address::display(&self.url)),
+        };
+        FieldFrame::new("browser-address-reading")
+            .size(size)
+            .quiet(true)
+            .focus_on_press(self.address.focus_handle(cx))
+            .flex_1()
+            .rounded_full()
+            .cursor_text()
+            .child(
+                div()
+                    .flex_none()
+                    .h_full()
+                    .pl(zoomed(size.inset()))
+                    .child(mark),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(zoomed(size.gap()))
+                    .pr(zoomed(size.inset()))
+                    .truncate()
+                    .child(text),
+            )
             .into_any_element()
     }
 }
@@ -245,5 +379,46 @@ mod tests {
     #[test]
     fn a_tab_that_is_not_measured_yet_shows_everything() {
         assert_eq!(Visible::at(0.0), ALL);
+    }
+
+    fn parts(url: &str) -> Parts {
+        address::parts(url).expect("an address")
+    }
+
+    #[test]
+    fn the_host_is_written_in_weight_and_the_rest_is_muted() {
+        let muted = vireo_ui::gpui::hsla(0.0, 0.0, 0.5, 1.0);
+        let (text, ranges) = reading_of(&parts("https://docs.rs/url/latest?x=1"), muted);
+        assert_eq!(text, "docs.rs/url/latest?x=1");
+        let spans: Vec<_> = ranges.iter().map(|(range, _)| range.clone()).collect();
+        assert_eq!(spans, [0..7, 7..22]);
+        assert!(ranges[0].1.font_weight.is_some());
+        assert_eq!(ranges[1].1.color, Some(muted));
+    }
+
+    #[test]
+    fn a_host_alone_has_nothing_muted_after_it() {
+        let muted = vireo_ui::gpui::hsla(0.0, 0.0, 0.5, 1.0);
+        let (text, ranges) = reading_of(&parts("http://localhost:5173/"), muted);
+        assert_eq!(text, "localhost:5173");
+        assert_eq!(ranges.len(), 1);
+    }
+
+    #[test]
+    fn a_file_is_led_by_its_folder_in_muted_type() {
+        let muted = vireo_ui::gpui::hsla(0.0, 0.0, 0.5, 1.0);
+        let (text, ranges) = reading_of(&parts("file:///c:/site/index.html"), muted);
+        assert!(text.ends_with("index.html"));
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0].1.color, Some(muted));
+        assert_eq!(ranges[1].0.end, text.len());
+    }
+
+    #[test]
+    fn only_addresses_that_are_not_https_say_they_are_not_secure() {
+        assert_eq!(security_icon(Security::Secure), Lucide::Lock);
+        assert_eq!(security_icon(Security::Open), Lucide::TriangleAlert);
+        assert!(security_tip(Security::Other).is_none());
+        assert!(security_tip(Security::Open).is_some());
     }
 }

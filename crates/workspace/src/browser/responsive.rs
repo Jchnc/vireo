@@ -1,43 +1,35 @@
-//! Responsive mode: the bar that picks the device and its size, the ruler of
-//! breakpoints over the frame, and the grips that resize the frame by hand.
+//! Responsive mode: the bar that picks the device, its size, its density and the zoom of the
+//! frame, and what the bar's choices do to the frame.
 
 use vireo_ui::ActiveVireoTheme as _;
-use vireo_ui::form::{FieldSize, IconButton, TextField};
+use vireo_ui::form::{FieldFrame, FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Theme, WindowExt as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, AppContext as _, Context, CursorStyle, Div, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Point, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Stateful, Styled as _, Window, div, px,
 };
 use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
 use vireo_ui::toast::Toast;
 use vireo_ui::zoom::zoomed;
 use vireo_webview::device::{
-    self, DENSITIES, Drag, Frame, Grip, Kind, PRESETS, Saved, Screen, density_text, size_text,
+    self, DENSITIES, Frame, Kind, PRESETS, Saved, Screen, density_text, size_text,
 };
 
-use super::page::{MARGIN, placement};
 use super::{BrowserEvent, BrowserView};
 
 /// Height of the bar.
-const HEIGHT: f32 = 34.0;
-/// Height of the ruler of breakpoints.
-const RULER: f32 = 22.0;
-/// Width of the boxes for the width and the height of a custom size.
-const SIDE_WIDTH: f32 = 56.0;
-/// The same in a page area so narrow that the bar has no room to spare.
-const SIDE_WIDTH_TINY: f32 = 46.0;
+const HEIGHT: f32 = 36.0;
+/// Width of the box for the width or the height of a custom size, and the same in a page area so
+/// narrow that the bar has no room to spare.
+const SIDE_WIDTH: f32 = 46.0;
+const SIDE_WIDTH_TINY: f32 = 40.0;
 /// The width of the page area under which the bar drops what it can do without.
 const COMPACT: f32 = 640.0;
 /// The width of the page area under which the pickers keep only their icons and values.
 const TINY: f32 = 440.0;
-/// How far from the edge of the page area a breakpoint's tick may be.
-const RULER_ROOM: f32 = 24.0;
-/// The width of a tick's hit area on the ruler.
-const TICK_WIDTH: f32 = 40.0;
 
 /// The icon of a kind of device.
 fn icon(kind: Kind) -> Lucide {
@@ -57,28 +49,19 @@ fn heading(kind: Kind) -> &'static str {
     }
 }
 
-/// The pointer shown over a grip and while it is held.
-fn cursor_of(grip: Grip) -> CursorStyle {
-    match grip {
-        Grip::Right => CursorStyle::ResizeLeftRight,
-        Grip::Bottom => CursorStyle::ResizeUpDown,
-        Grip::Corner => CursorStyle::ResizeUpLeftDownRight,
-    }
-}
-
-/// What a picker shows when it is shut: an icon, a label and an arrow.
+/// What a picker shows when it is shut: an icon, a name in muted type, a value and an arrow.
 fn trigger(
     id: &'static str,
     leading: Option<Lucide>,
-    label: String,
+    (name, value): (&'static str, String),
     theme: &Theme,
 ) -> impl IntoElement {
     let (muted, hover) = (theme.muted_foreground, theme.list_hover);
     h_flex()
         .id(id)
         .h(zoomed(24.0))
-        .px(zoomed(8.0))
-        .gap(zoomed(6.0))
+        .px(zoomed(7.0))
+        .gap(zoomed(5.0))
         .items_center()
         .flex_none()
         .rounded(zoomed(6.0))
@@ -89,10 +72,13 @@ fn trigger(
         .when_some(leading, |el, leading| {
             el.child(Icon::new(leading).size(zoomed(13.0)).text_color(muted))
         })
-        .when(!label.is_empty(), |el| el.child(label))
+        .when(!name.is_empty(), |el| {
+            el.child(div().text_color(muted).child(name))
+        })
+        .when(!value.is_empty(), |el| el.child(value))
         .child(
             Icon::new(Lucide::ChevronDown)
-                .size(zoomed(11.0))
+                .size(zoomed(10.0))
                 .text_color(muted),
         )
 }
@@ -117,8 +103,22 @@ impl BrowserView {
         }
     }
 
+    /// Turns the touch of the device on or off.
+    fn toggle_touch(&mut self, cx: &mut Context<Self>) {
+        if let Some(frame) = self.frame.clone() {
+            let touch = !frame.screen.touch;
+            self.apply_frame(Some(frame.with_touch(touch)), cx);
+        }
+    }
+
+    /// Shows or hides the bands of breakpoints over the ruler.
+    fn toggle_bands(&mut self, cx: &mut Context<Self>) {
+        self.show_bands = !self.show_bands;
+        cx.notify();
+    }
+
     /// Makes the frame as wide as `width`, which is what a click on a breakpoint does.
-    fn snap_width(&mut self, width: u32, cx: &mut Context<Self>) {
+    pub(super) fn snap_width(&mut self, width: u32, cx: &mut Context<Self>) {
         if let Some(frame) = self.frame.clone() {
             let height = frame.size().1;
             self.apply_frame(Some(frame.resized(width, height)), cx);
@@ -201,31 +201,6 @@ impl BrowserView {
         cx.notify();
     }
 
-    /// Starts resizing the frame by `grip`, from where the pointer is.
-    fn begin_drag(&mut self, grip: Grip, from: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some(frame) = &self.frame {
-            self.drag = Some(Drag {
-                grip,
-                start: frame.size(),
-                from: (f64::from(f32::from(from.x)), f64::from(f32::from(from.y))),
-                zoom: self.paint.shrunk.get(),
-            });
-            cx.notify();
-        }
-    }
-
-    /// Sizes the frame for the pointer being at `at` in the drag that is under way.
-    fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let (Some(drag), Some(frame)) = (self.drag, self.frame.clone()) else {
-            return;
-        };
-        let to = (f64::from(f32::from(at.x)), f64::from(f32::from(at.y)));
-        let (width, height) = drag.size(to, true);
-        if (width, height) != frame.size() {
-            self.apply_frame(Some(frame.resized(width, height)), cx);
-        }
-    }
-
     fn device_menu(&self, tiny: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
@@ -250,7 +225,7 @@ impl BrowserView {
             .child(trigger(
                 "browser-device-trigger",
                 Some(leading),
-                label,
+                ("", label),
                 &theme,
             ))
             .dropdown_menu(move |_, _| {
@@ -332,14 +307,15 @@ impl BrowserView {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
         let current = self.frame.as_ref().and_then(|frame| frame.screen.scale);
-        let label = if compact {
-            density_text(current)
-        } else {
-            format!("DPR {}", density_text(current))
-        };
+        let name = if compact { "" } else { "DPR" };
         div()
             .id("browser-density")
-            .child(trigger("browser-density-trigger", None, label, &theme))
+            .child(trigger(
+                "browser-density-trigger",
+                None,
+                (name, density_text(current)),
+                &theme,
+            ))
             .dropdown_menu(move |_, _| {
                 let mut menu = Menu::new().item(
                     MenuItem::new("Auto, as this screen")
@@ -361,26 +337,28 @@ impl BrowserView {
             .into_any_element()
     }
 
-    fn fit_menu(
-        fit: bool,
+    /// The picker of the zoom, which also holds the switch of the breakpoints.
+    fn zoom_menu(
+        &self,
+        frame: &Frame,
         zoom: f64,
-        (compact, tiny): (bool, bool),
+        tiny: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
-        let label = match (fit, compact, tiny) {
-            (_, _, true) => String::new(),
-            (true, false, _) if zoom < 0.995 => format!("Fit \u{b7} {}%", (zoom * 100.0).round()),
-            (true, _, _) => "Fit".to_owned(),
-            (false, _, _) => "100%".to_owned(),
+        let (fit, bands) = (frame.fit, self.show_bands);
+        let value = match (frame.fit, zoom < 0.995) {
+            (true, true) => format!("{}%", (zoom * 100.0).round()),
+            (true, false) => "Fit".to_owned(),
+            (false, _) => "100%".to_owned(),
         };
         div()
             .id("browser-fit")
             .child(trigger(
                 "browser-fit-trigger",
                 Some(Lucide::Scaling),
-                label,
+                ("", if tiny { String::new() } else { value }),
                 &theme,
             ))
             .dropdown_menu(move |_, _| {
@@ -397,11 +375,69 @@ impl BrowserView {
                             .checked(!fit)
                             .on_view(&this, |this, _, cx| this.set_fit(false, cx)),
                     )
+                    .separator()
+                    .item(
+                        MenuItem::new("Show Breakpoints")
+                            .icon(Lucide::Ruler)
+                            .checked(bands)
+                            .on_view(&this, |this, _, cx| this.toggle_bands(cx)),
+                    )
             })
             .into_any_element()
     }
 
-    /// The bar under the address bar: the device, its size, density and zoom, and the readout.
+    /// The size of the frame as one control: the two sides, which can be typed over, with a
+    /// cross between them. While a drag is under way it shows the size as text, which is
+    /// the size the drag has made at each step, since the boxes would lag behind it.
+    fn size_control(&self, frame: &Frame, tiny: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let side = if tiny { SIDE_WIDTH_TINY } else { SIDE_WIDTH };
+        let (width, height) = frame.size();
+        let muted = theme.muted_foreground;
+        let cross = move || {
+            div()
+                .flex_none()
+                .text_size(zoomed(11.0))
+                .text_color(muted)
+                .child("\u{d7}")
+        };
+        let boxed = |id: &'static str, input, end: bool| {
+            TextField::new(id, input)
+                .size(FieldSize::Small)
+                .bare(true)
+                .align_end(end)
+                .flex_none()
+                .w(zoomed(side))
+        };
+        let shown = |value: u32, end: bool| {
+            let shown = div()
+                .w(zoomed(side))
+                .px(zoomed(FieldSize::Small.inset()))
+                .child(value.to_string());
+            if end { shown.text_right() } else { shown }
+        };
+        FieldFrame::new("browser-size")
+            .size(FieldSize::Small)
+            .quiet(true)
+            .flex_none()
+            .w(zoomed(2.0 * side + 10.0))
+            .when(self.drag.is_some(), |field| {
+                field
+                    .child(shown(width, true))
+                    .child(cross())
+                    .child(shown(height, false))
+            })
+            .when(self.drag.is_none(), |field| {
+                field
+                    .child(boxed("browser-width", &self.width, true))
+                    .child(cross())
+                    .child(boxed("browser-height", &self.height, false))
+            })
+            .into_any_element()
+    }
+
+    /// The bar under the address bar: the device, its size, density and zoom, rotating it and its
+    /// touch.
     pub(super) fn render_responsive_bar(
         &self,
         frame: &Frame,
@@ -427,55 +463,32 @@ impl BrowserView {
         if let Some((input, _)) = &self.naming {
             return Self::render_naming(bar, input, cx);
         }
-        let side = |id: &'static str, input| {
-            TextField::new(id, input)
-                .size(FieldSize::Small)
-                .align_end(true)
-                .flex_none()
-                .w(zoomed(if tiny { SIDE_WIDTH_TINY } else { SIDE_WIDTH }))
-        };
-        let dragging = self.drag.is_some();
-        let readout = format!(
-            "{}{}",
-            size_text(frame.size()),
-            if zoom < 0.995 {
-                format!(" \u{b7} {}%", (zoom * 100.0).round())
-            } else {
-                String::new()
-            }
-        );
         bar.child(self.device_menu(tiny, cx))
-            .child(side("browser-width", &self.width))
             .child(
                 div()
-                    .text_size(zoomed(12.0))
-                    .text_color(theme.muted_foreground)
-                    .child("\u{d7}"),
+                    .flex_none()
+                    .w(px(1.0))
+                    .h(zoomed(14.0))
+                    .mx(zoomed(4.0))
+                    .bg(theme.border),
             )
-            .child(side("browser-height", &self.height))
+            .child(self.size_control(frame, tiny, cx))
             .child(self.density_menu(!wide, cx))
+            .child(div().flex_1())
             .child(
-                IconButton::new("browser-rotate", Lucide::RotateCw)
+                IconButton::new("browser-rotate", Lucide::RotateCcwSquare)
                     .size(FieldSize::Small)
                     .tooltip("Rotate")
                     .on_click(cx.listener(|this, _, _, cx| this.rotate(cx))),
             )
-            .child(div().flex_1())
-            .when(wide || dragging, |bar| {
-                bar.child(
-                    div()
-                        .flex_none()
-                        .px(zoomed(6.0))
-                        .text_size(zoomed(11.5))
-                        .text_color(if dragging {
-                            theme.ring
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(readout),
-                )
-            })
-            .child(Self::fit_menu(frame.fit, zoom, (!wide, tiny), cx))
+            .child(
+                IconButton::new("browser-touch", Lucide::Pointer)
+                    .size(FieldSize::Small)
+                    .tooltip("Touch Emulation")
+                    .toggled(frame.screen.touch)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_touch(cx))),
+            )
+            .child(self.zoom_menu(frame, zoom, tiny, cx))
             .into_any_element()
     }
 
@@ -519,162 +532,5 @@ impl BrowserView {
                 }),
         )
         .into_any_element()
-    }
-
-    /// The strip of breakpoints over the frame: a tick where the frame's right edge would be
-    /// at each, which a click snaps the frame's width to.
-    pub(super) fn render_ruler(&self, frame: &Frame, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let desk = vireo_ui::color(cx.vireo_theme().colors.sidebar_background);
-        let (space, zoom) = (self.paint.space.get(), self.paint.shrunk.get());
-        let ticks = device::ticks(f64::from(space.0), zoom, f64::from(RULER_ROOM));
-        let width = frame.size().0;
-        let (muted, ring, foreground) = (theme.muted_foreground, theme.ring, theme.foreground);
-        div()
-            .id("browser-ruler")
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(zoomed(RULER))
-            .bg(desk)
-            .children(ticks.into_iter().map(|tick| {
-                let active = tick.width == width;
-                let color = if active { ring } else { muted };
-                // Pixels of the page area, which the ticks are measured in.
-                #[allow(clippy::cast_possible_truncation)]
-                let left = tick.x as f32 - TICK_WIDTH / 2.0;
-                div()
-                    .id(("browser-breakpoint", tick.width as usize))
-                    .absolute()
-                    .top_0()
-                    .left(px(left))
-                    .w(px(TICK_WIDTH))
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_end()
-                    .cursor_pointer()
-                    .text_size(zoomed(10.0))
-                    .text_color(color)
-                    .hover(move |style| style.text_color(foreground))
-                    .child(tick.width.to_string())
-                    .child(div().w(px(1.0)).h(zoomed(5.0)).bg(color))
-                    .on_click(cx.listener(move |this, _, _, cx| this.snap_width(tick.width, cx)))
-            }))
-            .into_any_element()
-    }
-
-    /// One grip: a small mark in the margin, in `rect` (left, top, width, height) of the page
-    /// area, that starts a drag when the pointer goes down on it.
-    fn grip_handle(
-        kind: Grip,
-        (left, top, width, height): (f32, f32, f32, f32),
-        active: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = match kind {
-            Grip::Right => "browser-grip-right",
-            Grip::Bottom => "browser-grip-bottom",
-            Grip::Corner => "browser-grip-corner",
-        };
-        let hover = theme.ring;
-        let line = if active {
-            hover
-        } else {
-            theme.muted_foreground.opacity(0.55)
-        };
-        let (pill_w, pill_h) = match kind {
-            Grip::Right => (3.0, 28.0),
-            Grip::Bottom => (28.0, 3.0),
-            Grip::Corner => (7.0, 7.0),
-        };
-        div()
-            .id(id)
-            .group(id)
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(width))
-            .h(px(height))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor(cursor_of(kind))
-            .child(
-                div()
-                    .w(px(pill_w))
-                    .h(px(pill_h))
-                    .rounded(px(2.0))
-                    .bg(line)
-                    .group_hover(id, move |style| style.bg(hover)),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.begin_drag(kind, event.position, cx);
-                }),
-            )
-            .into_any_element()
-    }
-
-    /// The three grips around the frame, which resize it, and what follows the pointer while
-    /// one is held.
-    pub(super) fn render_grips(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(frame) = &self.frame else {
-            return div().into_any_element();
-        };
-        let placed = placement(frame, self.paint.space.get());
-        let theme = cx.theme().clone();
-        // Pixels of the page area.
-        #[allow(clippy::cast_possible_truncation)]
-        let (x, y, width, height) = (
-            placed.x as f32,
-            placed.y as f32,
-            placed.size.width as f32,
-            placed.size.height as f32,
-        );
-        let held = self.drag.map(|drag| drag.grip);
-        let edge = MARGIN - 2.0;
-        let cursor = held.map(cursor_of);
-        let mut grips = Vec::new();
-        for (kind, rect) in [
-            (Grip::Right, (x + width + 1.0, y, edge, height)),
-            (Grip::Bottom, (x, y + height + 1.0, width, edge)),
-            (
-                Grip::Corner,
-                (x + width + 1.0, y + height + 1.0, edge, edge),
-            ),
-        ] {
-            grips.push(Self::grip_handle(
-                kind,
-                rect,
-                held == Some(kind),
-                &theme,
-                cx,
-            ));
-        }
-        div()
-            .absolute()
-            .size_full()
-            .top_0()
-            .left_0()
-            .children(grips)
-            .when_some(cursor, |el, cursor| {
-                // The pointer leaves the grip as it drags, and this keeps its shape and
-                // follows it until the button is up.
-                el.child(vireo_ui::follow_pointer(
-                    cx.entity().downgrade(),
-                    |this, at, _, cx| this.drag_to(at, cx),
-                    |this, cx| {
-                        this.drag = None;
-                        cx.notify();
-                    },
-                ))
-                .child(div().absolute().size_full().top_0().left_0().cursor(cursor))
-            })
-            .into_any_element()
     }
 }

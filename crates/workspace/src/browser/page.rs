@@ -22,6 +22,7 @@ use vireo_ui::zoom::zoomed;
 use vireo_webview::device::{self, Frame, Placement, Size};
 use vireo_webview::{Failure, Hole, Layout, Rect, WebView};
 
+use super::ruler::{Bands, Numbers};
 use super::{BrowserView, Status};
 
 /// The space kept clear around a responsive frame, in pixels, where its grips are.
@@ -71,6 +72,10 @@ pub(super) struct Paint {
     pub waiting: Cell<bool>,
     /// The picture that stands for the page while a dialog covers it.
     pub shadow: RefCell<Shadow>,
+    /// The numbers of the ruler, which are shaped once.
+    pub numbers: Rc<RefCell<Numbers>>,
+    /// Where the bands of the ruler go, which only a change of zoom or width moves.
+    pub bands: RefCell<Bands>,
 }
 
 impl Paint {

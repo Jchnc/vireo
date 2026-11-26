@@ -142,6 +142,94 @@ pub fn display(url: &str) -> String {
     rest.to_owned()
 }
 
+/// How far the page behind an address can be trusted, which the address bar's lock shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Security {
+    /// Over `https`.
+    Secure,
+    /// A server of this computer, which needs no encryption.
+    Local,
+    /// Over `http` from another computer.
+    Open,
+    /// A file of this computer.
+    File,
+    /// Anything else: a blank page, data in the address.
+    Other,
+}
+
+/// An address cut into what the address bar writes in different weights: the host, which is
+/// what tells a site from another, in full, and the rest, which only says where in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parts {
+    /// How far it can be trusted.
+    pub security: Security,
+    /// What comes before the host or the file's name: a folder.
+    pub lead: String,
+    /// The host and port of a site, or the name of a file.
+    pub name: String,
+    /// The path, query and fragment of a site, which are no part of what it is.
+    pub rest: String,
+}
+
+/// `url` cut into [`Parts`]; `None` for what is not an address, which is shown as it is.
+pub fn parts(url: &str) -> Option<Parts> {
+    let parsed = Url::parse(url).ok()?;
+    match parsed.scheme() {
+        "http" | "https" => {
+            let host = parsed.host_str()?;
+            let name = match parsed.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            };
+            let mut rest = parsed.path().to_owned();
+            if let Some(query) = parsed.query() {
+                rest.push('?');
+                rest.push_str(query);
+            }
+            if let Some(fragment) = parsed.fragment() {
+                rest.push('#');
+                rest.push_str(fragment);
+            }
+            if rest == "/" {
+                rest.clear();
+            }
+            let security = if parsed.scheme() == "https" {
+                Security::Secure
+            } else if is_local(&parsed) {
+                Security::Local
+            } else {
+                Security::Open
+            };
+            Some(Parts {
+                security,
+                lead: String::new(),
+                name,
+                rest,
+            })
+        }
+        "file" => {
+            let path = parsed.to_file_path().ok()?;
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let folder = path.parent().map(|folder| folder.display().to_string());
+            let lead = folder.map_or_else(String::new, |folder| {
+                let slash = if folder.ends_with(['/', '\\']) {
+                    ""
+                } else {
+                    "\\"
+                };
+                format!("{folder}{slash}")
+            });
+            Some(Parts {
+                security: Security::File,
+                lead,
+                name,
+                rest: String::new(),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// The name a tab shows before the page has a title: the host, or the file.
 pub fn fallback_title(url: &str) -> String {
     let Ok(parsed) = Url::parse(url) else {
@@ -284,6 +372,36 @@ mod tests {
             "file:///c:/site/index.html"
         );
         assert_eq!(display("not a url"), "not a url");
+    }
+
+    #[test]
+    fn an_address_is_cut_into_its_host_and_what_follows() {
+        let cut = |url| parts(url).expect("an address");
+        let site = cut("https://docs.rs/url/latest?x=1#top");
+        assert_eq!(site.security, Security::Secure);
+        assert_eq!(
+            (site.name.as_str(), site.rest.as_str()),
+            ("docs.rs", "/url/latest?x=1#top")
+        );
+        // A lone slash is nothing to show, and a port is part of what the host is.
+        let local = cut("http://localhost:5173/");
+        assert_eq!(local.security, Security::Local);
+        assert_eq!(
+            (local.name.as_str(), local.rest.as_str()),
+            ("localhost:5173", "")
+        );
+        assert_eq!(cut("http://example.com/").security, Security::Open);
+        assert_eq!(cut("http://192.168.1.2:8080/a").security, Security::Open);
+    }
+
+    #[test]
+    fn a_file_is_named_by_its_name_and_led_by_its_folder() {
+        let file = parts("file:///c:/site/index.html").expect("a file");
+        assert_eq!(file.security, Security::File);
+        assert_eq!(file.name, "index.html");
+        assert!(file.lead.contains("site"), "{}", file.lead);
+        assert_eq!(parts("about:blank"), None);
+        assert_eq!(parts("not a url"), None);
     }
 
     #[test]
