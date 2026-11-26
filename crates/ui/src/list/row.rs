@@ -11,7 +11,7 @@ use gpui_kit::{
     relative,
 };
 
-use super::actions::RowActions;
+use super::actions::{RowActions, follow_pointer, give_way};
 use super::delegate_element;
 use crate::FileIcon;
 use crate::focus::FocusRing as _;
@@ -477,6 +477,7 @@ impl RenderOnce for ListRow {
                         .child(detail),
                 )
             })
+            .when(covered, |el| el.child(follow_pointer()))
             .when_some(buttons, ParentElement::child)
             .when_some(self.trailing, |el, trailing| {
                 el.child(trailing_cell(trailing, covered))
@@ -489,7 +490,7 @@ fn trailing_cell(trailing: AnyElement, covered: bool) -> Div {
     div()
         .flex_none()
         .whitespace_nowrap()
-        .when(covered, |el| el.group_hover(GROUP, Styled::hidden))
+        .when(covered, |el| el.group_hover(GROUP, give_way))
         .child(trailing)
 }
 

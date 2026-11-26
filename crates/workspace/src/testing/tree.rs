@@ -293,6 +293,36 @@ mod tests {
         );
     }
 
+    /// What a listing costs the interface thread, which does it when the tools answer: a
+    /// project of thousands of tests must not be felt.
+    #[test]
+    fn a_listing_of_twenty_thousand_tests_is_worked_out_at_once() {
+        let started = std::time::Instant::now();
+        let cases: Vec<TestCase> = (0..200)
+            .flat_map(|file| {
+                (0..100).map(move |test| {
+                    let name = format!("case {test}");
+                    let file = format!("src/module{file:03}.test.js");
+                    let groups = [PKG, (GroupKind::File, file.as_str())];
+                    case(&groups, &name)
+                })
+            })
+            .collect();
+        let suite = Suite::new(cases, &Suite::default());
+        let tree = Tree::build(suite.cases());
+        let rows = tree.visible(&HashSet::new(), None);
+        let keep = tree.matching("case 7", |_| true);
+        let filtered = tree.visible(&HashSet::new(), Some(&keep));
+
+        assert_eq!(rows.len(), 1 + 200 + 20_000);
+        assert!(filtered.len() < rows.len());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
     #[test]
     fn no_cases_make_no_nodes() {
         let tree = Tree::build(&[]);
