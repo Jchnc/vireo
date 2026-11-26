@@ -19,6 +19,7 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::TerminalPanel;
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 
 actions!(
@@ -358,8 +359,7 @@ impl TerminalPanel {
             field = field.toggle(toggle);
         }
         Some(
-            h_flex()
-                .id("terminal-find")
+            popover(h_flex().id("terminal-find"), &theme, Surface::Large)
                 .key_context(FIND_CONTEXT)
                 .on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx)))
                 .on_action(cx.listener(|this, _: &OpenFind, window, cx| this.open_find(window, cx)))
@@ -384,11 +384,6 @@ impl TerminalPanel {
                 .p_1()
                 .gap_1()
                 .items_center()
-                .rounded(zoomed(6.0))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow_md()
                 .text_size(zoomed(13.0))
                 .child(field.flex_1())
                 .child(

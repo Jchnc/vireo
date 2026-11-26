@@ -19,6 +19,7 @@ use vireo_ui::gpui::{
     Styled, StyledText, Subscription, UniformListScrollHandle, Window, actions, div, uniform_list,
 };
 use vireo_ui::list::ListRow;
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 
@@ -694,7 +695,7 @@ impl Render for QuickInput {
         let list = self.render_list(cx);
         let remember = self.render_remember(cx);
 
-        v_flex()
+        popover(v_flex(), &theme, Surface::Large)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -704,13 +705,7 @@ impl Render for QuickInput {
             .occlude()
             .w(zoomed(WIDTH))
             .overflow_hidden()
-            .rounded(zoomed(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
             .text_size(zoomed(13.0))
-            .shadow_lg()
             .when_some(self.options.title.clone(), |el, title| {
                 el.child(
                     div()
