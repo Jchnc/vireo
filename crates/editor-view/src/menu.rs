@@ -497,6 +497,13 @@ fn build(view: &Entity<EditorView>, cx: &App) -> Menu {
         .item(git_menu(&weak, enabled))
         .when(enabled.any_fold(), |menu| menu.item(fold_menu(enabled)))
         .item(copy_as_menu(copies, enabled))
+        .separator()
+        .item(
+            MenuItem::new("Add Todo / Idea Here")
+                .icon(Lucide::ListPlus)
+                .disabled(!enabled.location)
+                .on_view(&weak, |_, _, cx| cx.emit(EditorEvent::ScratchRequested)),
+        )
 }
 
 /// Settling the merge conflict under the cursor.

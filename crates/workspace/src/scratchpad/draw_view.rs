@@ -1,4 +1,12 @@
 //! A drawing in a tab of its own: the canvas, and the strip of tools above it.
+//!
+//! Besides what is drawn with the pen and the shapes, the canvas holds pictures, which are
+//! pasted, taken from a file or dropped, and which can be picked with the select tool, moved,
+//! resized and deleted like anything else on it.
+
+mod images;
+mod paint;
+mod select;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -6,8 +14,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use vireo_scratchpad::{
-    Board, Ink, ItemRef, MAX_ZOOM, MIN_ZOOM, Palette, Pt, STROKE_WIDTH, Saved, Shape, Tool, View,
-    finish_stroke,
+    Board, ImageStore, Ink, ItemRef, MAX_ZOOM, MIN_ZOOM, Palette, Pt, STROKE_WIDTH, Saved, Shape,
+    Tool, View, finish_stroke, resized_box,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::form::{FieldSize, IconButton, TextField};
@@ -16,16 +24,18 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::{
-    App, AppContext as _, BorderStyle, Bounds, Context, Corners, CursorStyle, Edges, Entity,
-    EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+    AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Entity, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
     Pixels, Point, Render, Rgba, ScrollEvent, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, actions, canvas, div, point, px, quad, size,
+    Styled as _, Subscription, Task, Window, actions, canvas, div, px,
 };
+use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
 use vireo_ui::tip::Tipped;
 use vireo_ui::zoom::zoomed;
 
-use super::canvas::{Frame, Tessellations, ink_color, preview};
+use self::paint::{CanvasPaint, Shown};
+use super::canvas::{Pictures, Tessellations, ink_color, preview};
 use super::library::Library;
 
 const KEY_CONTEXT: &str = "DrawView";
@@ -41,12 +51,15 @@ const FIT_MARGIN: f32 = 48.0;
 const SCROLL_ZOOM: f32 = 240.0;
 /// What a line of scrolling counts for, in pixels.
 const LINE: f32 = 20.0;
+/// How wide the tab has to be for the tools to fit on one line, at a zoom of one.
+const ONE_LINE_WIDTH: f32 = 920.0;
 
 actions!(
     draw_view,
     [
         Undo,
         Redo,
+        UseSelect,
         UsePen,
         UseRectangle,
         UseEllipse,
@@ -58,6 +71,10 @@ actions!(
         ZoomOut,
         ZoomFit,
         ZoomActual,
+        DeleteSelected,
+        ClearSelection,
+        SelectAll,
+        PasteImage,
     ]
 );
 
@@ -69,6 +86,12 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-z", Undo, context),
         KeyBinding::new("ctrl-y", Redo, context),
         KeyBinding::new("ctrl-shift-z", Redo, context),
+        KeyBinding::new("ctrl-a", SelectAll, context),
+        KeyBinding::new("ctrl-v", PasteImage, context),
+        KeyBinding::new("delete", DeleteSelected, context),
+        KeyBinding::new("backspace", DeleteSelected, context),
+        KeyBinding::new("escape", ClearSelection, context),
+        KeyBinding::new("v", UseSelect, context),
         KeyBinding::new("p", UsePen, context),
         KeyBinding::new("r", UseRectangle, context),
         KeyBinding::new("o", UseEllipse, context),
@@ -87,7 +110,12 @@ pub(crate) fn init(cx: &mut App) {
 /// What the drawing asks of the window.
 pub(crate) enum DrawEvent {
     /// Save the drawing as a PNG.
-    Export { drawing: Saved, palette: Palette },
+    Export {
+        drawing: Saved,
+        palette: Palette,
+        /// Where the drawing's pictures are kept, to draw them into the PNG.
+        images: Option<ImageStore>,
+    },
 }
 
 impl EventEmitter<DrawEvent> for DrawView {}
@@ -106,6 +134,36 @@ enum Gesture {
     Erasing,
     /// Moving the canvas; where the pointer was last, in window pixels.
     Panning(Pt),
+    /// Dragging a box around elements to pick them, which adds to `base`.
+    Marquee {
+        from: Pt,
+        to: Pt,
+        base: Vec<u64>,
+    },
+    /// Moving what is picked, which has gone `delta` from where the pointer went down at `from`.
+    Moving {
+        from: Pt,
+        delta: Pt,
+    },
+    /// Dragging the corner `grip` of the picture `id`, which has the box `min`–`max`, to `to`.
+    Resizing {
+        id: u64,
+        min: Pt,
+        max: Pt,
+        grip: Pt,
+        to: Pt,
+        keep_ratio: bool,
+    },
+}
+
+impl Gesture {
+    /// Whether the select tool is dragging something.
+    fn is_select(&self) -> bool {
+        matches!(
+            self,
+            Self::Marquee { .. } | Self::Moving { .. } | Self::Resizing { .. }
+        )
+    }
 }
 
 pub(crate) struct DrawView {
@@ -117,11 +175,19 @@ pub(crate) struct DrawView {
     tool: Tool,
     ink: Ink,
     gesture: Gesture,
+    /// The elements that are picked, by name.
+    selected: Vec<u64>,
     tessellations: Rc<RefCell<Tessellations>>,
+    /// The textures of the pictures on the canvas.
+    pictures: Rc<RefCell<Pictures>>,
+    /// Where the drawing's pictures are kept.
+    images: Option<ImageStore>,
     /// Where the canvas is in the window, found as it is painted.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the pointer is over the canvas, for the eraser's ring.
     pointer: Option<Pt>,
+    /// How the pointer reshapes a picture it is over a corner of.
+    grip: Option<CursorStyle>,
     /// The text being typed and where it goes.
     text: Entity<InputState>,
     text_at: Option<Pt>,
@@ -165,6 +231,7 @@ impl DrawView {
                 }
             }),
         ];
+        let images = library.read(cx).store().images(&item);
         Self {
             item,
             file,
@@ -174,9 +241,13 @@ impl DrawView {
             tool: Tool::Pen,
             ink: Ink::Ink,
             gesture: Gesture::Idle,
+            selected: Vec::new(),
             tessellations: Rc::default(),
+            pictures: Rc::default(),
+            images,
             bounds: Rc::default(),
             pointer: None,
+            grip: None,
             text,
             text_at: None,
             save: None,
@@ -272,18 +343,24 @@ impl DrawView {
 
     fn use_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
+        if tool != Tool::Select {
+            self.selected.clear();
+        }
+        self.grip = None;
         self.tool = tool;
         cx.notify();
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         if self.board.undo() {
+            self.keep_picked_that_remain();
             self.changed(cx);
         }
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
         if self.board.redo() {
+            self.keep_picked_that_remain();
             self.changed(cx);
         }
     }
@@ -300,7 +377,11 @@ impl DrawView {
         } else {
             self.tool
         };
+        if tool != Tool::Select {
+            self.selected.clear();
+        }
         self.gesture = match tool {
+            Tool::Select => self.press_select(at, event.modifiers.shift),
             Tool::Pen => Gesture::Pen(vec![at]),
             Tool::Rectangle | Tool::Ellipse | Tool::Arrow => Gesture::Shape {
                 tool,
@@ -338,6 +419,16 @@ impl DrawView {
                 *last = local;
                 self.board.set_view(view);
             }
+            Gesture::Marquee { .. } | Gesture::Moving { .. } | Gesture::Resizing { .. } => {
+                self.drag_select(at, event.modifiers.shift);
+            }
+        }
+        if self.tool == Tool::Select && matches!(self.gesture, Gesture::Idle) {
+            let grip = self.grip_cursor(at);
+            if grip != self.grip {
+                self.grip = grip;
+                cx.notify();
+            }
         }
         if !matches!(self.gesture, Gesture::Idle) || self.tool == Tool::Eraser {
             cx.notify();
@@ -346,6 +437,10 @@ impl DrawView {
 
     fn release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let gesture = std::mem::replace(&mut self.gesture, Gesture::Idle);
+        if gesture.is_select() {
+            self.finish_select(gesture, cx);
+            return;
+        }
         let shape = match gesture {
             Gesture::Pen(raw) => Some(Shape::Stroke {
                 points: finish_stroke(&raw, self.view().zoom),
@@ -360,7 +455,7 @@ impl DrawView {
                 self.changed(cx);
                 return;
             }
-            Gesture::Idle => return,
+            _ => return,
         };
         if let Some(shape) = shape {
             self.board.add(shape, self.ink, STROKE_WIDTH);
@@ -438,14 +533,14 @@ impl DrawView {
         cx.emit(DrawEvent::Export {
             drawing: self.board.saved(),
             palette,
+            images: self.images.clone(),
         });
     }
 
     // --- Drawing ------------------------------------------------------------
 
     /// What the pointer is drawing, as an element that is not in the drawing yet.
-    fn live(&self, cx: &App) -> Option<vireo_scratchpad::Element> {
-        let _ = cx;
+    fn live(&self) -> Option<vireo_scratchpad::Element> {
         let shape = match &self.gesture {
             Gesture::Pen(points) => Some(Shape::Stroke {
                 points: finish_stroke(points, self.view().zoom),
@@ -504,31 +599,13 @@ impl DrawView {
             }))
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let separator = || {
-            div()
-                .flex_none()
-                .w(px(1.0))
-                .h(zoomed(16.0))
-                .mx_1()
-                .bg(theme.border)
-        };
-        let percent = format!("{:.0}%", self.view().zoom * 100.0);
+    /// The tools that draw, and the colors to draw in.
+    fn render_drawing_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         h_flex()
             .flex_none()
-            .h(zoomed(38.0))
-            .px_3()
             .gap_0p5()
             .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .w(zoomed(190.0))
-                    .child(TextField::new("draw-title", &self.title).bare(true)),
-            )
-            .child(separator())
+            .child(self.render_tool(Tool::Select, IconName::MousePointer2, "Select", "V", cx))
             .child(self.render_tool(Tool::Pen, IconName::Pencil, "Pen", "P", cx))
             .child(self.render_tool(Tool::Rectangle, IconName::Square, "Rectangle", "R", cx))
             .child(self.render_tool(Tool::Ellipse, IconName::Circle, "Ellipse", "O", cx))
@@ -536,9 +613,23 @@ impl DrawView {
             .child(self.render_tool(Tool::Text, IconName::Type, "Text", "T", cx))
             .child(self.render_tool(Tool::Eraser, IconName::Eraser, "Eraser", "E", cx))
             .child(self.render_tool(Tool::Hand, IconName::Hand, "Move the Canvas", "H", cx))
-            .child(separator())
-            .child(self.render_inks(cx))
-            .child(separator())
+    }
+
+    /// Undo and redo, adding a picture and deleting what is picked.
+    fn render_edit_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity().downgrade();
+        let add = div()
+            .id("draw-picture")
+            .child(
+                IconButton::new("draw-picture-button", IconName::ImagePlus)
+                    .size(FieldSize::Small)
+                    .tooltip("Add a Picture"),
+            )
+            .dropdown_menu(move |_, _| picture_menu(&view));
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .items_center()
             .child(
                 IconButton::new("draw-undo", IconName::Undo2)
                     .size(FieldSize::Small)
@@ -555,7 +646,27 @@ impl DrawView {
                     .shortcut("Ctrl+Y")
                     .on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx))),
             )
-            .child(div().flex_1())
+            .child(add)
+            .child(
+                IconButton::new("draw-delete", IconName::Trash)
+                    .size(FieldSize::Small)
+                    .disabled(self.selected.is_empty())
+                    .tooltip("Delete What Is Selected")
+                    .shortcut("Delete")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.delete_selected(&DeleteSelected, window, cx);
+                    })),
+            )
+    }
+
+    /// Zooming and the picture of the drawing.
+    fn render_view_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let percent = format!("{:.0}%", self.view().zoom * 100.0);
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .items_center()
             .child(
                 IconButton::new("draw-zoom-out", IconName::ZoomOut)
                     .size(FieldSize::Small)
@@ -592,7 +703,6 @@ impl DrawView {
                     .shortcut("F")
                     .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
             )
-            .child(separator())
             .child(
                 IconButton::new("draw-export", IconName::ImageDown)
                     .size(FieldSize::Small)
@@ -602,25 +712,76 @@ impl DrawView {
             )
     }
 
-    fn render_canvas(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The strip of tools: one line, or two when the tab is too narrow for one, the title with
+    /// the view tools above and the tools that draw and edit below, so that every tool stays
+    /// within reach.
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let elements = self.board.elements().to_vec();
-        let view = self.view();
-        let live = self.live(cx);
-        let tessellations = Rc::clone(&self.tessellations);
-        let measured = Rc::clone(&self.bounds);
-        let ring = (self.tool == Tool::Eraser)
-            .then_some(self.pointer)
-            .flatten();
-        let ring_color = theme.muted_foreground;
-        let cursor = match self.tool {
-            Tool::Text => CursorStyle::IBeam,
-            Tool::Hand if matches!(self.gesture, Gesture::Panning(_)) => CursorStyle::ClosedHand,
-            Tool::Hand => CursorStyle::OpenHand,
-            Tool::Eraser => CursorStyle::Arrow,
-            _ => CursorStyle::Crosshair,
+        let separator = || {
+            div()
+                .flex_none()
+                .w(px(1.0))
+                .h(zoomed(16.0))
+                .mx_1()
+                .bg(theme.border)
         };
-        let text_box = self.text_at.map(|at| {
+        let width = self.canvas_size()[0];
+        let title = TextField::new("draw-title", &self.title).bare(true);
+        if width > 0.0 && width < ONE_LINE_WIDTH {
+            return v_flex()
+                .flex_none()
+                .px_3()
+                .py_0p5()
+                .gap_0p5()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .min_h(zoomed(34.0))
+                        .items_center()
+                        .gap_0p5()
+                        .child(div().flex_1().min_w_0().child(title))
+                        .child(self.render_view_tools(cx)),
+                )
+                .child(
+                    h_flex()
+                        .min_h(zoomed(34.0))
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x_0p5()
+                        .child(self.render_drawing_tools(cx))
+                        .child(separator())
+                        .child(self.render_inks(cx))
+                        // A line that is full wraps here, which a rule would be left at the end of.
+                        .child(div().ml_2().child(self.render_edit_tools(cx))),
+                )
+                .into_any_element();
+        }
+        h_flex()
+            .flex_none()
+            .min_h(zoomed(38.0))
+            .px_3()
+            .items_center()
+            .gap_0p5()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().flex_none().w(zoomed(190.0)).child(title))
+            .child(separator())
+            .child(self.render_drawing_tools(cx))
+            .child(separator())
+            .child(self.render_inks(cx))
+            .child(separator())
+            .child(self.render_edit_tools(cx))
+            .child(div().flex_1().min_w(px(8.0)))
+            .child(self.render_view_tools(cx))
+            .into_any_element()
+    }
+
+    /// The box a text is typed in, at the place it will have on the canvas.
+    fn render_text_box(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let theme = cx.theme().clone();
+        let view = self.view();
+        self.text_at.map(|at| {
             let local = view.to_screen(at);
             let font = (vireo_scratchpad::TEXT_SIZE * view.zoom).max(10.0);
             div()
@@ -641,21 +802,75 @@ impl DrawView {
                         this.cancel_text(window, cx);
                     }
                 }))
-        });
-        let paint_ring = move |window: &mut Window, bounds: Bounds<Pixels>| {
-            if let Some(at) = ring {
-                let radius = px(ERASER_RADIUS);
-                let center = point(bounds.origin.x + px(at[0]), bounds.origin.y + px(at[1]));
-                window.paint_quad(quad(
-                    Bounds::centered_at(center, size(radius * 2.0, radius * 2.0)),
-                    Corners::all(radius),
-                    Hsla::transparent_black(),
-                    Edges::all(px(1.0)),
-                    ring_color,
-                    BorderStyle::Solid,
-                ));
+        })
+    }
+
+    /// How the pointer looks over the canvas.
+    fn cursor(&self) -> CursorStyle {
+        match self.tool {
+            Tool::Text => CursorStyle::IBeam,
+            Tool::Hand if matches!(self.gesture, Gesture::Panning(_)) => CursorStyle::ClosedHand,
+            Tool::Hand => CursorStyle::OpenHand,
+            Tool::Eraser => CursorStyle::Arrow,
+            Tool::Select => match (&self.gesture, self.grip) {
+                (Gesture::Resizing { .. } | Gesture::Idle, Some(grip)) => grip,
+                _ => CursorStyle::Arrow,
+            },
+            _ => CursorStyle::Crosshair,
+        }
+    }
+
+    /// What the canvas shows besides the elements: what is picked, and what is being dragged.
+    fn shown(&self) -> Shown {
+        let moving = match &self.gesture {
+            Gesture::Moving { delta, .. } => {
+                Some((self.selected.iter().copied().collect(), *delta))
             }
+            _ => None,
         };
+        let resizing = match &self.gesture {
+            Gesture::Resizing {
+                id,
+                min,
+                max,
+                grip,
+                to,
+                keep_ratio,
+            } => {
+                let (low, high) = resized_box(*min, *max, *grip, *to, *keep_ratio);
+                Some((*id, low, high))
+            }
+            _ => None,
+        };
+        let marquee = match &self.gesture {
+            Gesture::Marquee { from, to, .. } => Some((*from, *to)),
+            _ => None,
+        };
+        Shown {
+            picked: self.selected.clone(),
+            moving,
+            resizing,
+            marquee,
+        }
+    }
+
+    fn render_canvas(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.request_pictures(cx);
+        let theme = cx.theme().clone();
+        let measured = Rc::clone(&self.bounds);
+        let painted = CanvasPaint {
+            elements: self.board.elements().to_vec(),
+            view: self.view(),
+            live: self.live(),
+            tessellations: Rc::clone(&self.tessellations),
+            pictures: Rc::clone(&self.pictures),
+            shown: self.shown(),
+            ring: (self.tool == Tool::Eraser)
+                .then_some(self.pointer)
+                .flatten()
+                .map(|at| (at, theme.muted_foreground)),
+        };
+        let accent = theme.primary;
         div()
             .id("draw-canvas")
             .relative()
@@ -663,7 +878,7 @@ impl DrawView {
             .min_h_0()
             .overflow_hidden()
             .bg(theme.background)
-            .cursor(cursor)
+            .cursor(self.cursor())
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::press))
             .on_mouse_move(cx.listener(Self::drag))
@@ -672,32 +887,50 @@ impl DrawView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::scroll))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let at = window.mouse_position();
+                this.drop_pictures(paths.paths(), at, window, cx);
+            }))
+            .group("draw-canvas")
             .child(
                 canvas(
                     move |bounds, _, _| measured.set(bounds),
-                    move |bounds, (), window, cx| {
-                        let frame = Frame {
-                            origin: bounds.origin,
-                            zoom: view.zoom,
-                            top_left: view.origin,
-                        };
-                        let mut tessellations = tessellations.borrow_mut();
-                        tessellations.sweep(&elements);
-                        let settled = tessellations.paint(window, cx, &elements, frame, bounds);
-                        if let Some(live) = &live {
-                            Tessellations::paint_once(window, cx, live, frame);
-                        }
-                        paint_ring(window, bounds);
-                        if !settled {
-                            window.request_animation_frame();
-                        }
-                    },
+                    move |bounds, (), window, cx| painted.paint(bounds, window, cx),
                 )
                 .absolute()
                 .size_full(),
             )
-            .children(text_box)
+            .children(self.render_text_box(cx))
+            // What dropping a picture here would do, outlined while one is dragged over.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_2()
+                    .border_color(Hsla::transparent_black())
+                    .group_drag_over::<ExternalPaths>("draw-canvas", move |style| {
+                        style.border_color(accent)
+                    }),
+            )
     }
+}
+
+/// The menu of the button that adds a picture.
+fn picture_menu(view: &gpui::WeakEntity<DrawView>) -> Menu {
+    Menu::new()
+        .item(
+            MenuItem::new("Picture from a File\u{2026}")
+                .icon(IconName::Image)
+                .on_view(view, |_, window, cx| DrawView::choose_pictures(window, cx)),
+        )
+        .item(
+            MenuItem::new("Paste a Picture")
+                .icon(IconName::ClipboardPaste)
+                .keys("Ctrl+V")
+                .on_view(view, |this, window, cx| {
+                    this.paste(&PasteImage, window, cx);
+                }),
+        )
 }
 
 /// The shape a drag from `from` to `to` makes with `tool`, when it makes one.
@@ -719,6 +952,11 @@ impl Render for DrawView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::use_select))
+            .on_action(cx.listener(Self::delete_selected))
+            .on_action(cx.listener(Self::clear_selection))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::paste))
             .on_action(
                 cx.listener(|this, _: &UsePen, window, cx| this.use_tool(Tool::Pen, window, cx)),
             )

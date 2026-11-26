@@ -12,6 +12,9 @@ pub const STROKE_WIDTH: f32 = 2.5;
 /// What the pointer does on the canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tool {
+    /// Picks elements, alone or with a box dragged around them, and moves, resizes and
+    /// deletes what is picked.
+    Select,
     /// Draws a freehand line.
     #[default]
     Pen,
@@ -113,6 +116,15 @@ pub enum Shape {
         /// The height of its letters.
         size: f32,
     },
+    /// A picture, kept in a file beside the drawing, stretched over a box.
+    Image {
+        /// The corner of the box with the smaller coordinates.
+        min: Pt,
+        /// The opposite corner.
+        max: Pt,
+        /// The name of the picture's file in the drawing's folder of pictures.
+        file: String,
+    },
 }
 
 /// One thing on the canvas.
@@ -133,6 +145,10 @@ pub struct Element {
 fn default_width() -> f32 {
     STROKE_WIDTH
 }
+
+/// The smallest side of a picture's box, in canvas units: one that is dragged smaller is kept
+/// at this.
+pub const MIN_IMAGE_SIDE: f32 = 16.0;
 
 /// The box a line of `text` at `size` takes, which the text is not measured for: letters are a
 /// little over half as wide as they are tall in the interface's font.
@@ -168,6 +184,18 @@ impl Shape {
     pub fn arrow(from: Pt, to: Pt) -> Option<Self> {
         let (min, max) = corners(from, to);
         big_enough(min, max).then_some(Self::Arrow { from, to })
+    }
+
+    /// A picture from `file`, whose box has its top left corner at `at` and is `size` big.
+    pub fn image(at: Pt, size: Pt, file: &str) -> Self {
+        Self::Image {
+            min: at,
+            max: [
+                at[0] + size[0].max(MIN_IMAGE_SIDE),
+                at[1] + size[1].max(MIN_IMAGE_SIDE),
+            ],
+            file: file.to_owned(),
+        }
     }
 
     /// A line of text, or none when it is blank.
@@ -213,7 +241,9 @@ impl Element {
                         )
                     })
             }
-            Shape::Rect { min, max } | Shape::Ellipse { min, max } => (*min, *max),
+            Shape::Rect { min, max }
+            | Shape::Ellipse { min, max }
+            | Shape::Image { min, max, .. } => (*min, *max),
             Shape::Arrow { from, to } => corners(*from, *to),
             Shape::Text { at, text, size } => {
                 let extent = text_extent(text, *size);
@@ -223,7 +253,7 @@ impl Element {
         // An arrow's head sticks out a little more than its line is thick.
         let pad = match self.shape {
             Shape::Arrow { .. } => self.width + 12.0,
-            Shape::Text { .. } => 0.0,
+            Shape::Text { .. } | Shape::Image { .. } => 0.0,
             _ => self.width / 2.0,
         };
         ([min[0] - pad, min[1] - pad], [max[0] + pad, max[1] + pad])
@@ -250,15 +280,135 @@ impl Element {
             }
             Shape::Ellipse { min, max } => ellipse_distance(at, *min, *max) <= reach,
             Shape::Arrow { from, to } => near(*from, *to),
-            Shape::Text { .. } => {
-                let (min, max) = self.bounds();
-                at[0] >= min[0] - radius
-                    && at[0] <= max[0] + radius
-                    && at[1] >= min[1] - radius
-                    && at[1] <= max[1] + radius
-            }
+            Shape::Text { .. } => self.covers(at, radius),
+            // The eraser passes over a picture to take the lines drawn on it.
+            Shape::Image { .. } => false,
         }
     }
+
+    /// Whether `at`, give or take `slack`, is inside the box of the element.
+    fn covers(&self, at: Pt, slack: f32) -> bool {
+        let (min, max) = self.bounds();
+        at[0] >= min[0] - slack
+            && at[0] <= max[0] + slack
+            && at[1] >= min[1] - slack
+            && at[1] <= max[1] + slack
+    }
+
+    /// Whether a click `slack` wide at `at` picks the element: its line, as with the eraser,
+    /// except for what has a surface, text and pictures, which is picked anywhere on it.
+    pub fn picks(&self, at: Pt, slack: f32) -> bool {
+        match self.shape {
+            Shape::Text { .. } | Shape::Image { .. } => self.covers(at, slack),
+            _ => self.touches(at, slack),
+        }
+    }
+
+    /// Whether the element is a picture, which is drawn under every other kind.
+    pub fn is_image(&self) -> bool {
+        matches!(self.shape, Shape::Image { .. })
+    }
+
+    /// Whether the box of the element meets the box `min`–`max`.
+    pub fn meets(&self, min: Pt, max: Pt) -> bool {
+        let (low, high) = self.bounds();
+        low[0] <= max[0] && high[0] >= min[0] && low[1] <= max[1] && high[1] >= min[1]
+    }
+
+    /// The element moved by `delta`, under the name `id`.
+    #[must_use]
+    pub fn moved(&self, delta: Pt, id: u64) -> Self {
+        let by = |p: &Pt| [p[0] + delta[0], p[1] + delta[1]];
+        let shape = match &self.shape {
+            Shape::Stroke { points } => Shape::Stroke {
+                points: points.iter().map(by).collect(),
+            },
+            Shape::Rect { min, max } => Shape::Rect {
+                min: by(min),
+                max: by(max),
+            },
+            Shape::Ellipse { min, max } => Shape::Ellipse {
+                min: by(min),
+                max: by(max),
+            },
+            Shape::Arrow { from, to } => Shape::Arrow {
+                from: by(from),
+                to: by(to),
+            },
+            Shape::Text { at, text, size } => Shape::Text {
+                at: by(at),
+                text: text.clone(),
+                size: *size,
+            },
+            Shape::Image { min, max, file } => Shape::Image {
+                min: by(min),
+                max: by(max),
+                file: file.clone(),
+            },
+        };
+        Self {
+            id,
+            shape,
+            ink: self.ink,
+            width: self.width,
+        }
+    }
+
+    /// The picture with its box changed to `min`–`max`, under the name `id`; the same element
+    /// for anything but a picture.
+    #[must_use]
+    pub fn with_box(&self, min: Pt, max: Pt, id: u64) -> Self {
+        let shape = match &self.shape {
+            Shape::Image { file, .. } => Shape::Image {
+                min,
+                max,
+                file: file.clone(),
+            },
+            other => other.clone(),
+        };
+        Self {
+            id,
+            shape,
+            ink: self.ink,
+            width: self.width,
+        }
+    }
+}
+
+/// The box `min`–`max` of a picture dragged from its corner `grip` to `to`, the corner across
+/// from it staying where it is. Each side keeps at least [`MIN_IMAGE_SIDE`], and dragging past
+/// the corner across turns the box over. With `keep_ratio` the box keeps the proportions it
+/// had, following whichever way the pointer went further.
+pub fn resized_box(min: Pt, max: Pt, grip: Pt, to: Pt, keep_ratio: bool) -> (Pt, Pt) {
+    let across = |at: f32, low: f32, high: f32| {
+        if (at - low).abs() < (at - high).abs() {
+            high
+        } else {
+            low
+        }
+    };
+    let anchor = [
+        across(grip[0], min[0], max[0]),
+        across(grip[1], min[1], max[1]),
+    ];
+    let (width, height) = (max[0] - min[0], max[1] - min[1]);
+    let mut side = [
+        (to[0] - anchor[0]).abs().max(MIN_IMAGE_SIDE),
+        (to[1] - anchor[1]).abs().max(MIN_IMAGE_SIDE),
+    ];
+    if keep_ratio && width > 0.0 && height > 0.0 {
+        let scale = (side[0] / width).max(side[1] / height);
+        side = [
+            (width * scale).max(MIN_IMAGE_SIDE),
+            (height * scale).max(MIN_IMAGE_SIDE),
+        ];
+    }
+    let way = |value: f32| if value < 0.0 { -1.0 } else { 1.0 };
+    let far = [
+        anchor[0] + way(to[0] - anchor[0]) * side[0],
+        anchor[1] + way(to[1] - anchor[1]) * side[1],
+    ];
+    corners(anchor, far)
 }
 
 /// About how far `p` is from the outline of the ellipse in the box `min`–`max`: the distance in
@@ -339,6 +489,117 @@ mod tests {
     fn bounds_cover_the_thickness_of_the_line() {
         let rect = element(Shape::rect([0.0, 0.0], [10.0, 10.0]).expect("big enough"));
         assert_eq!(rect.bounds(), ([-1.0, -1.0], [11.0, 11.0]));
+    }
+
+    fn picture() -> Element {
+        element(Shape::image([100.0, 100.0], [200.0, 100.0], "a.png"))
+    }
+
+    #[test]
+    fn a_picture_is_picked_anywhere_on_it_and_not_erased() {
+        let picture = picture();
+        assert!(picture.picks([150.0, 150.0], 2.0));
+        assert!(picture.picks([99.0, 99.0], 2.0));
+        assert!(!picture.picks([50.0, 50.0], 2.0));
+        assert!(
+            !picture.touches([150.0, 150.0], 5.0),
+            "the eraser leaves it"
+        );
+        assert!(picture.is_image());
+    }
+
+    #[test]
+    fn a_rectangle_is_picked_by_its_line_and_text_anywhere() {
+        let rect = element(Shape::rect([0.0, 0.0], [100.0, 100.0]).expect("big enough"));
+        assert!(rect.picks([50.0, 0.0], 3.0));
+        assert!(
+            !rect.picks([50.0, 50.0], 3.0),
+            "what is inside stays reachable"
+        );
+        let text = element(Shape::text([0.0, 0.0], "hello").expect("not blank"));
+        assert!(text.picks([10.0, 10.0], 1.0));
+    }
+
+    #[test]
+    fn a_picture_has_at_least_a_small_box() {
+        let Shape::Image { min, max, .. } = Shape::image([0.0, 0.0], [0.0, 0.0], "a.png") else {
+            panic!("a picture");
+        };
+        assert_eq!(
+            (max[0] - min[0], max[1] - min[1]),
+            (MIN_IMAGE_SIDE, MIN_IMAGE_SIDE)
+        );
+    }
+
+    #[test]
+    fn moving_an_element_moves_all_of_it_and_renames_it() {
+        let moved = picture().moved([10.0, -5.0], 9);
+        assert_eq!(moved.id, 9);
+        assert_eq!(moved.bounds(), ([110.0, 95.0], [310.0, 195.0]));
+        let stroke = element(Shape::Stroke {
+            points: vec![[0.0, 0.0], [1.0, 2.0]],
+        });
+        let Shape::Stroke { points } = stroke.moved([3.0, 3.0], 2).shape else {
+            panic!("a stroke");
+        };
+        assert_eq!(points, [[3.0, 3.0], [4.0, 5.0]]);
+        let arrow = element(Shape::arrow([0.0, 0.0], [10.0, 10.0]).expect("long enough"));
+        let Shape::Arrow { from, to } = arrow.moved([1.0, 1.0], 3).shape else {
+            panic!("an arrow");
+        };
+        assert_eq!((from, to), ([1.0, 1.0], [11.0, 11.0]));
+    }
+
+    #[test]
+    fn a_box_meets_the_elements_it_overlaps() {
+        let picture = picture();
+        assert!(picture.meets([0.0, 0.0], [120.0, 120.0]));
+        assert!(picture.meets([150.0, 120.0], [160.0, 130.0]), "inside it");
+        assert!(!picture.meets([0.0, 0.0], [50.0, 50.0]));
+        assert!(!picture.meets([400.0, 400.0], [500.0, 500.0]));
+    }
+
+    #[test]
+    fn dragging_a_corner_keeps_the_opposite_corner_in_place() {
+        let (min, max) = ([100.0, 100.0], [300.0, 200.0]);
+        let (low, high) = resized_box(min, max, [300.0, 200.0], [400.0, 260.0], false);
+        assert_eq!((low, high), ([100.0, 100.0], [400.0, 260.0]));
+        let (low, high) = resized_box(min, max, [100.0, 100.0], [50.0, 70.0], false);
+        assert_eq!((low, high), ([50.0, 70.0], [300.0, 200.0]));
+    }
+
+    #[test]
+    fn dragging_past_the_opposite_corner_turns_the_box_and_never_collapses_it() {
+        let (min, max) = ([100.0, 100.0], [300.0, 200.0]);
+        let (low, high) = resized_box(min, max, [300.0, 200.0], [40.0, 30.0], false);
+        assert_eq!((low, high), ([40.0, 30.0], [100.0, 100.0]));
+        let (low, high) = resized_box(min, max, [300.0, 200.0], [100.0, 100.0], false);
+        assert_eq!(high[0] - low[0], MIN_IMAGE_SIDE);
+        assert_eq!(high[1] - low[1], MIN_IMAGE_SIDE);
+    }
+
+    #[test]
+    fn shift_keeps_the_proportions_following_the_longer_way_the_pointer_went() {
+        let (min, max) = ([0.0, 0.0], [200.0, 100.0]);
+        let (low, high) = resized_box(min, max, [200.0, 100.0], [400.0, 110.0], true);
+        assert_eq!((low, high), ([0.0, 0.0], [400.0, 200.0]));
+        let (low, high) = resized_box(min, max, [200.0, 100.0], [210.0, 300.0], true);
+        assert_eq!((low, high), ([0.0, 0.0], [600.0, 300.0]));
+        // From the top left corner the box grows toward the top left.
+        let (low, high) = resized_box(min, max, [0.0, 0.0], [-200.0, -50.0], true);
+        assert_eq!((low, high), ([-200.0, -100.0], [200.0, 100.0]));
+    }
+
+    #[test]
+    fn a_picture_round_trips_through_json() {
+        let picture = picture();
+        let text = serde_json::to_string(&picture).expect("serializes");
+        assert!(text.contains(r#""type":"image""#));
+        assert!(text.contains(r#""file":"a.png""#));
+        assert_eq!(
+            serde_json::from_str::<Element>(&text).expect("parses"),
+            picture
+        );
     }
 
     #[test]

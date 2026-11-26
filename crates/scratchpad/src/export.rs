@@ -3,11 +3,13 @@
 use std::io;
 
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform,
+    ColorU8, FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap,
+    PixmapPaint, Rect, Stroke, Transform,
 };
 use ttf_parser::{Face, OutlineBuilder};
 
 use crate::drawing::{Element, Ink, Saved, Shape, arrow_head, text_extent};
+use crate::images::{ImageStore, MAX_PIXELS};
 
 /// The room left around the elements, in canvas units.
 const MARGIN: f32 = 24.0;
@@ -37,16 +39,20 @@ pub struct Exported {
     pub png: Vec<u8>,
     /// Whether text was left out, for there was no font to draw it with.
     pub text_skipped: bool,
+    /// How many pictures were left out, for their files could not be read.
+    pub images_skipped: usize,
 }
 
 /// Draws everything on the drawing into a PNG at `scale` pixels to a canvas unit, in `palette`.
 /// Text is drawn from the outlines of `font`, a TrueType or OpenType file, and left out when
-/// there is none.
+/// there is none. The pictures are read from `images` and drawn first, under the lines, as they
+/// are on the canvas.
 pub fn export_png(
     drawing: &Saved,
     palette: &Palette,
     font: Option<&[u8]>,
     scale: f32,
+    images: Option<&ImageStore>,
 ) -> io::Result<Exported> {
     let Some((min, max)) = drawing.bounds() else {
         return Err(invalid("the drawing is empty"));
@@ -70,7 +76,17 @@ pub fn export_png(
     let transform = Transform::from_translate(-min[0], -min[1]).post_scale(scale, scale);
     let face = font.and_then(|bytes| Face::parse(bytes, 0).ok());
     let mut text_skipped = false;
-    for element in &drawing.elements {
+    let mut images_skipped = 0;
+    for element in drawing.elements.iter().filter(|element| element.is_image()) {
+        if !draw_image(&mut pixmap, element, images, transform, scale) {
+            images_skipped += 1;
+        }
+    }
+    for element in drawing
+        .elements
+        .iter()
+        .filter(|element| !element.is_image())
+    {
         let [r, g, b] = palette.ink(element.ink);
         let mut paint = Paint::default();
         paint.set_color_rgba8(r, g, b, 255);
@@ -83,7 +99,54 @@ pub fn export_png(
     let png = pixmap
         .encode_png()
         .map_err(|err| io::Error::other(err.to_string()))?;
-    Ok(Exported { png, text_skipped })
+    Ok(Exported {
+        png,
+        text_skipped,
+        images_skipped,
+    })
+}
+
+/// Draws a picture over its box, and reports whether it could: its file may be gone. The
+/// picture is decoded no bigger than it is drawn.
+fn draw_image(
+    pixmap: &mut Pixmap,
+    element: &Element,
+    images: Option<&ImageStore>,
+    transform: Transform,
+    scale: f32,
+) -> bool {
+    let Shape::Image { min, max, file } = &element.shape else {
+        return true;
+    };
+    let Some(store) = images else {
+        return false;
+    };
+    let (width, height) = (max[0] - min[0], max[1] - min[1]);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let side = ((width.max(height) * scale).ceil() as u32).clamp(1, LONGEST_SIDE as u32);
+    let Ok(decoded) = store.decode(file, side) else {
+        return false;
+    };
+    let pixels = u64::from(decoded.width) * u64::from(decoded.height);
+    let Some(mut picture) =
+        Pixmap::new(decoded.width, decoded.height).filter(|_| pixels <= MAX_PIXELS)
+    else {
+        return false;
+    };
+    let (rows, _) = decoded.rgba.as_chunks::<4>();
+    for (pixel, [r, g, b, a]) in picture.pixels_mut().iter_mut().zip(rows) {
+        *pixel = ColorU8::from_rgba(*r, *g, *b, *a).premultiply();
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let fit = Transform::from_scale(width / decoded.width as f32, height / decoded.height as f32)
+        .post_translate(min[0], min[1])
+        .post_concat(transform);
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    pixmap.draw_pixmap(0, 0, picture.as_ref(), &paint, fit, None);
+    true
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -149,6 +212,8 @@ fn draw(
                 pixmap.fill_path(&path, paint, FillRule::Winding, transform, None);
             }
         }
+        // Drawn before everything else, by `draw_image`.
+        Shape::Image { .. } => {}
     }
 }
 
@@ -258,7 +323,7 @@ mod tests {
 
     #[test]
     fn a_drawing_becomes_a_png_of_the_size_of_its_content() {
-        let exported = export_png(&board().saved(), &PALETTE, None, 2.0).expect("exports");
+        let exported = export_png(&board().saved(), &PALETTE, None, 2.0, None).expect("exports");
         assert!(exported.png.starts_with(b"\x89PNG"));
         assert!(!exported.text_skipped);
         let picture = decode(&exported.png);
@@ -270,7 +335,7 @@ mod tests {
     #[test]
     fn the_background_and_the_inks_are_the_palettes() {
         let picture = decode(
-            &export_png(&board().saved(), &PALETTE, None, 1.0)
+            &export_png(&board().saved(), &PALETTE, None, 1.0, None)
                 .expect("exports")
                 .png,
         );
@@ -289,7 +354,7 @@ mod tests {
 
     #[test]
     fn an_empty_drawing_cannot_be_exported() {
-        assert!(export_png(&Board::new("t").saved(), &PALETTE, None, 1.0).is_err());
+        assert!(export_png(&Board::new("t").saved(), &PALETTE, None, 1.0, None).is_err());
     }
 
     #[test]
@@ -301,7 +366,7 @@ mod tests {
             2.0,
         );
         assert!(
-            export_png(&board.saved(), &PALETTE, None, 1.0)
+            export_png(&board.saved(), &PALETTE, None, 1.0, None)
                 .expect("exports")
                 .text_skipped
         );
@@ -316,11 +381,93 @@ mod tests {
             2.0,
         );
         let picture = decode(
-            &export_png(&board.saved(), &PALETTE, None, 4.0)
+            &export_png(&board.saved(), &PALETTE, None, 4.0, None)
                 .expect("exports")
                 .png,
         );
         assert!(picture.width() <= 8193);
+    }
+
+    /// A drawing of a red picture 100 by 100 with a blue line across it, and the folder of its
+    /// pictures.
+    fn with_picture() -> (tempfile::TempDir, ImageStore, Board) {
+        let dir = tempfile::tempdir().expect("a folder");
+        let store = ImageStore::new(dir.path().join("d.images"));
+        let mut red = Pixmap::new(8, 8).expect("a pixmap");
+        red.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        let added = store
+            .add(&red.encode_png().expect("encodes"))
+            .expect("added");
+        let mut board = Board::new("t");
+        board.add(
+            Shape::image([0.0, 0.0], [100.0, 100.0], &added.file),
+            Ink::Ink,
+            1.0,
+        );
+        (dir, store, board)
+    }
+
+    #[test]
+    fn a_picture_is_drawn_over_its_box() {
+        let (_dir, store, board) = with_picture();
+        let exported =
+            export_png(&board.saved(), &PALETTE, None, 1.0, Some(&store)).expect("exports");
+        assert_eq!(exported.images_skipped, 0);
+        let picture = decode(&exported.png);
+        let middle = picture
+            .pixel(picture.width() / 2, picture.height() / 2)
+            .expect("in range");
+        assert!(
+            middle.red() > 240 && middle.green() < 20,
+            "red inside the box"
+        );
+        let corner = picture.pixel(2, 2).expect("in range");
+        assert_eq!(
+            (corner.red(), corner.green(), corner.blue()),
+            (255, 255, 255),
+            "the margin is the background"
+        );
+    }
+
+    #[test]
+    fn lines_are_drawn_over_a_picture_whatever_the_order_they_were_added_in() {
+        let (_dir, store, mut board) = with_picture();
+        board.add(
+            Shape::Stroke {
+                points: vec![[0.0, 50.0], [100.0, 50.0]],
+            },
+            Ink::Blue,
+            10.0,
+        );
+        // A second picture, added after the line, goes under it all the same.
+        let file = board.image_files()[0].to_owned();
+        board.add(
+            Shape::image([0.0, 0.0], [100.0, 100.0], &file),
+            Ink::Ink,
+            1.0,
+        );
+        let exported =
+            export_png(&board.saved(), &PALETTE, None, 1.0, Some(&store)).expect("exports");
+        let picture = decode(&exported.png);
+        let on_line = picture
+            .pixel(picture.width() / 2, picture.height() / 2)
+            .expect("in range");
+        assert!(
+            on_line.blue() > 200 && on_line.red() < 60,
+            "the line is on top"
+        );
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_read_is_left_out_and_counted() {
+        let (_dir, store, board) = with_picture();
+        let file = board.image_files()[0].to_owned();
+        std::fs::remove_file(store.path(&file).expect("a name of ours")).expect("removed");
+        let exported =
+            export_png(&board.saved(), &PALETTE, None, 1.0, Some(&store)).expect("exports");
+        assert_eq!(exported.images_skipped, 1);
+        let without = export_png(&board.saved(), &PALETTE, None, 1.0, None).expect("exports");
+        assert_eq!(without.images_skipped, 1);
     }
 
     #[test]
@@ -334,7 +481,7 @@ mod tests {
             12.0,
         );
         let picture = decode(
-            &export_png(&board.saved(), &PALETTE, None, 1.0)
+            &export_png(&board.saved(), &PALETTE, None, 1.0, None)
                 .expect("exports")
                 .png,
         );

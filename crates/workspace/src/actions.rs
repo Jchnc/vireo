@@ -136,6 +136,7 @@ actions!(
         NewScratchNote,
         NewScratchTodoList,
         NewScratchDrawing,
+        AddScratchHere,
         StartDebugging,
         StopDebugging,
         RestartDebugging,

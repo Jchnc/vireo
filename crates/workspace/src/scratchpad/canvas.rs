@@ -1,4 +1,6 @@
-//! Painting a drawing: each element is tessellated once and moved to its place on every frame.
+//! Painting a drawing: each element is tessellated once and moved to its place on every frame,
+//! the pictures are drawn first, from textures made once, and what is picked is outlined over
+//! it all.
 //!
 //! Tessellating a line is what costs, not drawing it, so an element keeps the triangles it was
 //! tessellated into. They are made at a scale of their own (a power of two near the zoom) and
@@ -8,14 +10,17 @@
 //! ones they have until a later frame, so zooming through a drawing with thousands of strokes
 //! does not stall.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use vireo_scratchpad::{Element, Ink, Pt, STROKE_WIDTH, Shape, arrow_head, simplify};
+use image::{Frame as TextureFrame, RgbaImage};
+use vireo_scratchpad::{
+    Decoded, Element, Ink, Pt, STROKE_WIDTH, Shape, arrow_head, bounds_of_ids, simplify,
+};
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme};
 use vireo_ui::gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, Hsla, Path, PathBuilder, Pixels, Point, TextAlign,
-    TextRun, Window, font, point, px, quad, size,
+    App, BorderStyle, Bounds, Corners, Edges, Hsla, Path, PathBuilder, Pixels, Point, RenderImage,
+    TextAlign, TextRun, Window, font, point, px, quad, size,
 };
 
 /// The most elements tessellated on one frame while the zoom catches up.
@@ -24,6 +29,12 @@ const BUDGET: usize = 300;
 const SCALES: (f32, f32) = (0.0625, 16.0);
 /// How many elements the cache may hold beyond those on the canvas, before it is swept.
 const SLACK: usize = 256;
+/// How many pictures keep a texture beyond those on the canvas, before the others are let go.
+const TEXTURES: usize = 24;
+/// How far outside an element its outline is drawn when it is picked, in pixels.
+const OUTLINE_GAP: f32 = 3.0;
+/// The side of the square a corner of a picked picture is held by, in pixels.
+pub(super) const HANDLE: f32 = 9.0;
 
 /// What an element has been tessellated into.
 struct Cached {
@@ -63,6 +74,15 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    /// The frame with everything in it moved by `delta` canvas units.
+    #[must_use]
+    fn shifted(self, delta: Pt) -> Self {
+        Self {
+            top_left: [self.top_left[0] - delta[0], self.top_left[1] - delta[1]],
+            ..self
+        }
+    }
+
     fn to_window(self, p: Pt) -> Point<Pixels> {
         point(
             self.origin.x + px((p[0] - self.top_left[0]) * self.zoom),
@@ -117,7 +137,7 @@ fn tessellate(element: &Element, scale: f32) -> Option<Path<Pixels>> {
                 builder.line_to(at_scale(wing, scale));
             }
         }
-        Shape::Text { .. } => return None,
+        Shape::Text { .. } | Shape::Image { .. } => return None,
     }
     builder.build().ok()
 }
@@ -141,13 +161,14 @@ impl Tessellations {
     /// matter.
     pub(super) fn sweep(&mut self, elements: &[Arc<Element>]) {
         if self.cached.len() > elements.len() + SLACK {
-            let alive: std::collections::HashSet<u64> = elements.iter().map(|e| e.id).collect();
+            let alive: HashSet<u64> = elements.iter().map(|e| e.id).collect();
             self.cached.retain(|id, _| alive.contains(id));
         }
     }
 
-    /// Paints the elements that can be seen. Returns whether some are still drawn with
-    /// triangles of another scale than they should have, for another frame to settle.
+    /// Paints the elements that can be seen, the pictures aside. Returns whether some are still
+    /// drawn with triangles of another scale than they should have, for another frame to
+    /// settle.
     pub(super) fn paint(
         &mut self,
         window: &mut Window,
@@ -155,13 +176,15 @@ impl Tessellations {
         elements: &[Arc<Element>],
         frame: Frame,
         view: Bounds<Pixels>,
+        live: &Live<'_>,
     ) -> bool {
         let theme = cx.theme().clone();
         let wanted = scale_for(frame.zoom);
         let mut remade = 0;
         let mut settled = true;
         let size = [view.size.width.as_f32(), view.size.height.as_f32()];
-        for element in elements {
+        for element in elements.iter().filter(|element| !element.is_image()) {
+            let frame = live.frame_of(element.id, frame);
             let cached = self.cached.entry(element.id).or_insert_with(|| Cached {
                 bounds: element.bounds(),
                 path: None,
@@ -225,6 +248,282 @@ impl Tessellations {
             }
         }
     }
+}
+
+/// What is happening to the elements at the moment, which is shown before the drawing itself
+/// is changed: picked elements that are being moved, and a picture that is being resized.
+#[derive(Default)]
+pub(super) struct Live<'a> {
+    /// The elements that are being moved, and by how much, in canvas units.
+    pub moving: Option<(&'a HashSet<u64>, Pt)>,
+    /// The picture that is being resized and the box it has now.
+    pub resizing: Option<(u64, Pt, Pt)>,
+}
+
+impl Live<'_> {
+    /// The frame to draw the element `id` in: moved with the others that are being moved.
+    fn frame_of(&self, id: u64, frame: Frame) -> Frame {
+        match self.moving {
+            Some((ids, delta)) if ids.contains(&id) => frame.shifted(delta),
+            _ => frame,
+        }
+    }
+
+    /// The box of the picture `id` as it is shown: where it is being resized to, or where it is.
+    fn box_of(&self, id: u64, min: Pt, max: Pt) -> (Pt, Pt) {
+        match self.resizing {
+            Some((resized, low, high)) if resized == id => (low, high),
+            _ => (min, max),
+        }
+    }
+}
+
+/// What is known of a picture: being read, ready to paint, or not readable.
+pub(super) enum Slot {
+    Loading,
+    Ready(Arc<RenderImage>),
+    Failed,
+}
+
+/// The textures of the pictures of one drawing, made once from the shrunk picture, by the name
+/// of its file.
+#[derive(Default)]
+pub(super) struct Pictures {
+    slots: HashMap<String, Slot>,
+}
+
+impl Pictures {
+    /// Notes that `file` is being read, and reports whether it was not known: it is for the
+    /// caller to read then.
+    pub(super) fn begin(&mut self, file: &str) -> bool {
+        if self.slots.contains_key(file) {
+            return false;
+        }
+        self.slots.insert(file.to_owned(), Slot::Loading);
+        true
+    }
+
+    /// Keeps what became of `file`.
+    pub(super) fn finish(&mut self, file: &str, slot: Slot) {
+        self.slots.insert(file.to_owned(), slot);
+    }
+
+    /// Lets go of the textures of pictures no longer on the canvas, once there are enough of
+    /// them to matter. A picture back after an undo is read again.
+    fn sweep(&mut self, window: &mut Window, on_canvas: &HashSet<&str>) {
+        if self.slots.len() <= on_canvas.len() + TEXTURES {
+            return;
+        }
+        self.slots.retain(|file, slot| {
+            let keep = on_canvas.contains(file.as_str());
+            if !keep && let Slot::Ready(image) = slot {
+                let _ = window.drop_image(Arc::clone(image));
+            }
+            keep
+        });
+    }
+}
+
+/// A texture for a decoded picture: the bytes are laid out blue first, as the renderer reads
+/// them.
+pub(super) fn texture_of(decoded: Decoded) -> Option<RenderImage> {
+    let mut bytes = decoded.rgba;
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let picture = RgbaImage::from_raw(decoded.width, decoded.height, bytes)?;
+    Some(RenderImage::new(vec![TextureFrame::new(picture)]))
+}
+
+/// Paints the pictures that can be seen, under everything else on the canvas, in the order
+/// they were added.
+pub(super) fn paint_pictures(
+    window: &mut Window,
+    cx: &mut App,
+    elements: &[Arc<Element>],
+    frame: Frame,
+    view: Bounds<Pixels>,
+    pictures: &mut Pictures,
+    live: &Live<'_>,
+) {
+    let theme = cx.theme().clone();
+    let size = [view.size.width.as_f32(), view.size.height.as_f32()];
+    let mut on_canvas = HashSet::new();
+    for element in elements.iter().filter(|element| element.is_image()) {
+        let Shape::Image { min, max, file } = &element.shape else {
+            continue;
+        };
+        on_canvas.insert(file.as_str());
+        let frame = live.frame_of(element.id, frame);
+        let (min, max) = live.box_of(element.id, *min, *max);
+        let (a, b) = (
+            frame_to_local(&frame, min, view),
+            frame_to_local(&frame, max, view),
+        );
+        if b[0] < 0.0 || b[1] < 0.0 || a[0] > size[0] || a[1] > size[1] {
+            continue;
+        }
+        let bounds = Bounds::from_corners(frame.to_window(min), frame.to_window(max));
+        match pictures.slots.get(file) {
+            Some(Slot::Ready(image)) => {
+                let _ = window.paint_image(
+                    bounds,
+                    bounds,
+                    Corners::default(),
+                    Arc::clone(image),
+                    0,
+                    false,
+                );
+            }
+            Some(Slot::Loading) | None => {
+                window.paint_quad(quad(
+                    bounds,
+                    Corners::default(),
+                    theme.list_hover,
+                    Edges::default(),
+                    Hsla::transparent_black(),
+                    BorderStyle::Solid,
+                ));
+            }
+            Some(Slot::Failed) => {
+                window.paint_quad(quad(
+                    bounds,
+                    Corners::default(),
+                    theme.list_hover,
+                    Edges::all(px(1.0)),
+                    theme.border,
+                    BorderStyle::Solid,
+                ));
+                paint_label(
+                    window,
+                    cx,
+                    bounds,
+                    "Picture not found",
+                    theme.muted_foreground,
+                );
+            }
+        }
+    }
+    pictures.sweep(window, &on_canvas);
+}
+
+/// A short line of text in the middle of `bounds`, when it is wide enough to hold it.
+fn paint_label(window: &mut Window, cx: &mut App, bounds: Bounds<Pixels>, text: &str, color: Hsla) {
+    let font_size = px(12.0);
+    if bounds.size.width < px(120.0) || bounds.size.height < px(24.0) {
+        return;
+    }
+    let run = TextRun {
+        len: text.len(),
+        font: font(cx.theme().font_family.clone()),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.to_owned().into(), font_size, &[run], None);
+    let origin = point(
+        bounds.origin.x + (bounds.size.width - line.width) / 2.0,
+        bounds.origin.y + (bounds.size.height - font_size * 1.3) / 2.0,
+    );
+    let _ = line.paint(origin, font_size * 1.3, TextAlign::Left, None, window, cx);
+}
+
+/// How the picked elements are outlined: a line of the theme's accent a little outside each, and
+/// when a picture alone is picked the four squares it is resized by.
+pub(super) fn paint_picked(
+    window: &mut Window,
+    cx: &mut App,
+    elements: &[Arc<Element>],
+    picked: &[u64],
+    frame: Frame,
+    live: &Live<'_>,
+) {
+    let accent = cx.theme().primary;
+    let surface = cx.theme().background;
+    let outline = |window: &mut Window, bounds: Bounds<Pixels>| {
+        window.paint_quad(quad(
+            bounds,
+            Corners::default(),
+            Hsla::transparent_black(),
+            Edges::all(px(1.0)),
+            accent,
+            BorderStyle::Solid,
+        ));
+    };
+    for element in elements
+        .iter()
+        .filter(|element| picked.contains(&element.id))
+    {
+        let (min, max) = match &element.shape {
+            Shape::Image { min, max, .. } => live.box_of(element.id, *min, *max),
+            _ => element.bounds(),
+        };
+        let frame = live.frame_of(element.id, frame);
+        outline(window, grown(frame.to_window(min), frame.to_window(max)));
+    }
+    // A picture picked alone shows what it is resized by.
+    if let [only] = picked
+        && let Some(element) = elements.iter().find(|element| element.id == *only)
+        && let Shape::Image { min, max, .. } = &element.shape
+    {
+        let frame = live.frame_of(element.id, frame);
+        let (min, max) = live.box_of(element.id, *min, *max);
+        for corner in [min, [max[0], min[1]], max, [min[0], max[1]]] {
+            let at = frame.to_window(corner);
+            window.paint_quad(quad(
+                Bounds::centered_at(at, size(px(HANDLE), px(HANDLE))),
+                Corners::all(px(2.0)),
+                surface,
+                Edges::all(px(1.5)),
+                accent,
+                BorderStyle::Solid,
+            ));
+        }
+    }
+    // Several picked elements are one group, which has an outline of its own.
+    if picked.len() > 1
+        && let Some((min, max)) = bounds_of_ids(elements, picked)
+    {
+        let frame = match live.moving {
+            Some((_, delta)) => frame.shifted(delta),
+            None => frame,
+        };
+        outline(
+            window,
+            grown_by(
+                frame.to_window(min),
+                frame.to_window(max),
+                OUTLINE_GAP * 2.0,
+            ),
+        );
+    }
+}
+
+/// The box `a`–`b`, given by two opposite corners, a little bigger on every side.
+fn grown(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
+    grown_by(a, b, OUTLINE_GAP)
+}
+
+fn grown_by(a: Point<Pixels>, b: Point<Pixels>, by: f32) -> Bounds<Pixels> {
+    let by = px(by);
+    Bounds::from_corners(point(a.x - by, a.y - by), point(b.x + by, b.y + by))
+}
+
+/// The box being dragged around elements to pick them, from one corner to the other.
+pub(super) fn paint_marquee(window: &mut Window, cx: &App, frame: Frame, from: Pt, to: Pt) {
+    let accent = cx.theme().primary;
+    let bounds = Bounds::from_corners(frame.to_window(from), frame.to_window(to));
+    window.paint_quad(quad(
+        bounds,
+        Corners::default(),
+        accent.opacity(0.08),
+        Edges::all(px(1.0)),
+        accent,
+        BorderStyle::Solid,
+    ));
 }
 
 /// Whether two points are the same one, as far as a pixel can tell.

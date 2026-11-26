@@ -58,6 +58,15 @@ pub(crate) struct Query<'a> {
 impl<'a> Query<'a> {
     /// Reads `input`: a first character that is a prefix picks the kind of
     /// hit asked for, the rest is what to look for.
+    /// A query for files only: whatever is typed names a file, even when it starts with a
+    /// character that asks for something else in the picker.
+    pub(crate) fn files(input: &'a str) -> Self {
+        Self {
+            mode: Mode::All,
+            text: input.trim_start(),
+        }
+    }
+
     pub(crate) fn parse(input: &'a str) -> Self {
         let input = input.trim_start();
         let mode = match input.chars().next() {

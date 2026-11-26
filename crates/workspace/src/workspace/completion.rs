@@ -177,6 +177,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // An `@` typed in a note of the scratchpad asks for a file to point at.
+        if trigger == Some('@') && self.scratch_at_typed(editor, offset, window, cx) {
+            return;
+        }
         self.lsp_changed(editor, cx);
         let (rope, point) = {
             let buffer = editor.read(cx).editor().buffer();
