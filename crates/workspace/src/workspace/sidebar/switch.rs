@@ -10,7 +10,7 @@ use vireo_ui::gpui::{Action, Context, Styled as _};
 
 use super::{SidebarView, Workspace};
 use crate::actions::{
-    OpenSettings, ShowBookmarks, ShowDebug, ShowExplorer, ShowScratchpad, ShowSearch,
+    OpenSettings, ShowBookmarks, ShowDebug, ShowExplorer, ShowRequests, ShowScratchpad, ShowSearch,
     ShowSourceControl, ShowTesting,
 };
 use crate::keybindings::with_shortcut;
@@ -36,7 +36,7 @@ pub(super) fn settings_button(size: FieldSize, cx: &mut Context<Workspace>) -> I
 }
 
 /// The views, in the order they are offered.
-pub(super) const SWITCHES: [Switch; 7] = [
+pub(super) const SWITCHES: [Switch; 8] = [
     Switch {
         id: "view-explorer",
         icon: Lucide::FolderClosed,
@@ -85,6 +85,13 @@ pub(super) const SWITCHES: [Switch; 7] = [
         target: SidebarView::Scratchpad,
         tip: "Scratchpad",
         action: || Box::new(ShowScratchpad),
+    },
+    Switch {
+        id: "view-requests",
+        icon: Lucide::SendHorizontal,
+        target: SidebarView::Requests,
+        tip: "Requests",
+        action: || Box::new(ShowRequests),
     },
 ];
 

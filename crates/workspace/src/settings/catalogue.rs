@@ -26,6 +26,8 @@ pub enum Section {
     LocalHistory,
     /// How the contents of the folder are searched.
     Search,
+    /// How the HTTP client sends requests.
+    Requests,
     /// Looking for newer versions of Vireo.
     Update,
 }
@@ -44,6 +46,7 @@ impl Section {
             Self::Workbench => "workbench",
             Self::LocalHistory => "local_history",
             Self::Search => "search",
+            Self::Requests => "requests",
             Self::Update => "update",
         }
     }
@@ -61,6 +64,7 @@ impl Section {
             Self::Workbench => "Workbench",
             Self::LocalHistory => "Local History",
             Self::Search => "Search",
+            Self::Requests => "Requests",
             Self::Update => "Updates",
         }
     }
@@ -78,6 +82,9 @@ impl Section {
             Self::Workbench => "How the tabs and panels around the editors look.",
             Self::LocalHistory => "The copies of files kept for restoring, without git.",
             Self::Search => "How the text of the open folder is searched.",
+            Self::Requests => {
+                "How the HTTP client sends requests: time limit, proxy and certificates."
+            }
             Self::Update => "Which new versions of Vireo it looks for, and where.",
         }
     }
@@ -940,6 +947,59 @@ pub const CATALOGUE: &[SettingSpec] = &[
         },
     },
     SettingSpec {
+        key: "requests.timeout_seconds",
+        section: Section::Requests,
+        scope: Scope::User,
+        group: "Sending",
+        title: "Default Timeout",
+        description: "How many seconds a request may take, its redirects and its body included, unless it sets its own with # @timeout.",
+        kind: Kind::Number {
+            min: 1.0,
+            max: 3600.0,
+            step: 5.0,
+        },
+    },
+    SettingSpec {
+        key: "requests.follow_redirects",
+        section: Section::Requests,
+        scope: Scope::User,
+        group: "Sending",
+        title: "Follow Redirects",
+        description: "Go to the address a redirect names, and show each step, rather than stopping at the first answer.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "requests.proxy",
+        section: Section::Requests,
+        scope: Scope::User,
+        group: "Network",
+        title: "Proxy",
+        description: "system uses the proxy the environment names (HTTPS_PROXY and the like), none sends directly, and an address such as http://localhost:8080 uses that proxy.",
+        kind: Kind::Text {
+            placeholder: "system",
+        },
+    },
+    SettingSpec {
+        key: "requests.verify_tls",
+        section: Section::Requests,
+        scope: Scope::User,
+        group: "Certificates",
+        title: "Verify Certificates",
+        description: "Refuse a server whose certificate is not trusted. Turn it off only for servers of your own, such as one made for testing.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "requests.ca_certificates",
+        section: Section::Requests,
+        scope: Scope::User,
+        group: "Certificates",
+        title: "Certificate Authorities",
+        description: "PEM or DER files of certificate authorities to trust besides those of the system, separated by semicolons.",
+        kind: Kind::Text {
+            placeholder: "C:/certs/company.pem; /etc/ssl/dev.pem",
+        },
+    },
+    SettingSpec {
         key: "update.channel",
         section: Section::Update,
         scope: Scope::User,
@@ -1124,6 +1184,7 @@ mod tests {
             Section::Workbench,
             Section::LocalHistory,
             Section::Search,
+            Section::Requests,
             Section::Update,
         ] {
             let listed = groups(section);

@@ -4,7 +4,7 @@ use vireo_chirp::SendError;
 use vireo_chirp::view::{self, Kind, Outcome, PRETTY_LIMIT, SHOWN_LIMIT};
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ObjectFit,
@@ -12,22 +12,22 @@ use vireo_ui::gpui::{
     px,
 };
 use vireo_ui::list::{TabItem, TabShape};
-use vireo_ui::loading::Loading;
+use vireo_ui::loading::{Lead, Loading, SkeletonRows};
+use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color, scrolled};
 
-use super::request_pane::note_line;
 use super::view::{Answer, ChirpView, Mode, Phase, Reply};
 
 /// Height of the line of status, time and size.
-const STATUS_HEIGHT: f32 = 34.0;
+const STATUS_HEIGHT: f32 = 36.0;
 /// Height of the row of sections.
-const SECTION_HEIGHT: f32 = 30.0;
+const SECTION_HEIGHT: f32 = 32.0;
 /// Width of the column of header names.
 const NAME_WIDTH: f32 = 180.0;
 
 /// The color a status is written in.
-fn status_color(status: u16, cx: &vireo_ui::gpui::App) -> Hsla {
+pub(super) fn status_color(status: u16, cx: &vireo_ui::gpui::App) -> Hsla {
     let colors = &cx.vireo_theme().colors;
     Hsla::from(color(match Outcome::of(status) {
         Outcome::Success => colors.success,
@@ -39,32 +39,100 @@ fn status_color(status: u16, cx: &vireo_ui::gpui::App) -> Hsla {
 
 impl ChirpView {
     pub(super) fn render_response(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let body = match &self.phase {
-            Phase::Idle => centered(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child("Send a request to see what comes back."),
-                    )
-                    .child(
-                        div()
-                            .text_size(zoomed(11.5))
-                            .text_color(theme.muted_foreground.opacity(0.7))
-                            .child(
-                                "Ctrl+Enter sends it, from here or from a line of a .http file.",
-                            ),
-                    ),
-            ),
-            Phase::Sending => centered(Loading::new("Waiting for the server")),
+            Phase::Idle => Self::render_idle(cx),
+            Phase::Sending => Self::render_sending(cx),
             Phase::Failed(message) => self.render_failure(message, cx),
             Phase::Streaming { head, open } => self.render_stream(head, *open, cx),
             Phase::Done(answer) => self.render_answer(answer, cx),
         };
         div().size_full().child(body).into_any_element()
+    }
+
+    /// What shows before anything was sent: what to do, and the keys to do it with.
+    fn render_idle(cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let accent = Hsla::from(color(cx.vireo_theme().colors.accent));
+        let key = |text: &'static str| {
+            div()
+                .px_1p5()
+                .rounded(theme.radius)
+                .bg(theme.muted.opacity(0.6))
+                .text_size(zoomed(11.0))
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let tip = |keys: Vec<&'static str>, what: &'static str| {
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(h_flex().gap_1().children(keys.into_iter().map(key)))
+                .child(
+                    div()
+                        .text_size(zoomed(11.5))
+                        .text_color(theme.muted_foreground)
+                        .child(what),
+                )
+        };
+        centered(
+            v_flex()
+                .max_w_full()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .size(zoomed(40.0))
+                        .rounded_full()
+                        .bg(accent.opacity(0.12))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(IconName::SendHorizontal).text_color(accent)),
+                )
+                .child(
+                    v_flex()
+                        .items_center()
+                        .text_center()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("Send a request to see the answer"),
+                        )
+                        .child(
+                            div()
+                                .text_size(zoomed(12.0))
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    "The status, the time, the headers and the body appear here.",
+                                ),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .gap_1p5()
+                        .child(tip(vec!["Ctrl", "Enter"], "Send"))
+                        .child(tip(vec!["Ctrl", "S"], "Save the request"))
+                        .child(tip(vec!["Ctrl", "L"], "Go to the address")),
+                ),
+        )
+    }
+
+    /// What shows while the request is on its way: the shape of an answer, not yet filled.
+    fn render_sending(cx: &mut Context<Self>) -> AnyElement {
+        let _ = cx;
+        v_flex()
+            .size_full()
+            .gap_2()
+            .p_3()
+            .child(Loading::new("Waiting for the server"))
+            .child(
+                SkeletonRows::new(8)
+                    .lead(Lead::None)
+                    .row_height(22.0)
+                    .w_full(),
+            )
+            .into_any_element()
     }
 
     fn render_failure(&self, message: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -82,7 +150,7 @@ impl ChirpView {
                         .gap_2()
                         .items_center()
                         .text_color(Hsla::from(color(colors.error)))
-                        .child(vireo_ui::gpui::component::Icon::new(IconName::CircleX))
+                        .child(Icon::new(IconName::CircleX))
                         .child(div().font_weight(FontWeight::MEDIUM).child(title)),
                 )
                 .when(!cancelled, |column| {
@@ -95,7 +163,14 @@ impl ChirpView {
                 })
                 .when(!self.unresolved.is_empty(), |column| {
                     column.child(self.render_unresolved(cx))
-                }),
+                })
+                .child(
+                    Button::new("chirp-retry", "Send Again")
+                        .kind(ButtonKind::Secondary)
+                        .size(FieldSize::Small)
+                        .icon(IconName::RotateCw)
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                ),
         )
     }
 
@@ -109,9 +184,7 @@ impl ChirpView {
             .items_center()
             .text_size(zoomed(12.0))
             .text_color(warning)
-            .child(vireo_ui::gpui::component::Icon::new(
-                IconName::TriangleAlert,
-            ))
+            .child(Icon::new(IconName::TriangleAlert))
             .child(format!(
                 "Not filled in: {}",
                 self.unresolved
@@ -166,7 +239,13 @@ impl ChirpView {
         let waiting = rows.is_empty();
         v_flex()
             .size_full()
-            .child(Self::render_status(head.status, &head.reason, None, cx))
+            .child(Self::render_status(
+                head.status,
+                &head.reason,
+                None,
+                self.wrap,
+                cx,
+            ))
             .child(
                 h_flex()
                     .h(zoomed(SECTION_HEIGHT))
@@ -201,11 +280,28 @@ impl ChirpView {
             .into_any_element()
     }
 
-    /// The line with the status, the time and the size of an answer.
+    /// What the time of an answer is made of, for the tip of its chip.
+    fn timing_tip(answer: &Answer) -> Tip {
+        let response = &answer.response;
+        let waiting = response.head.elapsed.min(response.elapsed);
+        let reading = response.elapsed.saturating_sub(waiting);
+        let mut lines = vec![
+            format!("Waiting for the server  {}", view::duration(waiting)),
+            format!("Reading the body  {}", view::duration(reading)),
+        ];
+        if !response.head.hops.is_empty() {
+            lines.push(format!("{} redirects followed", response.head.hops.len()));
+        }
+        Tip::new(format!("{} in all", view::duration(response.elapsed))).detail(lines.join("\n"))
+    }
+
+    /// The line with the status, the time and the size of an answer, and the buttons that act on
+    /// it. It wraps when the pane is narrow.
     fn render_status(
         status: u16,
         reason: &str,
         answer: Option<&Answer>,
+        wrap: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -216,30 +312,42 @@ impl ChirpView {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let mut row = h_flex()
-            .flex_none()
-            .h(zoomed(STATUS_HEIGHT))
-            .px_3()
-            .gap_3()
+        let mut facts = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_x_3()
+            .gap_y_1()
+            .flex_wrap()
             .items_center()
             .child(
                 h_flex()
+                    .px_2()
+                    .h(zoomed(22.0))
                     .gap_1p5()
                     .items_center()
-                    .child(div().size(px(7.0)).rounded_full().bg(tint))
+                    .rounded(theme.radius)
+                    .bg(tint.opacity(0.14))
+                    .child(div().size(px(6.0)).rounded_full().bg(tint))
                     .child(
                         div()
-                            .text_size(zoomed(13.0))
+                            .text_size(zoomed(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tint)
                             .child(format!("{status} {reason}").trim_end().to_owned()),
                     ),
             );
+        let mut buttons = h_flex().flex_none().gap_0p5().items_center();
         if let Some(answer) = answer {
             let response = &answer.response;
             let size = view::size(response.body.len() as u64);
-            row = row
-                .child(detail(view::duration(response.elapsed)))
+            facts = facts
+                .child(Tipped::new(
+                    "chirp-time-tip",
+                    Self::timing_tip(answer),
+                    div()
+                        .id("chirp-time")
+                        .child(detail(view::duration(response.elapsed))),
+                ))
                 .child(detail(if response.truncated {
                     format!("{size}, cut")
                 } else {
@@ -247,9 +355,6 @@ impl ChirpView {
                 }))
                 .when_some(response.head.media_type(), |row, kind| {
                     row.child(detail(kind))
-                })
-                .when(!response.head.hops.is_empty(), |row| {
-                    row.child(detail(format!("{} redirects", response.head.hops.len())))
                 })
                 .when_some(response.interrupted.clone(), |row, why| {
                     row.child(
@@ -259,23 +364,66 @@ impl ChirpView {
                             .child(why),
                     )
                 });
+            buttons = Self::answer_buttons(answer, wrap, buttons, cx);
         }
-        row.child(div().flex_1())
-            .when(answer.is_some(), |row| {
-                row.child(
-                    IconButton::new("chirp-copy-body", IconName::Copy)
-                        .size(FieldSize::Small)
-                        .tooltip("Copy the Body")
-                        .on_click(cx.listener(|this, _, window, cx| this.copy_body(window, cx))),
-                )
-                .child(
-                    IconButton::new("chirp-save-body", IconName::Download)
-                        .size(FieldSize::Small)
-                        .tooltip("Save the Body to a File")
-                        .on_click(cx.listener(|this, _, window, cx| this.save_body(window, cx))),
-                )
-            })
+        h_flex()
+            .flex_none()
+            .min_h(zoomed(STATUS_HEIGHT))
+            .px_3()
+            .py_1()
+            .gap_2()
+            .items_start()
+            .child(facts)
+            .child(buttons)
             .into_any_element()
+    }
+
+    /// The buttons that act on an answer: show the page, search it, wrap it, copy it and keep it.
+    fn answer_buttons(
+        answer: &Answer,
+        wrap: bool,
+        mut buttons: vireo_ui::gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> vireo_ui::gpui::Div {
+        if answer.kind == Kind::Html && answer.text.is_some() {
+            buttons = buttons.child(
+                IconButton::new("chirp-preview", IconName::Globe)
+                    .size(FieldSize::Small)
+                    .tooltip("Show the Page in a Browser Tab")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_preview(window, cx);
+                    })),
+            );
+        }
+        buttons = buttons
+            .child(
+                IconButton::new("chirp-find", IconName::Search)
+                    .size(FieldSize::Small)
+                    .tooltip("Find in the Body (Ctrl+F)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.find_in_response(window, cx);
+                    })),
+            )
+            .child(
+                IconButton::new("chirp-wrap", IconName::TextWrap)
+                    .size(FieldSize::Small)
+                    .toggled(wrap)
+                    .tooltip("Wrap the Lines")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_wrap(cx))),
+            )
+            .child(
+                IconButton::new("chirp-copy-body", IconName::Copy)
+                    .size(FieldSize::Small)
+                    .tooltip("Copy the Body")
+                    .on_click(cx.listener(|this, _, window, cx| this.copy_body(window, cx))),
+            )
+            .child(
+                IconButton::new("chirp-save-body", IconName::Download)
+                    .size(FieldSize::Small)
+                    .tooltip("Save the Body to a File")
+                    .on_click(cx.listener(|this, _, window, cx| this.save_body(window, cx))),
+            );
+        buttons
     }
 
     fn render_answer(&self, answer: &Answer, cx: &mut Context<Self>) -> AnyElement {
@@ -287,7 +435,8 @@ impl ChirpView {
             Reply::Headers => self.render_headers(answer, cx),
             Reply::Cookies => self.render_cookies(cx),
         };
-        let status_row = Self::render_status(head.status, &head.reason, Some(answer), cx);
+        let status_row =
+            Self::render_status(head.status, &head.reason, Some(answer), self.wrap, cx);
         let unresolved_row = (!self.unresolved.is_empty()).then(|| self.render_unresolved(cx));
         let tab = |reply: Reply, label: String, id: &'static str| {
             TabItem::new(id)
@@ -329,27 +478,35 @@ impl ChirpView {
             .child(
                 h_flex()
                     .flex_none()
-                    .h(zoomed(SECTION_HEIGHT))
+                    .min_h(zoomed(SECTION_HEIGHT))
                     .px_2()
+                    .py_1()
                     .gap_1()
-                    .items_center()
-                    .child(tab(Reply::Body, "Body".to_owned(), "chirp-reply-body"))
-                    .child(tab(
-                        Reply::Headers,
-                        format!("Headers {}", head.headers.len()),
-                        "chirp-reply-headers",
-                    ))
-                    .child(tab(
-                        Reply::Cookies,
-                        if cookies > 0 {
-                            format!("Cookies {cookies}")
-                        } else {
-                            "Cookies".to_owned()
-                        },
-                        "chirp-reply-cookies",
-                    ))
-                    .child(div().flex_1())
-                    .children(modes),
+                    .items_start()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .flex_wrap()
+                            .items_center()
+                            .child(tab(Reply::Body, "Body".to_owned(), "chirp-reply-body"))
+                            .child(tab(
+                                Reply::Headers,
+                                format!("Headers {}", head.headers.len()),
+                                "chirp-reply-headers",
+                            ))
+                            .child(tab(
+                                Reply::Cookies,
+                                if cookies > 0 {
+                                    format!("Cookies {cookies}")
+                                } else {
+                                    "Cookies".to_owned()
+                                },
+                                "chirp-reply-cookies",
+                            )),
+                    )
+                    .child(h_flex().flex_none().gap_1().children(modes)),
             )
             .child(div().h(px(1.0)).w_full().bg(theme.border))
             .child(div().flex_1().min_h_0().child(content))
@@ -648,6 +805,15 @@ fn centered(content: impl IntoElement) -> AnyElement {
         .items_center()
         .justify_center()
         .p_4()
-        .child(content)
+        .child(div().max_w_full().min_w_0().child(content))
         .into_any_element()
+}
+
+/// A line of small muted text.
+fn note_line(text: &'static str) -> impl IntoElement {
+    div()
+        .px_1()
+        .text_size(zoomed(11.5))
+        .child(text)
+        .opacity(0.65)
 }

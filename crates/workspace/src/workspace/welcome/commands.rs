@@ -16,13 +16,14 @@ use vireo_ui::loading::Spinner;
 use vireo_ui::zoom::zoomed;
 
 use crate::actions::{
-    CloneRepository, CommandPalette, ConnectToHost, GoToFile, NewFile, Open, OpenFolder,
+    CloneRepository, CommandPalette, ConnectToHost, GoToFile, NewFile, NewRequestTab, Open,
+    OpenFolder,
 };
 use crate::keybindings::shortcut;
 use crate::workspace::Workspace;
 
 /// How many of the commands start work, ahead of the ones that jump.
-const STARTERS: usize = 4;
+const STARTERS: usize = 5;
 /// Height of an entry.
 const ENTRY_HEIGHT: f32 = 32.0;
 
@@ -35,7 +36,7 @@ pub(super) struct Command {
 }
 
 /// Every command, the ones that start work first.
-pub(super) fn all() -> [Command; 7] {
+pub(super) fn all() -> [Command; 8] {
     let command = |id, icon, title, action: Box<dyn Action>| Command {
         id,
         icon,
@@ -60,6 +61,12 @@ pub(super) fn all() -> [Command; 7] {
             IconName::FilePlus,
             "New File",
             Box::new(NewFile),
+        ),
+        command(
+            "new-request",
+            IconName::SendHorizontal,
+            "New Request",
+            Box::new(NewRequestTab),
         ),
         command(
             "connect",

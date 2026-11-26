@@ -389,6 +389,9 @@ impl Workspace {
                     .filter(|url| !url.is_empty())
                     .map(|url| Page::Browser { url }),
                 TabKey::Scratch(_) => self.scratch_item(key).cloned().map(Page::Scratch),
+                TabKey::Request(_) => self
+                    .request_snapshot(key, cx)
+                    .map(|snapshot| Page::Request(Box::new(snapshot))),
                 _ => None,
             };
             if let Some(page) = page {

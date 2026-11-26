@@ -1,8 +1,10 @@
 //! The request tab itself: what it holds, how a request goes in and out of its fields, and how it
 //! is sent and its answer taken.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,25 +19,28 @@ use vireo_chirp::{
     SendError, Variables, prepare, spawn,
 };
 use vireo_editor_core::{Buffer, Editor};
-use vireo_editor_view::{Appearance, EditorView, LineNumbers, RunState};
+use vireo_editor_view::{Appearance, EditorEvent, EditorView, LineNumbers, RunState};
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::{
     AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Image,
-    ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Task, Window, div, px, relative,
+    ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Size,
+    Styled as _, Subscription, Task, Window,
 };
 use vireo_ui::toast::Toast;
 
 use super::hub::Hub;
 use super::pretty::{self, Shown};
+use super::request_pane::{FORM, HEADERS, PARAMS, PARTS, VARIABLES};
+use super::save::SavedAs;
 use super::table::{PairTable, TableEvent};
-use super::{FocusAddress, KEY_CONTEXT, NextSection, PreviousSection, StopRequest};
+use super::{
+    FindInResponse, FocusAddress, KEY_CONTEXT, NextSection, PreviousSection, SaveRequestAs,
+    StopRequest, ToggleLayout,
+};
+use super::{layout, preview};
 use crate::actions::{CopyRequestAsCurl, ImportRequestFromCurl, Save, SendRequest};
-
-/// How wide the window must be for the list of history to be open in a new tab.
-const RAIL_MIN_WINDOW: f32 = 1100.0;
 
 /// How many characters one change of the address must add for it to be a paste.
 const PASTE_LENGTH: usize = 6;
@@ -61,14 +66,17 @@ pub(crate) enum ChirpEvent {
         key: String,
         state: Option<RunState>,
     },
-    /// The request is to be saved in a collection.
+    /// The request is to be saved: where it is saved already, or with a name and a place to be
+    /// asked for when it is not or `ask` says to.
     Save {
         request: Request,
-        /// The collection and the title it was opened from, when it was.
-        from: Option<(String, String)>,
+        saved_as: Option<SavedAs>,
+        ask: bool,
     },
     /// A file is to be shown, at a line.
     Open { path: PathBuf, line: usize },
+    /// A page was written to `path`, to be shown in a browser tab.
+    Preview { path: PathBuf },
 }
 
 impl EventEmitter<ChirpEvent> for ChirpView {}
@@ -80,7 +88,7 @@ pub(super) enum Section {
     Headers,
     Body,
     Auth,
-    Environment,
+    Variables,
 }
 
 impl Section {
@@ -89,7 +97,7 @@ impl Section {
         Self::Headers,
         Self::Body,
         Self::Auth,
-        Self::Environment,
+        Self::Variables,
     ];
 }
 
@@ -107,13 +115,6 @@ pub(super) enum Mode {
     Pretty,
     Raw,
     Preview,
-}
-
-/// The list beside the request.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Rail {
-    History,
-    Saved,
 }
 
 /// How the request signs in; the fields it uses are the two of the tab's.
@@ -181,13 +182,22 @@ pub(super) enum Phase {
 }
 
 /// A request tab.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each switch is a state of the tab of its own"
+)]
 pub(crate) struct ChirpView {
     pub(super) hub: Entity<Hub>,
     pub(super) focus: FocusHandle,
     pub(super) draft: Draft,
     pub(super) origin: Option<Origin>,
-    /// The collection and the title the request was opened from, which saving writes back to.
-    pub(super) saved_as: Option<(String, String)>,
+    /// The request of a `.http` file that this one is saved in, which saving writes back to.
+    pub(super) saved_as: Option<SavedAs>,
+    /// The request as it was when it was last saved or opened, to tell whether it changed.
+    pub(super) baseline: Request,
+    /// How many times something was edited, so that [`Self::is_dirty`] looks again only then.
+    pub(super) revision: u64,
+    pub(super) dirty: Cell<Option<(u64, bool)>>,
     pub(super) title: Option<String>,
     pub(super) url: Entity<InputState>,
     pub(super) params: Entity<PairTable>,
@@ -201,11 +211,13 @@ pub(crate) struct ChirpView {
     pub(super) auth_b: Entity<InputState>,
     pub(super) auth_kind: AuthKind,
     pub(super) in_query: bool,
+    /// Whether the token or password of the sign-in shows instead of dots.
+    pub(super) reveal: bool,
     pub(super) section: Section,
     pub(super) reply: Reply,
     pub(super) mode: Mode,
-    pub(super) rail: Rail,
-    pub(super) rail_open: bool,
+    /// Whether the lines of the answer wrap at the edge of the pane.
+    pub(super) wrap: bool,
     pub(super) phase: Phase,
     /// The names of the variables the last request left unfilled.
     pub(super) unresolved: Vec<String>,
@@ -215,9 +227,13 @@ pub(crate) struct ChirpView {
     generation: u64,
     /// How long the address was after the last change, to tell a paste from typing.
     address_len: usize,
+    /// How big the tab was last drawn, which decides what fits.
+    pub(super) area: Rc<Cell<Size<Pixels>>>,
+    /// Whether the handle between the request and the answer is being dragged.
+    pub(super) resizing: bool,
     pub(super) scroll: vireo_ui::gpui::ScrollHandle,
     pub(super) reply_scroll: vireo_ui::gpui::ScrollHandle,
-    pub(super) rail_scroll: vireo_ui::gpui::ScrollHandle,
+    body_events: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -275,20 +291,12 @@ fn now() -> i64 {
 impl ChirpView {
     pub(crate) fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/api"));
-        let table = |id, key, value, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| PairTable::new(id, key, value, window, cx))
-        };
-        let params = table("chirp-params", "Parameter", "Value", window, cx);
-        let headers = table("chirp-headers", "Header", "Value", window, cx);
-        let form = table("chirp-form", "Field", "Value", window, cx);
-        let parts = table(
-            "chirp-parts",
-            "Field",
-            "Value, or @path of a file",
-            window,
-            cx,
-        );
-        let variables = table("chirp-variables", "Variable", "Value", window, cx);
+        let table = |id, spec, cx: &mut Context<Self>| cx.new(|_| PairTable::new(id, spec));
+        let params = table("chirp-params", PARAMS, cx);
+        let headers = table("chirp-headers", HEADERS, cx);
+        let form = table("chirp-form", FORM, cx);
+        let parts = table("chirp-parts", PARTS, cx);
+        let variables = table("chirp-variables", VARIABLES, cx);
         let body = editor("", None, false, window, cx);
         let file = cx.new(|cx| InputState::new(window, cx).placeholder("Path of the file to send"));
         let auth_a = cx.new(|cx| InputState::new(window, cx));
@@ -303,14 +311,25 @@ impl ChirpView {
             |this, table, _: &TableEvent, window, cx| this.params_edited(table, window, cx),
         ));
         for other in [&headers, &form, &parts, &variables] {
-            subscriptions.push(cx.subscribe(other, |_, _, _: &TableEvent, cx| cx.notify()));
+            subscriptions.push(cx.subscribe(other, |this, _, _: &TableEvent, cx| this.edited(cx)));
         }
+        for input in [&auth_a, &auth_b, &file] {
+            subscriptions.push(cx.subscribe(input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.edited(cx);
+                }
+            }));
+        }
+        let body_events = Self::watch_body(&body, cx);
         Self {
             hub,
             focus: cx.focus_handle(),
             draft: Draft::default(),
             origin: None,
             saved_as: None,
+            baseline: Request::get(""),
+            revision: 0,
+            dirty: Cell::new(None),
             title: None,
             url,
             params,
@@ -324,11 +343,11 @@ impl ChirpView {
             auth_b,
             auth_kind: AuthKind::None,
             in_query: false,
+            reveal: false,
             section: Section::Params,
             reply: Reply::Body,
             mode: Mode::Pretty,
-            rail: Rail::History,
-            rail_open: window.viewport_size().width > px(RAIL_MIN_WINDOW),
+            wrap: true,
             phase: Phase::Idle,
             unresolved: Vec::new(),
             sending: None,
@@ -336,11 +355,22 @@ impl ChirpView {
             parser: EventParser::default(),
             generation: 0,
             address_len: 0,
+            area: Rc::new(Cell::new(Size::default())),
+            resizing: false,
             scroll: vireo_ui::gpui::ScrollHandle::new(),
             reply_scroll: vireo_ui::gpui::ScrollHandle::new(),
-            rail_scroll: vireo_ui::gpui::ScrollHandle::new(),
+            body_events,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Follows the edits of the editor of the request's body.
+    fn watch_body(body: &Entity<EditorView>, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe(body, |this, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Changed) {
+                this.edited(cx);
+            }
+        })
     }
 
     /// What the tab is called.
@@ -358,11 +388,6 @@ impl ChirpView {
             .map_or(url, |(_, rest)| rest)
             .trim_end_matches('/');
         format!("{} {}", self.draft.method, path)
-    }
-
-    /// Closes the list beside the request, to leave room in a tab that is narrow.
-    pub(crate) fn hide_rail(&mut self) {
-        self.rail_open = false;
     }
 
     /// The `.http` file the request in the tab came from.
@@ -397,7 +422,7 @@ impl ChirpView {
                 let pairs = self.draft.params.clone();
                 self.params
                     .update(cx, |table, cx| table.set_pairs(&pairs, window, cx));
-                cx.notify();
+                self.edited(cx);
             }
             InputEvent::PressEnter { .. } => self.send(window, cx),
             _ => {}
@@ -420,10 +445,11 @@ impl ChirpView {
             self.url
                 .update(cx, |input, cx| input.set_value(url, window, cx));
         }
-        cx.notify();
+        self.edited(cx);
     }
 
-    /// Shows `request` in the fields, in place of what they held.
+    /// Shows `request` in the fields, in place of what they held. It is the request that is
+    /// saved, as far as the tab knows.
     pub(crate) fn load(
         &mut self,
         request: &Request,
@@ -467,6 +493,7 @@ impl ChirpView {
             _ => None,
         };
         self.body = editor(&draft.text, language, false, window, cx);
+        self.body_events = Self::watch_body(&self.body, cx);
         self.file.update(cx, |input, cx| {
             input.set_value(draft.file.clone(), window, cx);
         });
@@ -488,6 +515,7 @@ impl ChirpView {
             .update(cx, |input, cx| input.set_value(a, window, cx));
         self.auth_b
             .update(cx, |input, cx| input.set_value(b, window, cx));
+        self.apply_masks(window, cx);
         self.section = if draft.body_kind != BodyKind::None {
             Section::Body
         } else if !draft.params.is_empty() {
@@ -495,15 +523,28 @@ impl ChirpView {
         } else {
             Section::Headers
         };
-        cx.notify();
+        self.mark_clean(cx);
     }
 
-    /// Reads the fields into the draft.
-    fn collect(&mut self, cx: &mut Context<Self>) {
-        self.draft.url = self.url.read(cx).value().to_string();
-        self.draft.headers = self.headers.read(cx).pairs(cx);
-        self.draft.form = self.form.read(cx).pairs(cx);
-        self.draft.parts = self
+    /// Hides the token or the password of the sign-in, or shows it.
+    pub(super) fn apply_masks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (first, second) = (
+            self.auth_kind == AuthKind::Bearer && !self.reveal,
+            matches!(self.auth_kind, AuthKind::Basic | AuthKind::ApiKey) && !self.reveal,
+        );
+        self.auth_a
+            .update(cx, |input, cx| input.set_masked(first, window, cx));
+        self.auth_b
+            .update(cx, |input, cx| input.set_masked(second, window, cx));
+    }
+
+    /// The draft with the fields read into it: what the request is as it stands.
+    pub(super) fn collected(&self, cx: &vireo_ui::gpui::App) -> Draft {
+        let mut draft = self.draft.clone();
+        draft.url = self.url.read(cx).value().to_string();
+        draft.headers = self.headers.read(cx).pairs(cx);
+        draft.form = self.form.read(cx).pairs(cx);
+        draft.parts = self
             .parts
             .read(cx)
             .pairs(cx)
@@ -523,13 +564,13 @@ impl ChirpView {
                 },
             })
             .collect();
-        self.draft.text = self.body.read(cx).editor().buffer().rope().to_string();
-        self.draft.file = self.file.read(cx).value().to_string();
+        draft.text = self.body.read(cx).editor().buffer().rope().to_string();
+        draft.file = self.file.read(cx).value().to_string();
         let (a, b) = (
             self.auth_a.read(cx).value().to_string(),
             self.auth_b.read(cx).value().to_string(),
         );
-        self.draft.auth = match self.auth_kind {
+        draft.auth = match self.auth_kind {
             AuthKind::None => Auth::None,
             AuthKind::Bearer => Auth::Bearer(a),
             AuthKind::Basic => Auth::Basic {
@@ -542,17 +583,18 @@ impl ChirpView {
                 in_query: self.in_query,
             },
         };
+        draft
     }
 
     /// The request the fields describe, as it is before its variables are filled in.
     pub(crate) fn request(&mut self, cx: &mut Context<Self>) -> Request {
-        self.collect(cx);
+        self.draft = self.collected(cx);
         self.draft.to_request()
     }
 
     /// The variables a request of this tab is sent with: the environment's, the tab's own, and
     /// those of the file it came from, which win.
-    fn variables_now(&self, cx: &vireo_ui::gpui::App) -> Variables {
+    pub(super) fn variables_now(&self, cx: &vireo_ui::gpui::App) -> Variables {
         let hub = self.hub.read(cx);
         let mut variables = Variables::default();
         variables.extend(hub.environments.variables(hub.environment.as_deref()));
@@ -914,7 +956,7 @@ impl ChirpView {
 
     /// Makes the editor that shows the body in the mode chosen, when there is not one yet.
     pub(super) fn ensure_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = self.mode;
+        let (mode, wrap) = (self.mode, self.wrap);
         let Phase::Done(answer) = &mut self.phase else {
             return;
         };
@@ -941,7 +983,9 @@ impl ChirpView {
         if slot.is_some() {
             return;
         }
-        *slot = Some(editor(&text, language, true, window, cx));
+        let viewer = editor(&text, language, true, window, cx);
+        viewer.update(cx, |view, cx| view.set_soft_wrap(wrap, cx));
+        *slot = Some(viewer);
     }
 
     /// Shows the body in `mode`.
@@ -1055,20 +1099,106 @@ impl ChirpView {
         window.focus(&handle, cx);
     }
 
-    /// Asks the window to save the request in a collection.
+    /// Asks the window to save the request: where it is saved already, or in a place it asks
+    /// for.
     pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
+        self.ask_save(false, cx);
+    }
+
+    /// Asks the window to save the request in a new place, whether it is saved or not.
+    pub(crate) fn save_as(&mut self, cx: &mut Context<Self>) {
+        self.ask_save(true, cx);
+    }
+
+    fn ask_save(&mut self, ask: bool, cx: &mut Context<Self>) {
         let request = self.request(cx);
         cx.emit(ChirpEvent::Save {
             request,
-            from: self.saved_as.clone(),
+            saved_as: self.saved_as.clone(),
+            ask,
         });
     }
 
-    /// Notes where the request is saved, so that saving again writes to the same place.
-    pub(crate) fn saved(&mut self, collection: String, title: String, cx: &mut Context<Self>) {
-        self.title = Some(title.clone());
-        self.saved_as = Some((collection, title));
+    /// Chooses how the request signs in.
+    pub(super) fn set_auth_kind(
+        &mut self,
+        kind: AuthKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.auth_kind = kind;
+        self.apply_masks(window, cx);
+        self.edited(cx);
+    }
+
+    /// Shows the token or the password of the sign-in, or hides it.
+    pub(super) fn toggle_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal = !self.reveal;
+        self.apply_masks(window, cx);
         cx.notify();
+    }
+
+    /// Wraps the lines of the answer at the edge of the pane, or lets them run on.
+    pub(super) fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
+        self.wrap = !self.wrap;
+        let wrap = self.wrap;
+        if let Phase::Done(answer) = &self.phase {
+            for view in [&answer.pretty_view, &answer.raw_view]
+                .into_iter()
+                .flatten()
+            {
+                view.update(cx, |view, cx| view.set_soft_wrap(wrap, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Moves the keys to the body of the answer and opens the search in it.
+    pub(super) fn find_in_response(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Done(answer) = &self.phase else {
+            return;
+        };
+        let shown = match self.mode {
+            Mode::Pretty => &answer.pretty_view,
+            Mode::Raw | Mode::Preview => &answer.raw_view,
+        };
+        let Some(viewer) = shown.clone().filter(|_| self.reply == Reply::Body) else {
+            return;
+        };
+        let handle = viewer.focus_handle(cx);
+        window.focus(&handle, cx);
+        // The editor takes the keys on the next frame, which is when it can hear the action.
+        window.on_next_frame(|window, cx| {
+            window.dispatch_action(Box::new(vireo_editor_view::actions::Find), cx);
+        });
+    }
+
+    /// Writes the body of the answer, a page, to a file and asks the window to show it in a
+    /// browser tab.
+    pub(super) fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Done(answer) = &self.phase else {
+            return;
+        };
+        let (url, body) = (
+            answer.response.head.url.clone(),
+            answer.response.body.clone(),
+        );
+        let name = format!("{}-{}.html", std::process::id(), self.generation);
+        let writing = cx.background_spawn(async move { preview::write(&url, &body, &name) });
+        cx.spawn_in(window, async move |this, cx| match writing.await {
+            Ok(path) => {
+                let _ = this.update(cx, |_, cx| cx.emit(ChirpEvent::Preview { path }));
+            }
+            Err(error) => {
+                let _ = this.update_in(cx, |_, window, cx| {
+                    window.push_notification(
+                        Toast::error(error.to_string()).title("The page could not be shown"),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     }
 
     /// Chooses the section of the request that shows.
@@ -1100,29 +1230,16 @@ fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
 }
 
 impl Render for ChirpView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let rail = self.rail_open.then(|| self.render_rail(cx));
-        let main = vireo_ui::gpui::component::v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_hidden()
-            .child(self.render_bar(cx))
-            .child(
-                div()
-                    .flex_none()
-                    .h(relative(0.42))
-                    .min_h(px(150.0))
-                    .child(self.render_request(cx)),
-            )
-            .child(div().flex_none().h(px(1.0)).w_full().bg(theme.border))
-            .child(div().flex_1().min_h_0().child(self.render_response(cx)));
-        vireo_ui::gpui::component::h_flex()
+        let this = cx.entity().downgrade();
+        vireo_ui::gpui::component::v_flex()
             .id("chirp")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
+            .relative()
             .size_full()
+            .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.foreground)
             .text_size(vireo_ui::zoom::zoomed(13.0))
@@ -1134,13 +1251,19 @@ impl Render for ChirpView {
             .on_action(cx.listener(|this, _: &NextSection, _, cx| this.step_section(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousSection, _, cx| this.step_section(false, cx)))
             .on_action(cx.listener(|this, _: &Save, _, cx| this.save(cx)))
+            .on_action(cx.listener(|this, _: &SaveRequestAs, _, cx| this.save_as(cx)))
+            .on_action(cx.listener(|this, _: &ToggleLayout, _, cx| this.toggle_layout(cx)))
+            .on_action(cx.listener(|this, _: &FindInResponse, window, cx| {
+                this.find_in_response(window, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &CopyRequestAsCurl, window, cx| this.copy_curl(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ImportRequestFromCurl, window, cx| {
                 this.paste_curl(window, cx);
             }))
-            .children(rail)
-            .child(main)
+            .child(self.render_bar(window, cx))
+            .child(self.render_content(cx))
+            .child(layout::measure(self.area.clone(), this))
     }
 }

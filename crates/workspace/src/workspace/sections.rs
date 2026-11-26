@@ -81,7 +81,8 @@ impl Workspace {
             SidebarView::Search
             | SidebarView::Debug
             | SidebarView::Bookmarks
-            | SidebarView::Scratchpad => div().into_any_element(),
+            | SidebarView::Scratchpad
+            | SidebarView::Requests => div().into_any_element(),
         }
     }
 

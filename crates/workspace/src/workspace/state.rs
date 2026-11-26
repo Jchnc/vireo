@@ -273,6 +273,7 @@ impl Workspace {
                 SidebarView::Debug => SidebarPane::Debug,
                 SidebarView::Bookmarks => SidebarPane::Bookmarks,
                 SidebarView::Scratchpad => SidebarPane::Scratchpad,
+                SidebarView::Requests => SidebarPane::Requests,
             },
             bottom: self.bottom.map(|tab| match tab {
                 Tab::Problems => BottomPane::Problems,
@@ -304,6 +305,7 @@ impl Workspace {
                 .commit_graph_view()
                 .map(|view| view.read(cx).place())
                 .unwrap_or_default(),
+            requests: self.requests_layout(cx),
         }
     }
 
@@ -348,9 +350,11 @@ impl Workspace {
             SidebarPane::Debug => SidebarView::Debug,
             SidebarPane::Bookmarks => SidebarView::Bookmarks,
             SidebarPane::Scratchpad => SidebarView::Scratchpad,
+            SidebarPane::Requests => SidebarView::Requests,
         };
         self.preview_share = layout.preview_share;
         self.diff_share = layout.diff_share;
+        self.restore_requests_layout(layout.requests, cx);
         self.area.list.width = layout.tab_list_width;
         self.panel.height = layout.bottom_height;
         // Only the panel comes back: the shell in it starts afresh.

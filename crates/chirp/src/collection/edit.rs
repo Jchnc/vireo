@@ -6,7 +6,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::{already, file_name, read_or_empty};
+use crate::model::Request;
 use crate::parse::{Document, Entry, parse};
+use crate::write::request_text;
 
 /// Which request of a file: the one with a title, or else the one whose request line is on a
 /// line.
@@ -143,6 +145,19 @@ fn unique_title(document: &Document, base: &str) -> String {
 /// What a request is called: its title, or what the list shows for one without.
 fn title_of(entry: &Entry) -> String {
     entry.title.clone().unwrap_or_else(|| entry.label())
+}
+
+/// Writes `request` over the request `at` names in the file at `path`, under `title` or, for
+/// one that has none, with an empty `###` line, and leaves the rest of the file as it is.
+///
+/// # Errors
+/// When the file cannot be read or written, or has no such request.
+pub fn replace(path: &Path, at: At<'_>, title: Option<&str>, request: &Request) -> io::Result<()> {
+    let text = std::fs::read_to_string(path)?;
+    let document = parse(&text);
+    let entry = locate(&document, at)?;
+    let block = request_text(title, request);
+    std::fs::write(path, splice(&text, &entry.block, &block))
 }
 
 /// Removes the request `at` names from the file at `path`.
@@ -307,6 +322,36 @@ mod tests {
         let first = list(root.path())[0].requests[0].clone();
         rename(&path, first.at(), "a").unwrap();
         assert_eq!(titles(&root, 0), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_request_is_written_over_in_place() {
+        let root = root_with(&[(
+            "a.http",
+            "GET http://x/a
+
+### two
+GET http://x/b
+",
+        )]);
+        let path = root.path().join(FOLDER).join("a.http");
+        let first = list(root.path())[0].requests[0].clone();
+        replace(&path, first.at(), None, &Request::get("http://x/changed")).unwrap();
+        replace(
+            &path,
+            At::title("two"),
+            Some("two"),
+            &Request::get("http://x/2"),
+        )
+        .unwrap();
+        let urls: Vec<_> = list(root.path())[0]
+            .requests
+            .iter()
+            .map(|saved| saved.request.url.clone())
+            .collect();
+        assert_eq!(urls, ["http://x/changed", "http://x/2"]);
+        let error = replace(&path, At::title("gone"), None, &Request::get("http://x")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

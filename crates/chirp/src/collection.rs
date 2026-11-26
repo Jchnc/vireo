@@ -16,7 +16,7 @@ use crate::write::request_text;
 mod edit;
 mod scan;
 
-pub use edit::{At, duplicate, move_to, remove, rename, rename_collection};
+pub use edit::{At, duplicate, move_to, remove, rename, rename_collection, replace};
 pub use scan::list_project;
 
 /// Where a project keeps its collections, below its folder.

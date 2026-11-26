@@ -53,6 +53,11 @@ pub enum BodyKind {
 }
 
 impl BodyKind {
+    /// Whether the body is text, typed in an editor.
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::Json | Self::Text | Self::Xml)
+    }
+
     /// Every kind, in the order the tab lists them.
     pub const ALL: [Self; 7] = [
         Self::None,

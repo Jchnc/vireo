@@ -707,6 +707,13 @@ impl Workspace {
                     Some(Page::Scratch(item)) => {
                         self.reopen_scratch(item, (*id, at, at == active), window, cx);
                     }
+                    Some(Page::Request(snapshot)) => {
+                        self.area.groups.focus(*id);
+                        let key = TabKey::Request(self.reopen_request(snapshot, window, cx));
+                        if at == active {
+                            shown_pages.push((*id, key));
+                        }
+                    }
                     None => {}
                 }
             }

@@ -27,6 +27,13 @@ pub fn day_of(at: i64, utc_offset: i64) -> i64 {
     at.saturating_add(utc_offset).div_euclid(DAY)
 }
 
+/// The time of day of the moment `at`, as `14:32`, in a time zone `utc_offset` seconds ahead of
+/// UTC.
+pub fn clock(at: i64, utc_offset: i64) -> String {
+    let seconds = at.saturating_add(utc_offset).rem_euclid(DAY);
+    format!("{:02}:{:02}", seconds / 3600, seconds % 3600 / 60)
+}
+
 /// The year, month (from 1) and day of the month of the day number `day`.
 fn civil(day: i64) -> (i64, usize, i64) {
     // The days of the calendar are counted from the first of March of year 0, which puts the
@@ -83,6 +90,14 @@ mod tests {
         assert_eq!(day_of(midnight - 1, 2 * 3600), day_of(NOON, 0));
         // And a time before the epoch still counts down.
         assert_eq!(day_of(-1, 0), -1);
+    }
+
+    #[test]
+    fn the_time_of_day_is_the_local_one() {
+        assert_eq!(clock(NOON, 0), "12:00");
+        assert_eq!(clock(NOON + 32 * 60, 2 * 3600), "14:32");
+        assert_eq!(clock(NOON, -13 * 3600), "23:00");
+        assert_eq!(clock(-60, 0), "23:59");
     }
 
     #[test]

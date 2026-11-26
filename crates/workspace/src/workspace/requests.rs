@@ -1,11 +1,15 @@
 //! The request tabs of the window: opening them, the requests of `.http` files that are sent
-//! from their lines, and saving a request in a collection.
+//! from their lines, what the Requests view of the sidebar asks, and keeping the tabs between
+//! runs.
+
+mod save;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use vireo_chirp::{Dynamic, Request, Variables, collection, curl, parse};
+use vireo_chirp::{Dynamic, Variables, curl, parse};
 use vireo_editor_view::{EditorView, RunAction, RunState, Runnable};
+use vireo_ui::confirm::{Choice, Prompt, confirm};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
@@ -16,18 +20,25 @@ use vireo_ui::toast::Toast;
 
 use super::project::ProjectSource;
 use super::{TabKey, Workspace};
-use crate::actions::{CopyRequestAsCurl, ImportRequestFromCurl, NewRequestTab, SendRequest};
-use crate::chirp::{ChirpEvent, ChirpView, Hub, Origin};
+use crate::actions::{
+    CopyRequestAsCurl, ImportRequestFromCurl, NewRequestTab, SendRequest, ShowRequests,
+};
+use crate::chirp::{
+    ChirpEvent, ChirpView, Hub, Opened, Origin, PanelEvent, RequestsPanel, SavedAs, Snapshot, Split,
+};
 use crate::group::Batch;
-use crate::quick_input::{QuickInputOptions, QuickItem};
+use crate::view_state::RequestsLayout;
 
 /// What the window keeps of its requests.
 pub(super) struct RequestsState {
     pub(super) hub: Entity<Hub>,
+    /// The Requests view of the sidebar.
+    pub(super) panel: Entity<RequestsPanel>,
     tabs: Vec<RequestTab>,
     /// How the last send of each request of each file went, which the buttons in the gutter
     /// show, by the key of the request.
     states: HashMap<PathBuf, HashMap<String, RunState>>,
+    _events: Subscription,
 }
 
 /// An open request tab.
@@ -37,11 +48,18 @@ struct RequestTab {
 }
 
 impl Workspace {
-    pub(super) fn new_requests(cx: &mut Context<Self>) -> RequestsState {
+    pub(super) fn new_requests(window: &mut Window, cx: &mut Context<Self>) -> RequestsState {
+        let hub = cx.new(|_| Hub::new());
+        let panel = cx.new(|cx| RequestsPanel::new(hub.clone(), window, cx));
+        let events = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
+            this.requests_panel_event(event, window, cx);
+        });
         RequestsState {
-            hub: cx.new(|_| Hub::new()),
+            hub,
+            panel,
             tabs: Vec::new(),
             states: HashMap::new(),
+            _events: events,
         }
     }
 
@@ -53,6 +71,9 @@ impl Workspace {
         use vireo_ui::gpui::InteractiveElement as _;
         root.on_action(cx.listener(|this, _: &NewRequestTab, window, cx| {
             this.open_request(None, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowRequests, window, cx| {
+            this.show_sidebar_view(super::sidebar::SidebarView::Requests, window, cx);
         }))
         .on_action(cx.listener(Self::send_request_action))
         .on_action(cx.listener(Self::copy_request_as_curl))
@@ -68,62 +89,149 @@ impl Workspace {
     }
 
     /// Points the shared state at the folder the window works in now.
-    fn sync_requests_root(&self, cx: &mut Context<Self>) {
+    pub(super) fn sync_requests_root(&self, cx: &mut Context<Self>) {
         let root = self.requests_root(cx);
         self.requests
             .hub
             .update(cx, |hub, cx| hub.set_root(root.as_deref(), cx));
     }
 
+    /// Brings the shared state in line with the settings.
+    pub(super) fn apply_requests_settings(&self, cx: &mut Context<Self>) {
+        let options = self.window_settings.requests.options();
+        self.requests.hub.update(cx, |hub, cx| {
+            hub.options = options;
+            cx.notify();
+        });
+    }
+
+    /// How the request tabs are split now.
+    pub(super) fn requests_layout(&self, cx: &App) -> RequestsLayout {
+        let split = self.requests.hub.read(cx).split;
+        RequestsLayout {
+            share: split.share,
+            side_by_side: split.side_by_side,
+        }
+    }
+
+    /// Splits the request tabs as an earlier run left them.
+    pub(super) fn restore_requests_layout(&self, layout: RequestsLayout, cx: &mut Context<Self>) {
+        self.requests.hub.update(cx, |hub, cx| {
+            hub.split = Split {
+                share: layout.share,
+                side_by_side: layout.side_by_side,
+            }
+            .sanitized();
+            cx.notify();
+        });
+    }
+
+    /// Tells the Requests view which request the tab that shows is, so that its row is marked.
+    pub(super) fn sync_requests_shown(&self, cx: &mut Context<Self>) {
+        let shown = self
+            .active_request()
+            .and_then(|view| view.read(cx).saved_as().cloned());
+        self.requests
+            .panel
+            .update(cx, |panel, cx| panel.set_shown(shown, cx));
+    }
+
     // ---- The tabs ----------------------------------------------------------------------------
 
-    /// Opens a request tab, with `request` in it when there is one, and shows it. Returns the
-    /// tab's id.
+    /// Opens a request tab, with what `opened` holds in it when there is any, and shows it. A
+    /// request that is saved and already has a tab is shown in that tab. Returns the tab's id.
     pub(crate) fn open_request(
         &mut self,
-        request: Option<(Request, Option<Origin>, Option<String>)>,
+        opened: Option<Opened>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> EntityId {
-        let view = self.make_request_tab(request, window, cx);
+        let existing = opened
+            .as_ref()
+            .and_then(|opened| opened.saved_as.as_ref())
+            .and_then(|saved| self.request_tab_saved_as(saved, cx));
+        let send = opened.as_ref().is_some_and(|opened| opened.send);
+        if let Some(view) = existing {
+            let id = view.entity_id();
+            self.show_request_tab(id, window, cx);
+            if send {
+                view.update(cx, |view, cx| view.send(window, cx));
+            }
+            return id;
+        }
+        let view = self.make_request_tab(opened, window, cx);
         let id = view.entity_id();
         self.area
             .groups
             .append(self.area.groups.focused(), TabKey::Request(id));
         self.show_request_tab(id, window, cx);
         self.groups_changed(window, cx);
+        if send {
+            view.update(cx, |view, cx| view.send(window, cx));
+        }
         id
+    }
+
+    /// The tab whose request is the one saved as `saved`.
+    fn request_tab_saved_as(&self, saved: &SavedAs, cx: &App) -> Option<Entity<ChirpView>> {
+        self.requests
+            .tabs
+            .iter()
+            .find(|tab| tab.view.read(cx).saved_as() == Some(saved))
+            .map(|tab| tab.view.clone())
     }
 
     /// Makes a request tab and registers it, without putting it in a group.
     fn make_request_tab(
         &mut self,
-        request: Option<(Request, Option<Origin>, Option<String>)>,
+        opened: Option<Opened>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ChirpView> {
         self.sync_requests_root(cx);
         let hub = self.requests.hub.clone();
         let view = cx.new(|cx| ChirpView::new(hub, window, cx));
-        if let Some((request, origin, title)) = request {
+        if let Some(opened) = opened {
+            if let Some(origin) = &opened.origin {
+                let file = origin.file.clone();
+                self.requests
+                    .hub
+                    .update(cx, |hub, cx| hub.look_beside(&file, cx));
+            }
             view.update(cx, |view, cx| {
-                view.load(&request, origin, title, window, cx);
+                view.load(&opened.request, opened.origin, opened.title, window, cx);
+                if let Some(saved_as) = opened.saved_as {
+                    view.saved(saved_as, cx);
+                }
             });
         }
+        self.watch_request_tab(&view, window, cx);
+        view
+    }
+
+    /// Starts following what a tab asks, and keeps it in the window's list.
+    fn watch_request_tab(
+        &mut self,
+        view: &Entity<ChirpView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let events = cx.subscribe_in(
-            &view,
+            view,
             window,
             |this, view, event: &ChirpEvent, window, cx| {
                 this.request_event(view, event, window, cx);
             },
         );
-        // The name of the tab follows the address.
-        let redraw = cx.observe(&view, |_, _, cx| cx.notify());
+        // The name of the tab follows the address, and its dot what was changed.
+        let redraw = cx.observe(view, |this, _, cx| {
+            this.sync_requests_shown(cx);
+            cx.notify();
+        });
         self.requests.tabs.push(RequestTab {
             view: view.clone(),
             _subscriptions: vec![events, redraw],
         });
-        view
     }
 
     /// Shows the tab of the request `view` in the group beside the focused one, without taking
@@ -163,7 +271,7 @@ impl Workspace {
     }
 
     /// The request tab showing in the focused group.
-    fn active_request(&self) -> Option<Entity<ChirpView>> {
+    pub(super) fn active_request(&self) -> Option<Entity<ChirpView>> {
         self.request_for(*self.area.groups.focused_group().active_tab()?)
             .cloned()
     }
@@ -220,6 +328,72 @@ impl Workspace {
         self.groups_changed(window, cx);
     }
 
+    /// Closes the tab of a request, after asking what to do with changes that were not saved.
+    pub(crate) fn close_request_asking(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.request_for(TabKey::Request(id)).cloned() else {
+            return;
+        };
+        if !view.read(cx).is_dirty(cx) {
+            self.close_request(id, window, cx);
+            return;
+        }
+        let name = view.read(cx).name(cx);
+        let answer = confirm(
+            window,
+            cx,
+            Prompt::new(format!("Save the changes to \"{name}\"?"))
+                .message("Your changes are lost if you do not save them.")
+                .primary("Save")
+                .secondary("Don't Save"),
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await.choice;
+            let _ = this.update_in(cx, |this, window, cx| match choice {
+                Choice::Primary => {
+                    // The tab closes once the request is written, and stays if it is not.
+                    view.update(cx, ChirpView::save);
+                    this.close_request_when_clean(id, window, cx);
+                }
+                Choice::Secondary => this.close_request(id, window, cx),
+                Choice::Cancel => {}
+            });
+        })
+        .detach();
+    }
+
+    /// Closes the tab once its request was saved, which takes a moment, and not at all when it
+    /// asks for a name and is dismissed.
+    fn close_request_when_clean(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.request_for(TabKey::Request(id)).cloned() else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            // The write is on another thread; wait for the tab to say it is saved.
+            for _ in 0..200 {
+                let clean = view.update(cx, |view, cx| !view.is_dirty(cx));
+                if clean {
+                    let _ =
+                        this.update_in(cx, |this, window, cx| this.close_request(id, window, cx));
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
     /// Closes each of `keys` that is a request tab, as part of closing a group or all the tabs.
     pub(super) fn close_request_tabs(
         &mut self,
@@ -248,12 +422,41 @@ impl Workspace {
         Some((view.name(cx).into(), IconName::SendHorizontal))
     }
 
+    /// Whether the tab `key` is a request that changed since it was saved.
+    pub(crate) fn request_is_dirty(&self, key: TabKey, cx: &App) -> bool {
+        self.request_for(key)
+            .is_some_and(|view| view.read(cx).is_dirty(cx))
+    }
+
     /// Where the keys go when the tab showing is a request.
     pub(super) fn active_request_focus(&self, cx: &App) -> Option<FocusHandle> {
         self.active_request().map(|view| view.focus_handle(cx))
     }
 
-    // ---- What a tab asks ----------------------------------------------------------------------
+    // ---- Keeping the tabs between runs --------------------------------------------------------
+
+    /// What the request tab `key` keeps for the next start.
+    pub(super) fn request_snapshot(&self, key: TabKey, cx: &App) -> Option<Snapshot> {
+        Some(self.request_for(key)?.read(cx).snapshot(cx))
+    }
+
+    /// Opens a request tab as an earlier run left it, in the group `group` at `index`.
+    pub(super) fn reopen_request(
+        &mut self,
+        snapshot: &Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> EntityId {
+        let view = self.make_request_tab(None, window, cx);
+        view.update(cx, |view, cx| view.restore(snapshot, window, cx));
+        let id = view.entity_id();
+        self.area
+            .groups
+            .append(self.area.groups.focused(), TabKey::Request(id));
+        id
+    }
+
+    // ---- What a tab and the Requests view ask --------------------------------------------------
 
     fn request_event(
         &mut self,
@@ -275,140 +478,47 @@ impl Workspace {
                 }
                 self.sync_run_states(cx);
             }
-            ChirpEvent::Save { request, from } => {
-                self.save_request_flow(view, request.clone(), from.clone(), window, cx);
+            ChirpEvent::Save {
+                request,
+                saved_as,
+                ask,
+            } => {
+                self.request_save(view, request.clone(), saved_as.clone(), *ask, window, cx);
             }
             ChirpEvent::Open { path, line } => {
                 self.open_file_at(path, u32::try_from(*line + 1).ok(), None, window, cx);
             }
+            ChirpEvent::Preview { path } => {
+                if let Some(url) = vireo_webview::address::file_url(path) {
+                    self.open_browser(Some(url.to_string()), window, cx);
+                }
+            }
+        }
+    }
+
+    fn requests_panel_event(
+        &mut self,
+        event: &PanelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PanelEvent::Open(opened) => {
+                self.open_request(Some(opened.clone()), window, cx);
+            }
+            PanelEvent::OpenFile { path, line } => {
+                self.open_file_at(path, u32::try_from(*line + 1).ok(), None, window, cx);
+            }
+            PanelEvent::New => {
+                self.open_request(None, window, cx);
+            }
+            PanelEvent::Ask(ask) => self.request_ask(ask.clone(), window, cx),
         }
     }
 
     /// How the requests of the file at `path` went, as the editor keys its buttons.
     pub(super) fn http_states(&self, path: &Path) -> HashMap<String, RunState> {
         self.requests.states.get(path).cloned().unwrap_or_default()
-    }
-
-    // ---- Saving ------------------------------------------------------------------------------
-
-    /// Saves `request` in a collection: where it was opened from, or where the user says.
-    fn save_request_flow(
-        &mut self,
-        view: &Entity<ChirpView>,
-        request: Request,
-        from: Option<(String, String)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.sync_requests_root(cx);
-        let Some(root) = self.requests_root(cx) else {
-            window.push_notification(
-                Toast::info("Open a folder first: requests are saved in it, as .http files.")
-                    .title("There is nowhere to save it"),
-                cx,
-            );
-            return;
-        };
-        if let Some((collection, title)) = from.filter(|(_, title)| !title.is_empty()) {
-            Self::write_request(view, &root, (collection, title), request, window, cx);
-            return;
-        }
-        let names: Vec<String> = self
-            .requests
-            .hub
-            .read(cx)
-            .collections
-            .iter()
-            .map(|collection| collection.name.clone())
-            .collect();
-        let options = QuickInputOptions {
-            title: Some("Save to which collection?".into()),
-            placeholder: "A collection, or a name for a new one".into(),
-            plain: true,
-            items: names
-                .iter()
-                .map(|name| QuickItem {
-                    icon: Some(IconName::FolderOpen),
-                    label: name.clone().into(),
-                    ..QuickItem::default()
-                })
-                .collect(),
-            free_text: Some("New Collection".into()),
-            ..QuickInputOptions::default()
-        };
-        let view = view.clone();
-        self.show_quick_input(
-            options,
-            window,
-            cx,
-            move |this, text, item, _, window, cx| {
-                let collection = match item.and_then(|index| names.get(index)) {
-                    Some(name) => name.clone(),
-                    None => text.trim().to_owned(),
-                };
-                if collection.is_empty() {
-                    return;
-                }
-                let suggestion = request_title(&request);
-                let options = QuickInputOptions {
-                    title: Some(format!("Save to {collection} as").into()),
-                    placeholder: "A name for the request".into(),
-                    initial: suggestion,
-                    plain: true,
-                    free_text: Some("Save".into()),
-                    ..QuickInputOptions::default()
-                };
-                this.show_quick_input(options, window, cx, move |this, title, _, _, window, cx| {
-                    let Some(root) = this.requests_root(cx) else {
-                        return;
-                    };
-                    if !title.trim().is_empty() {
-                        Self::write_request(
-                            &view,
-                            &root,
-                            (collection, title.trim().to_owned()),
-                            request,
-                            window,
-                            cx,
-                        );
-                    }
-                });
-            },
-        );
-    }
-
-    /// Writes `request` into `collection` of the folder `root`, as `title`, and tells `view`
-    /// where it is saved.
-    fn write_request(
-        view: &Entity<ChirpView>,
-        root: &Path,
-        (collection, title): (String, String),
-        request: Request,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let root = root.to_path_buf();
-        let view = view.clone();
-        let (name, heading) = (collection.clone(), title.clone());
-        let writing = cx.background_spawn({
-            let root = root.clone();
-            async move { collection::save(&root, &collection, &title, &request) }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let saved = writing.await;
-            let _ = this.update_in(cx, |this, window, cx| match saved {
-                Ok(path) => {
-                    this.requests.hub.update(cx, Hub::reload);
-                    view.update(cx, |view, cx| view.saved(name, heading, cx));
-                    window.push_notification(Toast::file(&path).title("Request saved"), cx);
-                }
-                Err(error) => window.push_notification(
-                    Toast::error(error.to_string()).title("The request was not saved"),
-                    cx,
-                ),
-            });
-        })
-        .detach();
     }
 
     // ---- The requests of .http files ---------------------------------------------------------------
@@ -540,6 +650,11 @@ impl Workspace {
         };
         let request = entry.request.clone();
         let title = Some(entry.label());
+        let saved_as = SavedAs {
+            path: file.clone(),
+            title: entry.title.clone(),
+            line: entry.line,
+        };
         self.sync_requests_root(cx);
         if action == RunAction::CopyCommand {
             let hub = self.requests.hub.read(cx);
@@ -562,24 +677,26 @@ impl Workspace {
         let view = if let Some(view) = self.request_tab_of(&file, cx) {
             view
         } else {
-            let view = self.make_request_tab(None, window, cx);
-            // The tab stands beside the file, which leaves it little room.
-            view.update(cx, |view, _| view.hide_rail());
-            view
+            self.make_request_tab(None, window, cx)
         };
         view.update(cx, |view, cx| {
             view.load(&request, Some(origin), title, window, cx);
+            view.saved(saved_as, cx);
             view.send(window, cx);
         });
         self.show_request_beside(&view, window, cx);
     }
 
-    /// The request tab that shows the requests of `file`, if one is open.
+    /// The request tab that shows the requests of `file`, if one is open and holds no changes
+    /// that sending another request would lose.
     fn request_tab_of(&self, file: &Path, cx: &App) -> Option<Entity<ChirpView>> {
         self.requests
             .tabs
             .iter()
-            .find(|tab| tab.view.read(cx).origin_file() == Some(file))
+            .find(|tab| {
+                let view = tab.view.read(cx);
+                view.origin_file() == Some(file) && !view.is_dirty(cx)
+            })
             .map(|tab| tab.view.clone())
     }
 }
@@ -591,41 +708,4 @@ enum Which<'a> {
     Key(&'a str, usize),
     /// The one that holds a line.
     Line(usize),
-}
-
-/// A name to offer for a request that is saved: its method and the path of its address.
-fn request_title(request: &Request) -> String {
-    let url = request.url.trim();
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let path = rest.split_once('/').map_or("", |(_, path)| path);
-    let path = path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('/');
-    if path.is_empty() {
-        format!(
-            "{} {}",
-            request.method,
-            rest.split(['/', '?']).next().unwrap_or_default()
-        )
-    } else {
-        format!("{} /{path}", request.method)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_saved_request_is_offered_a_name_made_of_its_method_and_path() {
-        let mut request = Request::get("https://api.test/users/7?x=1");
-        assert_eq!(request_title(&request), "GET /users/7");
-        request.method = "POST".to_owned();
-        request.url = "http://localhost:3000/".to_owned();
-        assert_eq!(request_title(&request), "POST localhost:3000");
-        request.url = "{{host}}/orders/".to_owned();
-        assert_eq!(request_title(&request), "POST /orders");
-    }
 }

@@ -50,6 +50,8 @@ pub struct Settings {
     pub search: SearchSettings,
     /// Looking for newer versions of Vireo.
     pub update: UpdateSettings,
+    /// How the HTTP client sends requests.
+    pub requests: RequestSettings,
 }
 
 /// How text is edited and drawn.
@@ -608,6 +610,60 @@ impl SearchSettings {
                 .saturating_mul(1 << 20),
             ..vireo_search::IndexLimits::default()
         })
+    }
+}
+
+/// How the HTTP client sends requests.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RequestSettings {
+    /// How many seconds a request may take, its redirects and its body included.
+    pub timeout_seconds: usize,
+    /// Follow redirects; a request's own `# @no-redirect` wins.
+    pub follow_redirects: bool,
+    /// `system` for the proxy the environment names, `none` for no proxy, or the address of one,
+    /// such as `http://localhost:8080`.
+    pub proxy: String,
+    /// Check the certificate of a server over TLS.
+    pub verify_tls: bool,
+    /// Files of certificate authorities to trust besides those of the system, separated by `;`.
+    pub ca_certificates: String,
+}
+
+impl Default for RequestSettings {
+    fn default() -> Self {
+        Self {
+            timeout_seconds: 30,
+            follow_redirects: true,
+            proxy: "system".to_owned(),
+            verify_tls: true,
+            ca_certificates: String::new(),
+        }
+    }
+}
+
+impl RequestSettings {
+    /// How the engine goes about a request, as these settings say.
+    pub fn options(&self) -> vireo_chirp::Options {
+        let proxy = match self.proxy.trim() {
+            "" | "system" => vireo_chirp::ProxyMode::Environment,
+            "none" | "direct" => vireo_chirp::ProxyMode::Direct,
+            address => vireo_chirp::ProxyMode::Url(address.to_owned()),
+        };
+        vireo_chirp::Options {
+            timeout: std::time::Duration::from_secs(self.timeout_seconds.max(1) as u64),
+            follow_redirects: self.follow_redirects,
+            proxy,
+            verify_tls: self.verify_tls,
+            ca_files: self
+                .ca_certificates
+                .split(';')
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .collect(),
+            ..vireo_chirp::Options::default()
+        }
     }
 }
 
