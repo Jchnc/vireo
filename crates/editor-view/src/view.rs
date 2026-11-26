@@ -13,10 +13,10 @@ use vireo_editor_core::{
 use vireo_language::{CommentSyntax, HighlightSpan, Runnable};
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
-    App, Bounds, ClipboardItem, Context, Div, EntityId, EventEmitter, FocusHandle, Focusable,
-    HitboxId, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Stateful,
-    Styled as _, Subscription, Task, Window, div, point, px, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, Div, EntityId, EventEmitter, FocusHandle,
+    Focusable, HitboxId, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    SharedString, Stateful, Styled as _, Subscription, Task, Window, div, point, px, size,
 };
 use vireo_ui::menu::ContextMenuExt as _;
 
@@ -327,7 +327,7 @@ pub struct EditorView {
     /// The views of the same document, this one among them.
     pub(crate) peers: Peers,
     pub(crate) path: Option<PathBuf>,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     pub(crate) lines: LineCache,
     /// Values of a dotenv file drawn as bullets.
     pub(crate) censor: Censor,
@@ -391,6 +391,8 @@ pub struct EditorView {
     /// The tags whose comments are tinted; none while the accents are off.
     pub(crate) comment_accents: Arc<[AccentTag]>,
     pub(crate) drag: Option<Drag>,
+    /// Where files dragged over the text would be dropped.
+    pub(crate) drop_caret: Option<crate::drop_caret::DropCaret>,
     blink: Task<()>,
     pub(crate) drag_ticks: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -479,6 +481,7 @@ impl EditorView {
             frame_highlights: Vec::new(),
             comment_accents: Arc::from([]),
             drag: None,
+            drop_caret: None,
             blink: Task::ready(()),
             drag_ticks: Task::ready(()),
             _subscriptions: subscriptions,
@@ -1663,12 +1666,25 @@ macro_rules! edit_actions {
 
 pub(crate) use edit_actions;
 
+impl EditorView {
+    /// What is drawn over the text: the peek over a hunk, the card of a
+    /// line's blame and the caret of a drop.
+    fn render_over_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let peek = self.render_peek(cx);
+        let blame_card = self.render_blame_card(window, cx);
+        let drop_caret = self.render_drop_caret(window, cx);
+        [peek, blame_card, drop_caret]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+}
+
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popups = self.render_popups(window, cx);
         let find_bar = self.render_find(cx);
-        let peek = self.render_peek(cx);
-        let blame_card = self.render_blame_card(window, cx);
+        let over_text = self.render_over_text(window, cx);
         let menu_view = cx.weak_entity();
         let key_context = self.key_context();
         let root = hover_pointer(feature_keys(div().id("editor"), cx), cx)
@@ -1764,8 +1780,7 @@ impl Render for EditorView {
             .relative()
             .size_full()
             .child(root)
-            .children(peek)
-            .children(blame_card)
+            .children(over_text)
             .children(find_bar)
     }
 }

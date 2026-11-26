@@ -54,12 +54,21 @@ pub(crate) struct DraggedTabGroup {
 /// A file being dragged out of the file tree.
 #[derive(Debug, Clone)]
 pub(crate) struct DraggedFile {
+    /// The file the drag was picked up by.
     pub path: PathBuf,
+    /// Every file the drag carries, in the order of the tree: the files
+    /// picked together with `path`, or only it.
+    pub files: Vec<PathBuf>,
 }
 
 impl DraggedFile {
-    pub(crate) fn name(&self) -> SharedString {
-        file_name(Some(&self.path))
+    /// What the chip that follows the pointer says: the name of the file,
+    /// or how many files there are.
+    pub(crate) fn label(&self) -> SharedString {
+        match self.files.len() {
+            0 | 1 => file_name(Some(&self.path)),
+            count => format!("{count} files").into(),
+        }
     }
 }
 

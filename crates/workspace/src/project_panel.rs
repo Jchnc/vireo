@@ -609,6 +609,19 @@ impl ProjectPanel {
             .collect()
     }
 
+    /// The files a drag picked up at `path` carries: the files picked when
+    /// it is one of them, otherwise it alone.
+    fn dragged_with(&self, path: &Path) -> Vec<PathBuf> {
+        if !self.marked.contains(path) {
+            return vec![path.to_path_buf()];
+        }
+        self.rows
+            .iter()
+            .filter(|row| !row.is_dir && self.marked.contains(&row.path))
+            .map(|row| row.path.clone())
+            .collect()
+    }
+
     /// What a command given on `path` works on: everything picked when
     /// `path` is among it, otherwise `path` alone.
     fn picked_with(&self, path: &Path) -> Vec<PathBuf> {
@@ -1802,12 +1815,15 @@ impl ProjectPanel {
                 })
                 .children(badge)
         });
-        let dragged = (!row.is_dir).then(|| DraggedFile { path: path.clone() });
+        let dragged = (!row.is_dir).then(|| DraggedFile {
+            path: path.clone(),
+            files: self.dragged_with(&path),
+        });
         base.label(row.name)
             .when_some(trailing, ListRow::trailing)
             .when_some(dragged, |el, file| {
                 el.on_drag(file, |file, _, _, cx| {
-                    cx.new(|_| DragChip::new(file.name()))
+                    cx.new(|_| DragChip::new(file.label()))
                 })
             })
             .on_click(cx.listener(move |this, event, window, cx| {

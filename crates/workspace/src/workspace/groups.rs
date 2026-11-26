@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::{
-    Bounds, Context, Div, Entity, EntityId, InteractiveElement as _, Pixels, Window,
+    Bounds, Context, Div, Entity, EntityId, InteractiveElement as _, Pixels, WeakEntity, Window,
 };
 
 use super::Workspace;
@@ -112,6 +112,16 @@ pub(super) struct DropTarget {
     pub(super) copy: bool,
 }
 
+/// Where files dragged out of the file tree last were over an editor group,
+/// to aim the drag again when Alt is pressed or let go with the pointer still.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FileDrag {
+    pub(super) group: GroupId,
+    pub(super) bounds: Bounds<Pixels>,
+    /// How many files the drag carries.
+    pub(super) count: usize,
+}
+
 /// Everything the editor area keeps besides the tabs' editors.
 #[derive(Default)]
 pub(super) struct EditorArea {
@@ -120,6 +130,11 @@ pub(super) struct EditorArea {
     pub(super) strips: HashMap<GroupId, TabStrip>,
     pub(super) divider: Option<Divider>,
     pub(super) drop: Option<DropTarget>,
+    /// The editor that shows where files dragged over it with Alt held
+    /// would write their paths.
+    pub(super) path_drop: Option<WeakEntity<EditorView>>,
+    /// The files being dragged over a group, while they are.
+    pub(super) file_drag: Option<FileDrag>,
     /// The tab being dragged, which stays in its strip, dimmed.
     pub(super) dragging: Option<TabKey>,
     /// Tabs picked together with the keyboard modifier, within one group.
@@ -141,6 +156,7 @@ impl EditorArea {
     /// Forgets what a drag that is over was aiming at.
     pub(super) fn end_drag(&mut self) {
         self.drop = None;
+        self.file_drag = None;
         self.dragging = None;
         for strip in self.strips.values() {
             strip.point(None);

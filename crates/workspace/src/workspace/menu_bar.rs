@@ -261,6 +261,11 @@ impl Workspace {
         }
     }
 
+    /// Tells the menu bar that Alt is held for a drag, which is no tap on it.
+    pub(super) fn menu_bar_alt_used(&mut self, cx: &mut Context<Self>) {
+        self.menu_bar.update(cx, MenuBar::use_alt);
+    }
+
     /// Lets the menu bar see Alt pressed and let go on its own.
     pub(super) fn menu_bar_modifiers(
         &mut self,
@@ -270,5 +275,6 @@ impl Workspace {
     ) {
         self.menu_bar
             .update(cx, |bar, cx| bar.modifiers_changed(event, window, cx));
+        self.file_drag_modifiers_changed(event.modifiers.alt, window, cx);
     }
 }
