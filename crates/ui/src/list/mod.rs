@@ -23,7 +23,7 @@ mod tab_item;
 pub use badge::CountBadge;
 pub use link_row::LinkRow;
 pub use row::{Disclosure, ListRow};
-pub use status_item::StatusItem;
+pub use status_item::{STATUS_BAR_HEIGHT, StatusItem};
 pub use tab_item::{
     COMPACT_RADIUS, PILL_HEIGHT, PILL_RADIUS, ROW_HEIGHT, TabItem, TabShape, pill_surface,
 };

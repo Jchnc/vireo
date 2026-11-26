@@ -33,6 +33,7 @@ use vireo_ui::gpui::{
     Window, div, uniform_list,
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::loading::Loading;
 use vireo_ui::scrolled;
 use vireo_ui::tool_strip::Tool;
 use vireo_ui::zoom::zoomed;
@@ -739,7 +740,14 @@ impl BookmarksPanel {
                 Some(keys) => format!("Mark a line with {keys}."),
                 None => "Mark a line with Toggle Bookmark.".to_owned(),
             },
-            (Section::Todo, Scan::Running | Scan::Idle) => "Looking\u{2026}".to_owned(),
+            (Section::Todo, Scan::Running | Scan::Idle) => {
+                return row
+                    .clickable(false)
+                    .indent(ITEM_INDENT / 2.0)
+                    .blank_icon()
+                    .label(Loading::new("Looking through the files"))
+                    .into_any_element();
+            }
             (Section::Todo, Scan::Failed) => "The files could not be read.".to_owned(),
             (Section::Todo, Scan::Done { .. }) => "Nothing is left to do.".to_owned(),
         };

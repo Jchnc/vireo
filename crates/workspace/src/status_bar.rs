@@ -18,7 +18,7 @@ use crate::tasks::status::{Outcome, duration_text};
 use crate::workspace::{LspSummary, Phase, TaskStatus};
 use vireo_ui::zoom::zoomed;
 
-pub(crate) const HEIGHT: f32 = 24.0;
+pub(crate) const HEIGHT: f32 = vireo_ui::list::STATUS_BAR_HEIGHT;
 
 pub(crate) fn render(
     editor: &Editor,

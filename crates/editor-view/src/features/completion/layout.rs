@@ -49,7 +49,8 @@ impl Frame {
     }
 }
 
-/// The size of the window.
+/// The room the popups have: the window, less what is kept clear at its
+/// bottom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Viewport {
     pub width: f32,
@@ -149,18 +150,23 @@ impl PanelPlace {
 pub(super) fn place_panel(menu: MenuPlace, window: Viewport) -> PanelPlace {
     let frame = menu.frame;
     let tallest = PANEL_MAX_HEIGHT.min(window.height - 2.0 * MARGIN);
-    let beside = |side: Side, x: f32| PanelPlace {
-        side,
-        x,
-        // Over the line the panel is level with the bottom of the menu.
-        y: if menu.above_line {
-            frame.bottom()
+    let beside = |side: Side, x: f32| {
+        // Over the line the panel is level with the bottom of the menu, and
+        // grows up from it; otherwise it hangs from the top of the menu. It
+        // is as tall as the room that is left on the way it grows.
+        let (y, room) = if menu.above_line {
+            (frame.bottom(), frame.bottom() - MARGIN)
         } else {
-            frame.y
-        },
-        width: PANEL_WIDTH,
-        max_height: tallest,
-        grows_up: menu.above_line,
+            (frame.y, window.height - frame.y - MARGIN)
+        };
+        PanelPlace {
+            side,
+            x,
+            y,
+            width: PANEL_WIDTH,
+            max_height: tallest.min(room),
+            grows_up: menu.above_line,
+        }
     };
     if frame.right() + GAP + PANEL_WIDTH <= window.width - MARGIN {
         return beside(Side::Right, frame.right() + GAP);
@@ -325,6 +331,17 @@ mod tests {
         };
         let menu = place_menu(line(300.0, 20.0), (420.0, 100.0), short);
         let panel = place_panel(menu, short);
-        assert_eq!(panel.max_height, 200.0 - 16.0);
+        assert_eq!(panel.max_height, 200.0 - 42.0 - 8.0);
+    }
+
+    #[test]
+    fn the_panel_beside_the_menu_ends_inside_the_window() {
+        let menu = place_menu(line(300.0, 480.0), MENU, WINDOW);
+        let panel = place_panel(menu, WINDOW);
+        assert_eq!(panel.side, Side::Right);
+        assert!(panel.y + panel.max_height <= WINDOW.height - 8.0);
+        let over = place_menu(line(300.0, 700.0), MENU, WINDOW);
+        let panel = place_panel(over, WINDOW);
+        assert!(panel.y - panel.max_height >= 8.0);
     }
 }

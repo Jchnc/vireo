@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use serde_json::{Number, Value};
 use vireo_ui::ActiveVireoTheme as _;
+use vireo_ui::ScrollGutter as _;
 use vireo_ui::form::{
     Button, ButtonKind, FieldSize, IconButton, NumberField, SearchField, Segment, SegmentedControl,
     SelectField, Switch, TextField,
@@ -1187,6 +1188,7 @@ impl SettingsView {
             .id("settings-rows")
             .flex_1()
             .min_h_0()
+            .scroll_gutter()
             .child(h_flex().w_full().justify_center().child(content))
             .overflow_y_scrollbar()
             .into_any_element()

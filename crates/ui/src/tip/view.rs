@@ -14,7 +14,7 @@ use super::state::TipState;
 use crate::form::IconButton;
 use crate::keys::Shortcut;
 use crate::occlusion;
-use crate::scrollbar::popup_scrollbar;
+use crate::scrollbar::{popup_gutter, popup_scrollbar};
 use crate::selectable_text::SelectableText;
 use crate::theme::{ActiveVireoTheme as _, color};
 use crate::zoom::zoomed;
@@ -138,6 +138,7 @@ pub(super) fn popup(
                         div()
                             .id("tip-scroll")
                             .max_h(zoomed(MAX_HEIGHT))
+                            .pr(popup_gutter(scroll))
                             .overflow_y_scroll()
                             .track_scroll(scroll)
                             .child(body),

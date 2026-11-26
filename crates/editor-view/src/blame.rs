@@ -23,7 +23,7 @@ use vireo_ui::gpui::{
 use crate::actions::{CollapseSelections, Copy as CopyAction};
 use crate::hover::{Painter, Tone, replaces_popup};
 use vireo_ui::popup::{Delay, Pointer, Step, Sticky, Target};
-use vireo_ui::popup_scrollbar;
+use vireo_ui::{popup_gutter, popup_scrollbar};
 
 use crate::popup::copy_selection;
 use crate::view::{EditorEvent, EditorView};
@@ -537,6 +537,7 @@ impl EditorView {
                     .max_h(zoomed(CARD_MAX_MESSAGE_HEIGHT))
                     .overflow_y_scroll()
                     .track_scroll(scroll)
+                    .pr(popup_gutter(scroll))
                     .whitespace_normal()
                     .cursor_text()
                     .child(painter.label(&message, Tone::Text, FontWeight::NORMAL, false)),

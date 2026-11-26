@@ -19,7 +19,7 @@ use vireo_ui::gpui::{
     Point, ScrollHandle, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Task,
     UniformListScrollHandle, Window, anchored, deferred, div, point, px, uniform_list,
 };
-use vireo_ui::list::ListRow;
+use vireo_ui::list::{ListRow, STATUS_BAR_HEIGHT};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use self::insert::plan;
@@ -355,7 +355,8 @@ impl EditorView {
         let size = window.viewport_size();
         let viewport = Viewport {
             width: zoom::unscale(size.width.as_f32()),
-            height: zoom::unscale(size.height.as_f32()),
+            // The status bar is not covered.
+            height: zoom::unscale(size.height.as_f32()) - STATUS_BAR_HEIGHT,
         };
         let line = Line {
             x: zoom::unscale(line.x.as_f32()),

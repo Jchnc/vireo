@@ -257,6 +257,7 @@
     "c": {"icon": "file-code", "color": "blue"},
     "c++": {"icon": "file-code", "color": "blue"},
     "html": {"icon": "file-code", "color": "orange"},
+    "xml": {"icon": "file-code", "color": "orange"},
     "css": {"icon": "file-code", "color": "blue"},
     "lua": {"icon": "file-code", "color": "green"},
     "bash": {"icon": "file-terminal", "color": "green"},

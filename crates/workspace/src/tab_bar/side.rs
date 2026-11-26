@@ -14,6 +14,7 @@
 //! cannot wrap them; each draws its own slice of it instead, the heading
 //! the top and the group's last tab the bottom.
 
+use vireo_ui::ScrollGutter as _;
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -243,7 +244,9 @@ fn list_area(
         .when(below, |el| {
             el.child(edge_fade(Axis::Vertical, false, FADE, 0.0, track))
         })
-        .when_some(strip, |el, strip| el.vertical_scrollbar(strip.scroll()))
+        .when_some(strip, |el, strip| {
+            el.scroll_gutter().vertical_scrollbar(strip.scroll())
+        })
 }
 
 /// The row above the list, as tall as the tab bar of a strip so it lines up

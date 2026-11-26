@@ -318,6 +318,7 @@
     "c": {"icon": "c", "color": "blue"},
     "c++": {"icon": "cpp", "color": "blue"},
     "html": {"icon": "html", "color": "orange"},
+    "xml": {"icon": "code", "color": "orange"},
     "css": {"icon": "css", "color": "blue"},
     "lua": {"icon": "code", "color": "green"},
     "bash": {"icon": "shell", "color": "green"},

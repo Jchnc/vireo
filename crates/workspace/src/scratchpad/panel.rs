@@ -17,6 +17,7 @@ use vireo_ui::gpui::{
     UniformListScrollHandle, WeakEntity, Window, actions, div, uniform_list,
 };
 use vireo_ui::list::ListRow;
+use vireo_ui::loading::SkeletonRows;
 use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
 use vireo_ui::scrolled;
 use vireo_ui::tool_strip::Tool;
@@ -612,7 +613,11 @@ impl Render for ScratchpadPanel {
             )
             .dropdown_menu(move |_, _| new_menu(&panel, has_project));
         let body: AnyElement = if !ready {
-            div().into_any_element()
+            // The library is being read: the items are coming.
+            SkeletonRows::new(5)
+                .row_height(24.0)
+                .px_1()
+                .into_any_element()
         } else if self.rows.is_empty() {
             self.render_empty(cx)
         } else {

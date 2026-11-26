@@ -12,6 +12,7 @@ use vireo_ui::gpui::{
     IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::loading::Loading;
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
@@ -216,9 +217,7 @@ impl DebugPanel {
                 div()
                     .pl(zoomed(indent(*depth) + 28.0))
                     .py_0p5()
-                    .text_size(zoomed(12.0))
-                    .text_color(theme.muted_foreground)
-                    .child("Loading\u{2026}")
+                    .child(Loading::new("Reading").text_size(zoomed(12.0)))
                     .into_any_element(),
                 *depth,
                 theme,

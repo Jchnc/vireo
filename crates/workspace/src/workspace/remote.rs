@@ -198,6 +198,7 @@ impl Workspace {
         + 'static,
         hooks: QuickInputHooks,
     ) {
+        self.dismiss_editor_popups(cx);
         let input = cx.new(|cx| QuickInput::new(options, window, cx));
         let mut then = Some(then);
         let QuickInputHooks {

@@ -257,6 +257,7 @@
     "c": "file-code",
     "c++": "file-code",
     "html": "file-code",
+    "xml": "file-code",
     "css": "file-code",
     "lua": "file-code",
     "bash": "file-terminal",

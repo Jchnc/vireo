@@ -6,6 +6,10 @@
 //! a spinner when it is not, such as a command running. Plain text such as "Loading…"
 //! says as little as a blank page and looks unfinished.
 //!
+//! A wait that ends within [`SHOW_AFTER`] shows nothing, so that what is quick to read does
+//! not flash a loader for a frame or two: [`Loading`] and [`SkeletonRows`] keep their place
+//! and come in after that, and [`after_delay`] does the same for any other element.
+//!
 //! Everything holds still while `workbench.reduce_motion` is on: the spinner stops and the
 //! skeleton is a flat block.
 
@@ -15,8 +19,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Hsla, IntoElement, ParentElement as _, RenderOnce, SharedString, StyleRefinement, Styled,
-    Transformation, Window, div, percentage, px, relative,
+    Animation, AnimationElement, AnimationExt as _, App, ElementId, Hsla, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, StyleRefinement, Styled, Transformation, Window,
+    div, percentage, px, relative,
 };
 
 use crate::motion;
@@ -27,6 +32,35 @@ const TURN: Duration = Duration::from_millis(900);
 
 /// How long a skeleton takes to brighten and dim once.
 const PULSE: Duration = Duration::from_millis(1600);
+
+/// How long a wait goes unmarked: what is read within it never shows a loader.
+pub const SHOW_AFTER: Duration = Duration::from_millis(150);
+
+/// How long a loader takes to come in once [`SHOW_AFTER`] has passed.
+const COME_IN: Duration = Duration::from_millis(120);
+
+/// How visible a loader is `progress` of the way through its delay and coming in, from none
+/// to full.
+fn presence(progress: f32) -> f32 {
+    let total = (SHOW_AFTER + COME_IN).as_secs_f32();
+    let elapsed = progress.clamp(0.0, 1.0) * total;
+    ((elapsed - SHOW_AFTER.as_secs_f32()) / COME_IN.as_secs_f32()).clamp(0.0, 1.0)
+}
+
+/// `element` as a loader that stays out of sight for [`SHOW_AFTER`] and then comes in,
+/// holding its place all along so that nothing moves when it does. The delay starts when
+/// the element is first drawn and starts again if it was not drawn for a frame, so `id`
+/// only has to tell it from the loaders beside it. Reduce motion shows it at once.
+pub fn after_delay<E>(element: E, id: impl Into<ElementId>) -> AnimationElement<E>
+where
+    E: Styled + IntoElement + 'static,
+{
+    element.with_animation(
+        id,
+        Animation::new(SHOW_AFTER + COME_IN),
+        |element, progress| element.opacity(presence(progress)),
+    )
+}
 
 /// A small ring that turns, for a wait that has no shape: connecting, a command running.
 ///
@@ -131,7 +165,7 @@ impl Styled for Loading {
 impl RenderOnce for Loading {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        div()
+        let note = div()
             .flex()
             .items_center()
             .gap(zoomed(8.0))
@@ -139,7 +173,8 @@ impl RenderOnce for Loading {
             .text_color(muted)
             .child(Spinner::new().size(self.size + 2.0).color(muted))
             .child(self.label)
-            .refine_style(&self.style)
+            .refine_style(&self.style);
+        after_delay(note, "loading-note")
     }
 }
 
@@ -309,7 +344,7 @@ impl RenderOnce for SkeletonRows {
         let (height, lead) = (self.height, self.lead);
         let two_lines = self.two_lines;
         let side = lead_side(height);
-        div()
+        let rows = div()
             .flex()
             .flex_col()
             .w_full()
@@ -344,7 +379,8 @@ impl RenderOnce for SkeletonRows {
                             }),
                     )
             }))
-            .refine_style(&self.style)
+            .refine_style(&self.style);
+        after_delay(rows, "skeleton-rows")
     }
 }
 
@@ -370,6 +406,17 @@ mod tests {
         assert!((lead_side(12.0) - 10.0).abs() < f32::EPSILON);
         assert!((lead_side(24.0) - 13.2).abs() < 1e-4);
         assert!((lead_side(80.0) - 20.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_loader_is_out_of_sight_for_the_delay_and_in_view_after() {
+        let total = (SHOW_AFTER + COME_IN).as_secs_f32();
+        let at = |seconds: f32| presence(seconds / total);
+        assert!(at(0.0).abs() < f32::EPSILON);
+        assert!(at(SHOW_AFTER.as_secs_f32() - 0.001).abs() < f32::EPSILON);
+        assert!(at(SHOW_AFTER.as_secs_f32() + COME_IN.as_secs_f32() / 2.0) > 0.4);
+        assert!((presence(1.0) - 1.0).abs() < f32::EPSILON);
+        assert!((presence(7.0) - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]

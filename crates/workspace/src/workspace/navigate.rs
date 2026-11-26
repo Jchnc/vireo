@@ -74,6 +74,15 @@ impl Workspace {
         self.comparing = Some(base);
     }
 
+    /// Closes the hover popups and the completion menus of the editors, which a picker or a
+    /// dialog that opens is over: they would be left showing, as the pointer or the keys that
+    /// were with them are now with it.
+    pub(super) fn dismiss_editor_popups(&self, cx: &mut Context<Self>) {
+        for editor in self.items.iter().map(|item| &item.editor) {
+            editor.update(cx, EditorView::dismiss_popups);
+        }
+    }
+
     /// Opens the picker with `query` in its box, such as a prefix.
     pub(super) fn show_go_to(
         &mut self,
@@ -93,6 +102,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_editor_popups(cx);
         // A picker still open is replaced: its editor goes back as it was.
         self.finish_preview(false, cx);
         self.comparing = None;
