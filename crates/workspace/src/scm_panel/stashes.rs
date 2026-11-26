@@ -18,15 +18,13 @@ use vireo_ui::gpui::{
     IntoElement, KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div,
 };
-use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::loading::Loading;
 use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
+use vireo_ui::sidebar::{EmptyNote, SectionHeader};
 
-use super::{
-    FILE_INDENT, Row, ScmEvent, ScmPanel, letter_and_color, row_button, section_title, status_glyph,
-};
+use super::{FILE_INDENT, Row, ScmEvent, ScmPanel, letter_and_color, row_button, status_glyph};
 use crate::file_icons;
-use vireo_ui::zoom::zoomed;
 
 /// What the panel asks the workspace to do with the stashes.
 #[derive(Clone)]
@@ -189,17 +187,7 @@ impl ScmPanel {
                 };
                 self.render_stash_file(index, stash, files.get(*file)?, cx)
             }
-            StashRow::Note(text) => ListRow::new(("scm-stash-note", index))
-                .w_full()
-                .indent(FILE_INDENT)
-                .passive()
-                .label(
-                    div()
-                        .text_size(zoomed(12.0))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text.clone()),
-                )
-                .into_any_element(),
+            StashRow::Note(text) => EmptyNote::new(text.clone()).into_any_element(),
             StashRow::Reading => ListRow::new(("scm-stash-reading", index))
                 .w_full()
                 .indent(FILE_INDENT)
@@ -210,24 +198,14 @@ impl ScmPanel {
     }
 
     fn render_stashes_header(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let open = self.stashes.open;
-        ListRow::new(("scm-stashes", index))
-            .w_full()
-            .disclosure(if open {
-                Disclosure::Expanded
-            } else {
-                Disclosure::Collapsed
-            })
-            .label(section_title("Stashes", &theme))
+        SectionHeader::new(("scm-stashes", index), "Stashes")
+            .open(self.stashes.open)
+            .count(self.stashes.list.len())
             .actions([
                 row_button("stash-changes", IconName::Archive, "Stash Changes…")
                     .on_click(cx.listener(|this, _, window, cx| this.begin_stash(window, cx))),
             ])
-            .when(!self.stashes.list.is_empty(), |row| {
-                row.trailing(CountBadge::new(self.stashes.list.len()).quiet())
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_toggle(cx.listener(|this, _, _, cx| {
                 this.stashes.open = !this.stashes.open;
                 this.rebuild_rows();
                 cx.notify();

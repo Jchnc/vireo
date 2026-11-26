@@ -107,13 +107,17 @@ Lists, tabs and status entries come from `vireo_ui::list`. Do not hand-roll a cl
 | --- | --- |
 | Row of a tree, results, changes, problems or a picker | `ListRow` (`.disclosure`, `.icon`, `.label`, `.detail`, `.trailing`, `.actions`, `.selected`, `.focused`) |
 | Count at the end of a row or header | `CountBadge` |
+| Header over a section of a sidebar view | `sidebar::SectionHeader` (`.open`, `.count`, `.actions`, `.on_toggle`) |
+| What a sidebar view or section says when it has nothing in it | `sidebar::EmptyState` (icon, a short line, a hint, `LinkButton` actions) or, inside a list, `sidebar::EmptyNote` |
+| The row of controls at the top of a sidebar view | `sidebar::toolbar()`, with `sidebar::FilterBar` for filters; primary actions go in it, not in a button as wide as the view |
 | Editor, terminal or bottom panel tab | `TabItem` with `TabShape::{Bar, Chip, Underline}` |
 | Status bar entry, or a small button with an icon and text in a toolbar | `StatusItem` (`.chip()` outside the bar) |
 | Action or place listed on a page | `LinkRow` (`.keys` or `.detail`) |
 
 - Rows are 24 px (`FieldSize::Small`, the default) or 28 px (`Medium`, pickers and settings) tall, with the theme's radius (6 px), `list_hover` under the pointer and `list_active` when selected. Give a list a 4 px gutter (`px_1`) so the tint does not touch its edge. `.focused(true)` rings the selected row while its list has the keyboard focus.
 - `ListRow` and `TabItem` are elements: chain `on_click`, `on_mouse_down`, `tooltip` and `context_menu` on them as on a `div`. Set layout (`w_full`, margins) with the style calls, never colors, heights or radii.
-- `.actions([...])` takes `IconButton`s that show over the end of the row while the pointer is on it. On a `.passive()` row, a section header, they sit in the row instead.
+- `.actions([...])` takes `IconButton`s (see `RowActions`) that show at the end of the row while the pointer is on it. They take their own room there, so the label and the detail are cut off before them and they never lie over the text; the trailing part gives way to them.
+- Sidebar section headers are sentence case (`SectionHeader`), never upper case, in every view; the name of the view in the sidebar's header is too.
 - With a `.detail(...)` the label keeps its width and the detail is cut off first; without one the label is. Put emphasis (weight, color, highlights) in the element passed to `.label(...)`.
 - `TabItem::on_close` makes a tab closable: a close button on the selected tab and under the pointer, a dirty dot in its place with `.dirty(true)`, and a middle click. Handlers take `cx.listener` closures directly.
 - `StatusItem` is quiet until it has an `on_click`, then it lights under the pointer. Use `.tooltip`, or `.tooltip_with_keys` for a shortcut drawn beside the label.

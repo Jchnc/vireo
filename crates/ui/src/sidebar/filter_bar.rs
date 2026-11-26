@@ -1,0 +1,148 @@
+//! A row of exclusive filters without a box around them.
+
+use std::rc::Rc;
+
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+};
+
+use crate::focus::FocusRing as _;
+use crate::form::{FieldSize, Segment};
+use crate::tip;
+use crate::zoom::zoomed;
+
+/// Height of a filter, and the least width of one that is only an icon.
+const HEIGHT: f32 = 22.0;
+
+/// Size of the icon of a filter.
+const ICON: f32 = 14.0;
+
+/// How much of the accent the filter that is on is tinted with.
+const ON_FILL: f32 = 0.16;
+
+type Selected = Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
+
+/// A few filters in a row, the one that is on tinted with the accent and shown in the text
+/// color, the others bare until the pointer is on them.
+///
+/// ```ignore
+/// FilterBar::new("scratch-filter", [
+///     Segment::icon_only(IconName::Layers, "Everything"),
+///     Segment::icon_only(IconName::NotebookPen, "Notes"),
+/// ])
+/// .selected(self.kind_index())
+/// .on_select(cx.listener(|this, index: &usize, _, cx| this.pick(*index, cx)))
+/// ```
+///
+/// It takes the same [`Segment`]s as a [`SegmentedControl`](crate::form::SegmentedControl), and
+/// is for the places where a track around the choices would be too much: the strip over a
+/// list in a sidebar. A filter that is only an icon says its name in its tip.
+#[derive(IntoElement)]
+pub struct FilterBar {
+    id: SharedString,
+    filters: Vec<Segment>,
+    selected: Option<usize>,
+    on_select: Option<Selected>,
+}
+
+impl FilterBar {
+    /// A bar of `filters`, none of them on.
+    pub fn new(id: impl Into<SharedString>, filters: impl IntoIterator<Item = Segment>) -> Self {
+        Self {
+            id: id.into(),
+            filters: filters.into_iter().collect(),
+            selected: None,
+            on_select: None,
+        }
+    }
+
+    /// The index of the filter that is on.
+    #[must_use]
+    pub fn selected(mut self, index: usize) -> Self {
+        self.selected = Some(index);
+        self
+    }
+
+    /// Runs `handler` with the index of a filter that is clicked, or chosen with Enter or Space
+    /// while it has the focus. It runs for the one that is on too, which is left to the caller
+    /// to ignore.
+    #[must_use]
+    pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for FilterBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let radius = theme.radius;
+        let mut bar = div()
+            .id(SharedString::clone(&self.id))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(zoomed(2.0));
+        for (index, filter) in self.filters.into_iter().enumerate() {
+            let on = self.selected == Some(index);
+            let id = SharedString::from(format!("{}-{index}", self.id));
+            let (hover, pressed, foreground) =
+                (theme.list_hover, theme.list_active, theme.foreground);
+            let icon_only = filter.label.is_empty();
+            let mut item = div()
+                .id(id.clone())
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .gap(zoomed(FieldSize::Small.gap()))
+                .h(zoomed(HEIGHT))
+                .min_w(zoomed(HEIGHT))
+                .px(zoomed(if icon_only { 4.0 } else { 8.0 }))
+                .rounded(radius)
+                .text_size(zoomed(12.0))
+                .whitespace_nowrap()
+                .tab_index(0)
+                .focus_ring(theme.ring)
+                .when(on, |el| {
+                    el.bg(theme.primary.opacity(ON_FILL))
+                        .text_color(foreground)
+                        .font_weight(FontWeight::MEDIUM)
+                })
+                .when(!on, |el| {
+                    el.cursor_pointer()
+                        .text_color(theme.muted_foreground)
+                        .hover(move |style| style.bg(hover).text_color(foreground))
+                        .active(move |style| style.bg(pressed))
+                })
+                .when_some(filter.icon, |el, icon: Icon| {
+                    el.child(icon.with_size(zoomed(ICON)))
+                })
+                .when(!icon_only, |el| el.child(filter.label));
+            if let Some(tip) = filter.tooltip {
+                item = tip::attach(item, &ElementId::from(id), tip, window, cx);
+            }
+            if let Some(handler) = self.on_select.clone() {
+                item = item.on_click(move |_, window, cx| handler(&index, window, cx));
+            }
+            bar = bar.child(item);
+        }
+        bar
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_filter_is_on_until_one_is_chosen() {
+        let bar = FilterBar::new("f", [Segment::new("A"), Segment::new("B")]);
+        assert_eq!(bar.selected, None);
+        assert_eq!(bar.filters.len(), 2);
+        assert_eq!(bar.selected(1).selected, Some(1));
+    }
+}

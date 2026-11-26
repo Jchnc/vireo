@@ -35,6 +35,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
 use vireo_ui::loading::Loading;
 use vireo_ui::scrolled;
+use vireo_ui::sidebar::{EmptyNote, SectionHeader};
 use vireo_ui::tool_strip::Tool;
 use vireo_ui::zoom::zoomed;
 
@@ -79,7 +80,7 @@ impl Section {
     fn title(self) -> &'static str {
         match self {
             Self::Bookmarks => "Bookmarks",
-            Self::Todo => "To Do",
+            Self::Todo => "To do",
         }
     }
 }
@@ -554,7 +555,7 @@ impl BookmarksPanel {
             .filter_map(|at| {
                 let row = ListRow::new(("bookmark-row", at)).w_full();
                 Some(match *self.rows.get(at)? {
-                    Row::Section(section) => self.render_section(row, section, cx),
+                    Row::Section(section) => self.render_section(at, section, cx),
                     Row::File(section, file) => self.render_file(row, section, file, cx),
                     Row::Bookmark { file, item } => self.render_bookmark(row, (file, item), cx),
                     Row::Todo { file, item } => self.render_todo(row, (file, item), cx),
@@ -566,9 +567,8 @@ impl BookmarksPanel {
 
     /// The row that heads a part of the view: its name, and how many it holds; for the things to
     /// do how many of each tag.
-    fn render_section(&self, row: ListRow, section: Section, cx: &mut Context<Self>) -> AnyElement {
+    fn render_section(&self, at: usize, section: Section, cx: &mut Context<Self>) -> AnyElement {
         let fold = Fold::Section(section);
-        let open = !self.folded.contains(&fold);
         let (count, detail) = match section {
             Section::Bookmarks => (self.bookmarks.iter().map(|g| g.items.len()).sum(), None),
             Section::Todo => (
@@ -576,26 +576,12 @@ impl BookmarksPanel {
                 Some(summary_of(&self.todos, &self.tags)).filter(|summary| !summary.is_empty()),
             ),
         };
-        let row = row
-            .disclosure(if open {
-                Disclosure::Expanded
-            } else {
-                Disclosure::Collapsed
-            })
-            .label(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().foreground)
-                    .child(section.title()),
-            )
-            .when(count > 0, |row| {
-                row.trailing(CountBadge::new(count).quiet())
-            })
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold.clone(), cx)));
-        match detail {
-            Some(detail) => row.detail(detail).into_any_element(),
-            None => row.into_any_element(),
-        }
+        SectionHeader::new(("bookmark-row", at), section.title())
+            .open(!self.folded.contains(&fold))
+            .count(count)
+            .when_some(detail, SectionHeader::detail)
+            .on_toggle(cx.listener(move |this, _, _, cx| this.toggle(fold.clone(), cx)))
+            .into_any_element()
     }
 
     /// The row of a file: its name, where it is and how many items it holds.
@@ -735,10 +721,10 @@ impl BookmarksPanel {
 
     /// What a section says when it holds nothing.
     fn render_empty(&self, row: ListRow, section: Section, cx: &mut Context<Self>) -> AnyElement {
-        let text = match (section, self.scan) {
+        let note = match (section, self.scan) {
             (Section::Bookmarks, _) => match shortcut(&ToggleBookmark, cx) {
-                Some(keys) => format!("Mark a line with {keys}."),
-                None => "Mark a line with Toggle Bookmark.".to_owned(),
+                Some(keys) => EmptyNote::new("Mark a line with").keys(keys),
+                None => EmptyNote::new("Mark a line with Toggle Bookmark."),
             },
             (Section::Todo, Scan::Running | Scan::Idle) => {
                 return row
@@ -748,14 +734,14 @@ impl BookmarksPanel {
                     .label(Loading::new("Looking through the files"))
                     .into_any_element();
             }
-            (Section::Todo, Scan::Failed) => "The files could not be read.".to_owned(),
-            (Section::Todo, Scan::Done { .. }) => "Nothing is left to do.".to_owned(),
+            (Section::Todo, Scan::Failed) => {
+                EmptyNote::new("The files could not be read.").icon(IconName::TriangleAlert)
+            }
+            (Section::Todo, Scan::Done { .. }) => {
+                EmptyNote::new("Nothing is left to do.").icon(IconName::CircleCheck)
+            }
         };
-        row.clickable(false)
-            .indent(ITEM_INDENT / 2.0)
-            .blank_icon()
-            .label(div().text_color(cx.theme().muted_foreground).child(text))
-            .into_any_element()
+        note.into_any_element()
     }
 }
 
@@ -771,13 +757,8 @@ fn line_number(line: usize, cx: &App) -> AnyElement {
 impl Render for BookmarksPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let truncated = matches!(self.scan, Scan::Done { truncated: true });
-        let note = truncated.then(|| {
-            div()
-                .px_3()
-                .py_1()
-                .text_color(cx.theme().muted_foreground)
-                .child("More things to do than are listed.")
-        });
+        let note =
+            truncated.then(|| EmptyNote::new("More things to do than are listed.").indent(12.0));
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()

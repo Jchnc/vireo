@@ -10,9 +10,9 @@ use vireo_ui::gpui::{
     px,
 };
 use vireo_ui::loading::Spinner;
+use vireo_ui::sidebar::EmptyState;
 
 use super::{Load, TestEvent, TestPanel};
-use crate::scm_panel::state_card;
 use vireo_ui::zoom::zoomed;
 
 impl TestPanel {
@@ -23,16 +23,10 @@ impl TestPanel {
         if self.is_compact() || self.is_vacant() {
             return self.quiet_state(cx);
         }
-        let theme = cx.theme().clone();
         self.rows.is_empty().then(|| {
-            state_card(
-                IconName::SearchX,
-                theme.muted_foreground,
-                "No tests match",
-                "Change the filter to see more of them.",
-                &theme,
-            )
-            .into_any_element()
+            EmptyState::new(IconName::SearchX, "No tests match")
+                .hint("Change the filter to see more of them.")
+                .into_any_element()
         })
     }
 
@@ -195,14 +189,9 @@ pub(crate) fn elsewhere(compact: bool, theme: &Theme) -> AnyElement {
         )
         .into_any_element();
     }
-    state_card(
-        IconName::FlaskConical,
-        theme.muted_foreground,
-        "Tests run on this machine",
-        "Open a folder on this computer to list its tests.",
-        theme,
-    )
-    .into_any_element()
+    EmptyState::new(IconName::FlaskConical, "Tests run on this machine")
+        .hint("Open a folder on this computer to list its tests.")
+        .into_any_element()
 }
 
 /// The icon of a line of [`quiet_line`].

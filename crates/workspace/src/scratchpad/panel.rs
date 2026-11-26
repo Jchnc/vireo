@@ -4,22 +4,23 @@ use std::ops::Range;
 
 use vireo_scratchpad::{Entry, ItemRef, Kind, Scope, search};
 // The derive inside `actions!` expands to `gpui::...` paths.
-use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, SearchField};
+use vireo_ui::form::{FieldSize, IconButton, SearchField, Segment};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, WeakEntity, Window, actions, div, uniform_list,
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::loading::SkeletonRows;
 use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
 use vireo_ui::scrolled;
+use vireo_ui::sidebar::{EmptyState, FilterBar, LinkButton, SectionHeader, toolbar};
 use vireo_ui::tool_strip::Tool;
 use vireo_ui::zoom::zoomed;
 
@@ -153,6 +154,20 @@ fn new_menu(panel: &WeakEntity<ScratchpadPanel>, has_project: bool) -> Menu {
         }
     }
     menu
+}
+
+/// Where the filter for `kind` stands in the bar: everything first, then each kind in turn.
+fn filter_index(kind: Option<Kind>) -> usize {
+    kind.and_then(|chosen| Kind::ALL.iter().position(|kind| *kind == chosen))
+        .map_or(0, |at| at + 1)
+}
+
+/// The kind the filter at `index` of the bar keeps, none for the one that keeps everything.
+fn filter_kind(index: usize) -> Option<Kind> {
+    index
+        .checked_sub(1)
+        .and_then(|at| Kind::ALL.get(at))
+        .copied()
 }
 
 impl ScratchpadPanel {
@@ -452,19 +467,7 @@ impl ScratchpadPanel {
         let theme = cx.theme().clone();
         let found = match self.rows.get(at)? {
             Row::Header(title) => {
-                return Some(
-                    ListRow::new(("scratch-header", at))
-                        .w_full()
-                        .passive()
-                        .label(
-                            div()
-                                .text_size(zoomed(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.muted_foreground)
-                                .child(title.to_uppercase()),
-                        )
-                        .into_any_element(),
-                );
+                return Some(SectionHeader::new(("scratch-header", at), *title).into_any_element());
             }
             Row::Item(found) => found,
         };
@@ -532,64 +535,52 @@ impl ScratchpadPanel {
     }
 
     /// The row that keeps one kind of item: an icon for each, so that it fits the narrowest
-    /// sidebar.
+    /// sidebar, and the name of each in its tip.
     fn render_filters(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let pill = |id: &'static str, icon: IconName, tip: &'static str, kind: Option<Kind>| {
-            IconButton::new(id, icon)
-                .size(FieldSize::Small)
-                .pill()
-                .toggled(self.kind == kind)
-                .tooltip(tip)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_kind(kind, cx)))
-        };
-        h_flex()
-            .px_2()
-            .pb_1p5()
-            .gap_1()
-            .child(pill("scratch-all", IconName::Layers, "Everything", None))
-            .children(Kind::ALL.map(|kind| {
-                let id = match kind {
-                    Kind::Note => "scratch-notes",
-                    Kind::Todo => "scratch-todos",
-                    Kind::Drawing => "scratch-drawings",
-                    Kind::Idea => "scratch-ideas",
-                };
-                pill(id, kind_icon(kind), plural(kind), Some(kind))
-            }))
+        let kinds = std::iter::once(None).chain(Kind::ALL.map(Some));
+        let filters = kinds.map(|kind| match kind {
+            None => Segment::icon_only(IconName::Layers, "Everything"),
+            Some(kind) => Segment::icon_only(kind_icon(kind), plural(kind)),
+        });
+        toolbar().child(
+            FilterBar::new("scratch-filter", filters)
+                .selected(filter_index(self.kind))
+                .on_select(cx.listener(|this, index: &usize, _, cx| {
+                    this.set_kind(filter_kind(*index), cx);
+                })),
+        )
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let (has_project, searching) = (
             self.library.read(cx).has_project(),
             !self.query(cx).is_empty(),
         );
         let panel = cx.entity().downgrade();
-        let message = if searching {
-            "Nothing matches."
-        } else if self.kind.is_some() {
-            "Nothing of this kind yet."
+        if searching {
+            return EmptyState::new(IconName::SearchX, "Nothing matches")
+                .hint("Try other words, or fewer.")
+                .into_any_element();
+        }
+        let (title, hint) = if self.kind.is_some() {
+            (
+                "Nothing of this kind yet",
+                "Make one and it is listed here.",
+            )
         } else {
-            "Notes, todo lists, drawings and ideas you keep here stay on your computer, in plain files."
+            (
+                "Nothing here yet",
+                "Notes, todos, drawings and ideas are kept on your computer as plain files.",
+            )
         };
-        v_flex()
-            .p_3()
-            .gap_3()
-            .text_size(zoomed(12.5))
-            .child(div().text_color(theme.muted_foreground).child(message))
-            .when(!searching, |column| {
-                column.child(
-                    div()
-                        .id("scratch-empty-new")
-                        .child(
-                            Button::new("scratch-empty-button", "New")
-                                .kind(ButtonKind::Secondary)
-                                .icon(IconName::Plus)
-                                .full_width(),
-                        )
-                        .dropdown_menu(move |_, _| new_menu(&panel, has_project)),
-                )
-            })
+        EmptyState::new(IconName::NotebookPen, title)
+            .hint(hint)
+            .action(
+                div()
+                    .id("scratch-empty-new")
+                    .child(LinkButton::new("scratch-empty-button", "New").icon(IconName::Plus))
+                    .dropdown_menu(move |_, _| new_menu(&panel, has_project)),
+            )
             .into_any_element()
     }
 }
@@ -649,12 +640,8 @@ impl Render for ScratchpadPanel {
             .text_size(zoomed(13.0))
             .text_color(theme.sidebar_foreground)
             .child(
-                h_flex()
-                    .px_2()
-                    .pt_2()
-                    .pb_1p5()
-                    .gap_1()
-                    .items_center()
+                toolbar()
+                    .pt(zoomed(6.0))
                     .child(div().flex_1().min_w_0().child(
                         SearchField::new("scratch-search", &self.search).size(FieldSize::Small),
                     ))
@@ -662,5 +649,25 @@ impl Render for ScratchpadPanel {
             )
             .child(self.render_filters(cx))
             .child(div().flex_1().min_h_0().child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_filter_bar_starts_with_everything_and_follows_the_kinds() {
+        assert_eq!(filter_index(None), 0);
+        assert_eq!(filter_kind(0), None);
+        for (at, kind) in Kind::ALL.into_iter().enumerate() {
+            assert_eq!(filter_index(Some(kind)), at + 1);
+            assert_eq!(filter_kind(at + 1), Some(kind));
+        }
+    }
+
+    #[test]
+    fn a_filter_past_the_last_kind_keeps_everything() {
+        assert_eq!(filter_kind(Kind::ALL.len() + 1), None);
     }
 }

@@ -6,13 +6,13 @@ use vireo_dap::{Kind, Verification};
 use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
-use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, ClickEvent, Context, ElementId, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
 };
-use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::list::{Disclosure, ListRow};
 use vireo_ui::loading::Loading;
+use vireo_ui::sidebar::SectionHeader;
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
@@ -21,7 +21,6 @@ use super::{BreakpointRow, DebugEvent, DebugPanel, ExceptionRow, Section, note, 
 use crate::debug::model::{
     FrameInfo, Phase, Row, TargetRow, ThreadInfo, ValueKind, Watched, clamp_to_line, is_group,
 };
-use crate::scm_panel::section_title;
 
 /// How far each level of the variables is set in.
 const INDENT: f32 = 12.0;
@@ -137,21 +136,11 @@ impl DebugPanel {
         actions: Vec<IconButton>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let open = self.is_open(section);
-        ListRow::new(("debug-header", section as usize))
-            .w_full()
-            .disclosure(if open {
-                Disclosure::Expanded
-            } else {
-                Disclosure::Collapsed
-            })
-            .label(section_title(title, &theme))
+        SectionHeader::new(("debug-header", section as usize), title)
+            .open(self.is_open(section))
+            .count(count.unwrap_or_default())
             .actions(actions)
-            .when_some(count.filter(|count| *count > 0), |row, count| {
-                row.trailing(CountBadge::new(count))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(section, cx)))
+            .on_toggle(cx.listener(move |this, _, _, cx| this.toggle_section(section, cx)))
             .into_any_element()
     }
 
@@ -162,9 +151,9 @@ impl DebugPanel {
         let body = if !open {
             Vec::new()
         } else if self.phase != Phase::Stopped {
-            vec![note(&theme, "The variables show while the program is paused.").into_any_element()]
+            vec![note("Shown while the program is paused.").into_any_element()]
         } else if rows.is_empty() {
-            vec![note(&theme, "Nothing to show here.").into_any_element()]
+            vec![note("No variables in this frame.").into_any_element()]
         } else {
             rows.iter()
                 .enumerate()
@@ -382,10 +371,7 @@ impl DebugPanel {
                     .map(|(at, watch)| self.watch_row(at, watch, &theme, cx)),
             );
             if self.watches.is_empty() && !self.adding_watch {
-                body.push(
-                    note(&theme, "Add an expression to see its value at every stop.")
-                        .into_any_element(),
-                );
+                body.push(note("Add an expression to track it at every stop.").into_any_element());
             }
         }
         v_flex()
@@ -473,7 +459,7 @@ impl DebugPanel {
             }
         }
         v_flex()
-            .child(self.header(Section::CallStack, "Call Stack", None, Vec::new(), cx))
+            .child(self.header(Section::CallStack, "Call stack", None, Vec::new(), cx))
             .children(body)
             .into_any_element()
     }
@@ -491,9 +477,7 @@ impl DebugPanel {
         let mut rows: Vec<AnyElement> = Vec::new();
         let alone = under_target && self.threads.len() == 1;
         if self.threads.is_empty() {
-            rows.push(
-                note(theme, "The call stack shows while the program is paused.").into_any_element(),
-            );
+            rows.push(note("Shown while the program is paused.").into_any_element());
         }
         for thread in &self.threads {
             if !alone {
@@ -654,13 +638,7 @@ impl DebugPanel {
         let mut body: Vec<AnyElement> = Vec::new();
         if open {
             if self.breakpoints.is_empty() && self.exceptions.is_empty() {
-                body.push(
-                    note(
-                        &theme,
-                        "Click in the gutter beside a line number to add one.",
-                    )
-                    .into_any_element(),
-                );
+                body.push(note("Click beside a line number to add one.").into_any_element());
             }
             body.extend(
                 self.exceptions

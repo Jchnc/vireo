@@ -22,9 +22,10 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     Window, div, uniform_list,
 };
-use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::list::ListRow;
 use vireo_ui::loading::SkeletonRows;
 use vireo_ui::scrolled;
+use vireo_ui::sidebar::SectionHeader;
 use vireo_ui::tool_strip::Tool;
 
 use crate::actions::{GitPush, GitSync};
@@ -42,7 +43,6 @@ mod states;
 use message::Counts;
 pub(crate) use stashes::StashRequest;
 use stashes::{StashRow, Stashes};
-pub(crate) use states::state_card;
 use vireo_ui::zoom::zoomed;
 
 /// How far a file's row is set in under the header of its section.
@@ -555,10 +555,9 @@ impl ScmPanel {
         count: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
         let title = match section {
-            Section::Conflicts => "Merge Changes",
-            Section::Staged => "Staged Changes",
+            Section::Conflicts => "Merge changes",
+            Section::Staged => "Staged changes",
             Section::Unstaged => "Changes",
             Section::Untracked => "Untracked",
         };
@@ -588,18 +587,11 @@ impl ScmPanel {
             }
             Section::Conflicts => self.merge_header_actions(cx),
         };
-        let open = !self.collapsed.contains(&section);
-        ListRow::new(("scm-header", index))
-            .w_full()
-            .disclosure(if open {
-                Disclosure::Expanded
-            } else {
-                Disclosure::Collapsed
-            })
-            .label(section_title(title, &theme))
+        SectionHeader::new(("scm-header", index), title)
+            .open(!self.collapsed.contains(&section))
+            .count(count)
             .actions(actions)
-            .trailing(CountBadge::new(count).quiet())
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(section, cx)))
+            .on_toggle(cx.listener(move |this, _, _, cx| this.toggle_section(section, cx)))
             .into_any_element()
     }
 
@@ -740,18 +732,6 @@ pub(crate) fn status_letter(kind: &FileChange) -> &'static str {
     }
 }
 
-/// The small capitals over a section of the panel.
-pub(crate) fn section_title(
-    title: &str,
-    theme: &vireo_ui::gpui::component::Theme,
-) -> impl IntoElement {
-    div()
-        .text_size(zoomed(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.muted_foreground)
-        .child(title.to_uppercase())
-}
-
 /// The letter that tells what happened to a file, in its color and without a tile around it.
 fn status_glyph(letter: &'static str, color: Hsla) -> impl IntoElement {
     div()
@@ -771,7 +751,7 @@ fn row_button(id: &'static str, icon: IconName, tip: &'static str) -> IconButton
 impl Render for ScmPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.root.is_none() {
-            return Self::render_no_folder(cx).into_any_element();
+            return Self::render_no_folder().into_any_element();
         }
         if matches!(self.load, Load::NoRepository) {
             return self.render_no_repository(cx);

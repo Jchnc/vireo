@@ -12,20 +12,22 @@ use std::time::Duration;
 
 use vireo_dap::Breakpoints;
 use vireo_dap::protocol::{SetVariableBody, Variable};
+use vireo_ui::focus::FocusRing as _;
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, TextField};
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-    actions, div,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, actions, div,
 };
 use vireo_ui::scrolled;
+use vireo_ui::sidebar::{EmptyNote, toolbar};
+use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 
 use crate::debug::model::{
@@ -773,29 +775,25 @@ impl Render for DebugPanel {
 }
 
 impl DebugPanel {
-    /// The block at the top: what the session is doing, the configuration, and the buttons
-    /// that start and stop it.
+    /// The block at the top: the launch configuration and the button that starts or stops the
+    /// session in one row, and under it, subtly, what the session is doing.
     fn render_launch(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let active = self.phase.is_active();
         let start = if active {
-            Button::new("debug-stop", "Stop")
+            Button::new("debug-stop", "")
                 .kind(ButtonKind::Danger)
                 .icon(IconName::Square)
                 .tooltip("Stop Debugging")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::Stop)))
         } else {
-            Button::new("debug-start", "Start Debugging")
+            Button::new("debug-start", "")
                 .kind(ButtonKind::Primary)
                 .icon(IconName::Play)
                 .disabled(self.root.is_none())
                 .tooltip("Start Debugging")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::Start)))
         };
-        let config = self
-            .config
-            .clone()
-            .unwrap_or_else(|| "No launch configuration".to_owned());
         let edit_launch = IconButton::new("debug-edit-launch", IconName::Settings)
             .size(FieldSize::Small)
             .disabled(self.root.is_none())
@@ -806,27 +804,73 @@ impl DebugPanel {
             .disabled(active || self.root.is_none())
             .tooltip("Add Launch Configuration")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::AddLaunch)));
+        let picker = self.render_picker(active, &theme, cx);
         v_flex()
-            .mx_3()
-            .mt_2()
-            .mb_1()
-            .gap_1p5()
+            .flex_none()
+            .pt_1()
+            .child(toolbar().child(picker).child(start.size(FieldSize::Small)))
             .child(self.render_status(&theme, [add_launch, edit_launch]))
-            .child(
-                Button::new("debug-config", config)
-                    .kind(ButtonKind::Secondary)
-                    .icon(IconName::Bug)
-                    .size(FieldSize::Small)
-                    .disabled(active || self.root.is_none())
-                    .tooltip("Choose the Launch Configuration")
-                    .full_width()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::PickConfig))),
-            )
-            .child(start.size(FieldSize::Small).full_width())
             .into_any_element()
     }
 
-    /// The line that says what the session is doing, with the button that opens the launch file.
+    /// The launch configuration chosen, which a click changes: a flat field that looks like
+    /// what it is, a choice, without a border or a button's weight.
+    fn render_picker(&self, active: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let blocked = active || self.root.is_none();
+        let (hover, ring) = (theme.list_hover, theme.ring);
+        let name = self.config.clone();
+        let picker = div()
+            .id("debug-config")
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(zoomed(6.0))
+            .h(zoomed(FieldSize::Small.height()))
+            .px(zoomed(FieldSize::Small.inset()))
+            .rounded(theme.radius)
+            .bg(theme.secondary)
+            .text_size(zoomed(FieldSize::Small.text()))
+            .when(blocked, |el| el.opacity(0.55))
+            .when(!blocked, |el| {
+                el.cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .tab_index(0)
+                    .focus_ring(ring)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::PickConfig)))
+            })
+            .child(
+                Icon::new(IconName::Bug)
+                    .with_size(zoomed(13.0))
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if name.is_some() {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(name.unwrap_or_else(|| "No configuration".to_owned())),
+            )
+            .child(
+                Icon::new(IconName::ChevronsUpDown)
+                    .with_size(zoomed(12.0))
+                    .text_color(theme.muted_foreground),
+            );
+        Tipped::new(
+            "debug-config-tip",
+            Tip::new("Choose the Launch Configuration"),
+            picker,
+        )
+        .into_any_element()
+    }
+
+    /// The line that says what the session is doing, quietly, with the buttons that add a
+    /// configuration and open the launch file at its end.
     fn render_status(&self, theme: &Theme, launch: [IconButton; 2]) -> impl IntoElement + use<> {
         let (color, text) = match self.phase {
             Phase::Idle => (theme.muted_foreground, "Ready".to_owned()),
@@ -837,14 +881,14 @@ impl DebugPanel {
                 self.status.clone().unwrap_or_else(|| "Paused".to_owned()),
             ),
         };
-        h_flex()
-            .px_0p5()
+        toolbar()
             .gap_1p5()
-            .items_center()
+            .py_0()
             .text_size(zoomed(12.0))
+            .text_color(theme.muted_foreground)
             .child(
                 div()
-                    .size(zoomed(8.0))
+                    .size(zoomed(7.0))
                     .flex_none()
                     .rounded_full()
                     .bg(color)
@@ -854,25 +898,15 @@ impl DebugPanel {
             )
             .child(
                 // What an exception says may need a second line.
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .line_clamp(2)
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(text),
+                div().flex_1().min_w_0().line_clamp(2).child(text),
             )
             .children(launch)
     }
 }
 
 /// The note that stands where a section has nothing to list.
-fn note(theme: &Theme, text: &str) -> impl IntoElement + use<> {
-    div()
-        .px_3()
-        .py_1()
-        .text_size(zoomed(12.0))
-        .text_color(theme.muted_foreground)
-        .child(text.to_owned())
+fn note(text: &'static str) -> EmptyNote {
+    EmptyNote::new(text)
 }
 
 /// The text field of the box that takes a new watch.
