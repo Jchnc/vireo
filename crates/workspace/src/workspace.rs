@@ -60,6 +60,7 @@ mod requests;
 mod save_conflict;
 mod saved_groups;
 mod scratch;
+mod scratch_chips;
 mod scratch_refs;
 mod search_index;
 mod search_replace;
@@ -523,10 +524,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let EditorEvent::Pasted { range, version } = &event {
+            self.link_pasted_mentions(editor, range.clone(), *version, window, cx);
+        }
         match event {
             EditorEvent::Changed => self.editor_changed(editor, window, cx),
             EditorEvent::Saved => self.editor_saved(editor, window, cx),
+            EditorEvent::ChipClicked { words, alternate } => {
+                self.note_chip_clicked(editor, &words, alternate, window, cx);
+            }
             EditorEvent::SelectionsChanged | EditorEvent::FoldsChanged => {
+                self.note_cursor_moved(editor, cx);
                 self.remember_soon(cx);
                 self.request_nav_sync(cx);
                 cx.notify();
@@ -619,6 +627,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.keep_diff_tab_if_shown(editor);
+        self.note_edited(editor, window, cx);
         self.sync_settings_guard(cx);
         self.sync_config_diagnostics(editor, cx);
         self.schedule_auto_save(editor, window, cx);
@@ -652,6 +661,7 @@ impl Workspace {
         self.schedule_outline(&view, window, cx);
         self.load_git_base(&view, cx);
         self.apply_editor_settings(&view, window, cx);
+        self.setup_note_editor(&view, cx);
         self.sync_config_diagnostics(&view, cx);
         self.restore_file_state(&view, cx);
         self.apply_task_diagnostics(&view, cx);

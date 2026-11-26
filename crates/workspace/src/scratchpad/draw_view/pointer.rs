@@ -10,7 +10,7 @@ use vireo_ui::gpui::{
 };
 
 use super::select::{Hit, map_of, pointer_angle};
-use super::{BIND_REACH, DrawView, ERASER_RADIUS, Gesture, LINE, Moving, SCROLL_ZOOM};
+use super::{BIND_REACH, DrawEvent, DrawView, ERASER_RADIUS, Gesture, LINE, Moving, SCROLL_ZOOM};
 
 /// How far from a line a click still picks it, in pixels.
 const PICK_SLACK: f32 = 6.0;
@@ -97,6 +97,17 @@ impl DrawView {
         cx: &mut Context<Self>,
     ) -> Gesture {
         let shift = event.modifiers.shift;
+        // A chip of a text opens its place, which a double click does not wait for.
+        if event.click_count < 2
+            && !shift
+            && let Some(link) = self.chip_under(self.local(event.position), window, cx)
+        {
+            cx.emit(DrawEvent::OpenRef {
+                link,
+                beside: event.modifiers.control,
+            });
+            return Gesture::Idle;
+        }
         if event.click_count >= 2 && !shift {
             return self.double_click(at, window, cx);
         }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use ropey::Rope;
 use unicode_width::UnicodeWidthStr;
 use vireo_editor_core::Buffer;
-use vireo_ui::gpui::SharedString;
+use vireo_ui::gpui::{Hsla, SharedString};
 
 use crate::edit_map::{Run, Span};
 use crate::geometry::MAX_SHAPED_BYTES;
@@ -49,8 +49,53 @@ pub struct InlayHint {
     pub padding_right: bool,
 }
 
+/// How a chip is told from others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChipTone {
+    /// A place that is there.
+    #[default]
+    Normal,
+    /// A place that is gone: struck through and in the color of an error.
+    Missing,
+    /// A place that is not at hand, such as one in a folder that is not open.
+    Dimmed,
+}
+
+/// What a chip is drawn with, apart from its words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChipLook {
+    /// The path of the icon drawn at the start of the chip.
+    pub icon: SharedString,
+    /// The color of the icon.
+    pub tint: Hsla,
+    /// What the chip is, for its color.
+    pub tone: ChipTone,
+    /// What shows when the pointer rests on the chip.
+    pub tip: SharedString,
+}
+
+/// A stretch of the text drawn as one small label with an icon, such as a reference to a file,
+/// in place of the words it is written as. The text keeps the words, so that saving, copying
+/// and searching see them; the chip is how they are shown, and the cursor passes over it as
+/// one character.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chip {
+    /// Byte offset of the first of the words the chip stands for, in the text of the version it
+    /// was made for.
+    pub offset: usize,
+    /// How many bytes of text it stands for.
+    pub len: usize,
+    /// What it says.
+    pub label: String,
+    /// How it is drawn.
+    pub look: ChipLook,
+}
+
+/// How many columns the icon of a chip takes in front of its label.
+pub(crate) const CHIP_ICON_COLUMNS: usize = 2;
+
 /// A hint as one line sees it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LineHint {
     /// Byte column of the source line the hint is anchored at.
     pub column: usize,
@@ -65,9 +110,31 @@ pub(crate) struct LineHint {
     /// The hint follows the text before its anchor; otherwise it leads the
     /// text after it.
     pub trailing: bool,
+    /// How many bytes of the source line after `column` the hint stands for and hides, which
+    /// is none for a hint and the words of a chip for a chip.
+    pub replaces: usize,
+    /// How a chip is drawn; none for a hint.
+    pub look: Option<ChipLook>,
 }
 
 impl LineHint {
+    /// The chip `chip` as it is placed in a line, at byte `column` of it.
+    fn of_chip(chip: &Chip, column: usize) -> Self {
+        let mut text = " ".repeat(CHIP_ICON_COLUMNS);
+        text.push_str(&chip.label);
+        text.push(' ');
+        Self {
+            column,
+            width: text.width(),
+            pill: 0..text.len(),
+            text,
+            full: Some(chip.look.tip.clone()),
+            trailing: true,
+            replaces: chip.len,
+            look: Some(chip.look.clone()),
+        }
+    }
+
     fn new(hint: &InlayHint, column: usize) -> Self {
         let left = usize::from(hint.padding_left);
         let shown = shorten(&hint.label);
@@ -89,6 +156,8 @@ impl LineHint {
             pill,
             full,
             trailing: hint.kind != InlayKind::Parameter,
+            replaces: 0,
+            look: None,
         }
     }
 }
@@ -98,6 +167,8 @@ impl LineHint {
 pub(crate) struct Inlays {
     /// Sorted by offset, at the text of buffer `version`.
     hints: Arc<[InlayHint]>,
+    /// Sorted by offset, at the text of the same version.
+    chips: Arc<[Chip]>,
     version: u64,
     /// Changes whenever the hints change other than by following edits, so
     /// caches of shaped lines and wrapped rows can tell.
@@ -120,6 +191,7 @@ impl Inlays {
         self.sync(buffer);
         let moved = Self {
             hints: hints.into(),
+            chips: Arc::clone(&self.chips),
             version,
             generation: self.generation,
         }
@@ -134,6 +206,38 @@ impl Inlays {
         true
     }
 
+    /// Replaces the chips, given for buffer `version`. Returns whether anything changed.
+    pub(crate) fn set_chips(
+        &mut self,
+        buffer: &Buffer,
+        version: u64,
+        mut chips: Vec<Chip>,
+    ) -> bool {
+        chips.retain(|chip| chip.len > 0);
+        chips.sort_by_key(|chip| chip.offset);
+        self.sync(buffer);
+        let moved = Self {
+            hints: Arc::clone(&self.hints),
+            chips: chips.into(),
+            version,
+            generation: self.generation,
+        }
+        .synced(buffer);
+        if moved.chips == self.chips {
+            return false;
+        }
+        *self = Self {
+            generation: self.generation + 1,
+            ..moved
+        };
+        true
+    }
+
+    /// The chips, at the text of the buffer the hints were last synced with.
+    pub(crate) fn chips(&self) -> &[Chip] {
+        &self.chips
+    }
+
     /// Moves the hints along the edits made since they were set. Hints in
     /// replaced text are dropped.
     pub(crate) fn sync(&mut self, buffer: &Buffer) {
@@ -146,25 +250,46 @@ impl Inlays {
         if self.version == buffer.version() {
             return self;
         }
-        let hints = if self.hints.is_empty() {
-            self.hints
-        } else if let Some(changes) = buffer.changes_since(self.version) {
-            let runs = Run::split(&changes, Span::bytes);
-            self.hints
+        let changes = buffer.changes_since(self.version);
+        let runs = changes
+            .as_deref()
+            .map(|changes| Run::split(changes, Span::bytes));
+        let hints = match (&runs, self.hints.is_empty()) {
+            (_, true) => self.hints,
+            (Some(runs), false) => self
+                .hints
                 .iter()
                 .filter_map(|hint| {
                     Some(InlayHint {
-                        offset: map_offset(hint.offset, &runs)?,
+                        offset: map_offset(hint.offset, runs)?,
                         ..hint.clone()
                     })
                 })
-                .collect()
-        } else {
+                .collect(),
             // The history is gone, so nothing says where they went.
-            Arc::default()
+            (None, false) => Arc::default(),
+        };
+        let chips = match (&runs, self.chips.is_empty()) {
+            (_, true) => self.chips,
+            (Some(runs), false) => self
+                .chips
+                .iter()
+                .filter_map(|chip| {
+                    let start = map_offset(chip.offset, runs)?;
+                    // Its last byte, so that what is typed right after it is not part of it.
+                    let end = map_offset(chip.offset + chip.len - 1, runs)? + 1;
+                    // Text typed inside it makes it something else.
+                    (end - start == chip.len).then(|| Chip {
+                        offset: start,
+                        ..chip.clone()
+                    })
+                })
+                .collect(),
+            (None, false) => Arc::default(),
         };
         Self {
             hints,
+            chips,
             version: buffer.version(),
             generation: self.generation,
         }
@@ -173,7 +298,7 @@ impl Inlays {
     /// The hints anchored in line `row` of `rope`, in the order they are
     /// shown: by column, those that follow the text before them first.
     pub(crate) fn line(&self, rope: &Rope, row: usize) -> Vec<LineHint> {
-        if self.hints.is_empty() || row >= rope.len_lines() {
+        if (self.hints.is_empty() && self.chips.is_empty()) || row >= rope.len_lines() {
             return Vec::new();
         }
         let text = rope.line(row);
@@ -190,6 +315,15 @@ impl Inlays {
             .take_while(|hint| hint.offset <= start + len)
             .map(|hint| LineHint::new(hint, hint.offset - start))
             .collect();
+        let first = self.chips.partition_point(|chip| chip.offset < start);
+        out.extend(
+            self.chips[first..]
+                .iter()
+                .take_while(|chip| chip.offset < start + len)
+                // A chip that does not end on its line is not drawn.
+                .filter(|chip| chip.offset + chip.len <= start + len)
+                .map(|chip| LineHint::of_chip(chip, chip.offset - start)),
+        );
         out.sort_by_key(|hint| (hint.column, !hint.trailing));
         out
     }
@@ -475,5 +609,101 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn chip_at(offset: usize, len: usize) -> Chip {
+        Chip {
+            offset,
+            len,
+            label: "x".to_owned(),
+            look: ChipLook {
+                icon: SharedString::default(),
+                tint: vireo_ui::gpui::hsla(0.0, 0.0, 0.0, 1.0),
+                tone: ChipTone::Normal,
+                tip: SharedString::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn chips_follow_edits_and_go_when_their_words_are_touched() {
+        let mut buffer = Buffer::new(
+            "ab [x](<y>) cd
+ef [z](<w>)
+",
+        );
+        let mut inlays = Inlays::default();
+        assert!(inlays.set_chips(
+            &buffer,
+            buffer.version(),
+            vec![chip_at(3, 8), chip_at(18, 8)]
+        ));
+        // The same chips again change nothing, so the shaped lines are kept.
+        let generation = inlays.generation();
+        assert!(!inlays.set_chips(
+            &buffer,
+            buffer.version(),
+            vec![chip_at(3, 8), chip_at(18, 8)]
+        ));
+        assert_eq!(inlays.generation(), generation);
+        // Typing before them moves them.
+        buffer
+            .edit(vec![Edit {
+                range: 0..0,
+                text: "// c
+"
+                .to_owned(),
+            }])
+            .expect("edit");
+        inlays.sync(&buffer);
+        let places: Vec<_> = inlays.chips().iter().map(|c| (c.offset, c.len)).collect();
+        assert_eq!(places, [(8, 8), (23, 8)]);
+        // Typing inside the words of the first one takes it away, and not the other.
+        buffer
+            .edit(vec![Edit {
+                range: 12..12,
+                text: "!".to_owned(),
+            }])
+            .expect("edit");
+        inlays.sync(&buffer);
+        let places: Vec<_> = inlays.chips().iter().map(|c| (c.offset, c.len)).collect();
+        assert_eq!(places, [(24, 8)]);
+        // Typing right after one leaves it be.
+        buffer
+            .edit(vec![Edit {
+                range: 32..32,
+                text: " more".to_owned(),
+            }])
+            .expect("edit");
+        inlays.sync(&buffer);
+        assert_eq!(inlays.chips().len(), 1);
+    }
+
+    #[test]
+    fn a_line_gets_its_chips_hiding_their_words() {
+        let buffer = Buffer::new(
+            "ab [x](<y>) cd
+[z](<w>) and [q](<r>)
+",
+        );
+        let mut inlays = Inlays::default();
+        inlays.set_chips(
+            &buffer,
+            buffer.version(),
+            vec![chip_at(3, 8), chip_at(15, 8), chip_at(28, 8)],
+        );
+        let first = inlays.line(buffer.rope(), 0);
+        assert_eq!(first.len(), 1);
+        assert_eq!((first[0].column, first[0].replaces), (3, 8));
+        assert_eq!(
+            first[0].text, "  x ",
+            "an icon's room, the label and an edge"
+        );
+        let second = inlays.line(buffer.rope(), 1);
+        let columns: Vec<_> = second.iter().map(|hint| hint.column).collect();
+        assert_eq!(columns, [0, 13]);
+        // A chip that runs on past the end of its line is not drawn.
+        inlays.set_chips(&buffer, buffer.version(), vec![chip_at(12, 8)]);
+        assert_eq!(inlays.line(buffer.rope(), 0).len(), 0);
     }
 }

@@ -26,6 +26,7 @@ pub(super) use self::chrome::{
 pub(super) use self::glyph::glyph;
 pub(super) use self::pictures::{Pictures, Slot, texture_of};
 pub(super) use self::shapes::{Live, Tessellations, paint_scene};
+pub(super) use self::text::{Align, Block, chip_in};
 
 /// A color of the theme for an ink.
 pub(super) fn ink_color(ink: Ink, theme: &Theme) -> Hsla {

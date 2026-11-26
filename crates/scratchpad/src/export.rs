@@ -12,6 +12,7 @@ use crate::drawing::{
     Element, HATCH_WIDTH, Ink, LINE_HEIGHT, Saved, Seg, Shape, TINT_ALPHA, text_extent,
 };
 use crate::images::{ImageStore, MAX_PIXELS};
+use crate::plain_text;
 
 /// The room left around the elements, in canvas units.
 const MARGIN: f32 = 24.0;
@@ -237,9 +238,10 @@ fn draw(
         Shape::Text { at, text, size } => canvas.fill_text(text, *at, *size, false, &ink),
         _ if !element.label.is_empty() => {
             if let Some(middle) = element.middle() {
-                let extent = text_extent(&element.label, element.label_size);
+                let label = plain_text(&element.label);
+                let extent = text_extent(&label, element.label_size);
                 let at = [middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0];
-                canvas.fill_text(&element.label, at, element.label_size, true, &ink);
+                canvas.fill_text(&label, at, element.label_size, true, &ink);
             }
         }
         _ => {}
@@ -258,8 +260,23 @@ impl Canvas<'_> {
         paint: &Paint<'_>,
     ) {
         let Some(face) = self.face else { return };
-        let widest = text_extent(text, size)[0];
-        for (row, line) in text.lines().enumerate() {
+        for (line, origin) in text_lines(text, at, size, centered) {
+            if let Some(path) = text_path(face, &line, origin, size) {
+                self.pixmap
+                    .fill_path(&path, paint, FillRule::Winding, self.transform, None);
+            }
+        }
+    }
+}
+
+/// The lines of `text` as they are written in the picture, each with its box's top left. The
+/// picture has no chips, so a reference in a line is written as the label its chip shows.
+fn text_lines(text: &str, at: [f32; 2], size: f32, centered: bool) -> Vec<(String, [f32; 2])> {
+    let text = plain_text(text);
+    let widest = text_extent(&text, size)[0];
+    text.lines()
+        .enumerate()
+        .map(|(row, line)| {
             #[allow(clippy::cast_precision_loss)]
             let top = at[1] + row as f32 * size * LINE_HEIGHT;
             let left = if centered {
@@ -267,12 +284,9 @@ impl Canvas<'_> {
             } else {
                 at[0]
             };
-            if let Some(path) = text_path(face, line, [left, top], size) {
-                self.pixmap
-                    .fill_path(&path, paint, FillRule::Winding, self.transform, None);
-            }
-        }
-    }
+            (line.to_owned(), [left, top])
+        })
+        .collect()
 }
 
 /// The outlines of `text` set at `size` with its box's top left at `at`, on the baseline the
@@ -517,6 +531,36 @@ mod tests {
                 .expect("exports")
                 .text_skipped
         );
+    }
+
+    /// A reference to line 12 of `src/main.rs`, as a text holds it.
+    fn chip() -> String {
+        crate::FileRef::new(None, "src/main.rs", Some(12), "").markdown()
+    }
+
+    #[test]
+    fn a_reference_in_a_text_is_written_as_the_label_of_its_chip() {
+        let text = format!("see {} now", chip());
+        let lines = text_lines(&text, [0.0; 2], 20.0, false);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].0, "see main.rs:12 now");
+    }
+
+    #[test]
+    fn the_lines_of_a_text_with_references_are_centered_on_what_is_written() {
+        let text = format!(
+            "{}
+ab",
+            chip()
+        );
+        let lines = text_lines(&text, [0.0; 2], 20.0, true);
+        assert_eq!(lines[0].0, "main.rs:12");
+        assert_eq!(lines[1].0, "ab");
+        // The short line is centered under the label, not under the room a chip would take.
+        let widest = text_extent("main.rs:12", 20.0)[0];
+        let short = text_extent("ab", 20.0)[0];
+        assert!(((lines[1].1[0]) - (widest - short) / 2.0).abs() < 1e-3);
+        assert!(lines[1].1[1] > lines[0].1[1]);
     }
 
     #[test]

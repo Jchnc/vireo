@@ -22,21 +22,22 @@ use vireo_ui::menu::ContextMenuExt as _;
 
 use crate::accents::{self, AccentTag};
 use crate::actions::{
-    AddCursorAbove, AddCursorBelow, Backspace, CodeActions, CollapseSelections, ColumnSelectDown,
-    ColumnSelectLeft, ColumnSelectRight, ColumnSelectUp, Copy, Cut, Delete, DeleteLines,
-    DeleteWordLeft, DeleteWordRight, DuplicateLines, End, Find, FindReferences, FindReplace,
-    FormatDocument, FormatSelection, GoToDefinition, Home, JumpToBracket, MoveDown, MoveLeft,
-    MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft,
-    MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste, PastePlain, Redo, RenameSymbol,
-    SelectAll, SelectDown, SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown,
-    SelectPageUp, SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft,
-    SelectWordRight, ShowCompletions, Tab, Undo,
+    AddCursorAbove, AddCursorBelow, CodeActions, CollapseSelections, ColumnSelectDown,
+    ColumnSelectLeft, ColumnSelectRight, ColumnSelectUp, Copy, Cut, DeleteLines, DeleteWordLeft,
+    DeleteWordRight, DuplicateLines, End, Find, FindReferences, FindReplace, FormatDocument,
+    FormatSelection, GoToDefinition, Home, JumpToBracket, MoveDown, MoveLeft, MoveLinesDown,
+    MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft, MoveWordRight, Newline,
+    Outdent, PageDown, PageUp, Paste, PastePlain, Redo, RenameSymbol, SelectAll, SelectDown,
+    SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown, SelectPageUp,
+    SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft, SelectWordRight,
+    ShowCompletions, Tab, Undo,
 };
 use crate::appearance::Appearance;
 use crate::blame::{BlameCommit, InlineBlame, blame_keys};
 use crate::bookmarks::BookmarkGutter;
 use crate::censor::Censor;
 use crate::changes::{Changes, change_keys};
+use crate::chips::CopyFilter;
 use crate::conflicts::{ConflictState, conflict_keys};
 use crate::debug::{BreakpointChange, DebugGutter};
 use crate::element::{EditorElement, StickyUi};
@@ -118,6 +119,15 @@ pub enum EditorEvent {
     HoverRequested {
         /// Byte offset of the start of the hovered word.
         offset: usize,
+    },
+    /// A chip in the text was clicked: `words` are the bytes of text it stands for. `alternate`
+    /// is for a click that asks for it to be opened beside the rest, with the middle button
+    /// or with the command key held.
+    ChipClicked {
+        /// The text the chip stands for.
+        words: Range<usize>,
+        /// Whether to open it to the side.
+        alternate: bool,
     },
     /// A link in the hover popup was clicked. Web pages are for the browser;
     /// file URIs and relative paths are for the workspace to open.
@@ -380,6 +390,12 @@ pub struct EditorView {
     pub(crate) blame: InlineBlame,
     /// Inlay hints shown inside the text.
     pub(crate) inlays: Inlays,
+    /// Where the chips in view are, and the words each stands for, as of the last frame.
+    pub(crate) chip_hits: Vec<(Bounds<Pixels>, Range<usize>)>,
+    /// The chip under the pointer, by its place in `chip_hits`.
+    pub(crate) chip_hover: Option<usize>,
+    /// How copied text is rewritten before it is put on the clipboard.
+    pub(crate) copy_filter: Option<CopyFilter>,
     /// Where the right-click menu asks what the window around the view knows.
     pub(crate) menu_source: Option<MenuSource>,
     /// Where the keyboard is opening the menu, for the build that follows.
@@ -445,6 +461,9 @@ impl EditorView {
             focus_handle,
             lines: LineCache::default(),
             censor: Censor::default(),
+            chip_hits: Vec::new(),
+            chip_hover: None,
+            copy_filter: None,
             style: None,
             layout: None,
             scroll_top: 0.0,
@@ -793,7 +812,14 @@ impl EditorView {
         self.clear_hover();
         self.follow_signature();
         if self.features.menu_open() {
-            if changed {
+            if changed && self.features.token_menu_open() {
+                // The items of a path menu are for what was typed: the window asks again.
+                let offset = self.editor.selections().newest().head;
+                cx.emit(EditorEvent::CompletionRequested {
+                    offset,
+                    trigger: None,
+                });
+            } else if changed {
                 self.refilter();
                 self.request_resolve(false, cx);
             } else {
@@ -888,6 +914,7 @@ impl EditorView {
         let before: Selections = self.editor.selections().clone();
         let result = edit(&mut self.editor);
         let changed = self.editor.buffer().version() != version;
+        self.keep_off_chips((!changed).then_some(&before));
         let moved = *self.editor.selections() != before;
         if changed || moved {
             self.sync_folds();
@@ -1201,6 +1228,9 @@ impl EditorView {
             return;
         }
         window.focus(&self.focus_handle, cx);
+        if self.click_chip(event, cx) {
+            return;
+        }
         let Some(layout) = self.layout else { return };
         if event.button == MouseButton::Middle {
             self.start_box_drag(event, hitbox, window, cx);
@@ -1359,6 +1389,11 @@ impl EditorView {
                 let hover = self.bar_at(event.position).map(|bar| bar.axis);
                 if hover != self.hover_bar {
                     self.hover_bar = hover;
+                    cx.notify();
+                }
+                let chip = self.chip_hit(event.position);
+                if chip != self.chip_hover {
+                    self.chip_hover = chip;
                     cx.notify();
                 }
                 self.track_gutter_hover(event.position, cx);
@@ -1530,11 +1565,14 @@ impl EditorView {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        write_clipboard(self.editor.copy(), cx);
+        let mut clipboard = self.editor.copy();
+        clipboard.text = self.filtered_copy(clipboard.text);
+        write_clipboard(clipboard, cx);
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        let clipboard = self.apply(window, cx, Editor::cut);
+        let mut clipboard = self.apply(window, cx, Editor::cut);
+        clipboard.text = self.filtered_copy(clipboard.text);
         write_clipboard(clipboard, cx);
     }
 
@@ -1693,7 +1731,9 @@ impl Render for EditorView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ShowCompletions, _, cx| {
                 this.complete_or_toggle_docs(cx);
-            }));
+            }))
+            .on_action(cx.listener(Self::backspace))
+            .on_action(cx.listener(Self::delete_forward));
         let root = edit_actions!(root, cx, {
             MoveLeft => |e| e.move_cursors(Motion::Left, false),
             MoveRight => |e| e.move_cursors(Motion::Right, false),
@@ -1711,8 +1751,6 @@ impl Render for EditorView {
             MoveToEnd => |e| e.move_cursors(Motion::DocumentEnd, false),
             SelectToStart => |e| e.move_cursors(Motion::DocumentStart, true),
             SelectToEnd => |e| e.move_cursors(Motion::DocumentEnd, true),
-            Backspace => |e| e.backspace(),
-            Delete => |e| e.delete(),
             DeleteWordLeft => |e| e.delete_word_left(),
             DeleteWordRight => |e| e.delete_word_right(),
             Newline => |e| e.newline(),

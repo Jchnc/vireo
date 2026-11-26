@@ -10,30 +10,29 @@ use std::time::Duration;
 
 use vireo_editor_core::Edit;
 use vireo_editor_view::EditorView;
-use vireo_scratchpad::{FileRef, Found, RenameLog, SCHEME, Scope, find_links};
+use vireo_scratchpad::{FileRef, Found, RenameLog, Scope, find_links};
 use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex};
+use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _,
-    IntoElement as _, ParentElement as _, Styled as _, WeakEntity, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement as _,
+    WeakEntity, Window,
 };
-use vireo_ui::menu::{Menu, MenuItem};
 use vireo_ui::toast::Toast;
-use vireo_ui::zoom::zoomed;
 
 use super::Workspace;
 use crate::go_to::query::Jump;
 use crate::quick_input::QuickInputOptions;
-use crate::scratchpad::{
-    CHIP_HEIGHT, Folders, OpenRoot, RefTarget, Resolved, asks_for_file, capture, chip, line_of,
-    locate,
-};
+use crate::scratchpad::{Folders, OpenRoot, RefTarget, Resolved, capture, line_of, locate};
 
 /// The most a note may hold for its references to be listed under it.
 const MAX_SCAN: usize = 256 * 1024;
 /// The most of a file that is read to find the text of a line.
 const MAX_READ: u64 = 4 * 1024 * 1024;
+/// How long the line a reference led to stays tinted.
+const FLASH: Duration = Duration::from_millis(1400);
+/// How long a file that was just opened is given to draw its first frame.
+const FIRST_FRAME: Duration = Duration::from_millis(80);
 /// How long a file that is being fetched is waited for, to go to its line, as it arrives.
 const ARRIVAL: (u32, Duration) = (50, Duration::from_millis(100));
 
@@ -55,7 +54,7 @@ impl Workspace {
     }
 
     /// The folder of the project a note or idea at `path` belongs to: none for the user's own.
-    fn note_home(&self, path: &Path, cx: &App) -> Option<PathBuf> {
+    pub(super) fn note_home(&self, path: &Path, cx: &App) -> Option<PathBuf> {
         let library = self.scratch.library.read(cx);
         let store = library.store();
         let project = store.dir(Scope::Project)?;
@@ -126,7 +125,12 @@ impl Workspace {
 
     /// The text of the line `row` (from 0) of the file at `path`: from its editor when it is
     /// open, else from the disk when the file is a small one on this computer.
-    fn line_of_file(&self, path: &Path, row: usize, cx: &Context<Self>) -> Option<String> {
+    pub(super) fn line_of_file(
+        &self,
+        path: &Path,
+        row: usize,
+        cx: &Context<Self>,
+    ) -> Option<String> {
         if let Some(editor) = self.open_editor(path, cx) {
             let view = editor.read(cx);
             let buffer = view.editor().buffer();
@@ -193,16 +197,46 @@ impl Workspace {
         }
     }
 
+    // --- Notes and ideas --------------------------------------------------------
+
+    /// Puts an `@` at the cursor of `editor` and offers the files to point at, as typing one
+    /// does.
+    pub(super) fn reference_at_cursor(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (head, spaced) = {
+            let view = editor.read(cx);
+            let head = view.editor().selections().newest().head;
+            let buffer = view.editor().buffer();
+            let rope = buffer.rope();
+            let before = rope
+                .try_byte_to_char(head)
+                .ok()
+                .and_then(|at| at.checked_sub(1))
+                .and_then(|at| rope.get_char(at));
+            (head, before.is_none_or(char::is_whitespace))
+        };
+        let typed = if spaced { "@" } else { " @" };
+        editor.update(cx, |view, cx| view.insert_text(typed, window, cx));
+        let offset = head + typed.len();
+        self.scratch_mention_complete(editor, offset, Some('@'), window, cx);
+    }
+
     // --- Opening ----------------------------------------------------------------
 
     /// Goes where `reference` points, which an item of the project in `home` holds: the file at
     /// its line, found again by the text of the line when the lines moved. A file that is gone
-    /// asks for another, which `relink` takes; a folder that is not open is opened.
+    /// asks for another, which `relink` takes when there is one; a folder that is not open is
+    /// opened. With `beside` the file opens in the group next to the one in front.
     pub(super) fn open_file_ref(
         &mut self,
         reference: &FileRef,
         home: Option<&Path>,
-        relink: RefTarget,
+        relink: Option<RefTarget>,
+        beside: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -210,16 +244,22 @@ impl Workspace {
         let resolved = self.scratch.tracker.read(cx).resolve(reference, home);
         match resolved {
             Resolved::Found { path, .. } => {
+                if beside {
+                    self.open_beside(&path, window, cx);
+                }
                 self.open_path(path.clone(), window, cx);
                 self.settle_on(path, reference.clone(), window, cx);
             }
             Resolved::Missing { .. } => {
-                window.push_notification(
-                    Toast::warning(reference.path.clone())
-                        .title("That file is not there. Choose where it is."),
-                    cx,
-                );
-                self.pick_reference(relink, window, cx);
+                let title = if relink.is_some() {
+                    "That file is not there. Choose where it is."
+                } else {
+                    "That file is not there"
+                };
+                window.push_notification(Toast::warning(reference.path.clone()).title(title), cx);
+                if let Some(relink) = relink {
+                    self.pick_reference(relink, window, cx);
+                }
             }
             Resolved::Closed { root } => self.open_root_of(&root, window, cx),
             Resolved::Invalid => window.push_notification(
@@ -308,71 +348,32 @@ impl Workspace {
         if let Some(note) = place.note(reference.line) {
             window.push_notification(Toast::info(note).fading(), cx);
         }
+        Self::flash_line(&editor, place.line(), window, cx);
         true
     }
 
-    // --- Notes and ideas --------------------------------------------------------
-
-    /// Whether an `@` just typed in `editor` asks for a file, as it does in a note or an idea
-    /// of the scratchpad after a space: the picker opens, and the `@` is the place the
-    /// reference takes when it is chosen. `offset` is just after the `@`.
-    pub(super) fn scratch_at_typed(
-        &mut self,
+    /// Shows the line a reference led to in the middle of its editor, tinted for a moment so
+    /// that the eye finds it.
+    fn flash_line(
         editor: &Entity<EditorView>,
-        offset: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let view = editor.read(cx);
-        if !view.path().is_some_and(Self::is_scratch_note) {
-            return false;
-        }
-        let Some(at) = offset.checked_sub(1) else {
-            return false;
-        };
-        let (is_at, before) = {
-            let buffer = view.editor().buffer();
-            let rope = buffer.rope();
-            let is_at = rope
-                .get_byte_slice(at..offset)
-                .is_some_and(|text| text == "@");
-            let before = rope
-                .try_byte_to_char(at)
-                .ok()
-                .and_then(|char_at| char_at.checked_sub(1))
-                .and_then(|previous| rope.get_char(previous));
-            (is_at, before)
-        };
-        if !is_at || !asks_for_file(before) {
-            return false;
-        }
-        let target = RefTarget::Note {
-            editor: editor.downgrade(),
-            replace: at..offset,
-            expect: "@".to_owned(),
-        };
-        self.pick_reference(target, window, cx);
-        true
-    }
-
-    /// Asks for a file and puts the reference after the cursor of `editor`.
-    pub(super) fn reference_at_cursor(
-        &mut self,
-        editor: &Entity<EditorView>,
+        line: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let end = editor.read(cx).editor().selections().newest().range().end;
-        let target = RefTarget::Note {
-            editor: editor.downgrade(),
-            replace: end..end,
-            expect: String::new(),
-        };
-        self.pick_reference(target, window, cx);
+        let editor = editor.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            // A file that was just opened has no size to centre the line in until its first
+            // frame is drawn.
+            cx.background_executor().timer(FIRST_FRAME).await;
+            editor.update(cx, |view, cx| view.peek_line(line, cx));
+            cx.background_executor().timer(FLASH).await;
+            editor.update(cx, EditorView::end_peek);
+        })
+        .detach();
     }
 
     /// The references a note holds, in the order they are written.
-    fn note_references(editor: &Entity<EditorView>, cx: &App) -> Vec<Found> {
+    pub(super) fn note_references(editor: &Entity<EditorView>, cx: &App) -> Vec<Found> {
         let view = editor.read(cx);
         let buffer = view.editor().buffer();
         if buffer.len() > MAX_SCAN {
@@ -407,91 +408,8 @@ impl Workspace {
         )
     }
 
-    /// The chips of the references a note or an idea holds, in a bar under its path.
-    pub(crate) fn note_references_bar(
-        &self,
-        editor: &Entity<EditorView>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let path = editor.read(cx).path()?.to_path_buf();
-        if !Self::is_scratch_note(&path) {
-            return None;
-        }
-        let found = Self::note_references(editor, cx);
-        if found.is_empty() {
-            return None;
-        }
-        let home = self.note_home(&path, cx);
-        let theme = cx.theme().clone();
-        let chips: Vec<AnyElement> = found
-            .into_iter()
-            .enumerate()
-            .map(|(index, one)| {
-                let state = self.scratch.tracker.update(cx, |tracker, cx| {
-                    tracker.state(&one.reference, home.as_deref(), cx)
-                });
-                let (open, menu) = (one.clone(), one.clone());
-                let (editor_open, editor_menu) = (editor.downgrade(), editor.downgrade());
-                let (home_open, workspace) = (home.clone(), cx.entity().downgrade());
-                chip(("note-ref", index), &one.reference, state)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_note_reference(
-                            &editor_open,
-                            &open,
-                            home_open.as_deref(),
-                            window,
-                            cx,
-                        );
-                    }))
-                    .menu(move |_, cx| {
-                        workspace
-                            .update(cx, |this, cx| {
-                                this.note_reference_menu(&editor_menu, &menu, cx)
-                            })
-                            .unwrap_or_default()
-                    })
-                    .into_any_element()
-            })
-            .collect();
-        Some(
-            h_flex()
-                .flex_none()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .px(zoomed(12.0))
-                .py(zoomed(5.0))
-                .min_h(zoomed(CHIP_HEIGHT + 10.0))
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .flex_none()
-                        .mr_0p5()
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::new(IconName::AtSign).small()),
-                )
-                .children(chips)
-                .into_any_element(),
-        )
-    }
-
-    /// Opens the reference `found` of a note, which asks for another file in its place when
-    /// the one it names is gone.
-    fn open_note_reference(
-        &mut self,
-        editor: &WeakEntity<EditorView>,
-        found: &Found,
-        home: Option<&Path>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let relink = Self::relink_of(editor, found, cx);
-        self.open_file_ref(&found.reference, home, relink, window, cx);
-    }
-
     /// What replaces the link `found` of a note when another file is chosen for it.
-    fn relink_of(editor: &WeakEntity<EditorView>, found: &Found, cx: &App) -> RefTarget {
+    pub(super) fn relink_of(editor: &WeakEntity<EditorView>, found: &Found, cx: &App) -> RefTarget {
         let expect = editor
             .upgrade()
             .and_then(|editor| {
@@ -511,83 +429,14 @@ impl Workspace {
         }
     }
 
-    /// The menu of the chip of a reference of a note.
-    fn note_reference_menu(
-        &mut self,
+    pub(super) fn note_home_of(
+        &self,
         editor: &WeakEntity<EditorView>,
-        found: &Found,
-        cx: &mut Context<Self>,
-    ) -> Menu {
-        let this = cx.entity().downgrade();
-        let (path, home) = (found.reference.path.clone(), self.note_home_of(editor, cx));
-        let (open, relink, unlink) = (
-            (editor.clone(), found.clone(), home),
-            (editor.clone(), found.clone()),
-            (editor.clone(), found.clone()),
-        );
-        Menu::new()
-            .item(MenuItem::new("Open").icon(IconName::ExternalLink).on_view(
-                &this,
-                move |this, window, cx| {
-                    this.open_note_reference(&open.0, &open.1, open.2.as_deref(), window, cx);
-                },
-            ))
-            .item(
-                MenuItem::new("Choose Another File\u{2026}")
-                    .icon(IconName::Link)
-                    .on_view(&this, move |this, window, cx| {
-                        let target = Self::relink_of(&relink.0, &relink.1, cx);
-                        this.pick_reference(target, window, cx);
-                    }),
-            )
-            .item(
-                MenuItem::new("Copy Path")
-                    .icon(IconName::Copy)
-                    .on_click(move |_, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                    }),
-            )
-            .separator()
-            .item(
-                MenuItem::new("Remove the Reference")
-                    .icon(IconName::Unlink)
-                    .danger()
-                    .on_view(&this, move |_, window, cx| {
-                        Self::unlink_in_note(&unlink.0, &unlink.1, window, cx);
-                    }),
-            )
-    }
-
-    fn note_home_of(&self, editor: &WeakEntity<EditorView>, cx: &App) -> Option<PathBuf> {
+        cx: &App,
+    ) -> Option<PathBuf> {
         let editor = editor.upgrade()?;
         let path = editor.read(cx).path()?.to_path_buf();
         self.note_home(&path, cx)
-    }
-
-    /// Takes the link out of the note and leaves the words of it, which still say where it
-    /// pointed.
-    fn unlink_in_note(
-        editor: &WeakEntity<EditorView>,
-        found: &Found,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(editor) = editor.upgrade() else {
-            return;
-        };
-        let label = found.reference.label();
-        let range = found.range.clone();
-        editor.update(cx, |view, cx| {
-            let unchanged = view
-                .editor()
-                .buffer()
-                .rope()
-                .get_byte_slice(range.clone())
-                .is_some_and(|here| here.to_string().contains(SCHEME));
-            if unchanged {
-                view.apply_edits(vec![Edit { range, text: label }], window, cx);
-            }
-        });
     }
 
     // --- Keeping a todo or an idea about a line ---------------------------------

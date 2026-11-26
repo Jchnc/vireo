@@ -422,7 +422,7 @@ impl Workspace {
     /// Readies the group after the focused one for the file at `path`: the
     /// file is shown there if it is open, in a view of the document it has,
     /// otherwise the group is focused for the file to open in.
-    fn open_beside(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_beside(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let beside = self.group_beside();
         if let Some(editor) = self.open_editor(path, cx) {
             let at = self.group(beside).map_or(0, |group| group.tabs.len());

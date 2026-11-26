@@ -1,9 +1,11 @@
 //! Painting the text of a drawing: the lines of a text element and the label of a shape. Text
-//! is shaped as it is painted, so a line is the unit everything about it is built on.
+//! is shaped as it is painted, so a line is the unit everything about it is built on. A line
+//! that has references in it is laid out in pieces, the words and a chip for each reference.
 
-use vireo_scratchpad::LINE_HEIGHT;
-use vireo_ui::gpui::component::ActiveTheme as _;
-use vireo_ui::gpui::{App, Hsla, Pixels, Point, TextAlign, TextRun, Window, font, point, px};
+use vireo_scratchpad::{FileRef, LINE_HEIGHT, SCHEME};
+use vireo_ui::gpui::{App, Hsla, Pixels, Point, Window, point, px};
+
+use crate::scratchpad::ref_text::{self, Laid};
 
 /// The smallest letters that are painted, in pixels.
 const LEAST_FONT: f32 = 3.0;
@@ -34,50 +36,81 @@ pub(in crate::scratchpad) struct Block<'a> {
     pub color: Hsla,
 }
 
+/// The lines of `block`, each laid out with the references in it as chips, and how far its
+/// left edge is from the left of the box.
+fn lay_lines(window: &Window, cx: &App, block: &Block<'_>) -> Vec<(Laid, Pixels)> {
+    block
+        .text
+        .lines()
+        .map(|line| {
+            let laid = ref_text::lay_out(window, cx, line, block.size, block.color);
+            let left = match block.align {
+                Align::Left => px(0.0),
+                Align::Center => (block.width - px(laid.width())) / 2.0,
+            };
+            (laid, left)
+        })
+        .collect()
+}
+
 /// Paints the lines of `text` in letters `size` high, the first line with its box's top left
-/// at `at` and the box `width` wide, which is what the lines are centered in.
+/// at `at` and the box `width` wide, which is what the lines are centered in. A reference in a
+/// line is painted as a chip.
 pub(in crate::scratchpad) fn paint_lines(window: &mut Window, cx: &mut App, block: &Block<'_>) {
-    let Block {
-        text,
-        at,
-        size,
-        width,
-        align,
-        color,
-    } = *block;
-    if size < px(LEAST_FONT) {
+    if block.size < px(LEAST_FONT) {
         return;
     }
-    let family = cx.theme().font_family.clone();
-    let line_height = size * LINE_HEIGHT;
-    for (row, line) in text.lines().enumerate() {
-        if line.is_empty() {
-            continue;
-        }
-        let run = TextRun {
-            len: line.len(),
-            font: font(family.clone()),
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let shaped = window
-            .text_system()
-            .shape_line(line.to_owned().into(), size, &[run], None);
-        let left = match align {
-            Align::Left => px(0.0),
-            Align::Center => (width - shaped.width) / 2.0,
-        };
+    let line_height = block.size * LINE_HEIGHT;
+    for (row, (laid, left)) in lay_lines(window, cx, block).iter().enumerate() {
         #[allow(clippy::cast_precision_loss)]
         let top = line_height * row as f32;
-        let _ = shaped.paint(
-            point(at.x + left, at.y + top),
-            line_height,
-            TextAlign::Left,
-            None,
+        ref_text::paint(
             window,
             cx,
+            laid,
+            point(block.at.x + *left, block.at.y + top),
+            (block.size, line_height),
         );
+    }
+}
+
+/// The reference whose chip is under the window point `at` in `block`, when one is.
+pub(in crate::scratchpad) fn chip_in(
+    window: &Window,
+    cx: &App,
+    block: &Block<'_>,
+    at: Point<Pixels>,
+) -> Option<FileRef> {
+    if !block.text.contains(SCHEME) {
+        return None;
+    }
+    let line_height = block.size * LINE_HEIGHT;
+    let row = row_at((at.y - block.at.y).as_f32(), line_height.as_f32())?;
+    let (laid, left) = lay_lines(window, cx, block).into_iter().nth(row)?;
+    ref_text::chip_at(&laid, (at.x - block.at.x - left).as_f32())
+}
+
+/// The row of lines `line_height` tall that a distance `down` from the top of the first is in,
+/// when it is in one.
+fn row_at(down: f32, line_height: f32) -> Option<usize> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    (down >= 0.0).then(|| (down / line_height) as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_distance_down_is_in_the_row_it_reaches() {
+        assert_eq!(row_at(0.0, 20.0), Some(0));
+        assert_eq!(row_at(19.9, 20.0), Some(0));
+        assert_eq!(row_at(20.0, 20.0), Some(1));
+        assert_eq!(row_at(65.0, 20.0), Some(3));
+    }
+
+    #[test]
+    fn above_the_first_row_is_in_none() {
+        assert_eq!(row_at(-0.1, 20.0), None);
     }
 }

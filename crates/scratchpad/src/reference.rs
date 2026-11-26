@@ -13,6 +13,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::mention::{Mention, find_mentions};
+
 /// What starts the address of a reference in a Markdown link.
 pub const SCHEME: &str = "vireo-ref:";
 /// How many characters of the text of a line an address keeps.
@@ -32,6 +34,9 @@ pub struct FileRef {
     /// The line, counted from 1, when the reference is to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
+    /// The last line of the lines the reference is to, when it is to several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
     /// The text of that line when the reference was made, which finds the line again after
     /// the lines around it moved.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -75,8 +80,16 @@ impl FileRef {
             root: root.map(str::to_owned),
             path: path.to_owned(),
             line: line.filter(|line| *line > 0),
+            end_line: None,
             anchor: anchor.to_owned(),
         }
+    }
+
+    /// The same reference to the lines up to `end_line`, when that is past its line.
+    #[must_use]
+    pub fn through(mut self, end_line: Option<u32>) -> Self {
+        self.end_line = end_line.filter(|end| self.line.is_some_and(|line| *end > line));
+        self
     }
 
     /// The name of the file.
@@ -91,19 +104,33 @@ impl FileRef {
             .map_or("", |(folder, _)| folder)
     }
 
-    /// The name of the file and the line, as a chip shows them: `main.rs:12`.
+    /// The name of the file and the lines, as a chip shows them: `main.rs:12`, or
+    /// `main.rs:12-20` for several lines.
     pub fn label(&self) -> String {
-        match self.line {
-            Some(line) => format!("{}:{line}", self.name()),
-            None => self.name().to_owned(),
+        match (self.line, self.end_line) {
+            (Some(line), Some(end)) => format!("{}:{line}-{end}", self.name()),
+            (Some(line), None) => format!("{}:{line}", self.name()),
+            _ => self.name().to_owned(),
         }
     }
 
-    /// The same reference at `line`, which is where the file's text was found to have it.
+    /// The reference as it is typed, which is also what is copied of it: `@src/main.rs:12`.
+    pub fn mention(&self) -> String {
+        crate::mention::spell(&self.path, self.line, self.end_line)
+    }
+
+    /// The same reference at `line`, which is where the file's text was found to have it. Lines
+    /// it was to are kept as many.
     #[must_use]
     pub fn at_line(&self, line: Option<u32>, anchor: &str) -> Self {
+        let line = line.filter(|line| *line > 0);
+        let length = self
+            .line
+            .zip(self.end_line)
+            .map(|(first, end)| end.saturating_sub(first));
         Self {
-            line: line.filter(|line| *line > 0),
+            line,
+            end_line: line.zip(length).map(|(first, length)| first + length),
             anchor: anchor.to_owned(),
             ..self.clone()
         }
@@ -132,6 +159,9 @@ impl FileRef {
         }
         if let Some(line) = self.line {
             put("line", &line.to_string());
+            if let Some(end) = self.end_line {
+                put("end", &end.to_string());
+            }
         }
         // Only the start of the line's text goes in the note, which is enough to find it by.
         let anchor: String = self.anchor.chars().take(ANCHOR_IN_ADDRESS).collect();
@@ -149,6 +179,7 @@ impl FileRef {
             root: None,
             path: decode(path)?,
             line: None,
+            end_line: None,
             anchor: String::new(),
         };
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
@@ -156,11 +187,13 @@ impl FileRef {
             match key {
                 "root" => reference.root = Some(decode(value)?),
                 "line" => reference.line = value.parse().ok().filter(|line| *line > 0),
+                "end" => reference.end_line = value.parse().ok(),
                 "anchor" => reference.anchor = decode(value)?,
                 _ => {}
             }
         }
-        (!reference.path.is_empty()).then_some(reference)
+        let end = reference.end_line;
+        (!reference.path.is_empty()).then(|| reference.through(end))
     }
 
     /// The reference as a Markdown link, which a note or an idea holds it as: it reads as the
@@ -218,18 +251,92 @@ fn decode(part: &str) -> Option<String> {
 
 /// `text` with each reference in it written as its label, as a title or a search sees a note.
 pub fn plain_text(text: &str) -> Cow<'_, str> {
+    rewrite(text, |found| Some(found.reference.label()))
+}
+
+/// `text` with each reference in it written as the mention that makes it again,
+/// `@src/main.rs:12`, as a copy of it is: what is pasted elsewhere reads as words.
+pub fn mentions_of(text: &str) -> Cow<'_, str> {
+    rewrite(text, |found| Some(found.reference.mention()))
+}
+
+/// `text` with each mention in it that `resolve` names a place for written as the link of
+/// that place. A mention it has no place for is left as it was typed.
+pub fn link_mentions(
+    text: &str,
+    mut resolve: impl FnMut(&Mention) -> Option<FileRef>,
+) -> Cow<'_, str> {
+    if !text.contains('@') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    let linked = find_links(text);
+    for mention in find_mentions(text) {
+        // What is already a link, or inside one, is not a mention.
+        if linked.iter().any(|link| {
+            link.range.start < mention.range.end && mention.range.start < link.range.end
+        }) {
+            continue;
+        }
+        let Some(place) = resolve(&mention) else {
+            continue;
+        };
+        out.push_str(&text[from..mention.range.start]);
+        out.push_str(&place.markdown());
+        from = mention.range.end;
+    }
+    if from == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[from..]);
+    Cow::Owned(out)
+}
+
+/// `text` with each reference in it replaced by what `with` makes of it, which leaves it when
+/// it says none.
+fn rewrite(text: &str, mut with: impl FnMut(&Found) -> Option<String>) -> Cow<'_, str> {
     if !text.contains(SCHEME) {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for found in find_links(text) {
-        out.push_str(&text[from..found.range.start]);
-        out.push_str(&found.reference.label());
-        from = found.range.end;
+        if let Some(replacement) = with(&found) {
+            out.push_str(&text[from..found.range.start]);
+            out.push_str(&replacement);
+            from = found.range.end;
+        }
     }
     out.push_str(&text[from..]);
     Cow::Owned(out)
+}
+
+/// A stretch of a text: words, or a reference between them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    /// Words with no reference in them.
+    Words(&'a str),
+    /// A reference, whose link is `range` of the text.
+    Place(Found),
+}
+
+/// `text` cut into the words and the references in it, in order. Text without a reference is
+/// one stretch of words.
+pub fn pieces(text: &str) -> Vec<Piece<'_>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    for found in find_links(text) {
+        if found.range.start > from {
+            out.push(Piece::Words(&text[from..found.range.start]));
+        }
+        from = found.range.end;
+        out.push(Piece::Place(found));
+    }
+    if from < text.len() || out.is_empty() {
+        out.push(Piece::Words(&text[from..]));
+    }
+    out
 }
 
 /// A reference found in a Markdown text.
@@ -506,5 +613,65 @@ mod tests {
             (relinked.root, relinked.path.as_str(), relinked.line),
             (None, "b/c.rs", Some(5))
         );
+    }
+    #[test]
+    fn lines_of_a_reference_are_written_and_read_back() {
+        let at = FileRef::new(Some("/r"), "src/a.rs", Some(40), "fn a() {").through(Some(48));
+        assert_eq!(at.label(), "a.rs:40-48");
+        assert_eq!(at.mention(), "@src/a.rs:40-48");
+        assert!(at.uri().contains("line=40&end=48"));
+        assert_eq!(FileRef::from_uri(&at.uri()), Some(at.clone()));
+        // A range that is not past its first line is one line.
+        assert_eq!(reference("a.rs", Some(5)).through(Some(5)).end_line, None);
+        assert_eq!(reference("a.rs", None).through(Some(5)).end_line, None);
+        // When the lines move, the range keeps its length.
+        let moved = at.at_line(Some(100), "fn a() {");
+        assert_eq!((moved.line, moved.end_line), (Some(100), Some(108)));
+        let old: FileRef =
+            serde_json::from_str(r#"{"path":"a.rs","line":3}"#).expect("an old file reads");
+        assert_eq!(old.end_line, None);
+    }
+
+    #[test]
+    fn a_copy_of_a_text_with_references_reads_as_mentions() {
+        let at = FileRef::new(None, "src/main.rs", Some(7), "let a = 1;");
+        let spaced = FileRef::new(None, "my docs/a b.md", None, "");
+        let text = format!("Fix {} and {}.", at.markdown(), spaced.markdown());
+        assert_eq!(
+            mentions_of(&text),
+            "Fix @src/main.rs:7 and @\"my docs/a b.md\"."
+        );
+        assert!(matches!(mentions_of("nothing"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn typed_mentions_become_links_where_a_place_is_known() {
+        let text = "Fix @src/a.rs:3 and @nowhere.rs:1 but not [x](vireo-ref:b.rs) @src/a.rs";
+        let linked = link_mentions(text, |mention| {
+            (mention.path == "src/a.rs").then(|| {
+                FileRef::new(None, &mention.path, mention.line, "").through(mention.end_line)
+            })
+        });
+        let found = find_links(&linked);
+        assert_eq!(found.len(), 3, "{linked}");
+        assert_eq!(found[0].reference.line, Some(3));
+        assert!(linked.contains("@nowhere.rs:1"), "unknown stays as typed");
+        assert!(matches!(link_mentions("no at", |_| None), Cow::Borrowed(_)));
+        // A link that is a mention already is not made a second time.
+        let again = link_mentions(&linked, |_| Some(reference("z.rs", None)));
+        assert_eq!(find_links(&again).len(), 4, "only the unknown one is new");
+    }
+
+    #[test]
+    fn a_text_is_cut_into_words_and_references() {
+        let at = reference("a.rs", Some(1));
+        let text = format!("Look {}, then {}", at.markdown(), at.markdown());
+        let cut = pieces(&text);
+        assert_eq!(cut.len(), 4);
+        assert!(matches!(cut[0], Piece::Words("Look ")));
+        assert!(matches!(cut[1], Piece::Place(_)));
+        assert!(matches!(cut[2], Piece::Words(", then ")));
+        assert!(matches!(pieces(""), ref one if one.len() == 1));
+        assert_eq!(pieces("plain"), vec![Piece::Words("plain")]);
     }
 }

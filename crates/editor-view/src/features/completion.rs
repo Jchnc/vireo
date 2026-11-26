@@ -12,6 +12,7 @@ mod snippet;
 use std::ops::Range;
 
 use vireo_editor_core::{Edit, TabStop};
+use vireo_ui::FileIcon;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -55,6 +56,10 @@ pub enum CompletionKind {
     Property,
     /// A snippet, which has places to type in.
     Snippet,
+    /// A file, which the menu shows with the icon its name has.
+    File,
+    /// A line of a file, which a reference can point at.
+    Line,
     /// Anything else.
     Other,
 }
@@ -122,6 +127,9 @@ pub(super) struct CompletionMenu {
     /// Whether the panel beside the menu may show the selected item; a list
     /// of the options of a placeholder has nothing to say about them.
     pub(super) docs: bool,
+    /// Whether the menu completes a whole token, such as a path, rather than a word: it stays
+    /// open through the punctuation in it and closes at a space.
+    pub(super) token: bool,
     pub(super) scroll: UniformListScrollHandle,
     /// How far the panel beside the menu is scrolled.
     pub(super) panel_scroll: ScrollHandle,
@@ -185,17 +193,31 @@ impl EditorView {
             .min()
             .unwrap_or(head)
             .min(head);
-        self.show_menu(items, start, true, cx);
+        self.show_menu(items, (start, true, false), cx);
+    }
+
+    /// Shows completions for the token, such as a path, that ends at the cursor and whose text
+    /// to complete starts at `from`: the menu stays open through its punctuation and closes at
+    /// a space. The items are already chosen and ordered for what was typed, and each replaces
+    /// what its `replace` says, which may reach back before `from`; an edit asks for them again
+    /// with [`EditorEvent::CompletionRequested`].
+    pub fn show_token_completions(
+        &mut self,
+        items: Vec<Completion>,
+        from: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_menu(items, (from, false, true), cx);
     }
 
     /// Shows `items` for the word that starts at `start`; an empty list
     /// closes the menu. `docs` says whether the items have a panel beside
-    /// the list.
+    /// the list, and `token` whether they complete a whole token such as a
+    /// path (the three are given as `(start, docs, token)`).
     pub(super) fn show_menu(
         &mut self,
         items: Vec<Completion>,
-        start: usize,
-        docs: bool,
+        (start, docs, token): (usize, bool, bool),
         cx: &mut Context<Self>,
     ) {
         if items.is_empty() {
@@ -207,6 +229,7 @@ impl EditorView {
                 selected: 0,
                 start,
                 docs,
+                token,
                 scroll: UniformListScrollHandle::new(),
                 panel_scroll: ScrollHandle::new(),
                 requested: None,
@@ -237,7 +260,12 @@ impl EditorView {
             .clamp(start, head);
         let typed = self.editor().buffer().slice(start..end).to_string();
         if let Some(menu) = self.features.menu.as_mut() {
-            menu.visible = rank(&menu.items, &typed);
+            menu.visible = if menu.token {
+                // Already chosen and ordered for what was typed.
+                (0..menu.items.len()).collect()
+            } else {
+                rank(&menu.items, &typed)
+            };
             menu.select(0, ScrollStrategy::Top);
             if menu.visible.is_empty() {
                 self.features.menu = None;
@@ -249,9 +277,19 @@ impl EditorView {
     pub(crate) fn close_menu_if_left(&mut self) {
         let head = self.editor().selections().newest().head;
         let word = word_at(&self.editor().buffer(), head);
-        if let Some(menu) = &self.features.menu
-            && (head < menu.start || word.start > menu.start)
-        {
+        let left = self.features.menu.as_ref().is_some_and(|menu| {
+            head < menu.start
+                || if menu.token {
+                    self.editor()
+                        .buffer()
+                        .slice(menu.start..head)
+                        .chars()
+                        .any(char::is_whitespace)
+                } else {
+                    word.start > menu.start
+                }
+        });
+        if left {
             self.features.menu = None;
         }
     }
@@ -286,7 +324,11 @@ impl EditorView {
         let head = self.editor().selections().newest().head;
         let start = item.replace.start.min(head);
         // The word may have grown past the requested range while typing.
-        let end = word_at(&self.editor().buffer(), head).end.max(head);
+        let end = if menu.token {
+            head
+        } else {
+            word_at(&self.editor().buffer(), head).end.max(head)
+        };
         self.insert_item(item, start..end, window, cx);
     }
 
@@ -422,16 +464,32 @@ impl EditorView {
                         let item = &menu.items[*menu.visible.get(row)?];
                         let selected = row == menu.selected;
                         let label_color = colors(item.kind).unwrap_or(theme.foreground);
-                        let tint = colors(item.kind);
+                        // A file has the icon its name has, in the color of it.
+                        let file = (item.kind == CompletionKind::File)
+                            .then(|| FileIcon::of_name(&item.label, cx));
+                        let tint = match &file {
+                            Some(file) => file.color(cx),
+                            None => colors(item.kind),
+                        };
                         let element = ListRow::new(("completion", row))
                             .w_full()
                             .selected(selected)
-                            .icon(Icon::new(item.kind.icon()))
+                            .icon(
+                                file.as_ref()
+                                    .map_or_else(|| Icon::new(item.kind.icon()), FileIcon::glyph),
+                            )
                             .when_some(tint, ListRow::icon_color)
                             .label(div().text_color(label_color).child(item.label.clone()))
                             .when_some(
                                 item.detail.clone().filter(|detail| *detail != item.label),
-                                |row, detail| row.detail(detail).detail_end(),
+                                |row, detail| {
+                                    // What a line says follows its number.
+                                    if item.kind == CompletionKind::Line {
+                                        row.detail(detail)
+                                    } else {
+                                        row.detail(detail).detail_end()
+                                    }
+                                },
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(menu) = this.features.menu.as_mut() {
@@ -483,7 +541,11 @@ fn kind_colors(cx: &Context<EditorView>) -> impl Fn(CompletionKind) -> Option<Hs
             CompletionKind::Constant => "constant",
             CompletionKind::Keyword => "keyword",
             CompletionKind::Property => "property",
-            CompletionKind::Variable | CompletionKind::Snippet | CompletionKind::Other => {
+            CompletionKind::Variable
+            | CompletionKind::Snippet
+            | CompletionKind::File
+            | CompletionKind::Line
+            | CompletionKind::Other => {
                 return None;
             }
         };

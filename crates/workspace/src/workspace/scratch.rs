@@ -3,8 +3,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use vireo_scratchpad::{Board, ItemRef, Kind, Scope, TodoList, export_png, is_note_path, slug};
+use vireo_search::PathSearch;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
@@ -24,7 +26,7 @@ use crate::group::{Batch, GroupId, TabGroupId};
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::scratchpad::{
     DrawEvent, DrawView, Library, Pick, RefTarget, RefTracker, ScratchEvent, ScratchpadPanel,
-    TodoEvent, TodoView, global_dir,
+    TodoEvent, TodoView, TrackerEvent, global_dir,
 };
 
 /// What the scratchpad keeps in a window.
@@ -34,12 +36,19 @@ pub(super) struct ScratchState {
     pub(super) tracker: Entity<RefTracker>,
     /// Who the file the picker is choosing is for, when it is choosing one for a reference.
     pub(super) referencing: Option<RefTarget>,
+    /// When the chips of each note that is open were last made from what the tracker knows.
+    pub(super) chips_seen: HashMap<EntityId, Instant>,
+    /// The version each note that is open had when it last changed, to tell what a change was.
+    pub(super) edits_seen: HashMap<EntityId, u64>,
+    /// The search that lists the files after an `@`, which goes on from the last query.
+    pub(super) mention_search: PathSearch,
     pub(super) panel: Entity<ScratchpadPanel>,
     /// The todo lists and drawings that are open in tabs.
     tabs: Vec<ScratchTab>,
     /// Where the items that a session is opening again go once they are read.
     places: HashMap<ItemRef, Waiting>,
     _events: Subscription,
+    _tracker_events: Subscription,
 }
 
 /// The place of a tab that a session reopens: the item takes a moment to read.
@@ -145,6 +154,10 @@ impl Workspace {
     pub(super) fn new_scratch(window: &mut Window, cx: &mut Context<Self>) -> ScratchState {
         let library = cx.new(|_| Library::new());
         let tracker = cx.new(RefTracker::new);
+        // A file found gone or moved changes what the chips in the notes show.
+        let tracker_events = cx.subscribe(&tracker, |this, _, _: &TrackerEvent, cx| {
+            this.refresh_all_note_chips(cx);
+        });
         let panel = cx.new(|cx| ScratchpadPanel::new(library.clone(), window, cx));
         let events = cx.subscribe_in(
             &panel,
@@ -157,10 +170,14 @@ impl Workspace {
             library,
             tracker,
             referencing: None,
+            chips_seen: HashMap::new(),
+            edits_seen: HashMap::new(),
+            mention_search: PathSearch::new(),
             panel,
             tabs: Vec::new(),
             places: HashMap::new(),
             _events: events,
+            _tracker_events: tracker_events,
         }
     }
 
@@ -460,12 +477,10 @@ impl Workspace {
                 (Body::Todo(view), events)
             }
             Read::Draw(board) => {
+                let refs = (library, self.scratch.tracker.clone());
                 let view =
-                    cx.new(|cx| DrawView::new(item.clone(), path, board, library, window, cx));
-                let events =
-                    cx.subscribe_in(&view, window, |_, _, event: &DrawEvent, window, cx| {
-                        Self::export_drawing(event, window, cx);
-                    });
+                    cx.new(|cx| DrawView::new(item.clone(), path, board, refs, home, window, cx));
+                let events = cx.subscribe_in(&view, window, Self::draw_event);
                 (Body::Draw(view), events)
             }
         };
@@ -739,6 +754,28 @@ impl Workspace {
         is_note_path(path, &global_dir())
     }
 
+    // --- Drawings with references in them ---------------------------------------
+
+    fn draw_event(
+        &mut self,
+        view: &Entity<DrawView>,
+        event: &DrawEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let home = view.read(cx).home().map(Path::to_path_buf);
+        match event {
+            DrawEvent::Export { .. } => Self::export_drawing(event, window, cx),
+            DrawEvent::OpenRef { link, beside } => {
+                self.open_file_ref(link, home.as_deref(), None, *beside, window, cx);
+            }
+            DrawEvent::Ask(ask) => {
+                let items = self.candidates(&ask.asking, home.as_deref(), cx);
+                view.update(cx, |view, cx| view.offer(ask, items, cx));
+            }
+        }
+    }
+
     // --- Todos linked to code ----------------------------------------------------
 
     fn todo_event(
@@ -756,7 +793,16 @@ impl Workspace {
                     view: weak,
                     pick: Pick::Todo(*id),
                 };
-                self.open_file_ref(link, home.as_deref(), relink, window, cx);
+                self.open_file_ref(link, home.as_deref(), Some(relink), false, window, cx);
+            }
+            TodoEvent::OpenRef { link, beside } => {
+                let home = view.read(cx).home().map(Path::to_path_buf);
+                self.open_file_ref(link, home.as_deref(), None, *beside, window, cx);
+            }
+            TodoEvent::Ask { field, ask } => {
+                let home = view.read(cx).home().map(Path::to_path_buf);
+                let items = self.candidates(&ask.asking, home.as_deref(), cx);
+                view.update(cx, |view, cx| view.offer(*field, ask, items, cx));
             }
             TodoEvent::PickFile(pick) => {
                 let target = RefTarget::Todo {
@@ -785,7 +831,10 @@ impl Workspace {
             palette,
             images,
             copy,
-        } = event;
+        } = event
+        else {
+            return;
+        };
         let (drawing, palette, images, copy) = (drawing.clone(), *palette, images.clone(), *copy);
         let name = format!("{}.png", slug(&drawing.title, Kind::Drawing));
         let chosen = (!copy).then(|| {

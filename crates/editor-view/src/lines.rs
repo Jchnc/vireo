@@ -8,8 +8,8 @@ use std::sync::Arc;
 use vireo_editor_core::{Buffer, TextChange};
 use vireo_language::{Highlight, HighlightSpan};
 use vireo_ui::gpui::{
-    App, Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, SharedString, TextRun,
-    UnderlineStyle, Window, font, px,
+    App, Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, SharedString, StrikethroughStyle,
+    TextRun, UnderlineStyle, Window, font, px,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
@@ -19,7 +19,7 @@ use crate::geometry::{
     MAX_COLORED_BYTES, MAX_SHAPED_BYTES, WINDOW_MARGIN, WINDOWED_LINE_BYTES, count_f32,
     expand_tabs_from, floor_index, nearest_column,
 };
-use crate::inlays::LineHint;
+use crate::inlays::{ChipLook, ChipTone, LineHint};
 use crate::wrap::breaks;
 
 /// Bound on cached rows; far above any viewport, it only guards against
@@ -35,6 +35,8 @@ pub(crate) struct TextStyle {
     pub color: Hsla,
     /// Color of inlay hints.
     pub hint_color: Hsla,
+    /// Color of the words of a chip whose place is gone.
+    pub error_color: Hsla,
     pub digit_width: f32,
     pub tab_width: usize,
     /// Columns rows wrap at, when wrapping.
@@ -90,6 +92,7 @@ impl TextStyle {
             line_height,
             color: color(theme.colors.editor_foreground).into(),
             hint_color: color(theme.colors.text_muted).into(),
+            error_color: color(theme.colors.error).into(),
             digit_width,
             tab_width,
             wrap_columns: None,
@@ -108,6 +111,23 @@ impl TextStyle {
             underline: None,
             strikethrough: None,
         }
+    }
+
+    /// The run of the words of a chip.
+    fn chip_run(&self, len: usize, look: &ChipLook) -> TextRun {
+        let mut run = self.hint_run(len);
+        match look.tone {
+            ChipTone::Normal => run.color = self.color,
+            ChipTone::Dimmed => {}
+            ChipTone::Missing => {
+                run.color = self.error_color;
+                run.strikethrough = Some(StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: None,
+                });
+            }
+        }
+        run
     }
 
     /// The run of the bullets that stand for a hidden value.
@@ -228,6 +248,8 @@ impl Slice {
 /// The background of an inlay hint.
 pub(crate) struct Pill {
     pub row: usize,
+    /// How a chip is drawn, and which byte columns of the line it stands for; none for a hint.
+    pub chip: Option<(ChipLook, Range<usize>)>,
     /// Horizontal span in the row.
     pub from: Pixels,
     pub to: Pixels,
@@ -246,6 +268,12 @@ impl ShapedRow {
                 let end = hint.pill.end.min(piece.start + piece.line.len());
                 Pill {
                     row,
+                    chip: hint.look.clone().map(|look| {
+                        (
+                            look,
+                            map.to_source(hint.range.start)..map.to_source(hint.range.end),
+                        )
+                    }),
                     from: piece.line.x_for_index(hint.pill.start - piece.start),
                     to: piece.line.x_for_index(end - piece.start),
                     full: hint.full.clone(),
@@ -783,35 +811,24 @@ fn piece_starts(
     })
 }
 
-/// `runs`, which cover the tab-expanded text, with a run for each inlay hint
-/// inserted where `map` placed it.
+/// `runs`, which cover the tab-expanded text, with a run for each inlay hint inserted where
+/// `map` placed it, and the runs of the words a chip stands for left out.
 fn with_hint_runs(style: &TextStyle, runs: Vec<TextRun>, map: &DisplayMap) -> Vec<TextRun> {
     if map.hints().is_empty() {
         return runs;
     }
+    let total: usize = runs.iter().map(|run| run.len).sum();
     let mut out = Vec::with_capacity(runs.len() + 2 * map.hints().len());
-    let mut hints = map.hints().iter().peekable();
-    let mut at = 0;
-    for mut run in runs {
-        let end = at + run.len;
-        while let Some(hint) = hints.next_if(|hint| hint.at() < end) {
-            let before = hint.at() - at;
-            if before > 0 {
-                out.push(TextRun {
-                    len: before,
-                    ..run.clone()
-                });
-                run.len -= before;
-                at = hint.at();
-            }
-            out.push(style.hint_run(hint.range.len()));
-        }
-        if run.len > 0 {
-            out.push(run);
-        }
-        at = end;
+    let mut from = 0;
+    for hint in map.hints() {
+        out.extend(slice_runs(&runs, from..hint.at()));
+        out.push(match &hint.look {
+            Some(look) => style.chip_run(hint.range.len(), look),
+            None => style.hint_run(hint.range.len()),
+        });
+        from = hint.at() + hint.skip();
     }
-    out.extend(hints.map(|hint| style.hint_run(hint.range.len())));
+    out.extend(slice_runs(&runs, from..total));
     out
 }
 
@@ -938,6 +955,7 @@ mod tests {
             line_height: px(20.0),
             color: black(),
             hint_color: red(),
+            error_color: red(),
             digit_width: 8.0,
             tab_width: 4,
             wrap_columns,

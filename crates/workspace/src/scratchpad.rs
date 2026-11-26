@@ -14,6 +14,8 @@ mod chip;
 mod draw_view;
 mod library;
 mod panel;
+mod ref_field;
+mod ref_text;
 mod refs;
 mod todo_view;
 mod tracker;
@@ -23,13 +25,17 @@ use std::ops::Range;
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::{App, WeakEntity};
 
-pub(crate) use self::chip::{HEIGHT as CHIP_HEIGHT, chip};
+pub(crate) use self::chip::tip_lines;
 pub(crate) use self::draw_view::{DrawEvent, DrawView};
 pub(crate) use self::library::{Library, global_dir};
 pub(crate) use self::panel::{ScratchEvent, ScratchpadPanel, kind_icon, tools};
-pub(crate) use self::refs::{Folders, OpenRoot, Resolved, asks_for_file, capture, line_of, locate};
+pub(crate) use self::ref_field::{Candidate, CandidateKind};
+pub(crate) use self::refs::{
+    Asking, Folders, Mentioning, OpenRoot, Resolved, capture, line_of, locate, mention_path,
+    mentioning, offered_lines, resolve,
+};
 pub(crate) use self::todo_view::{Pick, TodoEvent, TodoView};
-pub(crate) use self::tracker::RefTracker;
+pub(crate) use self::tracker::{RefTracker, State, TrackerEvent};
 
 /// Who a file chosen for a reference is for.
 #[derive(Clone)]

@@ -231,12 +231,7 @@ pub const LINE_HEIGHT: f32 = 1.3;
 /// The box a text of one line or several at `size` takes, which the text is not measured for:
 /// letters are a little over half as wide as they are tall in the interface's font.
 pub fn text_extent(text: &str, size: f32) -> Pt {
-    let columns = text
-        .lines()
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max(1);
+    let columns = text.lines().map(line_columns).max().unwrap_or(0).max(1);
     let lines = text.lines().count().max(1);
     #[allow(clippy::cast_precision_loss)]
     [
@@ -244,6 +239,21 @@ pub fn text_extent(text: &str, size: f32) -> Pt {
         lines as f32 * size * LINE_HEIGHT,
     ]
 }
+
+/// The columns a line of text takes: a reference in it is drawn as its label in a chip, which
+/// has room for an icon and its edges.
+fn line_columns(line: &str) -> usize {
+    crate::pieces(line)
+        .iter()
+        .map(|piece| match piece {
+            crate::Piece::Words(words) => words.chars().count(),
+            crate::Piece::Place(found) => found.reference.label().chars().count() + CHIP_COLUMNS,
+        })
+        .sum()
+}
+
+/// The columns of room a chip takes around its label, in the box a text is taken to have.
+const CHIP_COLUMNS: usize = 3;
 
 pub(crate) fn corners(a: Pt, b: Pt) -> (Pt, Pt) {
     (
@@ -785,6 +795,27 @@ mod tests {
         let two = text_extent("hello\nhi", 20.0);
         assert!((two[1] - 2.0 * one[1]).abs() < 1e-3);
         assert!((two[0] - one[0]).abs() < 1e-3, "as wide as the longer line");
+    }
+
+    #[test]
+    fn a_reference_in_a_text_takes_the_room_of_its_chip() {
+        let words = text_extent("see main.rs:12", 20.0);
+        let link = crate::FileRef::new(None, "src/main.rs", Some(12), "").markdown();
+        let chip = text_extent(&format!("see {link}"), 20.0);
+        // The label is the same, and the chip has room around it that the words do not.
+        assert!(chip[0] > words[0]);
+        assert!((chip[1] - words[1]).abs() < 1e-3);
+        let wide = text_extent(
+            &format!(
+                "ab
+{link}"
+            ),
+            20.0,
+        );
+        assert!(
+            (wide[0] - text_extent(&link, 20.0)[0]).abs() < 1e-3,
+            "the widest line"
+        );
     }
 
     #[test]

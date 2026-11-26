@@ -22,8 +22,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use vireo_scratchpad::{
-    Board, Element, Frame as Oriented, GRID, Guide, Handle, ImageStore, ItemRef, Palette, Pt,
-    Saved, Shape, Style, Tool, View, finish_stroke, follow,
+    Board, Element, FileRef, Frame as Oriented, GRID, Guide, Handle, ImageStore, ItemRef, Palette,
+    Pt, Saved, Shape, Style, Tool, View, finish_stroke, follow,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -40,6 +40,8 @@ use self::paint::{CanvasPaint, Shown};
 use self::words::Words;
 use super::canvas::{Grid, Pictures, Tessellations};
 use super::library::Library;
+use super::ref_field::{Ask, RefField};
+use super::tracker::RefTracker;
 use vireo_ui::menu::ContextMenuExt as _;
 
 const KEY_CONTEXT: &str = "DrawView";
@@ -173,6 +175,11 @@ pub(crate) enum DrawEvent {
         /// Whether the picture goes to the clipboard rather than to a file.
         copy: bool,
     },
+    /// Show a place a text of the drawing holds as a chip, beside the others when `beside`.
+    OpenRef { link: FileRef, beside: bool },
+    /// The menu of an `@` typed in the text being written is wanted; answer with
+    /// [`DrawView::offer`].
+    Ask(Ask),
 }
 
 impl EventEmitter<DrawEvent> for DrawView {}
@@ -277,8 +284,12 @@ pub(crate) struct DrawView {
     /// How the pointer looks over a handle of what is picked.
     hover: Option<CursorStyle>,
     /// The text being typed, and what it is for.
-    words: Entity<InputState>,
+    words: RefField,
     editing: Option<Words>,
+    /// The folder of the project the drawing belongs to, which its references are kept inside of.
+    home: Option<PathBuf>,
+    /// What is known of the files the references point at.
+    tracker: Entity<RefTracker>,
     save: Option<Task<()>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -295,7 +306,8 @@ impl DrawView {
         item: ItemRef,
         file: PathBuf,
         board: Board,
-        library: Entity<Library>,
+        (library, tracker): (Entity<Library>, Entity<RefTracker>),
+        home: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -305,20 +317,31 @@ impl DrawView {
             state
         });
         let words = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
-        let subscriptions = vec![
-            cx.subscribe_in(&title, window, |this, input, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = input.read(cx).value().to_string();
-                    this.board.set_title(&text);
-                    this.changed(cx);
-                }
-            }),
-            cx.subscribe_in(&words, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.commit_words(window, cx);
-                }
-            }),
-        ];
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&title, window, |this, input, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = input.read(cx).value().to_string();
+                        this.board.set_title(&text);
+                        this.changed(cx);
+                    }
+                }),
+                cx.subscribe_in(&words, window, |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::PressEnter { .. } if this.words.just_taken() => {}
+                        InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                            this.commit_words(window, cx);
+                        }
+                        InputEvent::Change => {
+                            if let Some(ask) = this.words.changed(cx) {
+                                cx.emit(DrawEvent::Ask(ask));
+                            }
+                            cx.notify();
+                        }
+                        InputEvent::Focus => {}
+                    }
+                }),
+            ];
         let images = library.read(cx).store().images(&item);
         Self {
             item,
@@ -339,8 +362,10 @@ impl DrawView {
             bounds: Rc::default(),
             pointer: None,
             hover: None,
-            words,
+            words: RefField::new(words),
             editing: None,
+            home,
+            tracker,
             save: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,

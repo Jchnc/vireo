@@ -31,15 +31,19 @@ const DIMMED: f32 = 0.55;
 type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MenuOf = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
-/// What a chip says on hover.
-fn tip_of(reference: &FileRef, state: &State) -> Tip {
-    let place = match (&reference.root, reference.line) {
-        (Some(root), Some(line)) => format!("{root}\nLine {line}"),
-        (Some(root), None) => root.clone(),
-        (None, Some(line)) => format!("Line {line}"),
-        (None, None) => String::new(),
+/// What a chip says on hover: a title, and what more there is to know of the place.
+pub(crate) fn tip_lines(reference: &FileRef, state: &State) -> (String, String) {
+    let lines = match (reference.line, reference.end_line) {
+        (Some(line), Some(end)) => format!("Lines {line} to {end}"),
+        (Some(line), None) => format!("Line {line}"),
+        _ => String::new(),
     };
-    let (label, detail) = match state {
+    let place = match (&reference.root, lines.is_empty()) {
+        (Some(root), false) => format!("{root}\n{lines}"),
+        (Some(root), true) => root.clone(),
+        (None, _) => lines,
+    };
+    match state {
         State::Fine => (reference.path.clone(), place),
         State::Renamed(name) => (
             reference.path.clone(),
@@ -56,7 +60,12 @@ fn tip_of(reference: &FileRef, state: &State) -> Tip {
                 reference.root.clone().unwrap_or_default()
             ),
         ),
-    };
+    }
+}
+
+/// What a chip says on hover.
+fn tip_of(reference: &FileRef, state: &State) -> Tip {
+    let (label, detail) = tip_lines(reference, state);
     let tip = Tip::new(label);
     if detail.is_empty() {
         tip
@@ -153,12 +162,15 @@ impl RenderOnce for Chip {
                     .child(name),
             )
             .when_some(reference.line, |chip, line| {
+                let shown = reference
+                    .end_line
+                    .map_or_else(|| format!(":{line}"), |end| format!(":{line}-{end}"));
                 chip.child(
                     div()
                         .flex_none()
                         .text_size(zoomed(10.5))
                         .opacity(0.8)
-                        .child(format!(":{line}")),
+                        .child(shown),
                 )
             })
             .when(closed, |chip| {

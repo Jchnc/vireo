@@ -6,6 +6,7 @@
 //! tested without a window.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use vireo_scratchpad::{FileRef, RenameLog, join, relative_path, slashed};
 
@@ -148,19 +149,159 @@ pub(crate) fn line_of(text: &str, row: usize) -> Option<String> {
     text.lines().nth(row).map(str::to_owned)
 }
 
-/// Whether an `@` typed after `before`, the character in front of it, asks for a file: at the
-/// start of a line or after a space it does, in the middle of a word it is an address such as
-/// `me@host`.
-pub(crate) fn asks_for_file(before: Option<char>) -> bool {
-    before.is_none_or(char::is_whitespace)
+/// What an `@` that is being typed asks for, so far.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Asking {
+    /// A file: what is typed of its path.
+    File(String),
+    /// A line of a file, after its path and a colon: what is typed of the line.
+    Line { path: String, typed: String },
 }
 
-/// The text of a field once the `@` just typed at its end, which asks for a file, is taken out:
-/// `now` is `before` with the `@` added. Nothing when the text changed any other way, so that
-/// an `@` that is left, or typed in a word, does not ask again.
-pub(crate) fn typed_at(before: &str, now: &str) -> Option<String> {
-    let rest = now.strip_suffix('@')?;
-    (rest == before && asks_for_file(rest.chars().next_back())).then(|| rest.to_owned())
+/// An `@` being typed and what follows it up to the cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Mentioning {
+    /// Where the `@` is in the text before the cursor, in bytes.
+    pub at: usize,
+    pub asking: Asking,
+}
+
+/// What `before`, the text of a line up to the cursor, says about a mention being typed at its
+/// end: an `@` after the start of the line or a space, then a path without spaces, or one in
+/// quotes that is not closed yet, and perhaps a colon and some digits.
+pub(crate) fn mentioning(before: &str) -> Option<Mentioning> {
+    let lines = |tail: &str| {
+        tail.bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'-')
+    };
+    before.rmatch_indices('@').find_map(|(at, _)| {
+        let previous = before[..at].chars().next_back();
+        let starts = previous.is_none_or(|ch| ch.is_whitespace() || matches!(ch, '(' | '[' | '{'));
+        if !starts {
+            return None;
+        }
+        let rest = &before[at + 1..];
+        let asking = if let Some(quoted) = rest.strip_prefix('"') {
+            match quoted.split_once('"') {
+                // Still being written: a path that may have spaces in it.
+                None => Asking::File(quoted.to_owned()),
+                // Closed, and the lines after it are what is asked.
+                Some((path, tail)) => match tail.strip_prefix(':') {
+                    Some(typed) if !path.is_empty() && lines(typed) => Asking::Line {
+                        path: path.replace('\\', "/"),
+                        typed: typed.to_owned(),
+                    },
+                    _ => return None,
+                },
+            }
+        } else if rest.contains(char::is_whitespace) {
+            return None;
+        } else {
+            match rest.rsplit_once(':') {
+                Some((path, tail)) if !path.is_empty() && lines(tail) => Asking::Line {
+                    path: path.replace('\\', "/"),
+                    typed: tail.to_owned(),
+                },
+                _ => Asking::File(rest.to_owned()),
+            }
+        };
+        Some(Mentioning { at, asking })
+    })
+}
+
+/// How many lines of a file the menu of lines offers at most.
+pub(crate) const MAX_LINES_OFFERED: usize = 60;
+
+/// Whether a line starts something a reference is likely to point at: a heading, a function, a
+/// type.
+fn is_landmark(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with('#')
+        || [
+            "fn ",
+            "pub ",
+            "struct ",
+            "enum ",
+            "impl ",
+            "trait ",
+            "mod ",
+            "class ",
+            "def ",
+            "function ",
+            "export ",
+            "interface ",
+            "type ",
+            "const ",
+            "async ",
+            "func ",
+            "public ",
+            "private ",
+        ]
+        .iter()
+        .any(|start| line.starts_with(start))
+}
+
+/// The lines, counted from 1, that the menu of lines offers for what is `typed` after the
+/// colon: the lines whose number starts with it when it is a number, the lines that hold it
+/// when it is words, and with nothing typed the landmarks of the file, or its first lines
+/// when it has none.
+pub(crate) fn offered_lines(lines: &[&str], typed: &str) -> Vec<usize> {
+    let typed = typed.trim();
+    let mut out: Vec<usize> = if typed.is_empty() {
+        let landmarks: Vec<usize> = (0..lines.len())
+            .filter(|&at| is_landmark(lines[at]))
+            .map(|at| at + 1)
+            .collect();
+        if landmarks.is_empty() {
+            (0..lines.len())
+                .filter(|&at| !lines[at].trim().is_empty())
+                .map(|at| at + 1)
+                .collect()
+        } else {
+            landmarks
+        }
+    } else if typed
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'-')
+    {
+        let number = typed.split('-').next().unwrap_or_default();
+        (1..=lines.len())
+            .filter(|line| line.to_string().starts_with(number))
+            .collect()
+    } else {
+        let wanted = typed.to_lowercase();
+        let mut found: Vec<(usize, usize)> = (0..lines.len())
+            .filter_map(|at| {
+                let place = lines[at].to_lowercase().find(&wanted)?;
+                Some((place, at + 1))
+            })
+            .collect();
+        found.sort_by_key(|&(place, line)| (place, line));
+        found.into_iter().map(|(_, line)| line).collect()
+    };
+    out.truncate(MAX_LINES_OFFERED);
+    out
+}
+
+/// The file a path typed after an `@` names, among `paths` of the picker, which are sorted and
+/// have `/` between their parts. A path that is exact is that file; failing that the one that
+/// differs only in case, which a file system that does not tell cases apart means; failing
+/// that the only file that ends with it, as `main.rs` or `src/main.rs` do when they are enough.
+pub(crate) fn mention_path<'a>(typed: &str, paths: &'a [Arc<str>]) -> Option<&'a str> {
+    let typed = typed.trim_start_matches("./");
+    if let Ok(at) = paths.binary_search_by(|path| (**path).cmp(typed)) {
+        return Some(&paths[at]);
+    }
+    let lower = typed.to_lowercase();
+    if let Some(path) = paths.iter().find(|path| path.to_lowercase() == lower) {
+        return Some(path);
+    }
+    let tail = format!("/{lower}");
+    let mut ends = paths
+        .iter()
+        .filter(|path| path.to_lowercase().ends_with(&tail));
+    let only = ends.next()?;
+    ends.next().is_none().then_some(&**only)
 }
 
 /// Where in a file a reference leads, and how sure that is.
@@ -574,24 +715,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn an_at_typed_after_a_space_or_at_the_start_asks_for_a_file() {
-        assert_eq!(typed_at("", "@").as_deref(), Some(""));
-        assert_eq!(typed_at("fix ", "fix @").as_deref(), Some("fix "));
-        assert_eq!(typed_at("fix\t", "fix\t@").as_deref(), Some("fix\t"));
-    }
-
-    #[test]
-    fn an_at_in_a_word_or_one_that_was_left_asks_for_nothing() {
-        assert_eq!(typed_at("mail me", "mail me@"), None, "an address");
-        assert_eq!(typed_at("fix @", "fix @x"), None, "typing goes on");
-        assert_eq!(typed_at("fix @x", "fix @"), None, "deleting back to an at");
-        assert_eq!(typed_at("fix ", "fix"), None);
-        assert_eq!(typed_at("a", "ab"), None);
-        assert!(asks_for_file(None) && asks_for_file(Some(' ')) && asks_for_file(Some('\n')));
-        assert!(!asks_for_file(Some('e')));
-    }
-
     fn lines(text: &'static str) -> (usize, impl Fn(usize) -> String) {
         let all: Vec<&str> = text.lines().collect();
         (all.len(), move |at| all[at].to_owned())
@@ -711,5 +834,136 @@ mod tests {
     fn a_reference_with_no_text_goes_by_its_number() {
         let (count, text) = lines("a\nb\nc");
         assert_eq!(locate(&at(2, ""), count, text), Where::Unverified(1));
+    }
+
+    #[test]
+    fn a_mention_being_typed_is_told_from_the_text_before_the_cursor() {
+        let at = |before: &str| mentioning(before).map(|found| (found.at, found.asking));
+        assert_eq!(at("@"), Some((0, Asking::File(String::new()))));
+        assert_eq!(
+            at("fix @src/ma"),
+            Some((4, Asking::File("src/ma".to_owned())))
+        );
+        assert_eq!(
+            at("fix @src/main.rs:"),
+            Some((
+                4,
+                Asking::Line {
+                    path: "src/main.rs".to_owned(),
+                    typed: String::new()
+                }
+            ))
+        );
+        assert_eq!(
+            at("see @a.rs:4"),
+            Some((
+                4,
+                Asking::Line {
+                    path: "a.rs".to_owned(),
+                    typed: "4".to_owned()
+                }
+            ))
+        );
+        assert_eq!(
+            at("see @src\\deep\\a.rs:12-"),
+            Some((
+                4,
+                Asking::Line {
+                    path: "src/deep/a.rs".to_owned(),
+                    typed: "12-".to_owned()
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn nothing_is_asked_for_by_an_address_or_a_finished_mention() {
+        assert_eq!(mentioning("mail me@host"), None);
+        assert_eq!(mentioning("no at sign"), None);
+        assert_eq!(mentioning("@a.rs:4 and then"), None);
+        assert_eq!(mentioning("a @ b"), None);
+    }
+
+    #[test]
+    fn a_quoted_path_then_a_colon_asks_for_a_line() {
+        assert_eq!(
+            mentioning("@\"my dir/a b\":4").map(|found| found.asking),
+            Some(Asking::Line {
+                path: "my dir/a b".to_owned(),
+                typed: "4".to_owned()
+            })
+        );
+        assert_eq!(mentioning("@\"a b\"x"), None);
+    }
+
+    #[test]
+    fn a_quoted_mention_may_hold_spaces_until_it_closes() {
+        assert_eq!(
+            mentioning("@\"my dir/a b").map(|found| found.asking),
+            Some(Asking::File("my dir/a b".to_owned()))
+        );
+        assert_eq!(mentioning("@\"my dir/a b\" tail"), None);
+    }
+
+    #[test]
+    fn the_lines_offered_follow_what_is_typed() {
+        let lines = [
+            "# Title",
+            "text",
+            "",
+            "fn one() {",
+            "    let a = 1;",
+            "}",
+            "pub fn two() {",
+            "}",
+            "tail",
+            "tail",
+            "tail",
+            "end",
+        ];
+        // Nothing typed: where something starts.
+        assert_eq!(offered_lines(&lines, ""), [1, 4, 7]);
+        // A number: the lines that start with it.
+        assert_eq!(offered_lines(&lines, "1"), [1, 10, 11, 12]);
+        assert_eq!(offered_lines(&lines, "7-9"), [7]);
+        // Words: the lines that hold them, the earliest in the line first.
+        assert_eq!(offered_lines(&lines, "FN"), [4, 7]);
+        assert_eq!(offered_lines(&lines, "zzz"), Vec::<usize>::new());
+        // A file with no landmark offers its first lines that say something.
+        assert_eq!(offered_lines(&["", "a", "b"], ""), [2, 3]);
+        let many: Vec<String> = (0..500).map(|n| format!("row {n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(offered_lines(&many, "").len(), MAX_LINES_OFFERED);
+    }
+
+    fn picker(paths: &[&str]) -> Vec<Arc<str>> {
+        let mut paths: Vec<Arc<str>> = paths.iter().map(|path| Arc::from(*path)).collect();
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn a_typed_path_names_the_file_it_is_or_the_one_it_ends() {
+        let paths = picker(&[
+            "src/main.rs",
+            "src/lib.rs",
+            "docs/Notes.md",
+            "web/src/main.rs",
+        ]);
+        assert_eq!(mention_path("src/main.rs", &paths), Some("src/main.rs"));
+        assert_eq!(mention_path("./src/lib.rs", &paths), Some("src/lib.rs"));
+        // Another case is the same file, as on a file system that does not tell.
+        assert_eq!(mention_path("docs/notes.md", &paths), Some("docs/Notes.md"));
+        // The end of a path is enough when only one file has it.
+        assert_eq!(mention_path("lib.rs", &paths), Some("src/lib.rs"));
+        assert_eq!(mention_path("NOTES.md", &paths), Some("docs/Notes.md"));
+        // Two files end with it: it is not told which.
+        assert_eq!(mention_path("main.rs", &paths), None);
+        assert_eq!(mention_path("missing.rs", &paths), None);
+        assert_eq!(
+            mention_path("rc/lib.rs", &paths),
+            None,
+            "a piece of a name is no end"
+        );
     }
 }

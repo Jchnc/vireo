@@ -2,19 +2,20 @@
 //! box is typed in, put where the words are, and what is typed goes into the drawing when the
 //! box is left.
 //!
-//! What the words are is kept in the drawing as plain text, so that something that finds
-//! places in it, such as references to files, has the text of an element to read.
+//! What the words are is kept in the drawing as text, in which a reference to a place in a file
+//! is a link, so that what finds places in it has the text of an element to read. The box
+//! shows each of them as a chip, and an `@` typed in it asks for the files to choose from.
 
-use vireo_scratchpad::{Element, Pt, Shape, text_extent};
-use vireo_ui::form::TextField;
+use vireo_scratchpad::{Element, FileRef, Pt, SCHEME, Shape, text_extent};
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
-    Context, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Styled as _,
-    Window, div, px,
+    App, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    Styled as _, Window, div, point, px,
 };
 
-use super::DrawView;
-use crate::scratchpad::canvas::ink_color;
+use super::{DrawEvent, DrawView};
+use crate::scratchpad::canvas::{Align, Block, chip_in, ink_color};
+use crate::scratchpad::ref_field::{Ask, Candidate};
 
 /// How wide the box is typed in at the least, in pixels.
 const LEAST_WIDTH: f32 = 120.0;
@@ -33,6 +34,55 @@ pub(super) enum Words {
 }
 
 impl DrawView {
+    /// The folder of the project the drawing belongs to, which its references are kept inside of.
+    pub(crate) fn home(&self) -> Option<&std::path::Path> {
+        self.home.as_deref()
+    }
+
+    /// Shows the menu the window made for what the words being typed asked.
+    pub(crate) fn offer(&mut self, ask: &Ask, items: Vec<Candidate>, cx: &mut Context<Self>) {
+        self.words.offer(ask, items);
+        cx.notify();
+    }
+
+    /// The reference whose chip is under the point `local` of the canvas, pixels from its
+    /// corner, in a text of the drawing or the label of a shape.
+    pub(super) fn chip_under(&self, local: Pt, window: &Window, cx: &App) -> Option<FileRef> {
+        let view = self.view();
+        let color = cx.theme().foreground;
+        let over = point(px(local[0]), px(local[1]));
+        self.board.elements().iter().rev().find_map(|element| {
+            let (text, at, size, width, align) =
+                if let Shape::Text { at, text, size } = &element.shape {
+                    (text, *at, *size, text_extent(text, *size)[0], Align::Left)
+                } else {
+                    let extent = text_extent(&element.label, element.label_size);
+                    let middle = element.middle()?;
+                    let at = [middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0];
+                    (
+                        &element.label,
+                        at,
+                        element.label_size,
+                        extent[0],
+                        Align::Center,
+                    )
+                };
+            if !text.contains(SCHEME) {
+                return None;
+            }
+            let origin = view.to_screen(at);
+            let block = Block {
+                text,
+                at: point(px(origin[0]), px(origin[1])),
+                size: px(size * view.zoom),
+                width: px(width * view.zoom),
+                align,
+                color,
+            };
+            chip_in(window, cx, &block, over)
+        })
+    }
+
     /// Starts typing new text with its top left corner at `at`.
     pub(super) fn begin_text(&mut self, at: Pt, window: &mut Window, cx: &mut Context<Self>) {
         self.start_typing(Words::New(at), "", window, cx);
@@ -87,10 +137,9 @@ impl DrawView {
     ) {
         self.commit_words(window, cx);
         self.editing = Some(words);
-        self.words
-            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.words.set_text(text, window, cx);
         // A box that has not been drawn yet does not take the focus.
-        let input = self.words.clone();
+        let input = self.words.input().clone();
         window.on_next_frame(move |window, cx| {
             input.update(cx, |input, cx| input.focus(window, cx));
         });
@@ -102,7 +151,8 @@ impl DrawView {
         let Some(editing) = self.editing.take() else {
             return;
         };
-        let value = self.words.read(cx).value().to_string();
+        let value = self.words.text(cx);
+        self.words.dismiss();
         match editing {
             Words::New(at) => {
                 if let Some(shape) = Shape::text(at, &value, self.style.text_size) {
@@ -161,7 +211,7 @@ impl DrawView {
         let editing = self.editing?;
         let theme = cx.theme().clone();
         let view = self.view();
-        let typed = self.words.read(cx).value().to_string();
+        let typed = self.words.text(cx);
         let (at, size, ink, centered) = match editing {
             Words::New(at) => (at, self.style.text_size, self.style.ink, false),
             Words::Text(key) => {
@@ -195,13 +245,38 @@ impl DrawView {
                 .border_color(theme.primary)
                 .text_size(px(font))
                 .text_color(ink_color(ink, &theme))
-                .child(
-                    TextField::new("draw-text", &self.words)
-                        .bare(true)
-                        .text_size(px(font)),
-                )
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
+                .h(px(font * 1.6))
+                .child(self.words.render(
+                    "draw-text",
+                    (&self.tracker, self.home.clone()),
+                    px(font),
+                    {
+                        let view = cx.entity().downgrade();
+                        move |link, _, cx| {
+                            let _ = view.update(cx, |_, cx| {
+                                cx.emit(DrawEvent::OpenRef {
+                                    link,
+                                    beside: false,
+                                });
+                            });
+                        }
+                    },
+                    {
+                        let view = cx.entity().downgrade();
+                        move |index, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.words.pick(index, window, cx);
+                                cx.notify();
+                            });
+                        }
+                    },
+                    cx,
+                ))
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if this.words.key(event, window, cx) {
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if event.keystroke.key == "escape" {
                         this.commit_words(window, cx);
                     }
                 })),
