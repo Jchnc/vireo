@@ -6,13 +6,10 @@ use tiny_skia::{
     ColorU8, FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap,
     PixmapPaint, Stroke, StrokeDash, Transform,
 };
-use ttf_parser::{Face, OutlineBuilder};
+use ttf_parser::Face;
 
-use crate::drawing::{
-    Element, HATCH_WIDTH, Ink, LINE_HEIGHT, Saved, Seg, Shape, TINT_ALPHA, text_extent,
-};
+use crate::drawing::{Element, HATCH_WIDTH, Ink, Saved, Seg, Shape, TINT_ALPHA};
 use crate::images::{ImageStore, MAX_PIXELS};
-use crate::plain_text;
 
 /// The room left around the elements, in canvas units.
 const MARGIN: f32 = 24.0;
@@ -91,18 +88,18 @@ pub fn export_png(
         pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
     }
     let transform = Transform::from_translate(-min[0], -min[1]).post_scale(scale, scale);
-    let face = font.and_then(|bytes| Face::parse(bytes, 0).ok());
+    let font = font.filter(|bytes| Face::parse(bytes, 0).is_ok());
     let mut text_skipped = false;
     let mut images_skipped = 0;
     for element in &drawing.elements {
         let wants_text = matches!(element.shape, Shape::Text { .. }) || !element.label.is_empty();
-        text_skipped |= wants_text && face.is_none();
+        text_skipped |= wants_text && font.is_none();
         if element.is_image() {
             if !draw_image(&mut pixmap, element, images, transform, scale) {
                 images_skipped += 1;
             }
         } else {
-            draw(&mut pixmap, element, face.as_ref(), palette, transform);
+            draw(&mut pixmap, element, font, palette, transform);
         }
     }
     let png = pixmap
@@ -149,6 +146,11 @@ fn draw_image(
     #[allow(clippy::cast_precision_loss)]
     let fit = Transform::from_scale(width / decoded.width as f32, height / decoded.height as f32)
         .post_translate(min[0], min[1])
+        .post_rotate_at(
+            element.angle.to_degrees(),
+            f32::midpoint(min[0], max[0]),
+            f32::midpoint(min[1], max[1]),
+        )
         .post_concat(transform);
     let paint = PixmapPaint {
         quality: FilterQuality::Bilinear,
@@ -176,18 +178,10 @@ fn build(segs: &[Seg]) -> Option<Path> {
     builder.finish()
 }
 
-/// What an element is drawn into: the picture, the transform from the canvas to it and the
-/// font its text is set in.
-struct Canvas<'a> {
-    pixmap: &'a mut Pixmap,
-    transform: Transform,
-    face: Option<&'a Face<'a>>,
-}
-
 fn draw(
     pixmap: &mut Pixmap,
     element: &Element,
-    face: Option<&Face<'_>>,
+    font: Option<&[u8]>,
     palette: &Palette,
     transform: Transform,
 ) {
@@ -228,130 +222,8 @@ fn draw(
     if let Some(path) = build(&parts.solid) {
         pixmap.fill_path(&path, &ink, FillRule::Winding, transform, None);
     }
-    let Some(face) = face else { return };
-    let mut canvas = Canvas {
-        pixmap,
-        transform,
-        face: Some(face),
-    };
-    match &element.shape {
-        Shape::Text { at, text, size } => canvas.fill_text(text, *at, *size, false, &ink),
-        _ if !element.label.is_empty() => {
-            if let Some(middle) = element.middle() {
-                let label = plain_text(&element.label);
-                let extent = text_extent(&label, element.label_size);
-                let at = [middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0];
-                canvas.fill_text(&label, at, element.label_size, true, &ink);
-            }
-        }
-        _ => {}
-    }
-}
-
-impl Canvas<'_> {
-    /// Fills the lines of `text` set at `size`, the first with its box's top left at `at`, each
-    /// line at the left or in the middle of the widest.
-    fn fill_text(
-        &mut self,
-        text: &str,
-        at: [f32; 2],
-        size: f32,
-        centered: bool,
-        paint: &Paint<'_>,
-    ) {
-        let Some(face) = self.face else { return };
-        for (line, origin) in text_lines(text, at, size, centered) {
-            if let Some(path) = text_path(face, &line, origin, size) {
-                self.pixmap
-                    .fill_path(&path, paint, FillRule::Winding, self.transform, None);
-            }
-        }
-    }
-}
-
-/// The lines of `text` as they are written in the picture, each with its box's top left. The
-/// picture has no chips, so a reference in a line is written as the label its chip shows.
-fn text_lines(text: &str, at: [f32; 2], size: f32, centered: bool) -> Vec<(String, [f32; 2])> {
-    let text = plain_text(text);
-    let widest = text_extent(&text, size)[0];
-    text.lines()
-        .enumerate()
-        .map(|(row, line)| {
-            #[allow(clippy::cast_precision_loss)]
-            let top = at[1] + row as f32 * size * LINE_HEIGHT;
-            let left = if centered {
-                at[0] + (widest - text_extent(line, size)[0]) / 2.0
-            } else {
-                at[0]
-            };
-            (line.to_owned(), [left, top])
-        })
-        .collect()
-}
-
-/// The outlines of `text` set at `size` with its box's top left at `at`, on the baseline the
-/// interface puts it on: centered in a line a third taller than the letters.
-fn text_path(face: &Face<'_>, text: &str, at: [f32; 2], size: f32) -> Option<Path> {
-    let units = f32::from(face.units_per_em());
-    let scale = size / units;
-    let ascent = f32::from(face.ascender()) * scale;
-    let descent = f32::from(face.descender()) * scale;
-    let line = text_extent("", size)[1];
-    let baseline = at[1] + (line - (ascent - descent)) / 2.0 + ascent;
-    let mut outline = Outline {
-        builder: PathBuilder::new(),
-        scale,
-        x: at[0],
-        y: baseline,
-    };
-    for ch in text.chars() {
-        if let Some(glyph) = face.glyph_index(ch) {
-            face.outline_glyph(glyph, &mut outline);
-            outline.x += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale;
-        } else {
-            outline.x += size * 0.5;
-        }
-    }
-    outline.builder.finish()
-}
-
-/// Collects a glyph's outline as a path, turned upside down: fonts count up from the baseline.
-struct Outline {
-    builder: PathBuilder,
-    scale: f32,
-    x: f32,
-    y: f32,
-}
-
-impl Outline {
-    fn at(&self, x: f32, y: f32) -> (f32, f32) {
-        (self.x + x * self.scale, self.y - y * self.scale)
-    }
-}
-
-impl OutlineBuilder for Outline {
-    fn move_to(&mut self, x: f32, y: f32) {
-        let (x, y) = self.at(x, y);
-        self.builder.move_to(x, y);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        let (x, y) = self.at(x, y);
-        self.builder.line_to(x, y);
-    }
-
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let ((x1, y1), (x, y)) = (self.at(x1, y1), self.at(x, y));
-        self.builder.quad_to(x1, y1, x, y);
-    }
-
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let ((x1, y1), (x2, y2), (x, y)) = (self.at(x1, y1), self.at(x2, y2), self.at(x, y));
-        self.builder.cubic_to(x1, y1, x2, y2, x, y);
-    }
-
-    fn close(&mut self) {
-        self.builder.close();
+    if let Some(path) = font.and_then(|font| build(&element.words_outline(font))) {
+        pixmap.fill_path(&path, &ink, FillRule::Winding, transform, None);
     }
 }
 
@@ -531,36 +403,6 @@ mod tests {
                 .expect("exports")
                 .text_skipped
         );
-    }
-
-    /// A reference to line 12 of `src/main.rs`, as a text holds it.
-    fn chip() -> String {
-        crate::FileRef::new(None, "src/main.rs", Some(12), "").markdown()
-    }
-
-    #[test]
-    fn a_reference_in_a_text_is_written_as_the_label_of_its_chip() {
-        let text = format!("see {} now", chip());
-        let lines = text_lines(&text, [0.0; 2], 20.0, false);
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].0, "see main.rs:12 now");
-    }
-
-    #[test]
-    fn the_lines_of_a_text_with_references_are_centered_on_what_is_written() {
-        let text = format!(
-            "{}
-ab",
-            chip()
-        );
-        let lines = text_lines(&text, [0.0; 2], 20.0, true);
-        assert_eq!(lines[0].0, "main.rs:12");
-        assert_eq!(lines[1].0, "ab");
-        // The short line is centered under the label, not under the room a chip would take.
-        let widest = text_extent("main.rs:12", 20.0)[0];
-        let short = text_extent("ab", 20.0)[0];
-        assert!(((lines[1].1[0]) - (widest - short) / 2.0).abs() < 1e-3);
-        assert!(lines[1].1[1] > lines[0].1[1]);
     }
 
     #[test]

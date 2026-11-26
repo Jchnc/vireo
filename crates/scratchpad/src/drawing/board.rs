@@ -16,8 +16,9 @@ use super::xform::Map;
 /// How many edits are remembered for undoing.
 const HISTORY: usize = 1000;
 /// The version of the file that this writes. Before 2 pictures were always drawn under the
-/// other elements, wherever they were in the list.
-const VERSION: u32 = 2;
+/// other elements, wherever they were in the list; before 3 elements could not be grouped, which
+/// a file of 2 reads as having no groups.
+const VERSION: u32 = 3;
 
 /// A drawing as its file keeps it. Elements are shared, so taking one to write it off the
 /// interface's thread costs a pointer for each, however many strokes there are.
@@ -161,7 +162,10 @@ impl Board {
         let next_id = saved
             .elements
             .iter()
-            .map(|element| element.id.max(element.key))
+            .map(|element| {
+                let group = element.groups.iter().copied().max().unwrap_or(0);
+                element.id.max(element.key).max(group)
+            })
             .max()
             .map_or(1, |id| id + 1);
         Ok(Self {
@@ -237,7 +241,7 @@ impl Board {
         self.elements.iter().find(|element| element.key == key)
     }
 
-    fn take_id(&mut self) -> u64 {
+    pub(super) fn take_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         id
@@ -393,6 +397,15 @@ impl Board {
                     .is_some_and(|e| e.takes(prop) && e.with_prop(prop, e.id) != **e)
             })
             .collect();
+        if matches!(prop, Prop::Route(_)) {
+            // A route changes where an arrow meets the shapes it is tied to.
+            let stack = self.elements.clone();
+            return self.replace_with(&wanted, false, |element, id| {
+                follow(&element.with_prop(prop, id), |key| {
+                    stack.iter().find(|e| e.key == key).map(AsRef::as_ref)
+                })
+            });
+        }
         self.replace_with(&wanted, false, |element, id| element.with_prop(prop, id))
     }
 
@@ -443,7 +456,7 @@ impl Board {
     /// Puts what `make` builds from each element of `keys` in its place, under a new name, as
     /// one step of the history, and returns how many there were. With `geometry` the arrows
     /// that are tied to the elements follow them.
-    fn replace_with(
+    pub(super) fn replace_with(
         &mut self,
         keys: &[u64],
         geometry: bool,
@@ -559,9 +572,17 @@ impl Board {
         self.finish_erase();
         let sources: Vec<&Element> = elements.into_iter().collect();
         let mut renamed: HashMap<u64, u64> = HashMap::new();
+        // A group that is copied is a group of its own: the copies are not in the original.
+        let mut regrouped: HashMap<u64, u64> = HashMap::new();
         for source in &sources {
             let id = self.take_id();
             renamed.insert(source.key, id);
+            for group in &source.groups {
+                if !regrouped.contains_key(group) {
+                    let fresh = self.take_id();
+                    regrouped.insert(*group, fresh);
+                }
+            }
         }
         let mut inserted = Vec::new();
         for source in sources {
@@ -570,6 +591,7 @@ impl Board {
             copy.key = id;
             copy.start_bind = copy.start_bind.and_then(|key| renamed.get(&key).copied());
             copy.end_bind = copy.end_bind.and_then(|key| renamed.get(&key).copied());
+            copy.groups = source.groups.iter().map(|group| regrouped[group]).collect();
             let at = self.elements.len();
             let copy = Arc::new(copy);
             self.elements.push(Arc::clone(&copy));

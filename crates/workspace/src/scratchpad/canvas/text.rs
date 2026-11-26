@@ -10,12 +10,12 @@ use crate::scratchpad::ref_text::{self, Laid};
 /// The smallest letters that are painted, in pixels.
 const LEAST_FONT: f32 = 3.0;
 
-/// How the lines of a text sit in its box.
+/// How the lines of a text sit.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::scratchpad) enum Align {
     /// Each line starts at the left of the box.
     Left,
-    /// Each line is in the middle of the widest.
+    /// Each line is centered on a point.
     Center,
 }
 
@@ -24,12 +24,11 @@ pub(in crate::scratchpad) enum Align {
 pub(in crate::scratchpad) struct Block<'a> {
     /// The text, in lines.
     pub text: &'a str,
-    /// Where the top left corner of the box of the text is.
+    /// Where the top left corner of the box of the text is; for text that is centered, where the
+    /// middle of its lines is across, and the top of the first.
     pub at: Point<Pixels>,
     /// How high the letters are.
     pub size: Pixels,
-    /// How wide the box is, which the lines are centered in.
-    pub width: Pixels,
     /// How the lines sit in the box.
     pub align: Align,
     /// What color the letters are.
@@ -46,7 +45,9 @@ fn lay_lines(window: &Window, cx: &App, block: &Block<'_>) -> Vec<(Laid, Pixels)
             let laid = ref_text::lay_out(window, cx, line, block.size, block.color);
             let left = match block.align {
                 Align::Left => px(0.0),
-                Align::Center => (block.width - px(laid.width())) / 2.0,
+                // Each line is centered by what it takes, which a chip makes more than its
+                // label does.
+                Align::Center => -px(laid.width()) / 2.0,
             };
             (laid, left)
         })
@@ -54,8 +55,8 @@ fn lay_lines(window: &Window, cx: &App, block: &Block<'_>) -> Vec<(Laid, Pixels)
 }
 
 /// Paints the lines of `text` in letters `size` high, the first line with its box's top left
-/// at `at` and the box `width` wide, which is what the lines are centered in. A reference in a
-/// line is painted as a chip.
+/// at `at`, or, when they are centered, with its top at `at` and its middle across at `at`. A
+/// reference in a line is painted as a chip.
 pub(in crate::scratchpad) fn paint_lines(window: &mut Window, cx: &mut App, block: &Block<'_>) {
     if block.size < px(LEAST_FONT) {
         return;

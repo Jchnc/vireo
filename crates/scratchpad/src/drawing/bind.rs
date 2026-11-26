@@ -4,10 +4,13 @@
 use std::sync::Arc;
 
 use super::geometry::{Pt, length, sub};
+use super::route::{Route, leaves_vertically};
 use super::shape::{Element, Shape};
 
 /// How far from the outline of the shape an arrow tied to it stops, in canvas units.
 pub const BIND_GAP: f32 = 6.0;
+/// How far away a point is put on a line that is to reach a side of a shape.
+const FAR: f32 = 1.0e5;
 
 impl Element {
     /// Whether an arrow can be tied to the element: shapes with an inside, text and pictures.
@@ -86,6 +89,19 @@ pub fn bind_target(
         .map(|element| element.key)
 }
 
+/// A point far from `at` on the line through it along the horizontal axis, or the vertical one,
+/// on the side that `toward` is on.
+fn along(at: Pt, toward: Pt, vertical: bool) -> Pt {
+    let (axis, sign) = if vertical {
+        (1, if toward[1] < at[1] { -1.0 } else { 1.0 })
+    } else {
+        (0, if toward[0] < at[0] { -1.0 } else { 1.0 })
+    };
+    let mut far = at;
+    far[axis] += sign * FAR;
+    far
+}
+
 /// The arrow with each end that is tied to an element put back on it, where `find` finds the
 /// elements by their keys. An end whose element is gone is let go.
 #[must_use]
@@ -103,6 +119,25 @@ pub fn follow<'a>(arrow: &Element, find: impl Fn(u64) -> Option<&'a Element>) ->
         next.end_bind = None;
     }
     let (old_from, old_to) = (*from, *to);
+    if arrow.route == Route::Elbow {
+        // It leaves the middle of the side of the shape that faces the other end, along the
+        // axis it goes further along, and arrives the same way.
+        let from_at = start.and_then(Element::middle).unwrap_or(old_from);
+        let to_at = end.and_then(Element::middle).unwrap_or(old_to);
+        let vertical = leaves_vertically(from_at, to_at);
+        if let Some(point) =
+            start.and_then(|target| target.attach_point(along(from_at, to_at, vertical), BIND_GAP))
+        {
+            *from = point;
+        }
+        if let Some(point) =
+            end.and_then(|target| target.attach_point(along(to_at, from_at, vertical), BIND_GAP))
+        {
+            *to = point;
+        }
+        next.vertical = vertical;
+        return next;
+    }
     let aim_from = end.and_then(Element::middle).unwrap_or(old_to);
     let aim_to = start.and_then(Element::middle).unwrap_or(old_from);
     if let Some(point) = start.and_then(|target| target.attach_point(aim_from, BIND_GAP)) {
@@ -166,6 +201,78 @@ mod tests {
         // Turned a quarter it stands 20 wide and 200 high about (100, 10).
         let at = turned.attach_point([100.0, 500.0], 0.0).expect("bindable");
         assert!(close(at, [100.0, 110.0]), "{at:?}");
+    }
+
+    fn elbow(id: u64, from: Pt, to: Pt, start: u64, end: u64) -> Element {
+        let style = Style {
+            route: Route::Elbow,
+            ..Style::default()
+        };
+        let mut arrow = Element::new(id, Shape::arrow(from, to).expect("long"), &style);
+        arrow.start_bind = Some(start);
+        arrow.end_bind = Some(end);
+        arrow
+    }
+
+    #[test]
+    fn an_elbow_arrow_between_side_by_side_shapes_meets_the_middles_of_their_facing_sides() {
+        let a = rect(1, [0.0, 0.0], [100.0, 100.0]);
+        let b = rect(2, [300.0, 80.0], [400.0, 180.0]);
+        let arrow = elbow(3, [0.0, 0.0], [10.0, 10.0], 1, 2);
+        let find = |key: u64| {
+            [Some(&*a), Some(&*b)]
+                .into_iter()
+                .flatten()
+                .find(|e| e.key == key)
+        };
+        let followed = follow(&arrow, find);
+        let Shape::Arrow { from, to } = followed.shape else {
+            panic!("an arrow");
+        };
+        assert!(close(from, [100.0 + BIND_GAP, 50.0]), "{from:?}");
+        assert!(close(to, [300.0 - BIND_GAP, 130.0]), "{to:?}");
+        assert!(!followed.vertical, "it leaves sideways");
+    }
+
+    #[test]
+    fn an_elbow_arrow_between_shapes_one_above_the_other_leaves_downward() {
+        let a = rect(1, [0.0, 0.0], [100.0, 100.0]);
+        let b = rect(2, [20.0, 300.0], [120.0, 400.0]);
+        let arrow = elbow(3, [0.0, 0.0], [10.0, 10.0], 1, 2);
+        let find = |key: u64| {
+            [Some(&*a), Some(&*b)]
+                .into_iter()
+                .flatten()
+                .find(|e| e.key == key)
+        };
+        let followed = follow(&arrow, find);
+        let Shape::Arrow { from, to } = followed.shape else {
+            panic!("an arrow");
+        };
+        assert!(close(from, [50.0, 100.0 + BIND_GAP]), "{from:?}");
+        assert!(close(to, [70.0, 300.0 - BIND_GAP]), "{to:?}");
+        assert!(followed.vertical);
+        let points = followed.route_points();
+        assert_eq!(points.len(), 4);
+        assert!(
+            points
+                .windows(2)
+                .all(|p| (p[0][0] - p[1][0]).abs() < 1e-3 || (p[0][1] - p[1][1]).abs() < 1e-3)
+        );
+    }
+
+    #[test]
+    fn an_elbow_arrow_with_one_end_free_leaves_the_shape_toward_that_end() {
+        let a = rect(1, [0.0, 0.0], [100.0, 100.0]);
+        let mut arrow = elbow(3, [0.0, 0.0], [260.0, 150.0], 1, 2);
+        arrow.end_bind = None;
+        let find = |key: u64| (key == 1).then_some(&*a);
+        let followed = follow(&arrow, find);
+        let Shape::Arrow { from, to } = followed.shape else {
+            panic!("an arrow");
+        };
+        assert!(close(from, [100.0 + BIND_GAP, 50.0]), "{from:?}");
+        assert_eq!(to, [260.0, 150.0], "the free end stays");
     }
 
     #[test]

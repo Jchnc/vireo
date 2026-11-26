@@ -22,12 +22,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use vireo_scratchpad::{
-    Board, Element, FileRef, Frame as Oriented, GRID, Guide, Handle, ImageStore, ItemRef, Palette,
-    Pt, Saved, Shape, Style, Tool, View, finish_stroke, follow,
+    Board, Element, FileRef, Frame as Oriented, GRID, Guide, Handle, ImageStore, ItemRef,
+    LINE_HEIGHT, Palette, Pt, Saved, Shape, Style, Tool, View, finish_stroke, follow,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
-use vireo_ui::gpui::component::input::{InputEvent, InputState};
+use vireo_ui::gpui::component::input::{InputEvent, InputState, TextareaState};
 use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
 use vireo_ui::gpui::{
     App, AppContext as _, Bounds, Context, CursorStyle, Entity, EventEmitter, ExternalPaths,
@@ -87,6 +87,8 @@ actions!(
         CopyPicked,
         CutPicked,
         Duplicate,
+        GroupPicked,
+        UngroupPicked,
         BringToFront,
         BringForward,
         SendBackward,
@@ -117,6 +119,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-x", CutPicked, context),
         KeyBinding::new("ctrl-v", Paste, context),
         KeyBinding::new("ctrl-d", Duplicate, context),
+        KeyBinding::new("ctrl-g", GroupPicked, context),
+        KeyBinding::new("ctrl-shift-g", UngroupPicked, context),
         KeyBinding::new("delete", DeleteSelected, context),
         KeyBinding::new("backspace", DeleteSelected, context),
         KeyBinding::new("escape", ClearSelection, context),
@@ -180,6 +184,9 @@ pub(crate) enum DrawEvent {
     /// The menu of an `@` typed in the text being written is wanted; answer with
     /// [`DrawView::offer`].
     Ask(Ask),
+    /// Alt is held for a drag that copies, which is no tap of it that would bring up the menu
+    /// bar.
+    AltUsed,
 }
 
 impl EventEmitter<DrawEvent> for DrawView {}
@@ -192,8 +199,9 @@ struct Moving {
     delta: Pt,
     /// Whether it is copied, which leaves it where it is.
     copy: bool,
-    /// The element that was clicked, which is all that is picked when nothing is moved.
-    clicked: Option<u64>,
+    /// What the click on a picked element picks when nothing is moved: that element, or its
+    /// group.
+    clicked: Option<Vec<u64>>,
     /// The box around what is picked.
     bounds: (Pt, Pt),
     /// The boxes of the elements that are not picked, which it lines up with.
@@ -268,6 +276,9 @@ pub(crate) struct DrawView {
     gesture: Gesture,
     /// The elements that are picked, by key.
     selected: Vec<u64>,
+    /// The group that was entered by double clicking one of its elements: what is clicked in
+    /// it is picked by the groups inside it, down to the elements themselves.
+    entered: Option<u64>,
     /// Whether the grid is shown and what is drawn and moved goes to it.
     grid: bool,
     /// Whether the space key is down, which moves the canvas with the pointer.
@@ -284,7 +295,7 @@ pub(crate) struct DrawView {
     /// How the pointer looks over a handle of what is picked.
     hover: Option<CursorStyle>,
     /// The text being typed, and what it is for.
-    words: RefField,
+    words: RefField<TextareaState>,
     editing: Option<Words>,
     /// The folder of the project the drawing belongs to, which its references are kept inside of.
     home: Option<PathBuf>,
@@ -316,33 +327,50 @@ impl DrawView {
             state.set_value(board.title().to_owned(), window, cx);
             state
         });
-        let words = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
-        let subscriptions =
-            vec![
-                cx.subscribe_in(&title, window, |this, input, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let text = input.read(cx).value().to_string();
-                        this.board.set_title(&text);
-                        this.changed(cx);
+        let words = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, words::MOST_ROWS)
+                .soft_wrap(false)
+                .placeholder("Text")
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(&title, window, |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    this.board.set_title(&text);
+                    this.changed(cx);
+                }
+            }),
+            cx.subscribe_in(&words, window, |this, _, event: &InputEvent, window, cx| {
+                match event {
+                    // Enter makes a new line; Ctrl+Enter, and leaving the box, end the text.
+                    InputEvent::PressEnter {
+                        secondary: true, ..
                     }
-                }),
-                cx.subscribe_in(&words, window, |this, _, event: &InputEvent, window, cx| {
-                    match event {
-                        InputEvent::PressEnter { .. } if this.words.just_taken() => {}
-                        InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                            this.commit_words(window, cx);
+                    | InputEvent::Blur => this.commit_words(window, cx),
+                    InputEvent::Change => {
+                        if let Some(ask) = this.words.changed(cx) {
+                            cx.emit(DrawEvent::Ask(ask));
                         }
-                        InputEvent::Change => {
-                            if let Some(ask) = this.words.changed(cx) {
-                                cx.emit(DrawEvent::Ask(ask));
-                            }
-                            cx.notify();
-                        }
-                        InputEvent::Focus => {}
+                        cx.notify();
                     }
-                }),
-            ];
+                    InputEvent::PressEnter { .. } | InputEvent::Focus => {}
+                }
+            }),
+        ];
         let images = library.read(cx).store().images(&item);
+        // A multi-line box takes Enter and the arrows for itself, so what the menu of files
+        // wants of them is taken before the box has them.
+        let view = cx.entity().downgrade();
+        let mut subscriptions = subscriptions;
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            let Some(view) = view.upgrade() else {
+                return;
+            };
+            if view.update(cx, |this, cx| this.menu_key(&event.keystroke, window, cx)) {
+                cx.stop_propagation();
+            }
+        }));
         Self {
             item,
             file,
@@ -354,6 +382,7 @@ impl DrawView {
             style: Style::default(),
             gesture: Gesture::Idle,
             selected: Vec::new(),
+            entered: None,
             grid: false,
             space: false,
             tessellations: Rc::default(),
@@ -362,7 +391,7 @@ impl DrawView {
             bounds: Rc::default(),
             pointer: None,
             hover: None,
-            words: RefField::new(words),
+            words: RefField::new(words).lined(LINE_HEIGHT),
             editing: None,
             home,
             tracker,
@@ -484,6 +513,7 @@ impl DrawView {
         }
         if tool != Tool::Select {
             self.selected.clear();
+            self.entered = None;
         }
         self.hover = None;
         self.gesture = Gesture::Idle;
@@ -547,6 +577,7 @@ impl DrawView {
         ) {
             style.start_head = vireo_scratchpad::Head::None;
             style.end_head = vireo_scratchpad::Head::None;
+            style.route = vireo_scratchpad::Route::Straight;
         }
         let mut element = Element::new(0, shape, &style);
         if matches!(
@@ -694,6 +725,8 @@ impl DrawView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::duplicate))
+            .on_action(cx.listener(Self::group_picked))
+            .on_action(cx.listener(Self::ungroup_picked))
             .on_action(cx.listener(Self::edit_picked))
             .on_action(cx.listener(Self::bring_to_front))
             .on_action(cx.listener(Self::bring_forward))

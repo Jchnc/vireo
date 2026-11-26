@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::geometry::{Pt, distance_to_segment};
+use super::route::Route;
 use super::style::{Dash, Fill, Head, Ink, Prop, STROKE_WIDTH, Style, TEXT_SIZE};
 use super::xform::{Frame, Map};
 
@@ -131,7 +132,8 @@ pub struct Element {
     /// Whether its lines are drawn by hand, a little off.
     #[serde(default, skip_serializing_if = "is_default")]
     pub sketchy: bool,
-    /// How far a rectangle, a diamond or an ellipse is turned, in radians.
+    /// How far a rectangle, a diamond, an ellipse, a picture or a text is turned about the middle
+    /// of its box, in radians clockwise. The label of a shape is turned with it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub angle: f32,
     /// The text inside a rectangle, a diamond or an ellipse.
@@ -155,6 +157,16 @@ pub struct Element {
     /// The element the end of an arrow is tied to, by its key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_bind: Option<u64>,
+    /// How an arrow gets from its start to its end.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub route: Route,
+    /// Whether an elbow arrow leaves along the vertical axis rather than the horizontal one.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub vertical: bool,
+    /// The groups the element is in, the innermost first, by name. What is in a group is picked,
+    /// moved, turned and deleted with the rest of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<u64>,
 }
 
 fn default_width() -> f32 {
@@ -329,7 +341,7 @@ fn big_enough(min: Pt, max: Pt) -> bool {
 impl Element {
     /// A new element with the name `id`, drawn in `style`.
     pub fn new(id: u64, shape: Shape, style: &Style) -> Self {
-        Self {
+        let element = Self {
             id,
             key: id,
             shape,
@@ -348,6 +360,14 @@ impl Element {
             end_head: style.end_head,
             start_bind: None,
             end_bind: None,
+            route: style.route,
+            vertical: false,
+            groups: Vec::new(),
+        };
+        if element.route == Route::Elbow {
+            element.aimed()
+        } else {
+            element
         }
     }
 
@@ -368,6 +388,7 @@ impl Element {
             },
             start_head: self.start_head,
             end_head: self.end_head,
+            route: self.route,
         }
     }
 
@@ -384,7 +405,9 @@ impl Element {
                 !matches!(self.shape, Shape::Stroke { .. } | Shape::Image { .. })
                     && !matches!(self.shape, Shape::Arrow { .. })
             }
-            Prop::StartHead(_) | Prop::EndHead(_) => matches!(self.shape, Shape::Arrow { .. }),
+            Prop::StartHead(_) | Prop::EndHead(_) | Prop::Route(_) => {
+                matches!(self.shape, Shape::Arrow { .. })
+            }
         }
     }
 
@@ -412,6 +435,10 @@ impl Element {
             },
             Prop::StartHead(head) => next.start_head = head,
             Prop::EndHead(head) => next.end_head = head,
+            Prop::Route(route) => {
+                next.route = route;
+                next = next.aimed();
+            }
         }
         next
     }
@@ -446,14 +473,17 @@ impl Element {
         match &self.shape {
             Shape::Rect { min, max }
             | Shape::Diamond { min, max }
-            | Shape::Ellipse { min, max } => Some(Frame {
+            | Shape::Ellipse { min, max }
+            | Shape::Image { min, max, .. } => Some(Frame {
                 angle: self.angle,
                 ..Frame::upright(*min, *max)
             }),
-            Shape::Image { min, max, .. } => Some(Frame::upright(*min, *max)),
             Shape::Text { at, text, size } => {
                 let extent = text_extent(text, *size);
-                Some(Frame::upright(*at, [at[0] + extent[0], at[1] + extent[1]]))
+                Some(Frame {
+                    angle: self.angle,
+                    ..Frame::upright(*at, [at[0] + extent[0], at[1] + extent[1]])
+                })
             }
             Shape::Stroke { .. } | Shape::Arrow { .. } => None,
         }
@@ -505,7 +535,10 @@ impl Element {
                 [only] => near(*only, *only),
                 _ => points.windows(2).any(|pair| near(pair[0], pair[1])),
             },
-            Shape::Arrow { from, to } => near(*from, *to),
+            Shape::Arrow { .. } => self
+                .route_points()
+                .windows(2)
+                .any(|pair| near(pair[0], pair[1])),
             Shape::Rect { .. } | Shape::Diamond { .. } | Shape::Ellipse { .. } => {
                 self.outline_distance(at) <= reach
             }
@@ -548,8 +581,12 @@ impl Element {
         }
     }
 
-    /// Whether `at`, give or take `slack`, is inside the box of the element.
+    /// Whether `at`, give or take `slack`, is inside the box of the element, as it is turned.
     fn covers(&self, at: Pt, slack: f32) -> bool {
+        if let Some(frame) = self.frame() {
+            let p = frame.to_local(at);
+            return p[0].abs() <= frame.half[0] + slack && p[1].abs() <= frame.half[1] + slack;
+        }
         let (min, max) = self.bounds();
         at[0] >= min[0] - slack
             && at[0] <= max[0] + slack
@@ -623,14 +660,11 @@ impl Element {
             }
             Shape::Rect { min, max }
             | Shape::Diamond { min, max }
-            | Shape::Ellipse { min, max } => {
+            | Shape::Ellipse { min, max }
+            | Shape::Image { min, max, .. } => {
                 let (center, half, turn) = moved_box(*min, *max, true);
                 (*min, *max) = around(center, half);
                 next.angle = self.angle + turn;
-            }
-            Shape::Image { min, max, .. } => {
-                let (center, half, _) = moved_box(*min, *max, false);
-                (*min, *max) = around(center, half);
             }
             Shape::Text {
                 at: corner,
@@ -643,7 +677,12 @@ impl Element {
                 *size = (*size * scale).clamp(4.0, 400.0);
                 let extent = text_extent(text, *size);
                 *corner = [middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0];
+                next.angle = self.angle + map.turn();
             }
+        }
+        // Tied ends are put on their shapes again, which works out the axis of an elbow.
+        if self.start_bind.is_none() && self.end_bind.is_none() {
+            next = next.aimed();
         }
         next
     }
@@ -662,7 +701,7 @@ impl Element {
                 next.end_bind = tie;
             }
         }
-        next
+        next.aimed()
     }
 
     /// The element moved by `delta`, under the name `id`.
@@ -947,6 +986,95 @@ mod tests {
             (from[0] - 50.0).abs() > 1.0,
             "its end went round the middle"
         );
+    }
+
+    #[test]
+    fn a_turned_picture_is_picked_where_it_is_drawn() {
+        let mut picture = picture();
+        picture.angle = std::f32::consts::FRAC_PI_2;
+        // 200 wide and 100 high about (200, 150): turned a quarter it is 100 wide, 200 high.
+        assert!(picture.picks([200.0, 60.0], 1.0));
+        assert!(picture.picks([200.0, 240.0], 1.0));
+        assert!(
+            !picture.picks([120.0, 150.0], 1.0),
+            "where it was is empty now"
+        );
+        let (min, max) = picture.bounds();
+        assert!((min[1] - 50.0).abs() < 1e-3 && (max[1] - 250.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn turned_text_is_picked_where_it_is_drawn_and_keeps_its_place_in_the_middle() {
+        let mut text = element(Shape::text([0.0, 0.0], "hello world", 20.0).expect("text"));
+        let middle = text.frame().expect("a box").center;
+        text.angle = std::f32::consts::FRAC_PI_2;
+        assert_eq!(text.frame().expect("a box").center, middle);
+        let extent = text_extent("hello world", 20.0);
+        // Turned a quarter, what was its width is its height above the middle.
+        assert!(text.picks([middle[0], middle[1] - extent[0] / 2.0 + 2.0], 1.0));
+        assert!(!text.picks([middle[0] + extent[0] / 2.0 - 2.0, middle[1]], 1.0));
+    }
+
+    #[test]
+    fn mapping_a_turn_turns_text_and_pictures_about_the_middle_of_the_map() {
+        let map = Map::rotation(Frame::upright([0.0, 0.0], [400.0, 400.0]), 0.5);
+        let text = element(Shape::text([0.0, 0.0], "hello", 20.0).expect("text"));
+        let turned = text.mapped(&map, 8);
+        assert!((turned.angle - 0.5).abs() < 1e-6);
+        let Shape::Text { size, .. } = turned.shape else {
+            panic!("text");
+        };
+        assert!((size - 20.0).abs() < 1e-3, "turning does not resize");
+        let picture = picture().mapped(&map, 9);
+        assert!((picture.angle - 0.5).abs() < 1e-6);
+        let again = picture.mapped(&map, 10);
+        assert!((again.angle - 1.0).abs() < 1e-6, "turns add up");
+    }
+
+    #[test]
+    fn a_turn_is_kept_by_the_file_and_an_old_file_has_none() {
+        let mut text = element(Shape::text([0.0, 0.0], "hello", 20.0).expect("text"));
+        text.angle = 0.75;
+        let json = serde_json::to_string(&text).expect("serializes");
+        assert!(json.contains("angle"));
+        assert_eq!(
+            serde_json::from_str::<Element>(&json).expect("parses"),
+            text
+        );
+        let old = r#"{"id":1,"shape":{"type":"image","min":[0,0],"max":[9,9],"file":"a.png"}}"#;
+        let picture: Element = serde_json::from_str(old).expect("parses");
+        assert!(picture.angle.abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn an_elbow_arrow_is_touched_on_its_bends_and_not_on_its_diagonal() {
+        let style = Style {
+            route: Route::Elbow,
+            ..Style::default()
+        };
+        let arrow = Element::new(
+            1,
+            Shape::arrow([0.0, 0.0], [100.0, 100.0]).expect("long"),
+            &style,
+        );
+        // Sideways first, as the ends are as far one way as the other.
+        assert!(arrow.touches([25.0, 0.0], 2.0));
+        assert!(arrow.touches([50.0, 60.0], 2.0));
+        assert!(arrow.touches([75.0, 100.0], 2.0));
+        assert!(!arrow.touches([20.0, 20.0], 2.0), "the diagonal is empty");
+    }
+
+    #[test]
+    fn changing_the_route_of_an_arrow_aims_it() {
+        let arrow = element(Shape::arrow([0.0, 0.0], [10.0, 90.0]).expect("long"));
+        assert!(arrow.takes(Prop::Route(Route::Elbow)));
+        let elbow = arrow.with_prop(Prop::Route(Route::Elbow), 2);
+        assert_eq!(elbow.route, Route::Elbow);
+        assert!(elbow.vertical, "it goes further down than across");
+        let back = elbow.with_prop(Prop::Route(Route::Straight), 3);
+        assert!(!back.vertical);
+        let rect = element(Shape::rect([0.0, 0.0], [10.0, 10.0]).expect("big"));
+        assert!(!rect.takes(Prop::Route(Route::Elbow)));
     }
 
     #[test]
