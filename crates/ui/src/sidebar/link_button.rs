@@ -15,6 +15,13 @@ use crate::zoom::zoomed;
 /// Height of the action: lower than a field, so a few of them fit a narrow view.
 const HEIGHT: f32 = 22.0;
 
+/// Height of a tinted action, which stands in a row of fields and buttons and is as tall as
+/// they are.
+const TINTED_HEIGHT: f32 = 24.0;
+
+/// How much of its color a tinted action is filled with at rest, under the pointer and pressed.
+const TINT: [f32; 3] = [0.14, 0.22, 0.30];
+
 /// Size of its icon and the space between the icon and the label.
 const ICON: f32 = 12.0;
 const GAP: f32 = 5.0;
@@ -34,14 +41,18 @@ type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// ```
 ///
 /// It tints under the pointer like a row does, so it reads as pressable without drawing a
-/// border or a fill at rest. It is an element: wrap it in a `div` with an id to give it a
-/// menu that opens below it.
+/// border or a fill at rest. In a toolbar the one thing to do is [`tinted`](Self::tinted): a
+/// soft fill of its color at rest, which is a compact primary action instead of a button as
+/// loud as a full one. It is an element: wrap it in a `div` with an id to give it a menu that
+/// opens below it.
 #[derive(IntoElement)]
 pub struct LinkButton {
     id: ElementId,
     label: SharedString,
     icon: Option<Icon>,
     disabled: bool,
+    tinted: bool,
+    danger: bool,
     on_click: Option<Handler>,
 }
 
@@ -53,6 +64,8 @@ impl LinkButton {
             label: label.into(),
             icon: None,
             disabled: false,
+            tinted: false,
+            danger: false,
             on_click: None,
         }
     }
@@ -71,6 +84,20 @@ impl LinkButton {
         self
     }
 
+    /// Fills the action softly with its color at rest, for the primary action of a toolbar.
+    #[must_use]
+    pub fn tinted(mut self) -> Self {
+        self.tinted = true;
+        self
+    }
+
+    /// Draws the action in the error color, for one that stops or destroys something.
+    #[must_use]
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
     /// Runs `handler` on a click, or on Enter or Space while focused.
     #[must_use]
     pub fn on_click(
@@ -85,20 +112,32 @@ impl LinkButton {
 impl RenderOnce for LinkButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (hover, active, ring) = (theme.list_hover, theme.list_active, theme.ring);
-        let disabled = self.disabled;
+        let tone = if self.danger {
+            theme.danger
+        } else {
+            theme.primary
+        };
+        let (hover, active, ring) = if self.tinted {
+            (tone.opacity(TINT[1]), tone.opacity(TINT[2]), theme.ring)
+        } else {
+            (theme.list_hover, theme.list_active, theme.ring)
+        };
+        let (tinted, disabled) = (self.tinted, self.disabled);
         div()
             .id(self.id)
             .flex()
             .flex_none()
             .items_center()
             .gap(zoomed(GAP))
-            .h(zoomed(HEIGHT))
-            .px(zoomed(FieldSize::Small.inset()))
+            .h(zoomed(if tinted { TINTED_HEIGHT } else { HEIGHT }))
+            .px(zoomed(
+                FieldSize::Small.inset() + if tinted { 2.0 } else { 0.0 },
+            ))
+            .when(tinted, |el| el.bg(tone.opacity(TINT[0])))
             .rounded(theme.radius)
             .text_size(zoomed(FieldSize::Small.text()))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.primary)
+            .text_color(tone)
             .whitespace_nowrap()
             .when(disabled, |el| el.opacity(DISABLED_OPACITY))
             .when(!disabled, |el| {
@@ -115,5 +154,24 @@ impl RenderOnce for LinkButton {
             .when_some(self.on_click.filter(|_| !disabled), |el, handler| {
                 el.on_click(move |event, window, cx| handler(event, window, cx))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_action_is_quiet_until_it_is_tinted() {
+        let action = LinkButton::new("a", "Run");
+        assert!(!action.tinted && !action.danger);
+        let action = action.tinted().danger();
+        assert!(action.tinted && action.danger);
+    }
+
+    #[test]
+    fn the_tint_deepens_from_rest_to_pressed() {
+        const { assert!(TINT[0] < TINT[1] && TINT[1] < TINT[2]) };
+        const { assert!(TINTED_HEIGHT > HEIGHT) };
     }
 }

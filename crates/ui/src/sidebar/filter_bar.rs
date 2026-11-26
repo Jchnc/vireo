@@ -45,6 +45,7 @@ pub struct FilterBar {
     id: SharedString,
     filters: Vec<Segment>,
     selected: Option<usize>,
+    stretch: bool,
     on_select: Option<Selected>,
 }
 
@@ -55,8 +56,17 @@ impl FilterBar {
             id: id.into(),
             filters: filters.into_iter().collect(),
             selected: None,
+            stretch: false,
             on_select: None,
         }
+    }
+
+    /// Shares the width of the bar equally among the filters, so that it fills its row and the
+    /// filters sit at even distances, instead of leaving them in a group at its start.
+    #[must_use]
+    pub fn stretch(mut self) -> Self {
+        self.stretch = true;
+        self
     }
 
     /// The index of the filter that is on.
@@ -80,12 +90,14 @@ impl RenderOnce for FilterBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let radius = theme.radius;
+        let stretch = self.stretch;
         let mut bar = div()
             .id(SharedString::clone(&self.id))
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap(zoomed(2.0));
+            .gap(zoomed(2.0))
+            .when(stretch, |el| el.w_full().min_w_0())
+            .when(!stretch, gpui_kit::Styled::flex_wrap);
         for (index, filter) in self.filters.into_iter().enumerate() {
             let on = self.selected == Some(index);
             let id = SharedString::from(format!("{}-{index}", self.id));
@@ -95,8 +107,9 @@ impl RenderOnce for FilterBar {
             let mut item = div()
                 .id(id.clone())
                 .flex()
-                .flex_none()
                 .items_center()
+                .when(stretch, |el| el.flex_1().min_w_0())
+                .when(!stretch, gpui_kit::Styled::flex_none)
                 .justify_center()
                 .gap(zoomed(FieldSize::Small.gap()))
                 .h(zoomed(HEIGHT))
@@ -144,5 +157,12 @@ mod tests {
         assert_eq!(bar.selected, None);
         assert_eq!(bar.filters.len(), 2);
         assert_eq!(bar.selected(1).selected, Some(1));
+    }
+
+    #[test]
+    fn a_bar_keeps_its_filters_together_unless_it_is_stretched() {
+        let bar = FilterBar::new("f", [Segment::new("A")]);
+        assert!(!bar.stretch);
+        assert!(bar.stretch().stretch);
     }
 }

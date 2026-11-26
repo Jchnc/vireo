@@ -14,8 +14,9 @@ use crate::zoom::zoomed;
 const ICON: f32 = 15.0;
 const ICON_GAP: f32 = 8.0;
 
-/// Space around a state, left and right and above and below.
-const INSET_X: f32 = 12.0;
+/// Space around a state, left and right and above and below. Its icon is level with the icons
+/// of the rows of the lists it stands in for.
+const INSET_X: f32 = super::toolbar::ROW_INSET;
 const INSET_Y: f32 = 12.0;
 
 /// How far the words of a note are set in: under the title of a section header, which sits
@@ -147,6 +148,7 @@ pub struct EmptyNote {
     icon: Option<Icon>,
     keys: Option<SharedString>,
     indent: f32,
+    single_line: bool,
 }
 
 impl EmptyNote {
@@ -157,6 +159,7 @@ impl EmptyNote {
             icon: None,
             keys: None,
             indent: NOTE_INDENT,
+            single_line: false,
         }
     }
 
@@ -174,6 +177,14 @@ impl EmptyNote {
         self
     }
 
+    /// Keeps the note to one line, cut off with an ellipsis when it does not fit, for a note that
+    /// stands in a row of a list, which is as tall as any other.
+    #[must_use]
+    pub fn single_line(mut self) -> Self {
+        self.single_line = true;
+        self
+    }
+
     /// Sets the note in `indent` from the start of the row, at a zoom of one, for a note under
     /// rows that are set in further than the titles of a section.
     #[must_use]
@@ -187,9 +198,10 @@ impl RenderOnce for EmptyNote {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let icon_room = ICON - 3.0;
+        let single = self.single_line;
         div()
             .flex()
-            .flex_wrap()
+            .when(!single, Styled::flex_wrap)
             .items_center()
             .gap_x(zoomed(5.0))
             .gap_y(zoomed(3.0))
@@ -203,7 +215,12 @@ impl RenderOnce for EmptyNote {
             .when_some(self.icon, |el, icon| {
                 el.child(div().flex_none().child(icon.with_size(zoomed(icon_room))))
             })
-            .child(div().min_w_0().child(self.text))
+            .child(
+                div()
+                    .min_w_0()
+                    .when(single, Styled::truncate)
+                    .child(self.text),
+            )
             .when_some(self.keys, |el, keys| {
                 el.child(div().flex_none().child(Shortcut::new(&keys).subtle()))
             })
@@ -221,6 +238,12 @@ mod tests {
         assert!(EmptyNote::new("Nothing here").keys("").keys.is_none());
         let note = EmptyNote::new("Mark a line with").keys("Ctrl+Alt+K");
         assert_eq!(note.keys.as_deref(), Some("Ctrl+Alt+K"));
+    }
+
+    #[test]
+    fn a_note_wraps_unless_it_is_kept_to_a_line() {
+        assert!(!EmptyNote::new("x").single_line);
+        assert!(EmptyNote::new("x").single_line().single_line);
     }
 
     #[test]
