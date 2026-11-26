@@ -2,6 +2,7 @@
 
 #![warn(missing_docs)]
 
+pub mod attention;
 pub mod frame;
 pub mod instance;
 pub mod priority;

@@ -15,6 +15,7 @@ mod language;
 mod registry;
 mod runnables;
 mod syntax;
+mod window;
 
 pub use comment_tags::{CommentSyntax, REPEATED_OPENER, Tagged, find_in_line, tag_at};
 pub use docs::{Documentation, SYMBOL_LINK};
@@ -25,3 +26,4 @@ pub use language::{Language, QueryCompileError};
 pub use registry::LanguageRegistry;
 pub use runnables::{Runnable, RunnableKind, scan};
 pub use syntax::{MAX_PARSE_BYTES, Syntax};
+pub use window::Window;

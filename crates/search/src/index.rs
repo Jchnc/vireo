@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use ignore::{DirEntry, WalkBuilder, WalkState};
+use vireo_platform::priority::Yielding;
 
 use crate::required::{Clause, Requirement};
 use crate::text::{SearchOptions, relative_path, walk_builder};
@@ -590,27 +591,27 @@ struct Reader<'a> {
 impl Reader<'_> {
     /// Passes the outcome for each file of `walk` to `consume`, which runs on
     /// another thread while the files are read around it. The threads that do
-    /// the work are in the background, behind those of the interface.
+    /// the work are in the background: they give way to the interface while
+    /// the user works in the window and go at full speed otherwise.
     fn read(&self, walk: &WalkBuilder, mut consume: impl FnMut(Visit) + Send) {
         let (sender, receiver) = mpsc::sync_channel::<Visit>(QUEUE);
         let mut walk = walk.clone();
         walk.threads(readers());
         thread::scope(|scope| {
             scope.spawn(move || {
-                vireo_platform::priority::lower_current_thread();
+                let mut yielding = Yielding::new();
                 for visit in receiver {
+                    yielding.pace();
                     consume(visit);
                 }
             });
             walk.build_parallel().run(|| {
                 let sender = sender.clone();
                 let mut extractor: Option<Extractor> = None;
+                // Made once for each thread of the walk, which is where the visitor runs.
+                let mut yielding = Yielding::new();
                 Box::new(move |entry| {
-                    // Done once for each thread of the walk, on the thread, which is where
-                    // the visitor first runs.
-                    if extractor.is_none() {
-                        vireo_platform::priority::lower_current_thread();
-                    }
+                    yielding.pace();
                     if (self.stop)() {
                         return WalkState::Quit;
                     }

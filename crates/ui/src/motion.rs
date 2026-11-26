@@ -9,12 +9,14 @@
 //! [`LOOP_FPS`] frames a second instead of at the rate of the display. GPUI draws the
 //! whole window for each frame of an animation, so a ring that turns at 144 Hz takes a
 //! third of a core for as long as it is shown, where twenty turns of it look the same.
+//! A frame of a loop only asks the view that shows it to be drawn again, so what a
+//! window keeps in views that are cached stays as it was drawn.
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, Hsla, Rgba, SpringConfig, Window, WindowId};
+use gpui_kit::{App, EntityId, Hsla, Rgba, SpringConfig, Window, WindowId};
 
 /// How many times a second what loops is drawn.
 pub const LOOP_FPS: u64 = 20;
@@ -41,18 +43,17 @@ pub fn turn(period: Duration) -> f32 {
     turn_at(BEGAN.get_or_init(Instant::now).elapsed(), period)
 }
 
-/// Draws `window` again at the next frame of what loops, for something that is drawn now and
-/// has to keep turning. Called for each such thing in each frame, it asks once.
+/// Draws the view that is drawing now again at the next frame of what loops, for something
+/// in it that has to keep turning. Called for each such thing in each frame, it asks once.
 pub fn keep_looping(window: &Window, cx: &App) {
-    static WAITING: Mutex<Option<HashSet<WindowId>>> = Mutex::new(None);
+    static WAITING: Mutex<Option<HashSet<(WindowId, EntityId)>>> = Mutex::new(None);
     if cx.reduce_motion() {
         return;
     }
-    let handle = window.window_handle();
-    let id = handle.window_id();
+    let key = (window.window_handle().window_id(), window.current_view());
     let first = WAITING
         .lock()
-        .is_ok_and(|mut waiting| waiting.get_or_insert_with(HashSet::new).insert(id));
+        .is_ok_and(|mut waiting| waiting.get_or_insert_with(HashSet::new).insert(key));
     if !first {
         return;
     }
@@ -61,9 +62,9 @@ pub fn keep_looping(window: &Window, cx: &App) {
         if let Ok(mut waiting) = WAITING.lock()
             && let Some(waiting) = waiting.as_mut()
         {
-            waiting.remove(&id);
+            waiting.remove(&key);
         }
-        let _ = handle.update(cx, |_, window, _| window.refresh());
+        cx.update(|cx| cx.notify(key.1));
     })
     .detach();
 }

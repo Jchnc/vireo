@@ -230,20 +230,27 @@ impl Workspace {
             let Ok((first, variables)) = started else {
                 return;
             };
-            let request = Request {
-                rope: &rope,
-                encoding,
-                offset,
-                word_start: word_start(&rope, offset),
-                variables: &variables,
-            };
-            let items: Vec<(String, Completion)> = result
-                .items
-                .into_iter()
-                .zip(first..)
-                .map(|(item, key)| request.completion(item, resolvable.then_some(key)))
-                .collect();
-            let items = arrange(items, snippets, order);
+            // Reading a few thousand items, snippets and all, takes several milliseconds, which
+            // a frame has not got to spare when the menu is on its way to the screen.
+            let items = cx
+                .background_executor()
+                .spawn(async move {
+                    let request = Request {
+                        rope: &rope,
+                        encoding,
+                        offset,
+                        word_start: word_start(&rope, offset),
+                        variables: &variables,
+                    };
+                    let items: Vec<(String, Completion)> = result
+                        .items
+                        .into_iter()
+                        .zip(first..)
+                        .map(|(item, key)| request.completion(item, resolvable.then_some(key)))
+                        .collect();
+                    arrange(items, snippets, order)
+                })
+                .await;
             if !(failed && items.is_empty()) {
                 editor.update(cx, |view, cx| view.show_completions(items, cx));
             }
@@ -320,6 +327,8 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use vireo_lsp::lsp_types::{InsertTextFormat, Position, Range, TextEdit};
+
+    use crate::settings::SnippetSuggestions;
 
     use super::*;
 
@@ -405,5 +414,40 @@ mod tests {
             ..CompletionItem::default()
         };
         assert!(!mentions_clipboard(&[plain]));
+    }
+
+    #[test]
+    fn five_thousand_items_of_a_server_are_made_in_a_fraction_of_a_frame() {
+        let rope = Rope::from_str("let x = sn");
+        let variables = Variables::default();
+        let request = Request {
+            rope: &rope,
+            encoding: PositionEncoding::Utf16,
+            offset: 10,
+            word_start: 8,
+            variables: &variables,
+        };
+        let items: Vec<CompletionItem> = (0..5_000)
+            .map(|number| CompletionItem {
+                label: format!("method_{number}"),
+                detail: Some("(&self) -> Option<usize>".to_owned()),
+                insert_text: Some(format!("method_{number}(${{1:value}})$0")),
+                insert_text_format: Some(InsertTextFormat::SNIPPET),
+                kind: Some(CompletionItemKind::METHOD),
+                ..CompletionItem::default()
+            })
+            .collect();
+
+        let started = std::time::Instant::now();
+        let made: Vec<_> = items
+            .into_iter()
+            .map(|item| request.completion(item, None))
+            .collect();
+        let made = arrange(made, Vec::new(), SnippetSuggestions::Last);
+        eprintln!("{:?} to make {} items", started.elapsed(), made.len());
+
+        assert_eq!(made.len(), 5_000);
+        // A debug build is far slower than the one that is used.
+        assert!(started.elapsed() < Duration::from_millis(1500));
     }
 }

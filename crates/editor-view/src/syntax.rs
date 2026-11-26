@@ -7,6 +7,7 @@
 //! tree and are shifted through the edits made since, so the text never
 //! flashes uncolored.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::Path;
@@ -15,7 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ropey::Rope;
 use vireo_editor_core::{Buffer, TextChange};
-use vireo_language::{HighlightSpan, Language, LanguageRegistry, Runnable, Syntax, scan};
+use vireo_language::{
+    HighlightSpan, Language, LanguageRegistry, MAX_PARSE_BYTES, Runnable, Syntax, Window, scan,
+};
 use vireo_ui::gpui::{App, AppContext as _, Context, Global, Task};
 
 use crate::geometry::MAX_COLORED_BYTES;
@@ -60,6 +63,10 @@ struct Installed {
     changed: Option<Vec<Range<usize>>>,
 }
 
+/// How many stretches of a text too large to parse are kept: the one on screen, and those
+/// the minimap and a jump away asked for.
+const WINDOWS: usize = 3;
+
 /// How many installed trees are remembered, which is as far back as a view can
 /// have drawn a frame before they replaced one another.
 const REMEMBERED_TREES: usize = 8;
@@ -77,6 +84,9 @@ pub(crate) struct SyntaxState {
     /// The version of the text whose tests were found by reading its lines,
     /// for a document of a language that has no grammar.
     scanned_at: Option<u64>,
+    /// The stretches of a text over [`MAX_PARSE_BYTES`] that were parsed to color what is looked
+    /// at, with the version of the text they were cut from.
+    windows: RefCell<Vec<(u64, Window)>>,
 }
 
 impl SyntaxState {
@@ -149,7 +159,7 @@ impl SyntaxState {
     /// there are no highlights rather than misplaced ones.
     pub(crate) fn highlights(&self, buffer: &Buffer, range: Range<usize>) -> Vec<HighlightSpan> {
         let Some(parsed) = &self.parsed else {
-            return Vec::new();
+            return self.windowed_highlights(buffer, range);
         };
         if parsed.version == buffer.version() {
             return parsed.syntax.highlights(buffer.rope(), range);
@@ -171,6 +181,33 @@ impl SyntaxState {
                 })
             })
             .collect()
+    }
+
+    /// Highlights for `range` of a text too large to have a tree: from a stretch of it around
+    /// `range`, which is parsed when none that is current holds it, and again after an edit.
+    fn windowed_highlights(&self, buffer: &Buffer, range: Range<usize>) -> Vec<HighlightSpan> {
+        let Some(language) = &self.language else {
+            return Vec::new();
+        };
+        if buffer.len() <= MAX_PARSE_BYTES {
+            return Vec::new();
+        }
+        let mut windows = self.windows.borrow_mut();
+        windows.retain(|(version, _)| *version == buffer.version());
+        let held = windows.iter().position(|(_, window)| window.covers(&range));
+        let at = if let Some(at) = held {
+            at
+        } else {
+            let Some(window) = Window::around(Arc::clone(language), buffer.rope(), &range) else {
+                return Vec::new();
+            };
+            if windows.len() == WINDOWS {
+                windows.remove(0);
+            }
+            windows.push((buffer.version(), window));
+            windows.len() - 1
+        };
+        windows[at].1.highlights(&range)
     }
 
     /// The current tree with the text and buffer version it was parsed from.
@@ -301,6 +338,7 @@ impl EditorView {
         state.scanned_at = None;
         state.generation += 1;
         state.installed.clear();
+        state.windows.get_mut().clear();
         self.set_runnables(Vec::new(), 0);
     }
 
@@ -517,7 +555,7 @@ mod tests {
     use std::fmt::Write as _;
 
     use vireo_editor_core::{Edit, Point};
-    use vireo_language::LanguageRegistry;
+    use vireo_language::{Highlight, LanguageRegistry};
 
     use super::*;
 
@@ -725,7 +763,7 @@ mod tests {
             state
                 .highlights(buffer, 0..buffer.len())
                 .into_iter()
-                .find(|span| span.highlight == vireo_language::Highlight::Keyword)
+                .find(|span| span.highlight == Highlight::Keyword)
                 .map(|span| span.range)
         };
         assert_eq!(keyword(&state, &buffer), Some(0..2));
@@ -742,9 +780,75 @@ mod tests {
         assert!(
             spans
                 .iter()
-                .any(|span| span.range == (4..6)
-                    && span.highlight == vireo_language::Highlight::Keyword),
+                .any(|span| span.range == (4..6) && span.highlight == Highlight::Keyword),
             "{spans:?}"
         );
+    }
+
+    /// A Rust file over the size that is parsed.
+    fn large_rust() -> Buffer {
+        let mut text = String::new();
+        let mut number = 0;
+        while text.len() <= MAX_PARSE_BYTES + 1024 {
+            writeln!(
+                text,
+                "pub fn f{number}() {{
+    let x = {number};
+}}"
+            )
+            .expect("a string takes it");
+            number += 1;
+        }
+        Buffer::new(&text)
+    }
+
+    #[test]
+    fn a_text_too_large_to_parse_is_colored_where_it_is_looked_at() {
+        let mut buffer = large_rust();
+        let state = SyntaxState {
+            language: LanguageRegistry::new().by_name("rust"),
+            ..SyntaxState::default()
+        };
+        let at = buffer.len() / 2;
+        let line = buffer.rope().byte_to_line(at);
+        let start = buffer.rope().line_to_byte(line);
+        let end = buffer.rope().line_to_byte(line + 20);
+
+        let spans = state.highlights(&buffer, start..end);
+
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.highlight == Highlight::Keyword)
+        );
+        assert!(
+            spans
+                .iter()
+                .all(|span| start <= span.range.start && span.range.end <= end)
+        );
+        assert_eq!(state.windows.borrow().len(), 1);
+        // The same stretch serves the lines next to it, and the next frames.
+        state.highlights(&buffer, end..end + 200);
+        assert_eq!(state.windows.borrow().len(), 1);
+        // A far place has one of its own.
+        state.highlights(&buffer, 0..200);
+        assert_eq!(state.windows.borrow().len(), 2);
+
+        // An edit makes them out of date, and the text is colored from a new one.
+        buffer
+            .edit([Edit {
+                range: start..start,
+                text: "// note
+"
+                .to_owned(),
+            }])
+            .expect("an edit that fits");
+        let spans = state.highlights(&buffer, start..start + 8);
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.highlight == Highlight::Comment)
+        );
+        assert_eq!(state.windows.borrow().len(), 1);
     }
 }

@@ -1,4 +1,4 @@
-use vireo_editor_core::{Editor, LineEnding};
+use vireo_editor_core::{Editor, LineEnding, Point};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -20,35 +20,56 @@ use vireo_ui::zoom::zoomed;
 
 pub(crate) const HEIGHT: f32 = vireo_ui::list::STATUS_BAR_HEIGHT;
 
-pub(crate) fn render(
-    editor: &Editor,
-    language: Option<&str>,
-    summary: &LspSummary,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let cursor = editor.cursor_point();
-    let settings = editor.settings();
-    let indentation = if settings.insert_spaces {
-        format!("Spaces: {}", settings.tab_width)
+/// What the status bar shows of the editor it is for, which is when it has to be drawn again
+/// for the editor: the cursor blinks and scrolls and selects without changing any of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shown {
+    cursor: Point,
+    insert_spaces: bool,
+    tab_width: usize,
+    line_ending: LineEnding,
+    language: Option<String>,
+}
+
+impl Shown {
+    pub(crate) fn of(editor: &Editor, language: Option<&str>) -> Self {
+        let settings = editor.settings();
+        Self {
+            cursor: editor.cursor_point(),
+            insert_spaces: settings.insert_spaces,
+            tab_width: settings.tab_width,
+            line_ending: editor.buffer().line_ending(),
+            language: language.map(ToOwned::to_owned),
+        }
+    }
+}
+
+pub(crate) fn render(shown: &Shown, summary: &LspSummary, cx: &App) -> impl IntoElement + use<> {
+    let indentation = if shown.insert_spaces {
+        format!("Spaces: {}", shown.tab_width)
     } else {
-        format!("Tab Size: {}", settings.tab_width)
+        format!("Tab Size: {}", shown.tab_width)
     };
-    let line_ending = match editor.buffer().line_ending() {
+    let line_ending = match shown.line_ending {
         LineEnding::Lf => "LF",
         LineEnding::CrLf => "CRLF",
     };
-    // `cursor_point` counts characters, as Go to Line takes them.
-    let column = cursor.column;
+    // The cursor's column counts characters, as Go to Line takes them.
     let items: [(SharedString, Option<Box<dyn Action>>); 5] = [
         (
-            format!("Ln {}, Col {}", cursor.row + 1, column + 1).into(),
+            format!(
+                "Ln {}, Col {}",
+                shown.cursor.row + 1,
+                shown.cursor.column + 1
+            )
+            .into(),
             Some(Box::new(GoToLine)),
         ),
         (indentation.into(), Some(Box::new(SelectIndentation))),
         ("UTF-8".into(), None),
         (line_ending.into(), Some(Box::new(SelectLineEnding))),
         (
-            SharedString::from(language.unwrap_or("Plain Text").to_owned()),
+            SharedString::from(shown.language.as_deref().unwrap_or("Plain Text").to_owned()),
             Some(Box::new(SelectLanguage)),
         ),
     ];
@@ -232,4 +253,28 @@ fn bar(cx: &App) -> Div {
         .border_color(theme.status_bar_border)
         .text_size(zoomed(12.0))
         .text_color(theme.muted_foreground)
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_editor_core::{Buffer, Editor, Motion};
+
+    use super::*;
+
+    #[test]
+    fn what_is_shown_changes_with_the_cursor_and_not_with_what_blinks() {
+        let mut editor = Editor::new(Buffer::new(
+            "one
+two
+",
+        ));
+        let before = Shown::of(&editor, Some("Rust"));
+
+        // Nothing the bar shows is different, however often the editor is told to draw.
+        assert_eq!(Shown::of(&editor, Some("Rust")), before);
+
+        editor.move_cursors(Motion::Right, false);
+        assert_ne!(Shown::of(&editor, Some("Rust")), before);
+        assert_ne!(Shown::of(&editor, Some("Plain Text")), before);
+    }
 }
