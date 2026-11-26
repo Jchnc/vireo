@@ -1,7 +1,7 @@
 //! Lorem ipsum, as words, sentences or paragraphs.
 
 use crate::args::after_keyword;
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 /// What it starts with, as every lorem ipsum does.
 const OPENING: &str = "Lorem ipsum dolor sit amet, consectetur adipiscing elit";
@@ -210,13 +210,13 @@ impl PaletteTool for Lorem {
         Glyph::Text
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &[
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[Usage::new(
             "lorem",
+            "[count] [words|sentences|paragraphs]",
             "lorem 3 paragraphs",
-            "lorem 20 words",
-            "lorem 2 sentences",
-        ]
+        )];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, rng: &mut dyn Rng) -> Vec<Answer> {

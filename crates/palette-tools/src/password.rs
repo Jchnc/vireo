@@ -1,7 +1,7 @@
 //! Random passwords and PINs, drawn from the system's secure source.
 
 use crate::args::{after_keyword, count};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 const LOWER: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
 const UPPER: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -76,8 +76,12 @@ impl PaletteTool for Password {
         Glyph::Key
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["password", "password 32", "password 16 simple", "pin 6"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[
+            Usage::new("password", "[length] [simple]", "password 20"),
+            Usage::new("pin", "[digits]", "pin 6"),
+        ];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, rng: &mut dyn Rng) -> Vec<Answer> {

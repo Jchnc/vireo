@@ -58,7 +58,10 @@ pub(crate) fn assemble(query: &Query<'_>, inputs: &Inputs<'_>) -> Vec<Group> {
         )],
         Mode::Tools if text.is_empty() => vec![Group::new(Section::Tools, catalogue_hits())],
         Mode::Tools => vec![Group::new(Section::Tools, inputs.tools.to_vec())],
-        Mode::Help => vec![Group::new(Section::Prefixes, prefix_hits())],
+        Mode::Help => vec![
+            Group::new(Section::Prefixes, prefix_hits()),
+            Group::new(Section::Tools, catalogue_hits()),
+        ],
         Mode::All if text.is_empty() => vec![
             Group::new(Section::Recent, inputs.recent.to_vec()),
             Group::new(Section::Suggested, suggested_hits(inputs.commands)),
@@ -283,7 +286,10 @@ mod tests {
         assert_eq!(sections(">pars", None, None), [(Section::Commands, 1)]);
         assert_eq!(sections("@pars", None, None), [(Section::Symbols, 1)]);
         assert_eq!(sections("#Pars", None, None), [(Section::Workspace, 1)]);
-        assert_eq!(sections("?", None, None), [(Section::Prefixes, 5)]);
+        let help = sections("?", None, None);
+        assert_eq!(help[0], (Section::Prefixes, 5));
+        assert_eq!(help[1].0, Section::Tools);
+        assert!(help[1].1 > 10);
     }
 
     fn tool_hit(text: &str) -> Hit {

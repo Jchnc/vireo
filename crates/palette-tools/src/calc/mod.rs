@@ -18,7 +18,7 @@ use num::{Radix, text};
 use quantity::Quantity;
 
 use crate::args::split_word;
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 pub(crate) struct Calculator;
 
@@ -169,17 +169,14 @@ impl PaletteTool for Calculator {
         Glyph::Calculator
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &[
-            "2 + 3 * 4",
-            "15% of 80",
-            "sqrt(2) * pi",
-            "255 in hex",
-            "0xff & 0x0f",
-            "5 GiB in MB",
-            "72 f in c",
-            "2 ^ 100",
-        ]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[
+            Usage::new("", "<expression>", "2 + 3 * 4"),
+            Usage::new("", "<number> in hex|bin|oct", "255 in hex"),
+            Usage::new("", "<value> <unit> in <unit>", "5 GiB in MB"),
+            Usage::new("", "<percent>% of <number>", "15% of 80"),
+        ];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {

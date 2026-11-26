@@ -210,12 +210,15 @@ pub(crate) fn workspace_hits(symbols: &[WorkspaceEntry], text: &str) -> Vec<Hit>
 pub(crate) fn prefix_hits() -> Vec<Hit> {
     PREFIXES
         .iter()
+        // The list is where `?` already is.
+        .filter(|&&(prefix, _, _)| prefix != '?')
         .map(|&(prefix, title, about)| {
             let icon = match prefix {
                 '>' => IconName::SquareTerminal,
                 '@' => IconName::Braces,
                 '#' => IconName::Boxes,
                 '=' => IconName::WandSparkles,
+                '?' => IconName::Info,
                 _ => IconName::CornerDownRight,
             };
             Hit {
@@ -689,9 +692,11 @@ mod tests {
     }
 
     #[test]
-    fn every_prefix_has_a_hit_that_types_it() {
+    fn every_prefix_but_the_help_has_a_hit_that_types_it() {
         let hits = prefix_hits();
-        assert_eq!(hits.len(), PREFIXES.len());
+        // The list is what `?` shows, so it has no line for itself.
+        assert_eq!(hits.len(), PREFIXES.len() - 1);
+        assert!(hits.iter().all(|hit| hit.keys.as_deref() != Some("?")));
         assert_eq!(hits[0].target, Target::Fill(">".into()));
         assert_eq!(hits[0].keys.as_deref(), Some(">"));
         assert_eq!(hits[1].label, "Symbols in file");

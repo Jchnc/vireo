@@ -1,7 +1,7 @@
 //! Nano IDs: short, URL-safe random identifiers.
 
 use crate::args::{after_keyword, count};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 /// The characters of a Nano ID: 64 of them, so that six random bits pick one
 /// and no character is likelier than another.
@@ -35,8 +35,9 @@ impl PaletteTool for Nanoid {
         Glyph::Fingerprint
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["nanoid", "nanoid 12"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[Usage::new("nanoid", "[length]", "nanoid 12")];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, rng: &mut dyn Rng) -> Vec<Answer> {

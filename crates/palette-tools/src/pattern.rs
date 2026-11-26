@@ -3,7 +3,7 @@
 use regex::{Regex, RegexBuilder};
 
 use crate::args::after_keyword;
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 pub(crate) struct Pattern;
 
@@ -127,8 +127,13 @@ impl PaletteTool for Pattern {
         Glyph::Regex
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["regex \\d+", "/(\\w+)@(\\w+)/i", "regex ^\\s*fn"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[Usage::new(
+            "regex",
+            "<pattern> | /<pattern>/[flags]",
+            "regex \\d+",
+        )];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {

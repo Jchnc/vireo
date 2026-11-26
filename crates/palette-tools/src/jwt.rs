@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::args::{Input, after_keyword};
 use crate::json::{Layout, reformat};
 use crate::time::{iso, relative};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng, base64};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage, base64};
 
 pub(crate) struct Jwt;
 
@@ -75,11 +75,13 @@ impl PaletteTool for Jwt {
         Glyph::Shield
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &[
-            "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ2aXJlbyIsImV4cCI6MTczMjQ1MDAwMH0.sig",
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[Usage::new(
             "jwt",
-        ]
+            "<token>",
+            "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ2aXJlbyIsImV4cCI6MTczMjQ1MDAwMH0.sig",
+        )];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {

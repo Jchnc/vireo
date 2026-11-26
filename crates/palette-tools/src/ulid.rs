@@ -1,7 +1,7 @@
 //! ULIDs: 26 characters that sort by the time they were made.
 
 use crate::args::{after_keyword, count};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 /// The most identifiers made at once.
 const MOST: usize = 50;
@@ -42,8 +42,9 @@ impl PaletteTool for Ulid {
         Glyph::Fingerprint
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["ulid", "ulid 5", "ulid lower"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[Usage::new("ulid", "[count] [lower]", "ulid 5")];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, rng: &mut dyn Rng) -> Vec<Answer> {

@@ -1,7 +1,7 @@
 //! Random numbers, dice and coins.
 
 use crate::args::{after_keyword, split_word};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 /// The most dice rolled at once, and the most sides one has.
 const MOST_DICE: u32 = 100;
@@ -91,8 +91,13 @@ impl PaletteTool for Random {
         Glyph::Dice
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &["random 1-100", "roll 2d6", "d20", "flip"]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[
+            Usage::new("random", "[min]-[max]", "random 1-100"),
+            Usage::new("roll", "[count]d[sides]", "roll 2d6"),
+            Usage::new("flip", "", "flip"),
+        ];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, rng: &mut dyn Rng) -> Vec<Answer> {

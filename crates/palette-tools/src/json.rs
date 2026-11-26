@@ -3,7 +3,7 @@
 use serde::de::IgnoredAny;
 
 use crate::args::{Input, after_keyword};
-use crate::{Answer, Glyph, PaletteTool, Request, Rng};
+use crate::{Answer, Glyph, PaletteTool, Request, Rng, Usage};
 
 pub(crate) struct Json;
 
@@ -106,12 +106,9 @@ impl PaletteTool for Json {
         Glyph::Braces
     }
 
-    fn examples(&self) -> &'static [&'static str] {
-        &[
-            "json {\"a\":[1,2]}",
-            "{\"name\":\"vireo\",\"tags\":[]}",
-            "json",
-        ]
+    fn usage(&self) -> &'static [Usage] {
+        const USAGE: &[Usage] = &[Usage::new("json", "<json>", "json {\"a\":[1,2]}")];
+        USAGE
     }
 
     fn answer(&self, request: &Request<'_>, _: &mut dyn Rng) -> Vec<Answer> {

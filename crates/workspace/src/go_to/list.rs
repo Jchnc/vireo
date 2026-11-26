@@ -58,7 +58,7 @@ impl Section {
             Self::Tools => "Tools",
             Self::Suggested => "Suggested",
             Self::Line => "Go to line",
-            Self::Prefixes => "Prefixes",
+            Self::Prefixes => "Modes",
             Self::Kind(family) => family.title(),
         }
     }
@@ -141,6 +141,14 @@ pub(crate) struct Hit {
     pub swatch: Option<[u8; 3]>,
     /// Whether the label is set in the code font, as generated values are.
     pub mono: bool,
+    /// Faint text right after the label that the label could be followed by,
+    /// such as the arguments of a tool that is being typed.
+    pub ghost: Option<SharedString>,
+    /// Whether the detail is set in the code font.
+    pub mono_detail: bool,
+    /// What Tab puts in the box in place of the text typed: the hit,
+    /// completed as far as it can be without being chosen.
+    pub complete: Option<SharedString>,
 }
 
 impl Hit {
@@ -162,6 +170,9 @@ impl Hit {
             tag: None,
             swatch: None,
             mono: false,
+            ghost: None,
+            mono_detail: false,
+            complete: None,
         }
     }
 

@@ -29,11 +29,14 @@ mod base64;
 mod calc;
 mod case;
 mod chmod;
+mod cidr;
 mod color;
+mod cron;
 mod hash;
 mod http;
 mod json;
 mod jwt;
+mod lines;
 mod lorem;
 mod nanoid;
 mod password;
@@ -41,12 +44,15 @@ mod pattern;
 mod random;
 mod rng;
 mod stats;
+mod suggest;
 mod time;
 mod ulid;
+mod unicode;
 mod url;
 mod uuid;
 
 pub use rng::{OsRng, Rng};
+pub use suggest::{Suggestion, suggest};
 
 /// What is asked of the tools.
 #[derive(Debug, Clone, Copy)]
@@ -177,6 +183,40 @@ pub fn one_line(text: &str) -> String {
     shown
 }
 
+/// One way of asking a tool, as the palette teaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    /// The word a request starts with: empty for what the tool knows by its
+    /// shape, such as a color or a sum.
+    pub keyword: &'static str,
+    /// What follows the keyword, as `[length] [simple]`: `[...]` is optional
+    /// and `<...>` is to be given.
+    pub args: &'static str,
+    /// A whole request that the tool answers, which the palette puts in the
+    /// box to start from.
+    pub example: &'static str,
+}
+
+impl Usage {
+    /// A usage of a tool.
+    pub const fn new(keyword: &'static str, args: &'static str, example: &'static str) -> Self {
+        Self {
+            keyword,
+            args,
+            example,
+        }
+    }
+
+    /// The whole of it as it is typed: `password [length] [simple]`.
+    pub fn syntax(&self) -> String {
+        match (self.keyword.is_empty(), self.args.is_empty()) {
+            (_, true) => self.keyword.to_owned(),
+            (true, false) => self.args.to_owned(),
+            (false, false) => format!("{} {}", self.keyword, self.args),
+        }
+    }
+}
+
 /// A tool of the palette.
 pub trait PaletteTool: Sync {
     /// The name shown for it.
@@ -188,9 +228,10 @@ pub trait PaletteTool: Sync {
     /// The picture of the tool.
     fn glyph(&self) -> Glyph;
 
-    /// Things to type that it answers, the first of them the best to start
-    /// from.
-    fn examples(&self) -> &'static [&'static str];
+    /// The ways to ask it, the first of them the best to start from. The
+    /// palette teaches these: it lists them, completes their keywords and
+    /// shows what they make as the keyword is typed.
+    fn usage(&self) -> &'static [Usage];
 
     /// What it makes of the request: nothing when the request is not for it.
     fn answer(&self, request: &Request<'_>, rng: &mut dyn Rng) -> Vec<Answer>;
@@ -200,20 +241,24 @@ pub trait PaletteTool: Sync {
 pub fn tools() -> &'static [&'static dyn PaletteTool] {
     &[
         &calc::Calculator,
-        &uuid::Uuid,
-        &ulid::Ulid,
-        &nanoid::Nanoid,
         &password::Password,
+        &uuid::Uuid,
+        &color::Color,
+        &time::Time,
         &random::Random,
         &lorem::Lorem,
-        &color::Color,
         &base64::Base64,
         &url::Url,
         &json::Json,
         &case::Case,
         &hash::Hash,
-        &time::Time,
         &jwt::Jwt,
+        &cron::Cron,
+        &lines::Lines,
+        &unicode::Unicode,
+        &cidr::Cidr,
+        &ulid::Ulid,
+        &nanoid::Nanoid,
         &stats::Stats,
         &pattern::Pattern,
         &http::Http,
@@ -260,22 +305,23 @@ mod tests {
     }
 
     #[test]
-    fn the_tools_have_names_and_examples_of_their_own() {
+    fn the_tools_have_names_and_usages_of_their_own() {
         let names: Vec<_> = tools().iter().map(|tool| tool.name()).collect();
         let mut unique = names.clone();
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), names.len());
         for tool in tools() {
-            assert!(!tool.examples().is_empty(), "{}", tool.name());
+            assert!(!tool.usage().is_empty(), "{}", tool.name());
             assert!(!tool.about().is_empty(), "{}", tool.name());
         }
     }
 
     #[test]
-    fn every_example_is_answered_by_its_tool() {
+    fn every_usage_is_answered_by_its_tool_and_starts_with_its_keyword() {
         for tool in tools() {
-            for example in tool.examples() {
+            for usage in tool.usage() {
+                let example = usage.example;
                 let request = Request {
                     text: example,
                     selection: Some("sample text"),
@@ -284,8 +330,42 @@ mod tests {
                 };
                 let answers = tool.answer(&request, &mut Seeded::new(1));
                 assert!(!answers.is_empty(), "{}: {example}", tool.name());
+                assert!(
+                    example
+                        .to_ascii_lowercase()
+                        .starts_with(&usage.keyword.to_ascii_lowercase()),
+                    "{}: {example}",
+                    tool.name()
+                );
             }
         }
+    }
+
+    #[test]
+    fn a_keyword_is_taught_by_one_usage_only() {
+        let mut keywords: Vec<_> = tools()
+            .iter()
+            .flat_map(|tool| tool.usage())
+            .map(|usage| usage.keyword)
+            .filter(|keyword| !keyword.is_empty())
+            .collect();
+        let all = keywords.len();
+        keywords.sort_unstable();
+        keywords.dedup();
+        assert_eq!(keywords.len(), all);
+    }
+
+    #[test]
+    fn a_usage_reads_as_it_is_typed() {
+        assert_eq!(
+            Usage::new("password", "[length]", "password 20").syntax(),
+            "password [length]"
+        );
+        assert_eq!(Usage::new("now", "", "now").syntax(), "now");
+        assert_eq!(
+            Usage::new("", "<expression>", "2+2").syntax(),
+            "<expression>"
+        );
     }
 
     #[test]
