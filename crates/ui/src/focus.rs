@@ -23,7 +23,7 @@ use crate::zoom;
 pub const RING_WIDTH: f32 = 1.0;
 
 /// How much of the ring color the soft band has; the edge itself has all of it.
-const RING_SOFTNESS: f32 = 0.45;
+const RING_SOFTNESS: f32 = 0.3;
 
 /// How thick the band of a halo is, in pixels, at a zoom of one.
 const HALO_WIDTH: f32 = 2.0;

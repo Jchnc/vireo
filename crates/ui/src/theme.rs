@@ -7,10 +7,11 @@ use gpui_kit::component::{
 use gpui_kit::{App, Global, Rgba, SharedString, WindowBackgroundAppearance, rgba};
 use vireo_theme::{Appearance, Backdrop, Color, Fonts, Theme};
 
+use crate::zoom;
+
 /// How far the outline of a control is moved from the theme's border toward
 /// its muted text color.
-const INPUT_BORDER_STRENGTH: f32 = 0.4;
-use crate::zoom;
+const INPUT_BORDER_STRENGTH: f32 = 0.34;
 
 const SYSTEM_UI_FONT: &str = "system-ui";
 pub(crate) const MONOSPACE_FONT: &str = "monospace";

@@ -5,23 +5,15 @@ use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     App, ClipboardItem, Div, ElementId, InteractiveElement as _, Stateful, Styled as _, Window, div,
 };
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 
-/// The card the editor's popups are drawn on: the popover background, a
-/// hairline border and a soft shadow, with selectable text in the size the
-/// popups share. The caller adds the contents, the size and the scrolling.
+/// The card the editor's popups are drawn on: the shared popover surface, with
+/// selectable text in the size the popups share. The caller adds the contents,
+/// the size and the scrolling.
 pub(crate) fn card(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    div()
-        .id(id)
-        .relative()
-        .occlude()
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .border_1()
-        .border_color(theme.border)
-        .rounded(zoomed(8.0))
-        .shadow_lg()
+    let card = div().id(id).relative().occlude();
+    popover(card, cx.theme(), Surface::Large)
         .cursor_text()
         .text_size(zoomed(13.0))
         .line_height(zoomed(19.5))

@@ -198,7 +198,7 @@ impl RenderOnce for FieldFrame {
         );
         let height = zoomed(self.size.height());
         let (chrome, grows) = (self.chrome, self.growth == Growth::Grows);
-        let (tint, tint_hover) = (tone.hover, tone.pressed);
+        let (tint, tint_hover) = (tone.quiet_fill(), tone.hover);
         // The ring of the focus: the edge in the ring color and a soft band inside it. An invalid
         // field rings in its error color.
         let band = ring_shadow(edges.focus, crate::zoom::factor());
@@ -232,8 +232,12 @@ impl RenderOnce for FieldFrame {
                     .border_color(Hsla::transparent_black())
                     .bg(tint)
                     .when(!disabled, |el| el.hover(move |style| style.bg(tint_hover)))
+                    // With the focus the tint gives way to the surface, as a field that is
+                    // being typed in reads as open.
                     .when(focused, |el| {
-                        el.border_color(edges.focus).shadow(band.clone())
+                        el.border_color(edges.focus)
+                            .bg(tone.surface)
+                            .shadow(band.clone())
                     })
             })
             .when(disabled, |el| el.opacity(edges.opacity))
