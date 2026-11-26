@@ -384,11 +384,15 @@ impl DrawView {
         }
     }
 
-    /// The menu of the canvas, for what is under the pointer.
-    pub(super) fn canvas_menu(view: &WeakEntity<Self>, cx: &mut App) -> Menu {
+    /// The menu of the canvas, for what is under the pointer: the menu of a chip when there is
+    /// one there.
+    pub(super) fn canvas_menu(view: &WeakEntity<Self>, window: &Window, cx: &mut App) -> Menu {
         let Some(entity) = view.upgrade() else {
             return Menu::new();
         };
+        if let Some(menu) = Self::chip_menu_at(view, window, cx) {
+            return menu;
+        }
         let (picked, (can_group, can_ungroup)) = entity.update(cx, |this, cx| {
             this.pick_under_pointer(cx);
             (!this.selected.is_empty(), this.grouping())

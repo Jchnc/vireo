@@ -15,14 +15,15 @@ use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement as _,
-    WeakEntity, Window,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _,
+    IntoElement as _, WeakEntity, Window,
 };
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::go_to::query::Jump;
 use crate::quick_input::QuickInputOptions;
+use crate::scratchpad::chip_menu::{ChipAction, relative_with_line};
 use crate::scratchpad::{Folders, OpenRoot, RefTarget, Resolved, capture, line_of, locate};
 
 /// The most a note may hold for its references to be listed under it.
@@ -267,6 +268,57 @@ impl Workspace {
                     .title("It was not opened"),
                 cx,
             ),
+        }
+    }
+
+    /// Does what the menu of a chip, or a click on it, asked of the place `reference` names,
+    /// which an item of the project in `home` holds. Changing the reference and taking it away
+    /// are the business of whatever holds it. `relink` is taken by a file that is gone when it
+    /// is opened.
+    pub(super) fn chip_action(
+        &mut self,
+        reference: &FileRef,
+        home: Option<&Path>,
+        action: ChipAction,
+        relink: Option<RefTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ChipAction::Open | ChipAction::OpenSide => {
+                let beside = action == ChipAction::OpenSide;
+                self.open_file_ref(reference, home, relink, beside, window, cx);
+            }
+            ChipAction::CopyRelative => {
+                cx.write_to_clipboard(ClipboardItem::new_string(relative_with_line(reference)));
+            }
+            ChipAction::Reveal | ChipAction::CopyPath => {
+                self.sync_ref_roots(cx);
+                let resolved = self.scratch.tracker.read(cx).resolve(reference, home);
+                match (resolved, action) {
+                    (Resolved::Found { path, .. }, ChipAction::Reveal) => {
+                        if vireo_remote::is_remote_path(&path) {
+                            window.push_notification(
+                                Toast::info("Connect to its host to see it there.")
+                                    .title("That file is on another computer"),
+                                cx,
+                            );
+                        } else {
+                            cx.reveal_path(&path);
+                        }
+                    }
+                    (
+                        Resolved::Found { path, .. } | Resolved::Missing { path },
+                        ChipAction::CopyPath,
+                    ) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            path.display().to_string(),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            ChipAction::Edit | ChipAction::Remove => {}
         }
     }
 

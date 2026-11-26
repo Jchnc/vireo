@@ -11,6 +11,7 @@
 
 mod canvas;
 mod chip;
+pub(crate) mod chip_menu;
 mod draw_view;
 mod library;
 mod panel;

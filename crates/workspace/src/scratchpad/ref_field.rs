@@ -26,6 +26,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::ListRow;
 use vireo_ui::overlay::overlay;
 use vireo_ui::placement::{Place, placed};
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 
 use super::chip::chip;
@@ -101,6 +102,15 @@ pub(crate) trait FieldState: Sized + 'static {
     fn set_content(&mut self, content: InputContent, window: &mut Window, cx: &mut Context<Self>);
     /// Makes the chips of the text the ones of `content`, which has the same text.
     fn set_chips(&mut self, content: InputContent, cx: &mut Context<Self>);
+    /// Writes `text` over `range` of the text, if it holds `link` there, with the cursor after
+    /// it, in the focused input.
+    fn rewrite_link(
+        &mut self,
+        place: (Range<usize>, &str),
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
     /// Replaces `range` of the text with a chip.
     fn put_chip(
         &mut self,
@@ -141,6 +151,21 @@ macro_rules! field_state {
 
             fn set_chips(&mut self, content: InputContent, cx: &mut Context<Self>) {
                 let _ = self.set_tokens(content, cx);
+            }
+
+            fn rewrite_link(
+                &mut self,
+                (range, link): (Range<usize>, &str),
+                text: &str,
+                window: &mut Window,
+                cx: &mut Context<Self>,
+            ) {
+                if self.value().get(range.clone()) != Some(link) {
+                    return;
+                }
+                self.set_selected_range(range, cx);
+                self.replace(text.to_owned(), window, cx);
+                self.focus(window, cx);
             }
 
             fn put_chip(
@@ -325,6 +350,21 @@ impl<S: FieldState> RefField<S> {
         });
     }
 
+    /// Writes `text` over `range` of the field, if it holds the link `link` there, and leaves
+    /// the cursor after it in the focused field. With the words of a reference for `text`, it
+    /// is what the menu of an `@` completes.
+    pub(crate) fn rewrite(
+        &self,
+        (range, link): (Range<usize>, &str),
+        text: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.input.update(cx, |input, cx| {
+            input.rewrite_link((range, link), text, window, cx);
+        });
+    }
+
     /// The field, with its references drawn as chips whose state `tracker` knows and which
     /// `open` is told of when one is clicked, and the menu hung under it. `home` is the folder
     /// of the project the references are kept inside of.
@@ -409,25 +449,24 @@ impl<S: FieldState> RefField<S> {
         Some(
             overlay(
                 placed(Place::dropdown(self.bounds.get())),
-                div()
-                    .id("ref-offer")
-                    .occlude()
-                    // A press on the menu leaves the focus in the field.
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .w(zoomed(MENU_WIDTH))
-                    .max_h(zoomed(height))
-                    .overflow_y_scroll()
-                    .p_1()
-                    .bg(theme.popover)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(zoomed(6.0))
-                    .shadow_lg()
-                    .text_size(zoomed(13.0))
-                    .children(rows),
+                popover(
+                    div()
+                        .id("ref-offer")
+                        .occlude()
+                        // A press on the menu leaves the focus in the field.
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .w(zoomed(MENU_WIDTH))
+                        .max_h(zoomed(height))
+                        .overflow_y_scroll()
+                        .p_1()
+                        .text_size(zoomed(13.0)),
+                    &theme,
+                    Surface::Large,
+                )
+                .children(rows),
             )
             .with_priority(1)
             .into_any_element(),

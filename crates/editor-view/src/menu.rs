@@ -261,6 +261,10 @@ pub(crate) fn editor_menu(
     if let Some(index) = view.read(cx).run_hit(at) {
         return run_menu(&view, index, cx);
     }
+    let chip = view.read(cx).chip_menu_for(at);
+    if let Some((build, words)) = chip {
+        return build(words, window, cx);
+    }
     if let Some(line) = view.read(cx).breakpoint_hit(at) {
         return breakpoint_menu(&view, line, cx);
     }

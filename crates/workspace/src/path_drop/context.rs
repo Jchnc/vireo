@@ -59,6 +59,9 @@ pub(super) enum Context {
     /// After `import`, `from` or `@import`, outside quotes: the path brings
     /// its own quotes.
     Import { quote: char },
+    /// Between the brackets of a list on one line, outside quotes: each path brings its own
+    /// quotes and a comma follows it.
+    List { quote: char },
     /// In the text of a Markdown file: a link, or an image for a picture.
     Link,
     /// Anywhere else: a path from the root of the workspace.
@@ -92,6 +95,12 @@ impl Context {
         if family == Family::Style && in_url(before) {
             return Self::Bare;
         }
+        if matches!(family, Family::Script | Family::Code) && in_list(before, after) {
+            let default = if family == Family::Script { '\'' } else { '"' };
+            return Self::List {
+                quote: line_quote(before, after).unwrap_or(default),
+            };
+        }
         let head = before.trim_end();
         let wants_path = match family {
             Family::Script => {
@@ -107,15 +116,30 @@ impl Context {
         };
         if wants_path {
             let default = if family == Family::Script { '\'' } else { '"' };
-            let quote = before
-                .chars()
-                .chain(after.chars())
-                .find(|c| matches!(c, '\'' | '"'))
-                .unwrap_or(default);
+            let quote = line_quote(before, after).unwrap_or(default);
             return Self::Import { quote };
         }
         Self::Plain
     }
+}
+
+/// The first quote the line uses, which a path written in it follows.
+fn line_quote(before: &str, after: &str) -> Option<char> {
+    before
+        .chars()
+        .chain(after.chars())
+        .find(|c| matches!(c, '\'' | '"'))
+}
+
+/// Whether the drop is between the brackets of a list that the line opens and closes: a `[`
+/// before it that nothing has closed, and a `]`, or a comma, right after it.
+fn in_list(before: &str, after: &str) -> bool {
+    let open = before.chars().fold(0_i32, |depth, c| match c {
+        '[' => depth + 1,
+        ']' => depth - 1,
+        _ => depth,
+    });
+    open > 0 && after.trim_start().starts_with([']', ','])
 }
 
 /// The quote of the string a line is in at its end, if any. A `//` outside
@@ -259,6 +283,33 @@ mod tests {
             Context::Import { quote: '"' }
         );
         assert_eq!(at(Family::Script, "const from = |"), Context::Plain);
+    }
+
+    #[test]
+    fn a_list_on_one_line_asks_for_quoted_paths() {
+        assert_eq!(
+            at(Family::Script, "const files = [|];"),
+            Context::List { quote: '\'' }
+        );
+        assert_eq!(
+            at(Family::Code, "let files = [|];"),
+            Context::List { quote: '"' }
+        );
+        assert_eq!(
+            at(Family::Script, "const f = [\"a.ts\", |];"),
+            Context::List { quote: '"' }
+        );
+        // Not a list the line closes, or one that is already closed.
+        assert_eq!(at(Family::Script, "const files = [|"), Context::Plain);
+        assert_eq!(at(Family::Script, "const a = [1]; run(|)"), Context::Plain);
+        // A string inside the list is still a string.
+        assert_eq!(
+            at(Family::Script, "const f = ['|'];"),
+            Context::Quoted {
+                quote: '\'',
+                import: false
+            }
+        );
     }
 
     #[test]

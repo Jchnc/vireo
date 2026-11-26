@@ -8,6 +8,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,10 +18,12 @@ use vireo_scratchpad::{FileRef, Found, Mention, find_mentions, mentions_of, spel
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{App, Context, Entity, Window};
+use vireo_ui::menu::Menu;
 
 use super::Workspace;
 use crate::file_icons;
 use crate::go_to::standing;
+use crate::scratchpad::chip_menu::{self, ChipAction, OnAction, removal};
 use crate::scratchpad::{
     Asking, Candidate, CandidateKind, Folders, Mentioning, State, capture, mention_path,
     mentioning, offered_lines, tip_lines,
@@ -87,8 +90,15 @@ impl Workspace {
         if !editor.read(cx).path().is_some_and(Self::is_scratch_note) {
             return;
         }
+        let (workspace, own) = (cx.entity().downgrade(), editor.downgrade());
         editor.update(cx, |view, _| {
             view.set_copy_filter(Some(Arc::new(|text| mentions_of(text).into_owned())));
+            view.set_chip_menu(Some(Rc::new(move |words, _, cx| {
+                let (Some(workspace), Some(editor)) = (workspace.upgrade(), own.upgrade()) else {
+                    return Menu::new();
+                };
+                workspace.update(cx, |this, cx| this.note_chip_menu(&editor, &words, cx))
+            })));
         });
         self.refresh_note_chips(editor, cx);
     }
@@ -166,6 +176,84 @@ impl Workspace {
             window,
             cx,
         );
+    }
+
+    /// The menu of the chip over `words` of a note: what is offered for a place, and what is
+    /// done with a reference in a note.
+    fn note_chip_menu(
+        &mut self,
+        editor: &Entity<EditorView>,
+        words: &Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Menu {
+        let Some(found) = Self::note_references(editor, cx)
+            .into_iter()
+            .find(|found| found.range.start == words.start)
+        else {
+            return Menu::new();
+        };
+        let home = self.note_home_of(&editor.downgrade(), cx);
+        let state = self.scratch.tracker.update(cx, |tracker, cx| {
+            tracker.state(&found.reference, home.as_deref(), cx)
+        });
+        let (workspace, own) = (cx.entity().downgrade(), editor.downgrade());
+        let on: OnAction = Rc::new(move |action, window, cx| {
+            let (Some(workspace), Some(editor)) = (workspace.upgrade(), own.upgrade()) else {
+                return;
+            };
+            workspace.update(cx, |this, cx| {
+                this.note_chip_acted(&editor, &found, action, window, cx);
+            });
+        });
+        chip_menu::menu(&state, &on)
+    }
+
+    /// The menu of the chip `found` of a note was used.
+    fn note_chip_acted(
+        &mut self,
+        editor: &Entity<EditorView>,
+        found: &Found,
+        action: ChipAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ChipAction::Edit => {
+                let reference = &found.reference;
+                let shown = self
+                    .shown_path(editor, reference, cx)
+                    .unwrap_or_else(|| reference.path.clone());
+                let raw = spell(&shown, reference.line, reference.end_line);
+                self.write_mention(editor, found.range.clone(), raw, window, cx);
+            }
+            ChipAction::Remove => {
+                let text = editor.read(cx).editor().buffer().rope().to_string();
+                if let Some(cut) = removal(&text, found.range.clone()) {
+                    editor.update(cx, |view, cx| {
+                        view.apply_edits(
+                            vec![Edit {
+                                range: cut,
+                                text: String::new(),
+                            }],
+                            window,
+                            cx,
+                        )
+                    });
+                }
+            }
+            _ => {
+                let home = self.note_home_of(&editor.downgrade(), cx);
+                let relink = Self::relink_of(&editor.downgrade(), found, cx);
+                self.chip_action(
+                    &found.reference,
+                    home.as_deref(),
+                    action,
+                    Some(relink),
+                    window,
+                    cx,
+                );
+            }
+        }
     }
 
     // --- Typing ---------------------------------------------------------------
@@ -519,9 +607,22 @@ impl Workspace {
         else {
             return false;
         };
-        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
+        let Some(shown) = self.shown_path(editor, &found.reference, cx) else {
             return false;
         };
+        let raw = format!("{}:", spell(&shown, None, None));
+        self.write_mention(editor, found.range.start..offset, raw, window, cx)
+    }
+
+    /// How the menu of `@` names the file a reference of a note leads to: its path in the
+    /// folders that are open.
+    fn shown_path(
+        &self,
+        editor: &Entity<EditorView>,
+        reference: &FileRef,
+        cx: &App,
+    ) -> Option<String> {
+        let path = editor.read(cx).path()?.to_path_buf();
         let home = self.note_home(&path, cx);
         let (open, renames) = (self.open_roots(), vireo_scratchpad::RenameLog::default());
         let folders = Folders {
@@ -529,32 +630,42 @@ impl Workspace {
             home: home.as_deref(),
             renames: &renames,
         };
-        let Some(file) = Self::reference_file(&found.reference, &folders) else {
-            return false;
-        };
-        let Some(shown) = self.picked_path(&file) else {
-            return false;
-        };
-        let raw = format!("{}:", spell(&shown, None, None));
-        let at = found.range.start;
-        let end = offset;
+        let file = Self::reference_file(reference, &folders)?;
+        self.picked_path(&file)
+    }
+
+    /// Writes `raw` in a note in place of `replace`, as the mention it would be typed as, with
+    /// the cursor after it, and offers what it asks. Whether it could.
+    fn write_mention(
+        &mut self,
+        editor: &Entity<EditorView>,
+        replace: Range<usize>,
+        raw: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let end = replace.start + raw.len();
         let done = editor.update(cx, |view, cx| {
-            view.apply_edits(
+            let done = view.apply_edits(
                 vec![Edit {
-                    range: at..end,
-                    text: raw.clone(),
+                    range: replace,
+                    text: raw,
                 }],
                 window,
                 cx,
-            )
+            );
+            if done {
+                view.select_range(end..end, window, cx);
+            }
+            done
         });
         if !done {
             return false;
         }
-        let Some(asked) = Self::mention_asked(editor, at + raw.len(), cx) else {
+        let Some(asked) = Self::mention_asked(editor, end, cx) else {
             return false;
         };
-        self.offer_mention(editor, at + raw.len(), &asked, cx);
+        self.offer_mention(editor, end, &asked, cx);
         true
     }
 

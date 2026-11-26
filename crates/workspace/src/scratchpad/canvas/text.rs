@@ -2,6 +2,8 @@
 //! is shaped as it is painted, so a line is the unit everything about it is built on. A line
 //! that has references in it is laid out in pieces, the words and a chip for each reference.
 
+use std::ops::Range;
+
 use vireo_scratchpad::{FileRef, LINE_HEIGHT, SCHEME};
 use vireo_ui::gpui::{App, Hsla, Pixels, Point, Window, point, px};
 
@@ -75,20 +77,35 @@ pub(in crate::scratchpad) fn paint_lines(window: &mut Window, cx: &mut App, bloc
     }
 }
 
-/// The reference whose chip is under the window point `at` in `block`, when one is.
+/// The reference whose chip is under the window point `at` in `block`, when one is, and where
+/// its link is in the text of the block, in bytes.
 pub(in crate::scratchpad) fn chip_in(
     window: &Window,
     cx: &App,
     block: &Block<'_>,
     at: Point<Pixels>,
-) -> Option<FileRef> {
+) -> Option<(FileRef, Range<usize>)> {
     if !block.text.contains(SCHEME) {
         return None;
     }
     let line_height = block.size * LINE_HEIGHT;
     let row = row_at((at.y - block.at.y).as_f32(), line_height.as_f32())?;
     let (laid, left) = lay_lines(window, cx, block).into_iter().nth(row)?;
-    ref_text::chip_at(&laid, (at.x - block.at.x - left).as_f32())
+    let (reference, words) = ref_text::chip_at(&laid, (at.x - block.at.x - left).as_f32())?;
+    let start = line_start(block.text, row)?;
+    Some((reference, start + words.start..start + words.end))
+}
+
+/// Where the line `row` of `text` starts, in bytes, as `str::lines` cuts it.
+fn line_start(text: &str, row: usize) -> Option<usize> {
+    let mut start = 0;
+    for (at, line) in text.split_inclusive('\n').enumerate() {
+        if at == row {
+            return Some(start);
+        }
+        start += line.len();
+    }
+    None
 }
 
 /// The row of lines `line_height` tall that a distance `down` from the top of the first is in,
@@ -108,6 +125,14 @@ mod tests {
         assert_eq!(row_at(19.9, 20.0), Some(0));
         assert_eq!(row_at(20.0, 20.0), Some(1));
         assert_eq!(row_at(65.0, 20.0), Some(3));
+    }
+
+    #[test]
+    fn a_line_starts_after_the_ones_above_it() {
+        assert_eq!(line_start("ab\ncd\r\nef", 0), Some(0));
+        assert_eq!(line_start("ab\ncd\r\nef", 1), Some(3));
+        assert_eq!(line_start("ab\ncd\r\nef", 2), Some(7));
+        assert_eq!(line_start("ab\ncd\r\nef", 3), None);
     }
 
     #[test]

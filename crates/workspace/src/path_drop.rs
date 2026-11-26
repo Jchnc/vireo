@@ -53,6 +53,10 @@ fn write(files: &[PathBuf], spot: &Spot, family: Family, config: Option<&TsConfi
             })
         }
         Context::Bare => join_with(files, ", ", |file| name(file, false, false)),
+        Context::List { quote } => join_with(files, ", ", |file| {
+            let path = escape(&name(file, false, true), quote, family);
+            format!("{quote}{path}{quote}")
+        }),
         Context::Import { quote } => join_with(files, ", ", |file| {
             let path = escape(&name(file, true, true), quote, family);
             format!("{quote}{path}{quote}")
@@ -358,6 +362,32 @@ mod tests {
         assert_eq!(
             drop_at(ts, "const t = readFileSync('|');", &["w/src/b.ts"]),
             "./b.ts"
+        );
+    }
+
+    #[test]
+    fn several_files_in_a_list_are_quoted_and_separated_by_commas() {
+        let ts = Some("w/src/app.ts");
+        assert_eq!(
+            drop_at(
+                ts,
+                "const files = [|];",
+                &["w/src/a.ts", "w/lib/b.ts", "w/it's.ts"]
+            ),
+            "'./a.ts', '../lib/b.ts', '../it\\'s.ts'"
+        );
+        assert_eq!(
+            drop_at(ts, "const files = [\"x\", |];", &["w/src/a.ts"]),
+            "\"./a.ts\""
+        );
+        assert_eq!(
+            drop_at(Some("w/a.rs"), "let files = [|];", &["w/b.txt", "w/c.txt"]),
+            "\"./b.txt\", \"./c.txt\""
+        );
+        // A list that goes on over several lines has no brackets to see on this one.
+        assert_eq!(
+            drop_at(ts, "const files = [|", &["w/src/a.ts", "w/src/b.ts"]),
+            "src/a.ts\nsrc/b.ts"
         );
     }
 

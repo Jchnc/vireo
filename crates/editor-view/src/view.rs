@@ -37,7 +37,7 @@ use crate::blame::{BlameCommit, InlineBlame, blame_keys};
 use crate::bookmarks::BookmarkGutter;
 use crate::censor::Censor;
 use crate::changes::{Changes, change_keys};
-use crate::chips::CopyFilter;
+use crate::chips::{ChipMenu, CopyFilter};
 use crate::conflicts::{ConflictState, conflict_keys};
 use crate::debug::{BreakpointChange, DebugGutter};
 use crate::element::{EditorElement, StickyUi};
@@ -396,6 +396,8 @@ pub struct EditorView {
     pub(crate) chip_hover: Option<usize>,
     /// How copied text is rewritten before it is put on the clipboard.
     pub(crate) copy_filter: Option<CopyFilter>,
+    /// The menu a right click on a chip opens.
+    pub(crate) chip_menu: Option<ChipMenu>,
     /// Where the right-click menu asks what the window around the view knows.
     pub(crate) menu_source: Option<MenuSource>,
     /// Where the keyboard is opening the menu, for the build that follows.
@@ -464,6 +466,7 @@ impl EditorView {
             chip_hits: Vec::new(),
             chip_hover: None,
             copy_filter: None,
+            chip_menu: None,
             style: None,
             layout: None,
             scroll_top: 0.0,
