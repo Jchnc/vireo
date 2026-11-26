@@ -5,10 +5,12 @@
 //! editing does with it.
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use vireo_editor_core::{Editor, Selections};
-use vireo_ui::gpui::{Context, MouseButton, MouseDownEvent, Window};
+use vireo_ui::gpui::{App, Context, MouseButton, MouseDownEvent, Pixels, Point, Window};
+use vireo_ui::menu::Menu;
 
 use crate::actions::{Backspace, Delete};
 use crate::inlays::Chip;
@@ -16,6 +18,9 @@ use crate::view::{EditorEvent, EditorView};
 
 /// How the text of a copy is rewritten before it is put on the clipboard.
 pub type CopyFilter = Arc<dyn Fn(&str) -> String>;
+
+/// The menu of the chip whose words are the byte range given, which a right click on it opens.
+pub type ChipMenu = Rc<dyn Fn(Range<usize>, &mut Window, &mut App) -> Menu>;
 
 /// Where a cursor at `offset` is once it is kept off the inside of the chips, `chips` being
 /// sorted. `before` is where it was, which tells which way it was going: a cursor that went
@@ -67,6 +72,24 @@ impl EditorView {
     /// whose chip is copied as the `@file:line` that makes it again.
     pub fn set_copy_filter(&mut self, filter: Option<CopyFilter>) {
         self.copy_filter = filter;
+    }
+
+    /// Gives the chips a menu, which a right click on one opens in place of the editor's own.
+    pub fn set_chip_menu(&mut self, menu: Option<ChipMenu>) {
+        self.chip_menu = menu;
+    }
+
+    /// The menu of the chip under `position` and its words, when the pointer is on a chip that
+    /// has a menu.
+    pub(crate) fn chip_menu_for(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<(ChipMenu, Range<usize>)> {
+        let build = self.chip_menu.clone()?;
+        let words = self
+            .chip_hit(position)
+            .and_then(|index| self.chip_words(index))?;
+        Some((build, words))
     }
 
     /// Keeps every cursor and selection edge off the inside of a chip, after `before` moved.

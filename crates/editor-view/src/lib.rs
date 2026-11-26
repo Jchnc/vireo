@@ -59,6 +59,7 @@ pub use appearance::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Wh
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use bookmarks::BookmarkMark;
 pub use changes::Hunk;
+pub use chips::ChipMenu;
 pub use debug::{BreakpointChange, BreakpointKind, BreakpointMark, BreakpointState, ExecutionMark};
 pub use drop_caret::DropPoint;
 pub use features::{

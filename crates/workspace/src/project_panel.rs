@@ -2049,7 +2049,8 @@ fn edit_field(edit: &Edit, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn reveal_label() -> &'static str {
+/// What the item that shows a file in the file manager of the system is called.
+pub(crate) fn reveal_label() -> &'static str {
     if cfg!(target_os = "macos") {
         "Reveal in Finder"
     } else if cfg!(windows) {

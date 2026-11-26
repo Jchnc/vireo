@@ -5,6 +5,8 @@
 //! laid out here: [`lay_out`] says where each piece goes, [`paint`] draws them and
 //! [`chip_at`] tells which reference a point of the canvas is on.
 
+use std::ops::Range;
+
 use vireo_scratchpad::{FileRef, Piece, pieces};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::ActiveTheme as _;
@@ -28,12 +30,14 @@ const HEIGHT: f32 = 0.86;
 pub(crate) enum Part {
     /// Words, shaped.
     Words { x: f32, line: ShapedLine },
-    /// A chip: where it starts and how wide it is, and what it points at.
+    /// A chip: where it starts and how wide it is, what it points at and where its link is in
+    /// the line, in bytes.
     Chip {
         x: f32,
         width: f32,
         label: ShapedLine,
         reference: FileRef,
+        words: Range<usize>,
     },
 }
 
@@ -102,6 +106,7 @@ pub(crate) fn lay_out(
                     width,
                     label,
                     reference: found.reference,
+                    words: found.range,
                 });
                 x += width + side;
             }
@@ -136,6 +141,7 @@ pub(crate) fn paint(
                 width,
                 label,
                 reference,
+                ..
             } => {
                 let height = line_height * HEIGHT;
                 let top = origin.y + (line_height - height) / 2.0;
@@ -179,15 +185,16 @@ pub(crate) fn paint(
 }
 
 /// The reference whose chip is under `at`, a distance `across` from the left edge of the line,
-/// when one is.
-pub(crate) fn chip_at(laid: &Laid, across: f32) -> Option<FileRef> {
+/// when one is, and where its link is in the line, in bytes.
+pub(crate) fn chip_at(laid: &Laid, across: f32) -> Option<(FileRef, Range<usize>)> {
     laid.parts.iter().find_map(|part| match part {
         Part::Chip {
             x,
             width,
             reference,
+            words,
             ..
-        } if (*x..*x + *width).contains(&across) => Some(reference.clone()),
+        } if (*x..*x + *width).contains(&across) => Some((reference.clone(), words.clone())),
         _ => None,
     })
 }
@@ -207,6 +214,7 @@ mod tests {
             width: 50.0,
             label: ShapedLine::default(),
             reference: place(path),
+            words: 0..0,
         };
         Laid {
             parts: vec![
@@ -223,9 +231,10 @@ mod tests {
     #[test]
     fn a_point_on_a_chip_is_on_its_reference() {
         let laid = two_chips();
-        assert_eq!(chip_at(&laid, 10.0), Some(place("a.rs")));
-        assert_eq!(chip_at(&laid, 59.9), Some(place("a.rs")));
-        assert_eq!(chip_at(&laid, 100.0), Some(place("b.rs")));
+        let at = |across| chip_at(&laid, across).map(|(reference, _)| reference);
+        assert_eq!(at(10.0), Some(place("a.rs")));
+        assert_eq!(at(59.9), Some(place("a.rs")));
+        assert_eq!(at(100.0), Some(place("b.rs")));
     }
 
     #[test]

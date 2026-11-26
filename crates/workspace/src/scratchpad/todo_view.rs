@@ -2,25 +2,26 @@
 //! place in a file.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
-use vireo_scratchpad::{FileRef, ItemRef, Piece, TodoList, pieces};
+use vireo_scratchpad::{FileRef, Found, ItemRef, Piece, TodoList, pieces};
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Task, Window, div, px, relative,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity,
+    Window, div, px, relative,
 };
-use vireo_ui::menu::{Menu, MenuItem};
 use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
 
 use super::chip::chip;
+use super::chip_menu::{self, ChipAction, OnAction, removal};
 use super::library::Library;
 use super::ref_field::{Ask, Candidate, RefField};
 use super::tracker::{RefTracker, TrackerEvent};
@@ -57,8 +58,9 @@ pub(crate) enum Field {
 pub(crate) enum TodoEvent {
     /// Show the place the todo `id` is about.
     OpenLink { id: u64, link: FileRef },
-    /// Show a place a todo's words hold, as a chip, beside the others when `beside`.
-    OpenRef { link: FileRef, beside: bool },
+    /// Do with the place of a chip, in a todo's words or the box they are typed in, what its
+    /// menu offers or a click asks.
+    Chip { link: FileRef, action: ChipAction },
     /// Choose a file for a todo, from the files of the folders that are open.
     PickFile(Pick),
     /// The menu of an `@` typed in a field is wanted; answer with [`TodoView::offer`].
@@ -403,7 +405,9 @@ impl TodoView {
                     let state = self.tracker.update(cx, |tracker, cx| {
                         tracker.state(&found.reference, self.home.as_deref(), cx)
                     });
+                    let on = Self::words_actions(&view, id, &found);
                     let (view, link) = (view.clone(), found.reference.clone());
+                    let menu_state = state.clone();
                     parts.push(
                         div()
                             .flex_none()
@@ -412,15 +416,16 @@ impl TodoView {
                             .child(
                                 chip(("todo-ref", id * 1000 + at as u64), &found.reference, state)
                                     .on_click(move |event, _, cx| {
-                                        let beside = event.modifiers().control;
+                                        let action = ChipAction::opening(event.modifiers().control);
                                         let _ = view.update(cx, |_, cx| {
-                                            cx.emit(TodoEvent::OpenRef {
+                                            cx.emit(TodoEvent::Chip {
                                                 link: link.clone(),
-                                                beside,
+                                                action,
                                             });
                                         });
                                         cx.stop_propagation();
-                                    }),
+                                    })
+                                    .menu(move |_, _| chip_menu::menu(&menu_state, &on)),
                             )
                             .into_any_element(),
                     );
@@ -442,7 +447,7 @@ impl TodoView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity().downgrade();
-        let (opener, picker) = (view.clone(), view);
+        let (acting, picker) = (view.clone(), view);
         let which = match field {
             Field::Add => &self.add,
             Field::Edit => &self.edit,
@@ -452,10 +457,10 @@ impl TodoView {
             (&self.tracker, self.home.clone()),
             zoomed(14.0),
             move |link, _, cx| {
-                let _ = opener.update(cx, |_, cx| {
-                    cx.emit(TodoEvent::OpenRef {
+                let _ = acting.update(cx, |_, cx| {
+                    cx.emit(TodoEvent::Chip {
                         link,
-                        beside: false,
+                        action: ChipAction::Open,
                     });
                 });
             },
@@ -480,8 +485,9 @@ impl TodoView {
         let state = self.tracker.update(cx, |tracker, cx| {
             tracker.state(link, self.home.as_deref(), cx)
         });
-        let (open, view) = (link.clone(), cx.entity().downgrade());
-        let menu_link = link.clone();
+        let open = link.clone();
+        let on = Self::link_actions(&cx.entity().downgrade(), Pick::Todo(id), link);
+        let menu_state = state.clone();
         chip(("todo-link", id), link, state)
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(TodoEvent::OpenLink {
@@ -489,50 +495,115 @@ impl TodoView {
                     link: open.clone(),
                 });
             }))
-            .menu(move |_, cx| {
-                view.update(cx, |_, cx| Self::link_menu(id, &menu_link, cx))
-                    .unwrap_or_default()
-            })
+            .menu(move |_, _| chip_menu::menu(&menu_state, &on))
     }
 
-    /// What a chip's menu offers.
-    fn link_menu(id: u64, link: &FileRef, cx: &mut Context<Self>) -> Menu {
-        let view = cx.entity().downgrade();
-        let (open, path) = (link.clone(), link.path.clone());
-        Menu::new()
-            .item(MenuItem::new("Open").icon(IconName::ExternalLink).on_view(
-                &view,
-                move |_, _, cx| {
-                    cx.emit(TodoEvent::OpenLink {
-                        id,
-                        link: open.clone(),
-                    });
-                },
-            ))
-            .item(
-                MenuItem::new("Choose Another File\u{2026}")
-                    .icon(IconName::Link)
-                    .on_view(&view, move |_, _, cx| {
-                        cx.emit(TodoEvent::PickFile(Pick::Todo(id)));
-                    }),
-            )
-            .item(
-                MenuItem::new("Copy Path")
-                    .icon(IconName::Copy)
-                    .on_click(move |_, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                    }),
-            )
-            .separator()
-            .item(
-                MenuItem::new("Remove the Reference")
-                    .icon(IconName::Unlink)
-                    .danger()
-                    .on_view(&view, move |this, _, cx| {
-                        this.list.set_link(id, None);
-                        this.changed(cx);
-                    }),
-            )
+    /// What the menu of a chip that holds no words does, as the link of a todo or the one waiting
+    /// to be added is: it is the todo that is changed.
+    fn link_actions(view: &WeakEntity<Self>, pick: Pick, link: &FileRef) -> OnAction {
+        let (view, link) = (view.clone(), link.clone());
+        Rc::new(move |action, _, cx| {
+            let _ = view.update(cx, |this, cx| this.link_acted(pick, &link, action, cx));
+        })
+    }
+
+    /// The menu of the chip of the link of `pick` was used.
+    fn link_acted(
+        &mut self,
+        pick: Pick,
+        link: &FileRef,
+        action: ChipAction,
+        cx: &mut Context<Self>,
+    ) {
+        match (action, pick) {
+            (ChipAction::Edit, pick) => cx.emit(TodoEvent::PickFile(pick)),
+            (ChipAction::Remove, Pick::Todo(id)) => {
+                self.list.set_link(id, None);
+                self.changed(cx);
+            }
+            (ChipAction::Remove, Pick::New) => {
+                self.pending = None;
+                cx.notify();
+            }
+            // A todo whose file is gone asks for another where it is opened.
+            (ChipAction::Open, Pick::Todo(id)) => cx.emit(TodoEvent::OpenLink {
+                id,
+                link: link.clone(),
+            }),
+            _ => cx.emit(TodoEvent::Chip {
+                link: link.clone(),
+                action,
+            }),
+        }
+    }
+
+    /// What the menu of a chip in the words of the todo `id` does, the chip being `found`.
+    fn words_actions(view: &WeakEntity<Self>, id: u64, found: &Found) -> OnAction {
+        let (view, found) = (view.clone(), found.clone());
+        Rc::new(move |action, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.words_acted(id, &found, action, window, cx);
+            });
+        })
+    }
+
+    /// The menu of the chip `found` in the words of the todo `id` was used.
+    fn words_acted(
+        &mut self,
+        id: u64,
+        found: &Found,
+        action: ChipAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ChipAction::Edit => self.reopen_reference(id, found, window, cx),
+            ChipAction::Remove => {
+                let Some(todo) = self.list.items.iter().find(|todo| todo.id == id) else {
+                    return;
+                };
+                let mut text = todo.text.clone();
+                if let Some(cut) = removal(&text, found.range.clone()) {
+                    text.replace_range(cut, "");
+                    if self.list.set_text(id, &text) {
+                        self.changed(cx);
+                    }
+                }
+            }
+            _ => cx.emit(TodoEvent::Chip {
+                link: found.reference.clone(),
+                action,
+            }),
+        }
+    }
+
+    /// Changes where a reference in the words of a todo points: the todo is edited, with the
+    /// reference written out as it is typed, which the menu of `@` then completes.
+    fn reopen_reference(
+        &mut self,
+        id: u64,
+        found: &Found,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(link) = self
+            .list
+            .items
+            .iter()
+            .find(|todo| todo.id == id)
+            .and_then(|todo| todo.text.get(found.range.clone()))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        self.begin_edit(id, window, cx);
+        self.edit.rewrite(
+            (found.range.clone(), &link),
+            &found.reference.mention(),
+            window,
+            cx,
+        );
+        self.field_changed(Field::Edit, cx);
     }
 
     /// The buttons that show while the pointer is on a todo: point it at a file, or take the
@@ -712,10 +783,15 @@ impl Render for TodoView {
             let state = self.tracker.update(cx, |tracker, cx| {
                 tracker.state(&reference, self.home.as_deref(), cx)
             });
+            let on = Self::link_actions(&cx.entity().downgrade(), Pick::New, &reference);
+            let menu_state = state.clone();
             h_flex()
                 .flex_none()
                 .gap_0p5()
-                .child(chip("todo-pending", &reference, state))
+                .child(
+                    chip("todo-pending", &reference, state)
+                        .menu(move |_, _| chip_menu::menu(&menu_state, &on)),
+                )
                 .child(
                     IconButton::new("todo-pending-clear", IconName::X)
                         .size(FieldSize::Small)

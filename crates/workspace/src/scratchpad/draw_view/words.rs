@@ -6,15 +6,20 @@
 //! is a link, so that what finds places in it has the text of an element to read. The box
 //! shows each of them as a chip, and an `@` typed in it asks for the files to choose from.
 
+use std::ops::Range;
+use std::rc::Rc;
+
 use vireo_scratchpad::{Element, FileRef, Pt, SCHEME, Shape, text_extent};
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     App, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Styled as _, Window, div, point, px,
+    Styled as _, WeakEntity, Window, div, point, px,
 };
+use vireo_ui::menu::Menu;
 
 use super::{DrawEvent, DrawView};
 use crate::scratchpad::canvas::{Align, Block, chip_in, ink_color};
+use crate::scratchpad::chip_menu::{self, ChipAction, OnAction, removal};
 use crate::scratchpad::ref_field::{Ask, Candidate};
 
 /// How wide the box is typed in at the least, in pixels.
@@ -33,6 +38,17 @@ pub(super) enum Words {
     Label(u64),
 }
 
+/// A chip of the words of an element, as the pointer meets it.
+#[derive(Clone)]
+pub(super) struct ChipUnder {
+    /// The words it is in.
+    pub words: Words,
+    /// What it points at.
+    pub reference: FileRef,
+    /// Where its link is in the words, in bytes.
+    pub link: Range<usize>,
+}
+
 impl DrawView {
     /// The folder of the project the drawing belongs to, which its references are kept inside of.
     pub(crate) fn home(&self) -> Option<&std::path::Path> {
@@ -45,21 +61,29 @@ impl DrawView {
         cx.notify();
     }
 
-    /// The reference whose chip is under the point `local` of the canvas, pixels from its
-    /// corner, in a text of the drawing or the label of a shape.
-    pub(super) fn chip_under(&self, local: Pt, window: &Window, cx: &App) -> Option<FileRef> {
+    /// The chip under the point `local` of the canvas, pixels from its corner, in a text of the
+    /// drawing or the label of a shape.
+    pub(super) fn chip_under(&self, local: Pt, window: &Window, cx: &App) -> Option<ChipUnder> {
         let view = self.view();
         let color = cx.theme().foreground;
         let over = point(px(local[0]), px(local[1]));
         self.board.elements().iter().rev().find_map(|element| {
-            let (text, at, size, width, align) =
+            let (words, text, at, size, width, align) =
                 if let Shape::Text { at, text, size } = &element.shape {
-                    (text, *at, *size, text_extent(text, *size)[0], Align::Left)
+                    (
+                        Words::Text(element.key),
+                        text,
+                        *at,
+                        *size,
+                        text_extent(text, *size)[0],
+                        Align::Left,
+                    )
                 } else {
                     let extent = text_extent(&element.label, element.label_size);
                     let middle = element.middle()?;
                     let at = [middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0];
                     (
+                        Words::Label(element.key),
                         &element.label,
                         at,
                         element.label_size,
@@ -79,8 +103,97 @@ impl DrawView {
                 align,
                 color,
             };
-            chip_in(window, cx, &block, over)
+            let (reference, link) = chip_in(window, cx, &block, over)?;
+            Some(ChipUnder {
+                words,
+                reference,
+                link,
+            })
         })
+    }
+
+    /// The menu of the chip under the pointer, when it is on one.
+    pub(super) fn chip_menu_at(
+        view: &WeakEntity<Self>,
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<Menu> {
+        let entity = view.upgrade()?;
+        let (chip, state) = entity.update(cx, |this, cx| {
+            let chip = this.chip_under(this.local(window.mouse_position()), window, cx)?;
+            let state = this.tracker.update(cx, |tracker, cx| {
+                tracker.state(&chip.reference, this.home.as_deref(), cx)
+            });
+            Some((chip, state))
+        })?;
+        let view = view.clone();
+        let on: OnAction = Rc::new(move |action, window, cx| {
+            let _ = view.update(cx, |this, cx| this.chip_acted(&chip, action, window, cx));
+        });
+        Some(chip_menu::menu(&state, &on))
+    }
+
+    /// The menu of a chip painted on the canvas was used.
+    fn chip_acted(
+        &mut self,
+        chip: &ChipUnder,
+        action: ChipAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ChipAction::Edit => self.reopen_chip(chip, window, cx),
+            ChipAction::Remove => self.remove_chip(chip, cx),
+            _ => cx.emit(DrawEvent::Chip {
+                link: chip.reference.clone(),
+                action,
+            }),
+        }
+    }
+
+    /// Changes where a chip of the words points: the words are typed over, with the reference
+    /// written out as it is typed, which the menu of `@` then completes.
+    fn reopen_chip(&mut self, chip: &ChipUnder, window: &mut Window, cx: &mut Context<Self>) {
+        match chip.words {
+            Words::Text(key) => self.edit_text(key, window, cx),
+            Words::Label(key) => self.edit_label(key, window, cx),
+            Words::New(_) => return,
+        }
+        let typed = self.words.text(cx);
+        let Some(link) = typed.get(chip.link.clone()) else {
+            return;
+        };
+        self.words.rewrite(
+            (chip.link.clone(), link),
+            &chip.reference.mention(),
+            window,
+            cx,
+        );
+        if let Some(ask) = self.words.changed(cx) {
+            cx.emit(DrawEvent::Ask(ask));
+        }
+        cx.notify();
+    }
+
+    /// Takes a chip out of the words of an element.
+    fn remove_chip(&mut self, chip: &ChipUnder, cx: &mut Context<Self>) {
+        let words = match chip.words {
+            Words::Text(key) => match self.board.element(key).map(|element| &element.shape) {
+                Some(Shape::Text { text, .. }) => text.clone(),
+                _ => return,
+            },
+            Words::Label(key) => match self.board.element(key) {
+                Some(element) => element.label.clone(),
+                None => return,
+            },
+            Words::New(_) => return,
+        };
+        let Some(cut) = removal(&words, chip.link.clone()) else {
+            return;
+        };
+        let mut words = words;
+        words.replace_range(cut, "");
+        self.put_words(chip.words, &words, cx);
     }
 
     /// Starts typing new text with its top left corner at `at`.
@@ -153,9 +266,16 @@ impl DrawView {
         };
         let value = self.words.text(cx);
         self.words.dismiss();
+        self.put_words(editing, &value, cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Puts `value` in the drawing as the words `editing` stands for.
+    fn put_words(&mut self, editing: Words, value: &str, cx: &mut Context<Self>) {
         match editing {
             Words::New(at) => {
-                if let Some(shape) = Shape::text(at, &value, self.style.text_size) {
+                if let Some(shape) = Shape::text(at, value, self.style.text_size) {
                     let element = self.board.add(shape, &self.style);
                     if !self.sticky {
                         self.tool = vireo_scratchpad::Tool::Select;
@@ -169,17 +289,16 @@ impl DrawView {
                     self.board.remove(&[key]);
                     self.selected.retain(|picked| *picked != key);
                     self.changed(cx);
-                } else if self.board.set_text(key, &value) {
+                } else if self.board.set_text(key, value) {
                     self.changed(cx);
                 }
             }
             Words::Label(key) => {
-                if self.board.set_label(key, &value) {
+                if self.board.set_label(key, value) {
                     self.changed(cx);
                 }
             }
         }
-        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -254,9 +373,9 @@ impl DrawView {
                         let view = cx.entity().downgrade();
                         move |link, _, cx| {
                             let _ = view.update(cx, |_, cx| {
-                                cx.emit(DrawEvent::OpenRef {
+                                cx.emit(DrawEvent::Chip {
                                     link,
-                                    beside: false,
+                                    action: ChipAction::Open,
                                 });
                             });
                         }

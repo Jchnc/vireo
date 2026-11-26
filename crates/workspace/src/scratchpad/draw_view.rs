@@ -39,6 +39,7 @@ use vireo_ui::gpui::{
 use self::paint::{CanvasPaint, Shown};
 use self::words::Words;
 use super::canvas::{Grid, Pictures, Tessellations};
+use super::chip_menu::ChipAction;
 use super::library::Library;
 use super::ref_field::{Ask, RefField};
 use super::tracker::RefTracker;
@@ -175,8 +176,9 @@ pub(crate) enum DrawEvent {
         /// Whether the picture goes to the clipboard rather than to a file.
         copy: bool,
     },
-    /// Show a place a text of the drawing holds as a chip, beside the others when `beside`.
-    OpenRef { link: FileRef, beside: bool },
+    /// Do with the place of a chip in a text of the drawing what its menu offers or a click
+    /// asks.
+    Chip { link: FileRef, action: ChipAction },
     /// The menu of an `@` typed in the text being written is wanted; answer with
     /// [`DrawView::offer`].
     Ask(Ask),
@@ -655,7 +657,7 @@ impl DrawView {
             )
             .context_menu({
                 let view = cx.entity().downgrade();
-                move |_, cx| Self::canvas_menu(&view, cx)
+                move |window, cx| Self::canvas_menu(&view, window, cx)
             })
     }
 }

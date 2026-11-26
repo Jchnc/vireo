@@ -766,8 +766,8 @@ impl Workspace {
         let home = view.read(cx).home().map(Path::to_path_buf);
         match event {
             DrawEvent::Export { .. } => Self::export_drawing(event, window, cx),
-            DrawEvent::OpenRef { link, beside } => {
-                self.open_file_ref(link, home.as_deref(), None, *beside, window, cx);
+            DrawEvent::Chip { link, action } => {
+                self.chip_action(link, home.as_deref(), *action, None, window, cx);
             }
             DrawEvent::Ask(ask) => {
                 let items = self.candidates(&ask.asking, home.as_deref(), cx);
@@ -795,9 +795,9 @@ impl Workspace {
                 };
                 self.open_file_ref(link, home.as_deref(), Some(relink), false, window, cx);
             }
-            TodoEvent::OpenRef { link, beside } => {
+            TodoEvent::Chip { link, action } => {
                 let home = view.read(cx).home().map(Path::to_path_buf);
-                self.open_file_ref(link, home.as_deref(), None, *beside, window, cx);
+                self.chip_action(link, home.as_deref(), *action, None, window, cx);
             }
             TodoEvent::Ask { field, ask } => {
                 let home = view.read(cx).home().map(Path::to_path_buf);

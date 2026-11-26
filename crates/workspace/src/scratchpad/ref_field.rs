@@ -25,6 +25,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::ListRow;
 use vireo_ui::overlay::overlay;
 use vireo_ui::placement::{Place, placed};
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 
 use super::chip::chip;
@@ -211,6 +212,26 @@ impl RefField {
         });
     }
 
+    /// Writes `text` over `range` of the field, if it holds the link `link` there, and leaves
+    /// the cursor after it in the focused field. With the words of a reference for `text`, it
+    /// is what the menu of an `@` completes.
+    pub(crate) fn rewrite(
+        &self,
+        (range, link): (Range<usize>, &str),
+        text: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.input.update(cx, |input, cx| {
+            if input.value().get(range.clone()) != Some(link) {
+                return;
+            }
+            input.set_selected_range(range, cx);
+            input.replace(text.to_owned(), window, cx);
+            input.focus(window, cx);
+        });
+    }
+
     /// The field, with its references drawn as chips whose state `tracker` knows and which
     /// `open` is told of when one is clicked, and the menu hung under it. `home` is the folder
     /// of the project the references are kept inside of.
@@ -298,25 +319,24 @@ impl RefField {
         Some(
             overlay(
                 placed(Place::dropdown(self.bounds.get())),
-                div()
-                    .id("ref-offer")
-                    .occlude()
-                    // A press on the menu leaves the focus in the field.
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .w(zoomed(MENU_WIDTH))
-                    .max_h(zoomed(height))
-                    .overflow_y_scroll()
-                    .p_1()
-                    .bg(theme.popover)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(zoomed(6.0))
-                    .shadow_lg()
-                    .text_size(zoomed(13.0))
-                    .children(rows),
+                popover(
+                    div()
+                        .id("ref-offer")
+                        .occlude()
+                        // A press on the menu leaves the focus in the field.
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .w(zoomed(MENU_WIDTH))
+                        .max_h(zoomed(height))
+                        .overflow_y_scroll()
+                        .p_1()
+                        .text_size(zoomed(13.0)),
+                    &theme,
+                    Surface::Large,
+                )
+                .children(rows),
             )
             .with_priority(1)
             .into_any_element(),
