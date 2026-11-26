@@ -18,6 +18,7 @@ use crate::overlay::overlay;
 use crate::placement::{Place, placed};
 use crate::scrollbar::{popup_gutter, popup_scrollbar};
 use crate::selectable_text::SelectableText;
+use crate::surface::{Surface, popover};
 use crate::theme::{ActiveVireoTheme as _, color};
 use crate::zoom::zoomed;
 
@@ -30,6 +31,9 @@ const PRIORITY: usize = 200;
 /// Space between the trigger and its tip, which the pointer crosses: enough that the tip never
 /// touches the trigger it is for.
 const GAP: f32 = 6.0;
+/// Space between the text of a tip and its border, side to side and top to bottom.
+const PAD_X: f32 = 9.0;
+const PAD_Y: f32 = 5.0;
 
 /// A run of the tip's text, in reading order `order`.
 fn text(
@@ -101,39 +105,33 @@ pub(super) fn popup(
             selection,
         ));
     }
+    let tip = div()
+        .id("tip")
+        .relative()
+        .occlude()
+        .max_w(zoomed(MAX_WIDTH))
+        .px(zoomed(PAD_X))
+        .py(zoomed(PAD_Y))
+        .cursor_text()
+        // The trigger's text style is inherited, and a status bar's does not wrap.
+        .whitespace_normal()
+        .font_weight(FontWeight::NORMAL)
+        .text_size(zoomed(12.0))
+        .line_height(zoomed(17.0));
     overlay(
         placed(Place::centered(trigger, GAP)),
-        div()
-                    .id("tip")
-                    .relative()
-                    .occlude()
-                    .max_w(zoomed(MAX_WIDTH))
-                    .px_2()
-                    .py_1()
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(zoomed(6.0))
-                    .shadow_md()
-                    .cursor_text()
-                    // The trigger's text style is inherited, and a status
-                    // bar's does not wrap.
-                    .whitespace_normal()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(zoomed(12.0))
-                    .line_height(zoomed(17.0))
-                    .child(probe)
-                    .child(popup_scrollbar("tip-bar", scroll))
-                    .child(
-                        div()
-                            .id("tip-scroll")
-                            .max_h(zoomed(MAX_HEIGHT))
-                            .pr(popup_gutter(scroll))
-                            .overflow_y_scroll()
-                            .track_scroll(scroll)
-                            .child(body),
-                    ),
+        popover(tip, theme, Surface::Small)
+            .child(probe)
+            .child(popup_scrollbar("tip-bar", scroll))
+            .child(
+                div()
+                    .id("tip-scroll")
+                    .max_h(zoomed(MAX_HEIGHT))
+                    .pr(popup_gutter(scroll))
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .child(body),
+            ),
     )
     .with_priority(PRIORITY)
     .into_any_element()

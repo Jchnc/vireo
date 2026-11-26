@@ -28,6 +28,7 @@ pub mod reveal;
 mod scrollbar;
 mod selectable_text;
 pub mod sidebar;
+pub mod surface;
 pub mod swatch;
 mod theme;
 mod theme_state;

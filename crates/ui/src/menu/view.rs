@@ -8,11 +8,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, DismissEvent, Entity,
-    EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, canvas,
-    div, hsla, point, px,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DismissEvent, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, canvas, div, px,
 };
 
 use super::intent::{Area, Trail, Xy, heading_into};
@@ -25,30 +24,36 @@ use super::{
     SelectFirst, SelectLast, SelectNext, SelectPrevious, ShortcutLookup,
 };
 use crate::Shortcut;
+use crate::form::FieldSize;
 use crate::form::tone::DISABLED_OPACITY;
 use crate::measure::{cover, probe};
 use crate::overlay::overlay;
 use crate::placement::{Place, placed};
 use crate::scrollbar::{popup_gutter, popup_scrollbar};
+use crate::surface::{Surface, popover};
 use crate::tip::{self, Tip};
 use crate::zoom::zoomed;
 
 const MIN_WIDTH: f32 = 220.0;
 const MAX_WIDTH: f32 = 380.0;
-const PADDING: f32 = 5.0;
+/// Space between the border of the menu and its rows, which the highlight of a row stays clear of.
+const PADDING: f32 = 6.0;
 const BORDER: f32 = 1.0;
-const ROW_HEIGHT: f32 = 26.0;
-const ROW_RADIUS: f32 = 6.0;
-const ROW_PADDING: f32 = 8.0;
+/// A row is as tall as a control of the medium size, with the same text, so a menu opened from
+/// a button or a field matches what it hangs from.
+const ROW_HEIGHT: f32 = FieldSize::Medium.height();
+const ROW_PADDING: f32 = 10.0;
+/// Space between the icon of a row, its label and its keys.
+const ROW_GAP: f32 = 8.0;
 const ICON_SIZE: f32 = 14.0;
-const TEXT_SIZE: f32 = 13.0;
+const TEXT_SIZE: f32 = FieldSize::Medium.text();
 const SWATCH_SIZE: f32 = 18.0;
 const DOT_SIZE: f32 = 10.0;
 /// The height of a quick row's buttons, which divide its width evenly.
-const QUICK_HEIGHT: f32 = 28.0;
+const QUICK_HEIGHT: f32 = FieldSize::Medium.height();
 const QUICK_ICON_SIZE: f32 = 15.0;
 /// How much of the text color tints a quick button at rest, and pressed.
-const QUICK_REST: f32 = 0.05;
+const QUICK_REST: f32 = 0.04;
 const QUICK_PRESSED: f32 = 0.22;
 /// How long the pointer rests on a row before its submenu opens, or before a row it crossed
 /// over to takes the place of an open submenu it was heading for.
@@ -543,10 +548,10 @@ impl MenuView {
             .flex()
             .flex_none()
             .items_center()
-            .gap(zoomed(ROW_PADDING))
+            .gap(zoomed(ROW_GAP))
             .h(zoomed(ROW_HEIGHT))
             .px(zoomed(ROW_PADDING))
-            .rounded(zoomed(ROW_RADIUS))
+            .rounded(theme.radius)
             .cursor_default()
             .text_color(tone)
             .when(item.disabled, |row| row.opacity(DISABLED_OPACITY))
@@ -618,7 +623,7 @@ impl MenuView {
             Entry::Separator => div()
                 .flex_none()
                 .h(zoomed(1.0))
-                .mx(zoomed(4.0))
+                .mx(zoomed(ROW_PADDING - 2.0))
                 .my(zoomed(4.0))
                 .bg(theme.border)
                 .into_any_element(),
@@ -695,7 +700,7 @@ impl MenuView {
                     .items_center()
                     .justify_center()
                     .h(zoomed(QUICK_HEIGHT))
-                    .rounded(zoomed(ROW_RADIUS))
+                    .rounded(theme.radius)
                     .cursor_default()
                     .text_color(tone)
                     .bg(if selected { highlight } else { rest })
@@ -749,27 +754,6 @@ fn shortcut_of(item: &MenuItem, lookup: Option<Lookup>, cx: &App) -> Option<Shar
         .zip(action)
         .and_then(|(lookup, action)| lookup(action.as_ref(), cx));
     resolve_shortcut(live, item.keys.as_deref()).map(SharedString::from)
-}
-
-/// Soft drop shadow, stronger on dark themes where it has less to show on.
-fn shadow(dark: bool) -> Vec<BoxShadow> {
-    let (edge, spread) = if dark { (0.30, 0.50) } else { (0.10, 0.16) };
-    vec![
-        BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, edge),
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: zoomed(3.0),
-            spread_radius: px(0.0),
-            inset: false,
-        },
-        BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, spread),
-            offset: point(px(0.0), zoomed(10.0)),
-            blur_radius: zoomed(28.0),
-            spread_radius: zoomed(-6.0),
-            inset: false,
-        },
-    ]
 }
 
 /// The dot of an item that has a color rather than an icon.
@@ -830,17 +814,17 @@ fn swatch_row(
         }))
 }
 
-/// A header's text: small, muted capitals.
+/// A header's text: a small muted caption in the case it was written in.
 fn header(text: &SharedString, first: bool, muted: Hsla) -> impl IntoElement + use<> {
     div()
         .flex_none()
         .px(zoomed(ROW_PADDING))
         .pt(zoomed(if first { 4.0 } else { 9.0 }))
         .pb(zoomed(3.0))
-        .text_size(zoomed(10.5))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(zoomed(11.5))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(muted)
-        .child(text.to_uppercase())
+        .child(text.clone())
 }
 
 /// The submenu of the row drawn at `row`: beside it, on the side with room, its first row level
@@ -917,7 +901,7 @@ impl Render for MenuView {
             .place
             .get()
             .map_or(height, |place| place.tallest(height));
-        div()
+        let menu = div()
             .id("menu")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -980,13 +964,8 @@ impl Render for MenuView {
                     .max_w(zoomed(width))
             })
             .p(zoomed(PADDING))
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .text_size(zoomed(TEXT_SIZE))
-            .border_1()
-            .border_color(theme.border)
-            .rounded(zoomed(8.0))
-            .shadow(shadow(theme.is_dark()))
+            .text_size(zoomed(TEXT_SIZE));
+        popover(menu, &theme, Surface::Large)
             .child(measure(measured))
             .child(watch_overflow(
                 self.scroll.clone(),
