@@ -2,24 +2,39 @@
 //! one of them and resets it on a double click.
 
 use std::rc::Rc;
+use std::time::Duration;
 
-use crate::zoom::zoomed;
+use crate::zoom::{self, zoomed};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, Context, CursorStyle, DispatchPhase, Div, ElementId, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, Point, RenderOnce, SharedString, Styled, WeakEntity, Window, canvas, div, px,
+    Pixels, Point, RenderOnce, StatefulInteractiveElement as _, Styled, WeakEntity, Window, canvas,
+    deferred, div, px,
 };
 
-/// Width of the area that takes the pointer, centered on the border.
-const HIT: f32 = 4.0;
+/// Width of the area that takes the pointer, centered on the border, at a
+/// zoom of one: wide enough to be caught without aiming, narrow enough to
+/// leave the scrollbar beside it reachable.
+const HIT: f32 = 8.0;
 
-/// Width of the accent line under the pointer.
-const HOVER_LINE: f32 = 1.0;
+/// Width of the line that shows on the border, at a zoom of one.
+const LINE: f32 = 2.0;
 
-/// Width of the accent line while the border is dragged.
-const DRAG_LINE: f32 = 2.0;
+/// Thickness of the grip that sits on the line, at a zoom of one.
+const GRIP: f32 = 4.0;
+
+/// Length of the grip along the border, at a zoom of one.
+const GRIP_LENGTH: f32 = 28.0;
+
+/// How strongly the line shows under the pointer, before a drag takes hold
+/// of it.
+const HOVER_OPACITY: f32 = 0.55;
+
+/// How long the pointer rests on the handle before the line and the grip
+/// show, so that crossing a border on the way elsewhere does not flash it.
+const HOVER_DELAY: Duration = Duration::from_millis(140);
 
 /// The border of a pane a handle sits on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,16 +86,65 @@ impl Press {
     }
 }
 
+/// Whether the pointer has rested on a handle long enough for it to show.
+#[derive(Default)]
+struct Rest {
+    hovered: bool,
+    shown: bool,
+    /// Counts the visits of the pointer, so that a timer set by an earlier
+    /// one does not show the handle of a later one early.
+    visit: u64,
+}
+
+impl Rest {
+    /// The pointer came onto the handle; returns the visit to pass to
+    /// [`Rest::settle`] once the delay is over.
+    fn enter(&mut self) -> u64 {
+        self.hovered = true;
+        self.visit += 1;
+        self.visit
+    }
+
+    /// The pointer left the handle.
+    fn leave(&mut self) {
+        self.hovered = false;
+        self.shown = false;
+        self.visit += 1;
+    }
+
+    /// The delay of `visit` is over. Returns whether the handle now shows,
+    /// which is not so if the pointer left or came back meanwhile.
+    fn settle(&mut self, visit: u64) -> bool {
+        let settled = self.hovered && self.visit == visit && !self.shown;
+        self.shown |= settled;
+        settled
+    }
+}
+
+/// `size`, given in pixels on screen, in whole pixels, which stay crisp at any
+/// zoom, and grown by one if need be so that it centers in `within` on a
+/// pixel.
+fn crisp(size: f32, within: f32) -> f32 {
+    let size = size.round().max(1.0);
+    if (within - size) % 2.0 == 0.0 {
+        size
+    } else {
+        size + 1.0
+    }
+}
+
 type Handler = Box<dyn Fn(&Press, &mut Window, &mut App) + 'static>;
 
 /// An invisible strip along `edge` of its parent, which must be positioned.
-/// An accent line shows under the pointer and while `active`, that is while
-/// the caller follows a drag.
+/// While the pointer rests on it, and while `active`, that is while the
+/// caller follows a drag, an accent line shows on the border with a small
+/// grip at its middle.
 ///
 /// The handle only reports presses; the caller keeps the size and follows
 /// the pointer, usually from a mouse move listener on the window's root so
-/// the drag goes on past the handle. Show [`ResizeHandle::overlay`] meanwhile
-/// to keep the resize pointer everywhere.
+/// the drag goes on past the handle, and restores the default size on
+/// [`Press::Reset`]. Show [`ResizeHandle::overlay`] meanwhile to keep the
+/// resize pointer everywhere.
 ///
 /// ```ignore
 /// ResizeHandle::new("sidebar-resize", Edge::Right)
@@ -136,52 +200,92 @@ impl ResizeHandle {
 }
 
 impl RenderOnce for ResizeHandle {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
             edge,
             active,
             on_press,
         } = self;
-        let group = SharedString::from(format!("{id}-line"));
-        let thickness = if active { DRAG_LINE } else { HOVER_LINE };
-        let offset = px((HIT - thickness) / 2.0);
-        let line = div()
-            .absolute()
-            .bg(cx.theme().ring)
-            .invisible()
-            .group_hover(group.clone(), Styled::visible)
-            .when(active, Styled::visible)
-            .map(|line| {
-                if edge.is_vertical() {
-                    line.top_0().bottom_0().left(offset).w(zoomed(thickness))
-                } else {
-                    line.left_0().right_0().top(offset).h(zoomed(thickness))
-                }
-            });
-        div()
-            .id(id)
-            .group(group)
-            .absolute()
-            .cursor(edge.cursor())
-            .map(|handle| {
-                let outside = px(-HIT / 2.0);
-                match edge {
-                    Edge::Left => handle.top_0().bottom_0().left(outside).w(zoomed(HIT)),
-                    Edge::Right => handle.top_0().bottom_0().right(outside).w(zoomed(HIT)),
-                    Edge::Top => handle.left_0().right_0().top(outside).h(zoomed(HIT)),
-                }
-            })
-            .child(line)
-            .on_mouse_down(
-                MouseButton::Left,
-                move |event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    if let Some(handler) = &on_press {
-                        handler(&Press::of(event.click_count), window, cx);
+        let rest = window.use_keyed_state((id.clone(), "rest"), cx, |_, _| Rest::default());
+        let showing = active || rest.read(cx).shown;
+        let ring = cx.theme().ring;
+        let hit = zoom::scale(HIT).round().max(2.0);
+        let (line, grip) = (crisp(zoom::scale(LINE), hit), crisp(zoom::scale(GRIP), hit));
+        let across = px(((hit - line) / 2.0).floor());
+        let line_color = if active {
+            ring
+        } else {
+            ring.opacity(HOVER_OPACITY)
+        };
+        let line = div().absolute().bg(line_color).map(|stroke| {
+            if edge.is_vertical() {
+                stroke.top_0().bottom_0().left(across).w(px(line))
+            } else {
+                stroke.left_0().right_0().top(across).h(px(line))
+            }
+        });
+        let grip = div().flex_none().bg(ring).rounded_full().map(|pill| {
+            if edge.is_vertical() {
+                pill.w(px(grip)).h(zoomed(GRIP_LENGTH))
+            } else {
+                pill.h(px(grip)).w(zoomed(GRIP_LENGTH))
+            }
+        });
+        // Deferred, so that the neighbouring pane, which paints after the handle, neither
+        // covers its outer half nor takes the pointer from it.
+        deferred(
+            div()
+                .id(id)
+                .absolute()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(edge.cursor())
+                .map(|handle| {
+                    let outside = px(-(hit / 2.0).floor());
+                    match edge {
+                        Edge::Left => handle.top_0().bottom_0().left(outside).w(px(hit)),
+                        Edge::Right => handle.top_0().bottom_0().right(outside).w(px(hit)),
+                        Edge::Top => handle.left_0().right_0().top(outside).h(px(hit)),
                     }
-                },
-            )
+                })
+                .when(showing, |handle| handle.child(line).child(grip))
+                .on_hover(move |hovered, window, cx| {
+                    if *hovered {
+                        let visit = rest.update(cx, |rest, _| rest.enter());
+                        let rest = rest.clone();
+                        window
+                            .spawn(cx, async move |cx| {
+                                cx.background_executor().timer(HOVER_DELAY).await;
+                                cx.update(|_, cx| {
+                                    rest.update(cx, |rest, cx| {
+                                        if rest.settle(visit) {
+                                            cx.notify();
+                                        }
+                                    });
+                                })
+                                .ok();
+                            })
+                            .detach();
+                    } else {
+                        rest.update(cx, |rest, cx| {
+                            rest.leave();
+                            cx.notify();
+                        });
+                    }
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    move |event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if let Some(handler) = &on_press {
+                            handler(&Press::of(event.click_count), window, cx);
+                        }
+                    },
+                ),
+        )
+        .with_priority(1)
     }
 }
 
@@ -247,6 +351,44 @@ mod tests {
         assert!(!Edge::Top.is_vertical());
         assert_eq!(Edge::Right.cursor(), CursorStyle::ResizeLeftRight);
         assert_eq!(Edge::Top.cursor(), CursorStyle::ResizeUpDown);
+    }
+
+    #[test]
+    fn the_line_shows_once_the_pointer_has_rested() {
+        let mut rest = Rest::default();
+        let visit = rest.enter();
+        assert!(!rest.shown);
+        assert!(rest.settle(visit));
+        assert!(rest.shown);
+        // The delay of a visit is only heeded once.
+        assert!(!rest.settle(visit));
+        rest.leave();
+        assert!(!rest.shown);
+    }
+
+    #[test]
+    fn a_pointer_that_left_or_came_back_does_not_show_it_early() {
+        let mut rest = Rest::default();
+        let first = rest.enter();
+        rest.leave();
+        assert!(!rest.settle(first));
+        let first = rest.enter();
+        rest.leave();
+        let second = rest.enter();
+        assert!(!rest.settle(first));
+        assert!(rest.settle(second));
+    }
+
+    #[test]
+    fn lines_and_grips_center_on_whole_pixels() {
+        for zoom in [1.0_f32, 1.25, 1.5, 2.0] {
+            let hit = (HIT * zoom).round();
+            for size in [LINE, GRIP] {
+                let size = crisp(size * zoom, hit);
+                assert!(size >= 1.0 && size <= hit, "{size} in {hit}");
+                assert!((hit - size) % 2.0 == 0.0, "{size} in {hit}");
+            }
+        }
     }
 
     #[test]

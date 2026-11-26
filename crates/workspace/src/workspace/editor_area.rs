@@ -6,9 +6,9 @@ use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, CursorStyle, DragMoveEvent, Entity, ExternalPaths, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, SharedString, Styled, Window, canvas, div, relative,
+    AnyElement, Context, DragMoveEvent, Entity, ExternalPaths, FontWeight, InteractiveElement as _,
+    IntoElement, MouseMoveEvent, ParentElement as _, SharedString, Styled, Window, canvas, div,
+    relative,
 };
 
 use super::dnd::Payload;
@@ -125,14 +125,7 @@ fn render_split(
             let child_width = if horizontal { width * fraction } else { width };
             let node = render_node(workspace, &child.node, &at, child_width, cx);
             let divider = (index > 0).then(|| {
-                render_divider(
-                    path,
-                    index - 1,
-                    horizontal,
-                    dragged == Some(index - 1),
-                    &theme,
-                    cx,
-                )
+                render_divider(path, index - 1, horizontal, dragged == Some(index - 1), cx)
             });
             div()
                 .relative()
@@ -172,54 +165,32 @@ fn render_divider(
     index: usize,
     horizontal: bool,
     active: bool,
-    theme: &Theme,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let name = SharedString::from(format!("divider-{split:?}-{index}"));
-    let ring = theme.ring;
     let split = split.to_vec();
-    let line = div()
-        .when(horizontal, |el| el.mx_auto().w(zoomed(2.0)).h_full())
-        .when(!horizontal, |el| el.my_auto().h(zoomed(2.0)).w_full())
-        .when(active, |el| el.bg(ring))
-        .group_hover(name.clone(), move |style| style.bg(ring.opacity(0.7)));
-    div()
-        .id(name.clone())
-        .group(name)
-        .absolute()
-        .when(horizontal, |el| {
-            el.top_0()
-                .bottom_0()
-                .left(zoomed(-3.0))
-                .w(zoomed(6.0))
-                .cursor(CursorStyle::ResizeLeftRight)
-        })
-        .when(!horizontal, |el| {
-            el.left_0()
-                .right_0()
-                .top(zoomed(-3.0))
-                .h(zoomed(6.0))
-                .cursor(CursorStyle::ResizeUpDown)
-        })
-        .child(line)
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                if event.click_count >= 2 {
-                    this.area.groups.equalize(&split);
-                    this.save_session(cx);
-                } else {
-                    this.area.divider = Some(Divider {
-                        split: split.clone(),
-                        index,
-                        horizontal,
-                    });
-                }
-                cx.stop_propagation();
-                cx.notify();
-            }),
-        )
-        .into_any_element()
+    let edge = if horizontal { Edge::Left } else { Edge::Top };
+    ResizeHandle::new(
+        SharedString::from(format!("divider-{split:?}-{index}")),
+        edge,
+    )
+    .active(active)
+    .on_press(cx.listener(move |this, press: &Press, _, cx| {
+        match press {
+            Press::Reset => {
+                this.area.groups.equalize(&split);
+                this.save_session(cx);
+            }
+            Press::Drag => {
+                this.area.divider = Some(Divider {
+                    split: split.clone(),
+                    index,
+                    horizontal,
+                });
+            }
+        }
+        cx.notify();
+    }))
+    .into_any_element()
 }
 
 /// One group: its tabs, as a strip over its body or as a list beside it.
