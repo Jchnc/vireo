@@ -243,6 +243,11 @@ pub struct Sticky<T> {
     timer: Option<Task<()>>,
     /// Where the popup was drawn last frame.
     bounds: Option<Bounds<Pixels>>,
+    /// How long the pointer rests before the popup opens; owners that want it calmer than the
+    /// editor's popups, as tips do, change it.
+    pub show_delay: Duration,
+    /// How long the popup stays after the pointer left it and its target.
+    pub grace: Duration,
 }
 
 impl<T> Default for Sticky<T> {
@@ -251,11 +256,21 @@ impl<T> Default for Sticky<T> {
             tracker: Tracker::default(),
             timer: None,
             bounds: None,
+            show_delay: Delay::Show.duration(),
+            grace: Delay::Grace.duration(),
         }
     }
 }
 
 impl<T: Target> Sticky<T> {
+    /// A popup that opens once the pointer has rested for `show_delay`.
+    pub fn after(show_delay: Duration) -> Self {
+        Self {
+            show_delay,
+            ..Self::default()
+        }
+    }
+
     /// Remembers where the popup was drawn, or that it is gone.
     pub fn set_bounds(&mut self, bounds: Option<Bounds<Pixels>>) {
         self.bounds = bounds;
@@ -290,8 +305,9 @@ impl<T: Target> Sticky<T> {
                 None
             }
             Step::Wait(delay) => {
+                let wait = self.wait_for(delay);
                 self.timer = Some(cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(delay.duration()).await;
+                    cx.background_executor().timer(wait).await;
                     let _ = this.update_in(cx, |this, window, cx| {
                         on_elapsed(this, delay, window, cx);
                     });
@@ -303,6 +319,14 @@ impl<T: Target> Sticky<T> {
                 Some(step)
             }
             Step::Close => Some(step),
+        }
+    }
+
+    /// How long the wait `delay` lasts for this popup.
+    pub fn wait_for(&self, delay: Delay) -> Duration {
+        match delay {
+            Delay::Show => self.show_delay,
+            Delay::Grace => self.grace,
         }
     }
 
@@ -508,6 +532,18 @@ mod tests {
         tracker.pin();
         assert_eq!(tracker.pointer(Pointer::Away), Step::Nothing);
         assert_eq!(tracker.dismiss(), Step::Close);
+    }
+
+    #[test]
+    fn an_owner_can_lengthen_the_waits() {
+        let sticky = Sticky::<Only>::default();
+        assert_eq!(sticky.wait_for(Delay::Show), SHOW_DELAY);
+        assert_eq!(sticky.wait_for(Delay::Grace), GRACE);
+        let mut slow = Sticky::<Only>::after(Duration::from_millis(500));
+        assert_eq!(slow.wait_for(Delay::Show), Duration::from_millis(500));
+        assert_eq!(slow.wait_for(Delay::Grace), GRACE);
+        slow.grace = Duration::from_millis(80);
+        assert_eq!(slow.wait_for(Delay::Grace), Duration::from_millis(80));
     }
 
     #[test]

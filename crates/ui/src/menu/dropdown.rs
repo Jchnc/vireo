@@ -5,17 +5,15 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
-    Styled, Window, canvas, point, px,
+    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, Window,
 };
 
 use super::Menu;
-use super::trigger::{Build, Slot, open_at, overlay};
+use super::trigger::{Build, Origin, Slot, open_at, overlay};
+use crate::measure::probe;
 
-/// Gap between the button and the menu below it.
-const GAP: f32 = 4.0;
-
-/// Gives an element a menu that opens below it on a left click.
+/// Gives an element a menu that opens below it on a left click: left edges together, a small gap
+/// between them, above it where the window ends first, and never out of the window.
 pub trait DropdownMenuExt:
     InteractiveElement + ParentElement + IntoElement + Sized + 'static
 {
@@ -53,24 +51,15 @@ pub struct DropdownMenu<E: InteractiveElement + ParentElement + IntoElement + 's
 impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce for DropdownMenu<E> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let slot = window.use_keyed_state(self.id, cx, |_, _| Slot::default());
-        let overlay = slot
-            .read(cx)
-            .open
-            .as_ref()
-            .map(|open| overlay(open, window));
+        let overlay = overlay(&slot, window, cx);
         let build = self.build;
         let measured = slot.clone();
         let pressed = slot;
         self.element
             // Measures the element, to open the menu under it.
-            .child(
-                canvas(
-                    move |bounds, _, cx| measured.read(cx).bounds.set(bounds),
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
+            .child(probe(move |bounds, _, cx| {
+                measured.read(cx).bounds.set(bounds);
+            }))
             // The capture phase, which runs before anything inside the element: a focusable
             // child such as a button takes the focus when the press reaches it and marks the
             // press as handled, which would otherwise leave the menu closed.
@@ -80,9 +69,7 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce f
                 }
                 // The children that would take the focus leave it where it is.
                 window.prevent_default();
-                let bounds = pressed.read(cx).bounds.get();
-                let at = point(bounds.left(), bounds.bottom() + px(GAP));
-                open_at(&pressed, &build, at, false, window, cx);
+                open_at(&pressed, &build, Origin::Trigger, false, window, cx);
             })
             .when_some(overlay, ParentElement::child)
     }
