@@ -15,6 +15,13 @@ use crate::view_state::same_path;
 /// Seconds after which a visit counts for half as much: a week.
 const HALF_LIFE: f64 = 7.0 * 24.0 * 60.0 * 60.0;
 
+/// `score` after `age` seconds, when it halves each `half_life` seconds.
+pub(super) fn faded(score: f64, age: u64, half_life: f64) -> f64 {
+    #[expect(clippy::cast_precision_loss, reason = "seconds fit a float's mantissa")]
+    let age = age as f64;
+    score * (-age / half_life * std::f64::consts::LN_2).exp()
+}
+
 /// How many folders are remembered; the least recently visited go first.
 pub(crate) const MAX_FOLDERS: usize = 30;
 
@@ -62,9 +69,7 @@ struct Visit {
 impl Visit {
     /// The score at `now`, after fading since the last visit.
     fn score_at(&self, now: u64) -> f64 {
-        #[expect(clippy::cast_precision_loss, reason = "seconds fit a float's mantissa")]
-        let age = now.saturating_sub(self.at) as f64;
-        self.score * (-age / HALF_LIFE * std::f64::consts::LN_2).exp()
+        faded(self.score, now.saturating_sub(self.at), HALF_LIFE)
     }
 
     fn is_file(&self) -> bool {

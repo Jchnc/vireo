@@ -24,6 +24,8 @@ pub(crate) struct Inputs<'a> {
     pub files_total: usize,
     pub jump: Option<Jump>,
     pub commands: &'a [CommandEntry],
+    /// The commands and tools run most, and lately, before anything is typed.
+    pub frequent: &'a [Hit],
     /// What the palette's tools answer to the typed text, as hits.
     pub tools: &'a [Hit],
     pub symbols: &'a [SymbolEntry],
@@ -63,6 +65,7 @@ pub(crate) fn assemble(query: &Query<'_>, inputs: &Inputs<'_>) -> Vec<Group> {
             Group::new(Section::Tools, catalogue_hits()),
         ],
         Mode::All if text.is_empty() => vec![
+            Group::new(Section::Frequent, inputs.frequent.to_vec()),
             Group::new(Section::Recent, inputs.recent.to_vec()),
             Group::new(Section::Suggested, suggested_hits(inputs.commands)),
         ],
@@ -124,27 +127,39 @@ mod tests {
     use vireo_lsp::lsp_types::{Range, SymbolKind};
 
     use super::*;
-    use crate::go_to::entries::CommandId;
+    use crate::go_to::entries::{CommandId, habit_hits};
     use crate::go_to::files::{Folders, file_hit};
+    use crate::go_to::habits::{Kind, Ranked};
     use crate::go_to::kinds::Family;
 
     struct World {
         recent: Vec<Hit>,
         files: Vec<Hit>,
         commands: Vec<CommandEntry>,
+        frequent: Vec<Hit>,
         symbols: Vec<SymbolEntry>,
         branches: Vec<Branch>,
         workspace: Vec<WorkspaceEntry>,
     }
 
     fn world() -> World {
-        let command = |label: &'static str, recent| CommandEntry {
+        let command = |label: &'static str, frecency, suggested| CommandEntry {
             id: CommandId::Builtin(label),
             label: label.into(),
             keys: None,
-            recent,
-            suggested: false,
+            frecency,
+            suggested,
         };
+        let commands = vec![
+            command("Go to Parser", 0.0, true),
+            command("Save", 2.0, false),
+        ];
+        let ran = [Ranked {
+            kind: Kind::Command,
+            name: "Save".into(),
+            request: String::new(),
+            score: 2.0,
+        }];
         World {
             recent: vec![file_hit(
                 &Folders::single(PathBuf::from("p")),
@@ -158,7 +173,8 @@ mod tests {
                 &[],
                 None,
             )],
-            commands: vec![command("Go to Parser", None), command("Save", Some(0))],
+            frequent: habit_hits(&commands, &ran),
+            commands,
             symbols: vec![SymbolEntry {
                 name: "parse".into(),
                 container: None,
@@ -196,6 +212,7 @@ mod tests {
             files_total: 40,
             jump,
             commands: &world.commands,
+            frequent: &world.frequent,
             tools: &[],
             symbols: &world.symbols,
             branches: &world.branches,
@@ -209,10 +226,14 @@ mod tests {
     }
 
     #[test]
-    fn before_anything_is_typed_the_recent_files_and_some_commands_are_offered() {
+    fn before_anything_is_typed_what_is_run_lately_leads_the_recent_files_and_some_commands() {
         assert_eq!(
             sections("", None, None),
-            [(Section::Recent, 1), (Section::Suggested, 1)]
+            [
+                (Section::Frequent, 1),
+                (Section::Recent, 1),
+                (Section::Suggested, 1)
+            ]
         );
     }
 
@@ -240,6 +261,7 @@ mod tests {
             files_total: 40,
             jump: None,
             commands: &[],
+            frequent: &world.frequent,
             tools: &[],
             symbols: &[],
             branches: &[],
@@ -266,6 +288,7 @@ mod tests {
             files_total: 1,
             jump,
             commands: &[],
+            frequent: &world.frequent,
             tools: &[],
             symbols: &[],
             branches: &[],
@@ -315,6 +338,7 @@ mod tests {
             files_total: 1,
             jump: None,
             commands: &[],
+            frequent: &world.frequent,
             tools: &tools,
             symbols: &[],
             branches: &[],
@@ -361,6 +385,7 @@ mod tests {
             files_total: 0,
             jump: None,
             commands: &world.commands,
+            frequent: &world.frequent,
             tools: &[],
             symbols: &[],
             branches: &[],

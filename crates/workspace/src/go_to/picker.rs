@@ -25,8 +25,10 @@ use vireo_ui::list::ListRow;
 use vireo_ui::loading::Loading;
 
 use super::assemble::{Inputs, assemble};
-use super::entries::{CommandEntry, SymbolEntry, WorkspaceEntry};
+use super::entries::{CommandEntry, CommandId, SymbolEntry, WorkspaceEntry, habit_hits};
 use super::files::{Folders, rank};
+use super::ghost::ghost;
+use super::habits::{Habits, Kind, Used};
 use super::list::{self, Group, Hit, Key, Layout, Row, Section, Target};
 use super::preview::Place;
 use super::query::{Jump, Mode, Query, split_jump};
@@ -121,6 +123,9 @@ pub(crate) enum GoToEvent {
     /// The selection came to rest on a place of the file being edited, or
     /// off every such place: the editor shows it without going there.
     Previewing(Option<Place>),
+    /// A command or tool is about to be run, which counts towards what is
+    /// offered first next time.
+    Used(Used),
     /// The picker lost focus or was cancelled.
     Dismissed,
 }
@@ -153,6 +158,10 @@ pub(crate) struct Sources {
     pub symbols: Vec<SymbolEntry>,
     /// The commands that can be run.
     pub commands: Vec<CommandEntry>,
+    /// What was run from the picker before, and the time now, in seconds since
+    /// the Unix epoch, which it is ranked at.
+    pub habits: Habits,
+    pub now: u64,
     /// The branches of the repository, once read; empty outside one.
     pub branches: Vec<Branch>,
     /// Whether a language server can list the symbols of the workspace.
@@ -202,6 +211,12 @@ pub(crate) struct GoTo {
     /// What the palette's tools answer to what is typed, drawn once per
     /// change of the text so that a generated value stays what it was.
     tools: Vec<Hit>,
+    /// The commands and tools run most, and lately, offered before anything
+    /// is typed.
+    frequent: Vec<Hit>,
+    /// What the tools were asked before that starts with a word, best first,
+    /// which the box suggests as it is typed again.
+    asked_before: Vec<String>,
     /// Whether the user moved the selection since the query last changed;
     /// until then it follows the first hit.
     moved: bool,
@@ -263,7 +278,11 @@ impl GoTo {
         let handle = input.focus_handle(cx);
         let blurred = cx.on_focus_out(&handle, window, |this, _, _, cx| this.dismiss(cx));
 
+        let frequent = habit_hits(&sources.commands, &sources.habits.ranked(sources.now));
+        let asked_before = sources.habits.requests(sources.now);
         let mut this = Self {
+            frequent,
+            asked_before,
             sources,
             input,
             search: Arc::new(Mutex::new(PathSearch::new())),
@@ -340,9 +359,11 @@ impl GoTo {
         };
         let found = answers(text, self.sources.selection.as_deref(), forced);
         let fill = if forced { "= " } else { "" };
+        let (habits, now) = (&self.sources.habits, self.sources.now);
+        let standing = |name: &str| habits.score(Kind::Tool, name, now);
         self.tools = answer_hits(&found);
         self.tools
-            .extend(suggestion_hits(&suggestions(text), text, fill));
+            .extend(suggestion_hits(&suggestions(text, &standing), text, fill));
     }
 
     /// Starts ranking the files for `text` in the background; the files of
@@ -455,6 +476,7 @@ impl GoTo {
                 files_total: self.files.total,
                 jump: self.jump,
                 commands: &self.sources.commands,
+                frequent: &self.frequent,
                 tools: &self.tools,
                 symbols: &self.sources.symbols,
                 branches: &self.sources.branches,
@@ -481,7 +503,33 @@ impl GoTo {
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         self.preview(cx);
+        self.show_ghost(&query, cx);
         cx.notify();
+    }
+
+    /// Suggests in the box the rest of the command or tool that what is typed
+    /// begins, the one the selection rests on first. Only what picks a kind
+    /// of hit that can be typed is asked: files, symbols and lines are not
+    /// completed.
+    fn show_ghost(&self, query: &Query<'_>, cx: &mut Context<Self>) {
+        let asked = matches!(query.mode, Mode::All | Mode::Commands | Mode::Tools);
+        // Tools are not asked for in the commands.
+        let tools = matches!(query.mode, Mode::All | Mode::Tools) && !self.sources.files_only;
+        let asked_before: &[String] = if tools { &self.asked_before } else { &[] };
+        let rest = asked
+            .then(|| {
+                let selected = match self.rows.get(self.selected) {
+                    Some(&Row::Hit(group, hit)) => {
+                        self.groups.get(group).and_then(|group| group.hits.get(hit))
+                    }
+                    _ => None,
+                };
+                let hits = self.groups.iter().flat_map(|group| &group.hits);
+                ghost(query.text, asked_before, selected, hits)
+            })
+            .flatten();
+        self.input
+            .update(cx, |input, cx| input.set_ghost(rest.map(Into::into), cx));
     }
 
     /// Tells the editor which place the selection rests on, when that is not
@@ -527,6 +575,8 @@ impl GoTo {
         self.key = list::key_of(&self.rows, &self.groups, at);
         self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
         self.preview(cx);
+        let typed = self.text(cx);
+        self.show_ghost(&self.parse(&typed), cx);
         cx.notify();
     }
 
@@ -582,7 +632,11 @@ impl GoTo {
                     }
                     (target, _) => target.clone(),
                 };
+                let used = self.used(hit, cx);
                 self.finished = true;
+                if let Some(used) = used {
+                    cx.emit(GoToEvent::Used(used));
+                }
                 cx.emit(GoToEvent::Chosen {
                     target,
                     beside: choice == Choice::Beside,
@@ -599,6 +653,27 @@ impl GoTo {
             }
             Some(Row::Header(_)) | None => {}
         }
+    }
+
+    /// What choosing `hit` counts as a run of: a command, or a tool whose
+    /// answer it is, asked as what is typed now.
+    fn used(&self, hit: &Hit, cx: &App) -> Option<Used> {
+        let (kind, name) = match &hit.target {
+            Target::Command(CommandId::Builtin(label)) => (Kind::Command, (*label).to_owned()),
+            Target::Command(CommandId::Extension(id)) => (Kind::Extension, id.clone()),
+            Target::Answer { .. } => (Kind::Tool, hit.tool?.to_owned()),
+            _ => return None,
+        };
+        let request = if kind == Kind::Tool {
+            self.parse(&self.text(cx)).text.trim().to_owned()
+        } else {
+            String::new()
+        };
+        Some(Used {
+            kind,
+            name,
+            request,
+        })
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
@@ -746,13 +821,9 @@ impl GoTo {
             .justify_between()
             .px(zoomed(FieldSize::Medium.inset() + 2.0))
             .pb(zoomed(3.0))
-            .text_size(zoomed(10.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(
-                div()
-                    .text_color(muted)
-                    .child(group.section.title().to_uppercase()),
-            )
+            .text_size(zoomed(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .child(div().text_color(muted).child(group.section.title()))
             .children(count.map(|count| div().text_color(muted.opacity(0.7)).child(count)))
             .into_any_element()
     }
@@ -919,6 +990,13 @@ impl GoTo {
                 .child(Shortcut::new(keys).subtle())
                 .child(what)
         };
+        // A suggestion in the box is typed with Tab, unless the hit says it.
+        let mut hints = self.hints();
+        if self.input.read(cx).visible_ghost().is_some()
+            && !hints.iter().any(|&(keys, _)| keys == "Tab")
+        {
+            hints.push(("Tab", "Complete"));
+        }
         // What every list answers to, which a narrow window can do without.
         let always = roomy.then(|| {
             h_flex()
@@ -946,11 +1024,7 @@ impl GoTo {
                         .min_w_0()
                         .overflow_hidden()
                         .gap(zoomed(14.0))
-                        .children(
-                            self.hints()
-                                .into_iter()
-                                .map(|(keys, what)| hint(keys, what)),
-                        ),
+                        .children(hints.into_iter().map(|(keys, what)| hint(keys, what))),
                 )
                 .children(count.map(|count| div().flex_none().child(count)))
                 .children(always)

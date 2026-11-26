@@ -39,6 +39,7 @@ pub(crate) fn answer_hits(answers: &[Answer]) -> Vec<Hit> {
         .map(|answer| Hit {
             swatch: answer.swatch,
             mono: true,
+            tool: Some(answer.tool),
             ..Hit::new(
                 Target::Answer {
                     text: answer.text.clone().into(),
@@ -53,9 +54,10 @@ pub(crate) fn answer_hits(answers: &[Answer]) -> Vec<Hit> {
 }
 
 /// The tools the typed word starts, as suggestions with what they make of
-/// their example, for a box that has `forced` tools with `=`.
-pub(crate) fn suggestions(text: &str) -> Vec<Suggestion> {
-    palette::suggest(text, now_ms(), &mut OsRng)
+/// their example. Of tools that match as well, those the user runs most
+/// come first, by `standing` of a tool's name.
+pub(crate) fn suggestions(text: &str, standing: &dyn Fn(&str) -> f64) -> Vec<Suggestion> {
+    palette::suggest(text, now_ms(), &mut OsRng, standing)
 }
 
 /// One row for each suggestion: the keyword with the part typed marked, the
@@ -118,6 +120,21 @@ pub(crate) fn catalogue_hits() -> Vec<Hit> {
         .collect()
 }
 
+/// The row of a tool the user runs, which asks it again as it was last asked
+/// when chosen. `None` for a tool that is not known.
+pub(crate) fn used_hit(name: &str, request: &str) -> Option<Hit> {
+    let tool = palette::tools().iter().find(|tool| tool.name() == name)?;
+    Some(Hit {
+        ghost: (!request.is_empty()).then(|| request.to_owned().into()),
+        ..Hit::new(
+            Target::Fill(format!("= {request}").into()),
+            tool_icon(tool.glyph()),
+            tool.name(),
+            tool.about(),
+        )
+    })
+}
+
 /// How many tools there are.
 pub(crate) fn catalogue_len() -> usize {
     palette::tools().len()
@@ -152,7 +169,7 @@ mod tests {
 
     #[test]
     fn a_word_that_starts_a_tool_is_suggested_with_its_arguments() {
-        let found = suggestions("passw");
+        let found = suggestions("passw", &|_| 0.0);
         let hits = suggestion_hits(&found, "passw", "");
         assert_eq!(hits.len(), 1);
         let hit = &hits[0];
@@ -166,7 +183,7 @@ mod tests {
 
     #[test]
     fn a_keyword_typed_whole_offers_an_example_in_place_of_a_preview() {
-        let found = suggestions("uuid");
+        let found = suggestions("uuid", &|_| 0.0);
         let hits = suggestion_hits(&found, "uuid", "= ");
         assert_eq!(hits[0].detail, "e.g. uuid v7");
         assert_eq!(hits[0].target, Target::Fill("= uuid v7".into()));
@@ -184,6 +201,23 @@ mod tests {
         assert_eq!(completes("Password").as_deref(), Some("= password "));
         // A tool known by the look of what is typed has no keyword.
         assert_eq!(completes("Calculator"), None);
+    }
+
+    #[test]
+    fn a_tool_run_before_asks_again_as_it_was_asked() {
+        let hit = used_hit("Password", "password 8").expect("a tool");
+        assert_eq!(hit.label, "Password");
+        assert_eq!(hit.target, Target::Fill("= password 8".into()));
+        assert_eq!(hit.ghost.as_deref(), Some("password 8"));
+        assert!(used_hit("No such tool", "x").is_none());
+        // Without a request there is nothing to show after the name.
+        assert!(used_hit("Password", "").expect("a tool").ghost.is_none());
+    }
+
+    #[test]
+    fn an_answer_says_which_tool_gave_it() {
+        let hits = answer_hits(&answers("uuid 2", None, false));
+        assert_eq!(hits[0].tool, Some("UUID"));
     }
 
     #[test]

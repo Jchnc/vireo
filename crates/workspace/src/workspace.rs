@@ -212,7 +212,6 @@ pub struct Workspace {
     /// The editor the go-to picker shows places in, while it is open.
     go_to_preview: Option<preview::Preview>,
     quick_input: Option<(Entity<QuickInput>, Subscription)>,
-    recent_commands: Vec<&'static str>,
     /// Pending saves of `auto_save = after_delay`, by editor.
     auto_saves: std::collections::HashMap<EntityId, vireo_ui::gpui::Task<()>>,
     /// What the user was told once, so that it is not said again.
@@ -358,7 +357,6 @@ impl Workspace {
             go_to: None,
             go_to_preview: None,
             quick_input: None,
-            recent_commands: Vec::new(),
             auto_saves: std::collections::HashMap::new(),
             told: Told::default(),
             inlay_tasks: std::collections::HashMap::new(),

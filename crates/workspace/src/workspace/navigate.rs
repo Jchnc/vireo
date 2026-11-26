@@ -17,6 +17,7 @@ use super::Workspace;
 use super::branches::order;
 use super::lsp::lsp_range_to_offsets;
 use super::symbols::offered;
+use super::visits::now;
 use crate::actions::{CompareActiveFileWith, GoToFile, Open};
 use crate::go_to::files::recent_hits;
 use crate::go_to::query::Jump;
@@ -136,6 +137,7 @@ impl Workspace {
         self.comparing = None;
         let (folders, paths) = (self.picker_folders(), self.picker_paths());
         let visits = self.ranked_visits();
+        let (habits, opened) = (self.remembered_habits(), now());
         let open = self.open_files(cx);
         let editor = self.active_editor().cloned();
         let path = editor
@@ -162,8 +164,10 @@ impl Workspace {
             commands: if files_only {
                 Vec::new()
             } else {
-                self.command_entries(cx)
+                Self::command_entries(&habits, opened, cx)
             },
+            habits,
+            now: opened,
             branches: Vec::new(),
             workspace: !files_only && !self.workspace_symbol_servers().is_empty(),
             folders,
@@ -182,27 +186,12 @@ impl Workspace {
                     this.preview_place(*place, cx);
                     return;
                 }
+                GoToEvent::Used(used) => {
+                    this.record_habit(used, now(), cx);
+                    return;
+                }
                 GoToEvent::Chosen { target, beside } => {
-                    this.go_to = None;
-                    this.finish_preview(true, cx);
-                    if let Some(wanted) = this.scratch.referencing.take() {
-                        if let Target::File { path, jump } = target {
-                            this.reference_chosen(wanted, path, *jump, window, cx);
-                        }
-                        return;
-                    }
-                    let comparing = this.comparing.take();
-                    match (this.area.joining.take(), target) {
-                        (_, Target::File { path, .. }) if comparing.is_some() => {
-                            if let Some(base) = comparing {
-                                this.compare_files(base, path.clone(), window, cx);
-                            }
-                        }
-                        (Some((group, id)), Target::File { path, jump }) => {
-                            this.open_in_tab_group(path, *jump, (group, id), window, cx);
-                        }
-                        _ => this.go_to_target(target, *beside, window, cx),
-                    }
+                    this.go_to_chosen(target, *beside, window, cx);
                 }
                 GoToEvent::Dismissed => {
                     this.go_to = None;
@@ -230,6 +219,37 @@ impl Workspace {
         self.preview_place(picker.read(cx).place(), cx);
         self.go_to = Some((picker, events));
         cx.notify();
+    }
+
+    /// Goes where the hit the picker's user chose leads, which also ends any
+    /// pick of a file for a reference, a comparison or a tab group.
+    fn go_to_chosen(
+        &mut self,
+        target: &Target,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_to = None;
+        self.finish_preview(true, cx);
+        if let Some(wanted) = self.scratch.referencing.take() {
+            if let Target::File { path, jump } = target {
+                self.reference_chosen(wanted, path, *jump, window, cx);
+            }
+            return;
+        }
+        let comparing = self.comparing.take();
+        match (self.area.joining.take(), target) {
+            (_, Target::File { path, .. }) if comparing.is_some() => {
+                if let Some(base) = comparing {
+                    self.compare_files(base, path.clone(), window, cx);
+                }
+            }
+            (Some((group, id)), Target::File { path, jump }) => {
+                self.open_in_tab_group(path, *jump, (group, id), window, cx);
+            }
+            _ => self.go_to_target(target, beside, window, cx),
+        }
     }
 
     /// Reads the branches of the repository in the background and gives them
