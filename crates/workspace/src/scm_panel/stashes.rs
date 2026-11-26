@@ -18,12 +18,13 @@ use vireo_ui::gpui::{
     IntoElement, KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div,
 };
-use vireo_ui::list::{Disclosure, ListRow};
+use vireo_ui::list::{Disclosure, Guides, ListRow};
 use vireo_ui::loading::Loading;
 use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
 use vireo_ui::sidebar::{EmptyNote, SectionHeader};
 
-use super::{FILE_INDENT, Row, ScmEvent, ScmPanel, letter_and_color, row_button, status_glyph};
+use super::picked::{INDENT, Pick};
+use super::{Row, ScmEvent, ScmPanel, letter_and_color, row_button, status_glyph};
 use crate::file_icons;
 
 /// What the panel asks the workspace to do with the stashes.
@@ -76,7 +77,7 @@ pub(super) struct Stashes {
     message: Entity<InputState>,
     /// Stashes opened into their files, by id.
     expanded: HashSet<String>,
-    files: HashMap<String, StashFiles>,
+    pub(super) files: HashMap<String, StashFiles>,
     loads: HashMap<String, Task<()>>,
     _events: Subscription,
 }
@@ -174,23 +175,25 @@ impl ScmPanel {
         &self,
         index: usize,
         row: &StashRow,
+        guides: Option<Guides>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         Some(match row {
             StashRow::Header => self.render_stashes_header(index, cx),
-            StashRow::Compose => self.render_stash_compose(index, cx),
-            StashRow::Item(at) => self.render_stash(index, self.stashes.list.get(*at)?, cx),
+            StashRow::Compose => self.render_stash_compose(index, guides, cx),
+            StashRow::Item(at) => self.render_stash(index, self.stashes.list.get(*at)?, guides, cx),
             StashRow::File(at, file) => {
                 let stash = self.stashes.list.get(*at)?;
                 let Some(StashFiles::Ready(files)) = self.stashes.files.get(&stash.id) else {
                     return None;
                 };
-                self.render_stash_file(index, stash, files.get(*file)?, cx)
+                self.render_stash_file(index, stash, files.get(*file)?, guides, cx)
             }
             StashRow::Note(text) => EmptyNote::new(text.clone()).into_any_element(),
             StashRow::Reading => ListRow::new(("scm-stash-reading", index))
                 .w_full()
-                .indent(FILE_INDENT)
+                .indent(INDENT * 2.0)
+                .when_some(guides, ListRow::guides)
                 .passive()
                 .label(Loading::new("Reading the stash"))
                 .into_any_element(),
@@ -214,7 +217,12 @@ impl ScmPanel {
     }
 
     /// The field that names a stash, with the button that makes it and the variants in its menu.
-    fn render_stash_compose(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_stash_compose(
+        &self,
+        index: usize,
+        guides: Option<Guides>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let panel = cx.entity().downgrade();
         let button = div()
             .id("scm-stash-menu")
@@ -251,7 +259,8 @@ impl ScmPanel {
             });
         ListRow::new(("scm-stash-compose", index))
             .w_full()
-            .indent(FILE_INDENT)
+            .indent(INDENT)
+            .when_some(guides, ListRow::guides)
             .passive()
             .field(TextField::new("scm-stash-message", &self.stashes.message).trailing(button))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -262,7 +271,13 @@ impl ScmPanel {
             .into_any_element()
     }
 
-    fn render_stash(&self, index: usize, stash: &Stash, cx: &mut Context<Self>) -> AnyElement {
+    fn render_stash(
+        &self,
+        index: usize,
+        stash: &Stash,
+        guides: Option<Guides>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let expanded = self.stashes.expanded.contains(&stash.id);
         let label = if stash.message.trim().is_empty() {
             stash.name()
@@ -274,6 +289,7 @@ impl ScmPanel {
         let (apply, pop, drop, branch) =
             (stash.clone(), stash.clone(), stash.clone(), stash.clone());
         let toggled = stash.clone();
+        let pick = Pick::Stash(stash.id.clone());
         let menu = (cx.entity().downgrade(), stash.clone());
         ListRow::new(("scm-stash", index))
             .w_full()
@@ -282,7 +298,9 @@ impl ScmPanel {
             } else {
                 Disclosure::Collapsed
             })
-            .indent(FILE_INDENT - 6.0)
+            .indent(INDENT)
+            .when_some(guides, ListRow::guides)
+            .selected(self.is_picked(index))
             .icon(IconName::Archive)
             .label(label)
             .detail(detail.join(" · "))
@@ -314,7 +332,10 @@ impl ScmPanel {
                     },
                 )),
             ])
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_stash(&toggled, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pick(pick.clone(), cx);
+                this.toggle_stash(&toggled, cx);
+            }))
             .context_menu(move |_, _| stash_menu(&menu.0, &menu.1))
             .into_any_element()
     }
@@ -324,23 +345,28 @@ impl ScmPanel {
         index: usize,
         stash: &Stash,
         change: &Change,
+        guides: Option<Guides>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let (letter, color) = letter_and_color(&change.kind, &theme);
         let (name, dir) = self.file_name_and_dir(change);
+        let pick = Pick::StashFile(stash.id.clone(), change.path.clone());
         let request = StashRequest::OpenFile {
             stash: stash.clone(),
             change: change.clone(),
         };
         ListRow::new(("scm-stash-file", index))
             .w_full()
-            .indent(FILE_INDENT + 18.0)
+            .indent(INDENT * 2.0)
+            .when_some(guides, ListRow::guides)
+            .selected(self.is_picked(index))
             .file_icon(file_icons::of_name(&name, IconName::FileText, cx))
             .label(div().child(name))
             .when(!dir.is_empty(), |row| row.detail(dir))
             .trailing(status_glyph(letter, color))
-            .on_click(cx.listener(move |_, _, _, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pick(pick.clone(), cx);
                 cx.emit(ScmEvent::Stash(request.clone()));
             }))
             .into_any_element()
